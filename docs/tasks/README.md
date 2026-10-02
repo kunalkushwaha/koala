@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 and C01 are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 and C01–C02 are Complete**; phase 1 is closed and phase 2 is underway.
 
-Next: complete **[C02 — private local API and durable operations](C02.md)**. Every task follows **design → implement → test → verify → review**.
+Next: complete **[C03 — OCI fetch and private-registry credentials](C03.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 

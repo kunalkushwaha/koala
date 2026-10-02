@@ -3,8 +3,10 @@
 **Status:** frozen v0.1 semantic contract accompanying the
 [architecture design](design.md). The machine-readable
 [OpenAPI 3.1 document](contracts/openapi.json), component schemas and compatibility
-fixtures are the F10 implementation baseline. This still specifies intended API
-behavior; it does not claim that the production server exists.
+fixtures are the F10 implementation baseline. C02 implements the private
+Unix-socket HTTP transport, strict request routing, `/v1/system`, and durable
+operation read/cancel infrastructure. The remaining resource and stream sections
+specify behavior for their owning implementation tasks.
 
 ## Transport and access
 

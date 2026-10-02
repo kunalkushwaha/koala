@@ -3,8 +3,8 @@
 Koala is a developer microVM runtime for macOS 26 or newer on Apple silicon, using Apple's Virtualization framework. The initial scope includes ARM64 Linux guests, OCI and ready-to-use Linux images, disposable jobs, persistent environments, and explicit host-access grants.
 
 This repository contains the approved design, completed Phase 1 feasibility
-prototypes, and the first production-core component: a durable state store. The
-VM manager and user-facing CLI are still under construction.
+prototypes, a durable state store, and the private local API/operation core. The
+VM lifecycle manager and user-facing CLI are still under construction.
 
 - [Agreed requirements](docs/requirements.md)
 - [Full architecture and design](docs/design.md)
@@ -39,5 +39,6 @@ scripts/run-experiment.sh example .artifacts/f01/bin/koala-harness self-test
 Ad-hoc signing verifies the local feasibility path only. Developer ID signing,
 notarization and distribution packaging remain in task R02. F01 through F11 are
 complete; their task records contain the measured evidence and the Phase 1 go
-decision. Phase 2 starts with the durable store in
-[C01](docs/tasks/C01.md), which later manager and CLI tasks will consume.
+decision. Phase 2 has completed the durable store in [C01](docs/tasks/C01.md)
+and local API foundation in [C02](docs/tasks/C02.md). Image ingestion begins in
+C03.

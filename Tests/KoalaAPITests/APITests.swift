@@ -1,0 +1,178 @@
+import Foundation
+import Testing
+@_spi(Testing) @testable import KoalaAPI
+import KoalaCore
+
+private func temporaryRoot(_ name: String) throws -> URL {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-c02-\(name)-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return root
+}
+
+private func body(_ string: String) -> Data { Data(string.utf8) }
+
+private func errorCode(_ response: APIResponse) throws -> String? {
+    let object = try JSONSerialization.jsonObject(with: response.body) as? [String: Any]
+    return (object?["error"] as? [String: Any])?["code"] as? String
+}
+
+@Test func strictJSONRejectsDuplicateAndUnknownKeys() throws {
+    #expect(throws: StrictJSONError.duplicateKey("nested")) {
+        try StrictJSON.canonicalObject(body("{\"a\":{\"nested\":1,\"nested\":2}}"))
+    }
+    #expect(throws: StrictJSONError.unknownField("typo")) {
+        try StrictJSON.canonicalObject(
+            body("{\"allowed\":1,\"typo\":2}"), allowedTopLevelKeys: ["allowed"])
+    }
+    let first = try StrictJSON.canonicalObject(body("{\"b\":2,\"a\":1}"))
+    let second = try StrictJSON.canonicalObject(body("{\"a\":1,\"b\":2}"))
+    #expect(first == second)
+    #expect(OperationService.requestDigest(
+        scope: "POST /test", canonicalRequest: first,
+        semanticHeaders: ["if-match": "\"one\""]) != OperationService.requestDigest(
+            scope: "POST /test", canonicalRequest: first,
+            semanticHeaders: ["if-match": "\"two\""]))
+}
+
+@Test func signedCursorRoundTripsAndRejectsTampering() throws {
+    let codec = CursorCodec(keyData: Data(repeating: 7, count: 32))
+    let cursor = PageCursor(lastID: "item-20", limit: 25)
+    let encoded = try codec.encode(cursor)
+    #expect(try codec.decode(encoded) == cursor)
+    var tampered = Array(encoded.utf8)
+    tampered[tampered.count / 2] = tampered[tampered.count / 2] == 65 ? 66 : 65
+    #expect(throws: CursorError.invalid) {
+        try codec.decode(String(decoding: tampered, as: UTF8.self))
+    }
+}
+
+@Test func routerEnforcesBodyAndHeaderPolicies() async throws {
+    let ok: APIRoute.Handler = { _ in APIResponse(status: 200) }
+    let router = APIRouter(routes: [
+        APIRoute(
+            method: "POST", pathPattern: "/v1/lifecycle",
+            bodyPolicy: .json(allowedTopLevelKeys: []),
+            ifMatchPolicy: .optional, allowsIdempotencyKey: true, handler: ok),
+        APIRoute(
+            method: "PUT", pathPattern: "/v1/replacement",
+            bodyPolicy: .json(allowedTopLevelKeys: []),
+            ifMatchPolicy: .required, handler: ok),
+    ])
+    let headers = ["content-type": "application/json"]
+    #expect(await router.route(APIRequest(
+        method: "POST", path: "/v1/lifecycle", headers: headers,
+        body: body("{}"))).status == 200)
+    let missing = await router.route(APIRequest(
+        method: "PUT", path: "/v1/replacement", headers: headers, body: body("{}")))
+    #expect(missing.status == 412)
+    #expect(try errorCode(missing) == "STALE_GENERATION")
+    let invalid = await router.route(APIRequest(
+        method: "POST", path: "/v1/lifecycle",
+        headers: ["content-type": "application/json", "if-match": "unquoted"],
+        body: body("{}")))
+    #expect(invalid.status == 400)
+    let unknown = await router.route(APIRequest(
+        method: "POST", path: "/v1/lifecycle", headers: headers,
+        body: body("{\"unknown\":true}")))
+    #expect(unknown.status == 400)
+}
+
+@Test func localServerRejectsSecondStartWithoutRemovingSocket() throws {
+    let root = URL(fileURLWithPath: "/tmp/kc02-\(UUID().uuidString.prefix(8))")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let socket = root.appendingPathComponent("runtime/koala.sock")
+    let server = LocalAPIServer(socketURL: socket, router: APIRouter(routes: []))
+    try server.start()
+    #expect(FileManager.default.fileExists(atPath: socket.path))
+    let competing = LocalAPIServer(socketURL: socket, router: APIRouter(routes: []))
+    #expect(throws: (any Error).self) { try competing.start() }
+    #expect(FileManager.default.fileExists(atPath: socket.path))
+    #expect(throws: (any Error).self) { try server.start() }
+    #expect(FileManager.default.fileExists(atPath: socket.path))
+    server.stop()
+    #expect(!FileManager.default.fileExists(atPath: socket.path))
+}
+
+@Test func durableOperationsReplayCancelAndExpireKeys() async throws {
+    let root = try temporaryRoot("operations")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    let service = OperationService(store: store)
+    let canonical = try StrictJSON.canonicalObject(body("{\"value\":\"one\"}"))
+    let request = APIRequest(
+        method: "POST", path: "/test", headers: ["idempotency-key": "retry-key"],
+        body: canonical)
+    let start = try #require(ISO8601DateFormatter().date(from: "2026-10-02T00:00:00Z"))
+    let first = try await service.accept(
+        kind: "test", scope: "POST /test", request: request,
+        resourceID: "resource-1", operationID: "operation-1",
+        now: start)
+    #expect(!first.replayed)
+    #expect(first.operationId == "operation-1")
+    let replay = try await service.accept(
+        kind: "test", scope: "POST /test", request: request,
+        resourceID: "resource-1", operationID: "ignored",
+        now: start)
+    #expect(replay.replayed)
+    #expect(replay.operationId == first.operationId)
+    await #expect(throws: StateStoreError.idempotencyConflict) {
+        _ = try await service.acceptCanonical(
+            kind: "test", scope: "POST /test", idempotencyKey: "retry-key",
+            canonicalRequest: body("{\"value\":\"different\"}"), operationID: "conflict",
+            now: start)
+    }
+
+    let cancellation = try await service.cancel(id: first.operationId)
+    #expect(cancellation.cancellationAccepted)
+    #expect(cancellation.operation.cancelRequested)
+    #expect(cancellation.operation.result == .object(["resourceId": .string("resource-1")]))
+    try await service.complete(
+        id: first.operationId, state: .succeeded, checkpoint: "committed", now: start)
+    let terminalCancellation = try await service.cancel(id: first.operationId)
+    #expect(!terminalCancellation.cancellationAccepted)
+    #expect(terminalCancellation.operation.checkpoint == "committed")
+
+    _ = try await service.accept(
+        kind: "pending", scope: "POST /pending",
+        request: APIRequest(
+            method: "POST", path: "/pending",
+            headers: ["idempotency-key": "pending-key"], body: body("{}")),
+        operationID: "pending-operation", now: start)
+    #expect(try await service.pruneExpiredKeys(
+        now: start.addingTimeInterval(24 * 60 * 60 - 1)) == 0)
+    #expect(try await service.pruneExpiredKeys(
+        now: start.addingTimeInterval(24 * 60 * 60 + 1)) == 1)
+    #expect(try await store.idempotencyKeyCount() == 1)
+}
+
+@Test func expiredTerminalKeyStopsMatchingDuringAdmission() async throws {
+    let root = try temporaryRoot("automatic-expiry")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    let service = OperationService(store: store)
+    let start = try #require(ISO8601DateFormatter().date(from: "2026-10-02T00:00:00Z"))
+    let request = body("{}")
+    let apiRequest = APIRequest(
+        method: "POST", path: "/test", headers: ["idempotency-key": "reusable"],
+        body: request)
+    let first = try await service.accept(
+        kind: "test", scope: "POST /test", request: apiRequest,
+        operationID: "first", now: start)
+    try await service.complete(
+        id: first.operationId, state: .succeeded, checkpoint: "done", now: start)
+    let beforeExpiry = try await service.accept(
+        kind: "test", scope: "POST /test", request: apiRequest,
+        operationID: "too-soon",
+        now: start.addingTimeInterval(24 * 60 * 60 - 1))
+    #expect(beforeExpiry.replayed)
+    #expect(beforeExpiry.operationId == "first")
+    let afterExpiry = try await service.accept(
+        kind: "test", scope: "POST /test", request: apiRequest,
+        operationID: "second",
+        now: start.addingTimeInterval(24 * 60 * 60 + 1))
+    #expect(!afterExpiry.replayed)
+    #expect(afterExpiry.operationId == "second")
+    #expect(try await store.idempotencyKeyCount() == 1)
+}

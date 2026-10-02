@@ -8,12 +8,18 @@ let package = Package(
     products: [
         .executable(name: "koala-harness", targets: ["KoalaHarness"]),
         .library(name: "KoalaCore", targets: ["KoalaCore"]),
+        .library(name: "KoalaAPI", targets: ["KoalaAPI"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
+        .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
     ],
     targets: [
         .target(
             name: "KoalaCore",
             resources: [.copy("Resources/state-v1.sql")]
+        ),
+        .target(
+            name: "KoalaAPI",
+            dependencies: ["KoalaCore"]
         ),
         .executableTarget(
             name: "KoalaHarness",
@@ -23,6 +29,10 @@ let package = Package(
             name: "KoalaStateFixture",
             dependencies: ["KoalaCore"]
         ),
+        .executableTarget(
+            name: "KoalaAPIFixture",
+            dependencies: ["KoalaAPI", "KoalaCore"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -31,6 +41,10 @@ let package = Package(
         .testTarget(
             name: "KoalaCoreTests",
             dependencies: ["KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaAPITests",
+            dependencies: ["KoalaAPI", "KoalaCore"]
         ),
     ]
 )

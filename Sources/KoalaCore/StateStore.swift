@@ -251,7 +251,8 @@ public actor StateStore {
 
     public func advanceOperation(
         id: String, state: OperationState, checkpoint: String,
-        resultJSON: Data? = nil, errorCode: String? = nil, completedAt: String? = nil
+        resultJSON: Data? = nil, errorCode: String? = nil, completedAt: String? = nil,
+        idempotencyExpiresAt: String? = nil
     ) throws {
         let terminal = [.succeeded, .failed, .cancelled].contains(state)
         guard terminal == (completedAt != nil) else {
@@ -260,13 +261,129 @@ public actor StateStore {
                          : "nonterminal operation cannot have completedAt")
         }
         let result = try resultJSON.map(CanonicalJSON.objectString)
-        let changed = try database.execute(
-            """
-            UPDATE operations SET state=?,checkpoint=?,result_json=?,error_code=?,completed_at=?
-            WHERE id=?;
-            """, [.text(state.rawValue), .text(checkpoint), optional(result),
-                   optional(errorCode), optional(completedAt), .text(id)])
-        guard changed == 1 else { throw StateStoreError.notFound("operation \(id)") }
+        try database.transaction {
+            guard let currentRaw = try database.rows(
+                "SELECT state FROM operations WHERE id=?;", [.text(id)]).first?.text("state"),
+                  let current = OperationState(rawValue: currentRaw) else {
+                throw StateStoreError.notFound("operation \(id)")
+            }
+            let currentTerminal = [.succeeded, .failed, .cancelled].contains(current)
+            guard !currentTerminal else {
+                throw StateStoreError.invalidInput("terminal operation is immutable")
+            }
+            let keyCount = try database.scalarInt(
+                "SELECT count(*) FROM idempotency_keys WHERE operation_id=?;", [.text(id)])
+            if terminal && keyCount > 0 && idempotencyExpiresAt == nil {
+                throw StateStoreError.invalidInput(
+                    "terminal idempotent operation requires retention expiry")
+            }
+            if !terminal && idempotencyExpiresAt != nil {
+                throw StateStoreError.invalidInput(
+                    "nonterminal operation cannot set idempotency expiry")
+            }
+            try database.execute(
+                """
+                UPDATE operations
+                SET state=?,checkpoint=?,result_json=coalesce(?,result_json),
+                    error_code=?,completed_at=?
+                WHERE id=?;
+                """, [.text(state.rawValue), .text(checkpoint), optional(result),
+                       optional(errorCode), optional(completedAt), .text(id)])
+            if let idempotencyExpiresAt {
+                try database.execute(
+                    "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                    [.text(idempotencyExpiresAt), .text(id)])
+            }
+        }
+    }
+
+    public func acceptOperation(
+        _ request: OperationAcceptance
+    ) throws -> OperationAcceptanceResult {
+        try requireNonempty([request.id, request.kind, request.createdAt])
+        let hasAnyIdempotency = request.idempotencyScope != nil
+            || request.idempotencyKey != nil || request.requestDigest != nil
+        let hasAllIdempotency = request.idempotencyScope != nil
+            && request.idempotencyKey != nil && request.requestDigest != nil
+        guard !hasAnyIdempotency || hasAllIdempotency else {
+            throw StateStoreError.invalidInput("incomplete idempotency identity")
+        }
+        if let key = request.idempotencyKey {
+            guard !key.isEmpty && key.utf8.count <= 255 else {
+                throw StateStoreError.invalidInput("idempotency key length")
+            }
+        }
+        let result = try request.resultJSON.map(CanonicalJSON.objectString)
+        return try database.transaction {
+            // Admission is also a retention boundary: terminal keys cease to
+            // match once their 24-hour expiry has passed. Pending keys have a
+            // NULL expiry and are never removed here.
+            try database.execute(
+                "DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at<=?;",
+                [.text(request.createdAt)])
+            if let scope = request.idempotencyScope,
+               let key = request.idempotencyKey,
+               let digest = request.requestDigest,
+               let existing = try database.rows(
+                    """
+                    SELECT request_digest,operation_id FROM idempotency_keys
+                    WHERE scope=? AND key=?;
+                    """, [.text(scope), .text(key)]).first {
+                guard existing.text("request_digest") == digest else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                guard let operationID = existing.text("operation_id") else {
+                    throw StateStoreError.sqlite(code: 20, message: "idempotency operation missing")
+                }
+                return OperationAcceptanceResult(
+                    operation: try operationSnapshot(id: operationID), replayed: true)
+            }
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,run_id,kind,state,checkpoint,result_json,created_at)
+                VALUES (?,?,?,?,'pending','accepted',?,?);
+                """, [.text(request.id), optional(request.vmID), optional(request.runID),
+                       .text(request.kind), optional(result), .text(request.createdAt)])
+            if let scope = request.idempotencyScope,
+               let key = request.idempotencyKey,
+               let digest = request.requestDigest {
+                try database.execute(
+                    """
+                    INSERT INTO idempotency_keys
+                      (scope,key,request_digest,operation_id,expires_at)
+                    VALUES (?,?,?,?,NULL);
+                    """, [.text(scope), .text(key), .text(digest), .text(request.id)])
+            }
+            return OperationAcceptanceResult(
+                operation: try operationSnapshot(id: request.id), replayed: false)
+        }
+    }
+
+    public func requestOperationCancellation(id: String) throws -> OperationCancellationResult {
+        try database.transaction {
+            let before = try operationSnapshot(id: id)
+            let terminal = [OperationState.succeeded, .failed, .cancelled].contains(before.state)
+            if terminal {
+                return OperationCancellationResult(
+                    operation: before, cancellationAccepted: false)
+            }
+            try database.execute(
+                "UPDATE operations SET cancel_requested=1 WHERE id=?;", [.text(id)])
+            return OperationCancellationResult(
+                operation: try operationSnapshot(id: id), cancellationAccepted: true)
+        }
+    }
+
+    @discardableResult
+    public func pruneExpiredIdempotencyKeys(at timestamp: String) throws -> Int32 {
+        try database.execute(
+            "DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at<=?;",
+            [.text(timestamp)])
+    }
+
+    public func idempotencyKeyCount() throws -> Int64 {
+        try database.scalarInt("SELECT count(*) FROM idempotency_keys;")
     }
 
     public func updateCleanupIntent(
@@ -353,7 +470,8 @@ public actor StateStore {
     }
 
     public func confirmTermination(
-        runID: String, at timestamp: String, evidence: Data, operationID: String
+        runID: String, at timestamp: String, evidence: Data, operationID: String,
+        idempotencyExpiresAt: String? = nil
     ) throws {
         let canonicalEvidence = try CanonicalJSON.objectString(evidence)
         try database.transaction {
@@ -379,6 +497,18 @@ public actor StateStore {
                 WHERE id=? AND run_id=?;
                 """, [.text(timestamp), .text(operationID), .text(runID)])
             guard changed == 1 else { throw StateStoreError.notFound("run operation") }
+            let keyCount = try database.scalarInt(
+                "SELECT count(*) FROM idempotency_keys WHERE operation_id=?;",
+                [.text(operationID)])
+            if keyCount > 0 && idempotencyExpiresAt == nil {
+                throw StateStoreError.invalidInput(
+                    "terminal idempotent operation requires retention expiry")
+            }
+            if let idempotencyExpiresAt {
+                try database.execute(
+                    "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                    [.text(idempotencyExpiresAt), .text(operationID)])
+            }
         }
     }
 
@@ -386,17 +516,28 @@ public actor StateStore {
     public func run(id: String) throws -> RunSnapshot { try runSnapshot(id: id) }
 
     public func operation(id: String) throws -> OperationSnapshot {
+        try operationSnapshot(id: id)
+    }
+
+    private func operationSnapshot(id: String) throws -> OperationSnapshot {
         guard let row = try database.rows(
-            "SELECT id,vm_id,run_id,kind,state,checkpoint FROM operations WHERE id=?;",
+            """
+            SELECT id,vm_id,run_id,kind,state,checkpoint,cancel_requested,
+                   result_json,error_code,completed_at
+            FROM operations WHERE id=?;
+            """,
             [.text(id)]).first,
               let identifier = row.text("id"), let kind = row.text("kind"),
               let stateRaw = row.text("state"), let state = OperationState(rawValue: stateRaw),
-              let checkpoint = row.text("checkpoint") else {
+              let checkpoint = row.text("checkpoint"),
+              let cancelRequested = row.integer("cancel_requested") else {
             throw StateStoreError.notFound("operation \(id)")
         }
         return OperationSnapshot(
             id: identifier, vmID: row.text("vm_id"), runID: row.text("run_id"),
-            kind: kind, state: state, checkpoint: checkpoint)
+            kind: kind, state: state, checkpoint: checkpoint,
+            cancelRequested: cancelRequested == 1, resultJSON: row.text("result_json"),
+            errorCode: row.text("error_code"), completedAt: row.text("completed_at"))
     }
 
     public func inspect() throws -> StateStoreInspection {

@@ -201,6 +201,49 @@ public struct OperationSnapshot: Codable, Equatable, Sendable {
     public let kind: String
     public let state: OperationState
     public let checkpoint: String
+    public let cancelRequested: Bool
+    public let resultJSON: String?
+    public let errorCode: String?
+    public let completedAt: String?
+}
+
+public struct OperationAcceptance: Sendable {
+    public let id: String
+    public let vmID: String?
+    public let runID: String?
+    public let kind: String
+    public let createdAt: String
+    public let resultJSON: Data?
+    public let idempotencyScope: String?
+    public let idempotencyKey: String?
+    public let requestDigest: String?
+
+    public init(
+        id: String, vmID: String? = nil, runID: String? = nil, kind: String,
+        createdAt: String, resultJSON: Data? = nil,
+        idempotencyScope: String? = nil, idempotencyKey: String? = nil,
+        requestDigest: String? = nil
+    ) {
+        self.id = id
+        self.vmID = vmID
+        self.runID = runID
+        self.kind = kind
+        self.createdAt = createdAt
+        self.resultJSON = resultJSON
+        self.idempotencyScope = idempotencyScope
+        self.idempotencyKey = idempotencyKey
+        self.requestDigest = requestDigest
+    }
+}
+
+public struct OperationAcceptanceResult: Sendable {
+    public let operation: OperationSnapshot
+    public let replayed: Bool
+}
+
+public struct OperationCancellationResult: Sendable {
+    public let operation: OperationSnapshot
+    public let cancellationAccepted: Bool
 }
 
 public struct StateStoreInspection: Codable, Equatable, Sendable {
@@ -228,6 +271,7 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
     case generationConflict(expected: Int64, actual: Int64)
     case journalGap(expected: Int64, found: Int64)
     case journalConflict(sequence: Int64)
+    case idempotencyConflict
     case sqlite(code: Int32, message: String)
     case migrationFailed(String)
 
@@ -246,6 +290,7 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
         case .journalGap(let expected, let found):
             "worker journal gap: expected \(expected), found \(found)"
         case .journalConflict(let sequence): "worker journal conflict at \(sequence)"
+        case .idempotencyConflict: "idempotency key was used for a different request"
         case .sqlite(let code, let message): "SQLite \(code): \(message)"
         case .migrationFailed(let message): "migration failed: \(message)"
         }

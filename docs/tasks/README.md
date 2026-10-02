@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 and F02 are Complete**; the remaining tasks are in Design.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01, F02 and F04 are Complete**; F03 is in verification and the remaining tasks are in Design.
 
-Next: complete the detailed Design gate for **[F03 — launchd ownership, logout and QoS proof](F03.md)**, then follow **design → implement → test → verify → review**. F03–F06 are now eligible after the completed lean boot proof.
+Next: finish the logout/login verification for **[F03 — launchd ownership, logout and QoS proof](F03.md)** and complete the Design gates for **[F05](F05.md)** and **[F06](F06.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 

@@ -6,7 +6,8 @@ let package = Package(
   name: "KoalaF02",
   platforms: [.macOS(.v26)],
   products: [
-    .executable(name: "koala-f02", targets: ["KoalaF02"])
+    .library(name: "KoalaF02Core", targets: ["KoalaF02Core"]),
+    .executable(name: "koala-f02", targets: ["KoalaF02"]),
   ],
   dependencies: [
     .package(

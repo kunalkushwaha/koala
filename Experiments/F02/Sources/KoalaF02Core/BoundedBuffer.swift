@@ -1,7 +1,8 @@
+import Containerization
 import Foundation
 import Synchronization
 
-public final class F02BoundedBuffer: @unchecked Sendable {
+public final class F02BoundedBuffer: @unchecked Sendable, Writer {
   private struct State {
     var data = Data()
     var discardedBytes = 0
@@ -29,6 +30,12 @@ public final class F02BoundedBuffer: @unchecked Sendable {
       }
     }
   }
+
+  public func write(_ data: Data) throws {
+    append(data)
+  }
+
+  public func close() throws {}
 
   public var snapshot: Data {
     state.withLock { $0.data }

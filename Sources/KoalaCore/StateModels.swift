@@ -184,6 +184,75 @@ public struct RunCreation: Sendable {
     }
 }
 
+public struct AdmissionCapacity: Codable, Equatable, Sendable {
+    public let physicalMemoryBytes: Int64
+    public let memoryReserveBytes: Int64
+    public let filesystemCapacityBytes: Int64
+    public let filesystemAvailableBytes: Int64
+    public let diskReserveBytes: Int64
+
+    public init(
+        physicalMemoryBytes: Int64, memoryReserveBytes: Int64,
+        filesystemCapacityBytes: Int64, filesystemAvailableBytes: Int64,
+        diskReserveBytes: Int64
+    ) {
+        self.physicalMemoryBytes = physicalMemoryBytes
+        self.memoryReserveBytes = memoryReserveBytes
+        self.filesystemCapacityBytes = filesystemCapacityBytes
+        self.filesystemAvailableBytes = filesystemAvailableBytes
+        self.diskReserveBytes = diskReserveBytes
+    }
+}
+
+public struct PreparationReservationRequest: Sendable {
+    public let id: String
+    public let vmID: String?
+    public let operationID: String
+    public let bytes: Int64
+    public let capacity: AdmissionCapacity
+
+    public init(
+        id: String, vmID: String?, operationID: String, bytes: Int64,
+        capacity: AdmissionCapacity
+    ) {
+        self.id = id
+        self.vmID = vmID
+        self.operationID = operationID
+        self.bytes = bytes
+        self.capacity = capacity
+    }
+}
+
+public struct LiveRunReservation: Codable, Equatable, Sendable {
+    public let runID: String
+    public let vmID: String
+    public let mode: VMMode
+    public let startedAt: String
+    public let guestMemoryBytes: Int64
+    public let hostOverheadBytes: Int64
+    public let diskGrowthBytes: Int64
+}
+
+public struct ResourceReservationSnapshot: Codable, Equatable, Sendable {
+    public let guestMemoryBytes: Int64
+    public let hostOverheadBytes: Int64
+    public let preparationBytes: Int64
+    public let diskGrowthBytes: Int64
+    public let runs: [LiveRunReservation]
+
+    public init(
+        guestMemoryBytes: Int64, hostOverheadBytes: Int64,
+        preparationBytes: Int64, diskGrowthBytes: Int64,
+        runs: [LiveRunReservation]
+    ) {
+        self.guestMemoryBytes = guestMemoryBytes
+        self.hostOverheadBytes = hostOverheadBytes
+        self.preparationBytes = preparationBytes
+        self.diskGrowthBytes = diskGrowthBytes
+        self.runs = runs
+    }
+}
+
 public struct WorkerEventInput: Sendable {
     public let sequence: Int64
     public let type: String
@@ -322,6 +391,9 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
     case journalGap(expected: Int64, found: Int64)
     case journalConflict(sequence: Int64)
     case idempotencyConflict
+    case insufficientMemory(requested: Int64, available: Int64)
+    case insufficientDisk(requested: Int64, available: Int64)
+    case arithmeticOverflow
     case sqlite(code: Int32, message: String)
     case migrationFailed(String)
 
@@ -341,6 +413,11 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
             "worker journal gap: expected \(expected), found \(found)"
         case .journalConflict(let sequence): "worker journal conflict at \(sequence)"
         case .idempotencyConflict: "idempotency key was used for a different request"
+        case .insufficientMemory(let requested, let available):
+            "insufficient memory: requested \(requested), available \(available)"
+        case .insufficientDisk(let requested, let available):
+            "insufficient disk: requested \(requested), available \(available)"
+        case .arithmeticOverflow: "resource accounting overflow"
         case .sqlite(let code, let message): "SQLite \(code): \(message)"
         case .migrationFailed(let message): "migration failed: \(message)"
         }

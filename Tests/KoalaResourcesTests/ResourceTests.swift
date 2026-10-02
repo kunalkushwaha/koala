@@ -1,0 +1,296 @@
+import Darwin
+import Foundation
+import KoalaCore
+import Testing
+@testable import KoalaResources
+
+private let timestamp = "2026-10-03T00:00:00Z"
+
+private func root(_ label: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-c08-\(label)-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+private func budget(
+    starts: Int = 4, preparations: Int = 2, pressureConcurrency: Int = 2,
+    pressureDeadline: TimeInterval = 1
+) -> ResourceBudget {
+    ResourceBudget(
+        minimumHostMemoryReserveBytes: 0, hostMemoryReservePercent: 20,
+        minimumDiskReserveBytes: 0, diskReservePercent: 20,
+        leanOverheadBytes: 100, fullOverheadBytes: 200,
+        jobGrowthBytes: 100, persistentGrowthBytes: 200,
+        maximumConcurrentStarts: starts,
+        maximumConcurrentPreparations: preparations,
+        sampleMaximumAgeSeconds: 5, pressureStopConcurrency: pressureConcurrency,
+        pressureStopDeadlineSeconds: pressureDeadline)
+}
+
+private final class MutableSampler: HostResourceSampling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: HostResourceSample
+    init(_ value: HostResourceSample) { self.value = value }
+    func set(_ update: HostResourceSample) { lock.withLock { value = update } }
+    func sample(root: URL, pressure: MemoryPressureSignal) throws -> HostResourceSample {
+        lock.withLock {
+            HostResourceSample(
+                sampledAt: Date(), physicalMemoryBytes: value.physicalMemoryBytes,
+                availableMemoryBytes: value.availableMemoryBytes,
+                memoryPressure: pressure == .normal ? value.memoryPressure : pressure,
+                filesystemCapacityBytes: value.filesystemCapacityBytes,
+                filesystemAvailableBytes: value.filesystemAvailableBytes,
+                filesystemDevice: value.filesystemDevice)
+        }
+    }
+}
+
+private actor RecordingResponder: PressureResponding {
+    private(set) var calls: [(String, PressureReason)] = []
+    func requestStop(
+        run: LiveRunReservation, reason: PressureReason, deadline: Date
+    ) async -> PressureStopResult {
+        calls.append((run.runID, reason))
+        return .terminationUncertain
+    }
+}
+
+private actor Results {
+    private(set) var admitted = 0
+    private(set) var rejected = 0
+    func success() { admitted += 1 }
+    func failure() { rejected += 1 }
+}
+
+private actor SlowResponder: PressureResponding {
+    func requestStop(
+        run: LiveRunReservation, reason: PressureReason, deadline: Date
+    ) async -> PressureStopResult {
+        try? await Task.sleep(for: .milliseconds(250))
+        return .confirmed
+    }
+}
+
+private func sample(
+    physical: Int64 = 1000, availableMemory: Int64 = 900,
+    pressure: MemoryPressureSignal = .normal,
+    diskCapacity: Int64 = 1000, diskAvailable: Int64 = 1000,
+    device: UInt64 = 7
+) -> HostResourceSample {
+    HostResourceSample(
+        sampledAt: Date(), physicalMemoryBytes: physical,
+        availableMemoryBytes: availableMemory, memoryPressure: pressure,
+        filesystemCapacityBytes: diskCapacity,
+        filesystemAvailableBytes: diskAvailable, filesystemDevice: device)
+}
+
+private func createVM(
+    _ store: StateStore, id: String, mode: VMMode = .job
+) async throws {
+    _ = try await store.createVM(VMCreation(
+        id: id, name: id, mode: mode,
+        cleanupPolicy: mode == .job ? .remove : .retain,
+        normalizedSpec: Data("{\"id\":\"\(id)\"}".utf8),
+        imageDigest: "sha256:image", runtimeDigest: "sha256:runtime",
+        profileID: "lean-v1", operationID: "create-\(id)", createdAt: timestamp))
+    try await store.markVMStopped(id)
+}
+
+private func run(
+    _ id: String, mode: VMMode = .job, guest: Int64 = 200,
+    overhead: Int64 = 100, growth: Int64? = nil
+) -> RunCreation {
+    RunCreation(
+        id: "run-\(id)", vmID: id, operationID: "start-\(id)",
+        ownerInstanceID: "manager", createdAt: "2026-10-03T00:00:\(id.suffix(2))Z",
+        leases: [], reservations: [
+            RunReservation(id: "guest-\(id)", kind: .guestMemory, bytes: guest),
+            RunReservation(id: "overhead-\(id)", kind: .hostOverhead, bytes: overhead),
+            RunReservation(
+                id: "growth-\(id)", kind: .diskGrowth,
+                bytes: growth ?? (mode == .job ? 100 : 200)),
+        ])
+}
+
+@Test func productionBudgetMatchesPhaseOneDecision() throws {
+    try ResourceBudget.production.validate()
+    #expect(ResourceBudget.production.overhead(for: .lean) == 192 * ResourceBudget.mib)
+    #expect(ResourceBudget.production.overhead(for: .full) == 256 * ResourceBudget.mib)
+    #expect(try ResourceBudget.production.memoryReserve(physicalBytes: 48 * ResourceBudget.gib)
+            == 10_307_921_510)
+    #expect(try ResourceBudget.production.diskReserve(capacityBytes: 100 * ResourceBudget.gib)
+            == 2 * ResourceBudget.gib)
+}
+
+@Test func concurrentAdmissionIsAtomicAndRetainsUntilConfirmed() async throws {
+    let directory = try root("race")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StateStore(root: directory)
+    for index in 0..<32 { try await createVM(store, id: String(format: "%02d", index)) }
+    let fixed = MutableSampler(sample())
+    let controller = try ResourceAdmissionController(
+        store: store, root: directory, sampler: fixed, budget: budget())
+    let results = Results()
+    await withTaskGroup(of: Void.self) { group in
+        for index in 0..<32 {
+            group.addTask {
+                do {
+                    _ = try await controller.admitRun(
+                        run(String(format: "%02d", index)), expectedFilesystemDevice: 7)
+                    await results.success()
+                } catch {
+                    await results.failure()
+                }
+            }
+        }
+    }
+    #expect(await results.admitted == 2)
+    #expect(await results.rejected == 30)
+    let reserved = try await store.resourceReservations()
+    #expect(reserved.guestMemoryBytes == 400)
+    #expect(reserved.hostOverheadBytes == 200)
+    #expect(reserved.diskGrowthBytes == 200)
+
+    let first = try #require(reserved.runs.first)
+    // A failed probe or an uncertain lifecycle result has no release API.
+    #expect(try await store.resourceReservations().runs.count == 2)
+    try await store.confirmTermination(
+        runID: first.runID, at: timestamp,
+        evidence: Data("{\"observed\":\"stopped\",\"source\":\"worker\"}".utf8),
+        operationID: "start-\(first.vmID)")
+    #expect(try await store.resourceReservations().runs.count == 1)
+}
+
+@Test func preparationChargesAllocationNotLogicalCapacity() async throws {
+    let directory = try root("preparation")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StateStore(root: directory)
+    _ = try await store.acceptOperation(OperationAcceptance(
+        id: "prepare", kind: "prepare-disk", createdAt: timestamp))
+    try await store.advanceOperation(id: "prepare", state: .running, checkpoint: "reserving")
+    let capacity = AdmissionCapacity(
+        physicalMemoryBytes: 1000, memoryReserveBytes: 200,
+        filesystemCapacityBytes: 10_000, filesystemAvailableBytes: 1000,
+        diskReserveBytes: 200)
+    let request = PreparationReservationRequest(
+        id: "prep-1", vmID: nil, operationID: "prepare", bytes: 128,
+        capacity: capacity)
+    let first = try await store.reservePreparation(request)
+    let replay = try await store.reservePreparation(request)
+    #expect(first.preparationBytes == 128)
+    #expect(replay.preparationBytes == 128)
+    await #expect(throws: StateStoreError.insufficientDisk(requested: 700, available: 672)) {
+        _ = try await store.reservePreparation(PreparationReservationRequest(
+            id: "prep-too-large", vmID: nil, operationID: "prepare", bytes: 700,
+            capacity: capacity))
+    }
+    #expect(try await store.releaseOperationReservations(
+        operationID: "prepare", releasedAt: timestamp) == 1)
+    #expect(try await store.releaseOperationReservations(
+        operationID: "prepare", releasedAt: timestamp) == 0)
+    #expect(try await store.resourceReservations().preparationBytes == 0)
+}
+
+@Test func pressureFailsClosedActsOnceAndRetainsPersistentData() async throws {
+    let directory = try root("pressure")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sentinel = directory.appendingPathComponent("persistent.data")
+    try Data("retain-me".utf8).write(to: sentinel)
+    let store = try StateStore(root: directory)
+    try await createVM(store, id: "01", mode: .service)
+    try await createVM(store, id: "02", mode: .job)
+    try await createVM(store, id: "03", mode: .job)
+    let fixed = MutableSampler(sample(physical: 4000, diskCapacity: 4000, diskAvailable: 4000))
+    let responder = RecordingResponder()
+    let controller = try ResourceAdmissionController(
+        store: store, root: directory, sampler: fixed,
+        responder: responder, budget: budget(pressureConcurrency: 1))
+    _ = try await controller.admitRun(
+        run("01", mode: .service), expectedFilesystemDevice: 7)
+    _ = try await controller.admitRun(run("02"), expectedFilesystemDevice: 7)
+    await controller.noteMemoryPressure(.warning)
+    let low = try await controller.inspectPressure(expectedFilesystemDevice: 7)
+    #expect(low.overall == .low && low.actions.isEmpty)
+    await #expect(throws: ResourceAdmissionError.pressure(.low)) {
+        _ = try await controller.admitRun(run("03"), expectedFilesystemDevice: 7)
+    }
+    await controller.noteMemoryPressure(.critical)
+    let first = try await controller.inspectPressure(expectedFilesystemDevice: 7)
+    #expect(first.overall == .critical)
+    #expect(first.actions.count == 2)
+    #expect(first.actions.allSatisfy { $0.result == .terminationUncertain })
+    #expect(try await store.resourceReservations().runs.count == 2)
+    let second = try await controller.inspectPressure(expectedFilesystemDevice: 7)
+    #expect(second.actions.isEmpty)
+    #expect(try Data(contentsOf: sentinel) == Data("retain-me".utf8))
+    let calls = await responder.calls
+    #expect(calls.first?.0 == "run-02")
+}
+
+@Test func metricsKeepProvenanceAndRejectIdentityOrSymlinkConfusion() async throws {
+    let directory = try root("metrics")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sparse = directory.appendingPathComponent("disk.ext4")
+    let descriptor = open(sparse.path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+    #expect(descriptor >= 0)
+    #expect(ftruncate(descriptor, 64 * 1024 * 1024) == 0)
+    close(descriptor)
+    let sampler = DarwinResourceSampler()
+    let host = try sampler.sample(root: directory)
+    let file = try sampler.fileMetrics(at: sparse, beneath: directory)
+    let logical = try #require(file.logicalBytes.value)
+    let allocated = try #require(file.allocatedBytes.value)
+    #expect(logical == Int64(64 * 1024 * 1024))
+    #expect(allocated < logical)
+    let identity = try sampler.processIdentity(pid: getpid())
+    let process = sampler.processMetrics(identity: identity, source: "test-process")
+    #expect(process.physicalFootprint.value != nil)
+    let reused = ProcessIdentity(
+        pid: identity.pid, startSeconds: identity.startSeconds + 1,
+        startMicroseconds: identity.startMicroseconds)
+    #expect(sampler.processMetrics(
+        identity: reused, source: "wrong-process").physicalFootprint.provenance == .unavailable)
+
+    let outside = directory.deletingLastPathComponent().appendingPathComponent("outside")
+    try Data("outside".utf8).write(to: outside)
+    let link = directory.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+    #expect(throws: ResourceAdmissionError.self) {
+        _ = try sampler.fileMetrics(at: link, beneath: directory)
+    }
+
+    let reservations = ResourceReservationSnapshot(
+        guestMemoryBytes: 256, hostOverheadBytes: 192,
+        preparationBytes: 10, diskGrowthBytes: 20, runs: [])
+    let report = try ResourceReporter.report(
+        sample: host, budget: budget(), reservations: reservations,
+        configuredGuestMemoryBytes: 256, guestReportedMemoryBytes: 1,
+        worker: process, files: [file])
+    #expect(report.configuredGuestMemory.provenance == .configured)
+    #expect(report.reservedHostOverhead.provenance == .derivedReservation)
+    #expect(report.worker?.physicalFootprint.provenance == .hostObserved)
+    #expect(report.guestReportedMemory?.provenance == .guestReportedUntrusted)
+    #expect(report.guestReportedMemory?.value == 1)
+}
+
+@Test func pressureResponderDeadlineIsEnforcedWithoutReleasingRun() async throws {
+    let directory = try root("deadline")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StateStore(root: directory)
+    try await createVM(store, id: "01", mode: .service)
+    let controller = try ResourceAdmissionController(
+        store: store, root: directory,
+        sampler: MutableSampler(sample(physical: 4000, diskCapacity: 4000, diskAvailable: 4000)),
+        responder: SlowResponder(),
+        budget: budget(pressureConcurrency: 1, pressureDeadline: 0.02))
+    _ = try await controller.admitRun(
+        run("01", mode: .service), expectedFilesystemDevice: 7)
+    await controller.noteMemoryPressure(.critical)
+    let start = ContinuousClock.now
+    let report = try await controller.inspectPressure(expectedFilesystemDevice: 7)
+    let elapsed = start.duration(to: .now)
+    #expect(elapsed < .milliseconds(150))
+    #expect(report.actions.first?.result == .terminationUncertain)
+    #expect(try await store.resourceReservations().runs.count == 1)
+}

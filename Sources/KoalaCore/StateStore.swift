@@ -349,7 +349,19 @@ public actor StateStore {
         guard changed == 1 else { throw StateStoreError.notFound("creating vm \(vmID)") }
     }
 
-    public func beginRun(_ request: RunCreation) throws -> RunSnapshot {
+    @_spi(Testing) public func beginRun(_ request: RunCreation) throws -> RunSnapshot {
+        try beginRun(request, admission: nil)
+    }
+
+    public func beginAdmittedRun(
+        _ request: RunCreation, capacity: AdmissionCapacity
+    ) throws -> RunSnapshot {
+        try beginRun(request, admission: capacity)
+    }
+
+    private func beginRun(
+        _ request: RunCreation, admission: AdmissionCapacity?
+    ) throws -> RunSnapshot {
         try database.transaction {
             guard let vm = try database.rows(
                 "SELECT current_spec_generation,observed_state FROM vms WHERE id=? AND deleted_at IS NULL;",
@@ -359,6 +371,40 @@ public actor StateStore {
             guard vm.text("observed_state") == VMObservedState.stopped.rawValue,
                   let generation = vm.integer("current_spec_generation") else {
                 throw StateStoreError.invalidInput("VM must be stopped before start")
+            }
+            if let admission {
+                try validateCapacity(admission)
+                let guest = try reservationBytes(request.reservations, kind: .guestMemory)
+                let overhead = try reservationBytes(request.reservations, kind: .hostOverhead)
+                let growth = try reservationBytes(request.reservations, kind: .diskGrowth)
+                guard guest > 0, overhead > 0 else {
+                    throw StateStoreError.invalidInput(
+                        "admitted run requires guest-memory and host-overhead reservations")
+                }
+                let requestedMemory = try checkedAdd(guest, overhead)
+                let liveMemory = try database.scalarInt(
+                    """
+                    SELECT coalesce(sum(bytes),0) FROM reservations
+                    WHERE released_at IS NULL AND kind IN ('guest_memory','host_overhead');
+                    """)
+                let memoryLimit = admission.physicalMemoryBytes - admission.memoryReserveBytes
+                let memoryAvailable = max(0, memoryLimit - liveMemory)
+                guard requestedMemory <= memoryAvailable else {
+                    throw StateStoreError.insufficientMemory(
+                        requested: requestedMemory, available: memoryAvailable)
+                }
+
+                let liveDisk = try database.scalarInt(
+                    """
+                    SELECT coalesce(sum(bytes),0) FROM reservations
+                    WHERE released_at IS NULL AND kind IN ('preparation','disk_growth');
+                    """)
+                let diskLimit = admission.filesystemAvailableBytes - admission.diskReserveBytes
+                let diskAvailable = max(0, diskLimit - liveDisk)
+                guard growth <= diskAvailable else {
+                    throw StateStoreError.insufficientDisk(
+                        requested: growth, available: diskAvailable)
+                }
             }
             try database.execute(
                 """
@@ -402,6 +448,113 @@ public actor StateStore {
                 "UPDATE vms SET observed_state='Starting' WHERE id=?;", [.text(request.vmID)])
         }
         return try runSnapshot(id: request.id)
+    }
+
+    public func reservePreparation(
+        _ request: PreparationReservationRequest
+    ) throws -> ResourceReservationSnapshot {
+        try requireNonempty([request.id, request.operationID])
+        guard request.bytes >= 0 else {
+            throw StateStoreError.invalidInput("preparation bytes must be nonnegative")
+        }
+        try validateCapacity(request.capacity)
+        try database.transaction {
+            if let existing = try database.rows(
+                "SELECT vm_id,operation_id,kind,bytes FROM reservations WHERE id=?;",
+                [.text(request.id)]).first {
+                guard existing.text("vm_id") == request.vmID,
+                      existing.text("operation_id") == request.operationID,
+                      existing.text("kind") == ReservationKind.preparation.rawValue,
+                      existing.integer("bytes") == request.bytes else {
+                    throw StateStoreError.constraint("reservation identity conflict")
+                }
+                return
+            }
+            guard let operation = try database.rows(
+                "SELECT vm_id,state FROM operations WHERE id=?;",
+                [.text(request.operationID)]).first,
+                  operation.text("state") == OperationState.running.rawValue,
+                  operation.text("vm_id") == request.vmID else {
+                throw StateStoreError.invalidInput("preparation operation must be running")
+            }
+            let liveDisk = try database.scalarInt(
+                """
+                SELECT coalesce(sum(bytes),0) FROM reservations
+                WHERE released_at IS NULL AND kind IN ('preparation','disk_growth');
+                """)
+            let diskLimit = request.capacity.filesystemAvailableBytes
+                - request.capacity.diskReserveBytes
+            let diskAvailable = max(0, diskLimit - liveDisk)
+            guard request.bytes <= diskAvailable else {
+                throw StateStoreError.insufficientDisk(
+                    requested: request.bytes, available: diskAvailable)
+            }
+            try database.execute(
+                """
+                INSERT INTO reservations(id,vm_id,operation_id,kind,bytes)
+                VALUES (?,?,?,'preparation',?);
+                """, [.text(request.id), optional(request.vmID),
+                         .text(request.operationID), .integer(request.bytes)])
+        }
+        return try resourceReservations()
+    }
+
+    @discardableResult
+    public func releaseOperationReservations(
+        operationID: String, releasedAt: String
+    ) throws -> Int32 {
+        try requireNonempty([operationID, releasedAt])
+        return try database.execute(
+            """
+            UPDATE reservations SET released_at=?
+            WHERE operation_id=? AND released_at IS NULL
+              AND kind IN ('preparation','disk_growth');
+            """, [.text(releasedAt), .text(operationID)])
+    }
+
+    public func resourceReservations() throws -> ResourceReservationSnapshot {
+        let totalRows = try database.rows(
+            """
+            SELECT kind,coalesce(sum(bytes),0) bytes FROM reservations
+            WHERE released_at IS NULL GROUP BY kind;
+            """)
+        var totals: [String: Int64] = [:]
+        for row in totalRows {
+            if let kind = row.text("kind"), let bytes = row.integer("bytes") {
+                totals[kind] = bytes
+            }
+        }
+        let runRows = try database.rows(
+            """
+            SELECT r.id run_id,r.vm_id,v.mode,r.started_at,
+              coalesce(sum(CASE WHEN x.kind='guest_memory' THEN x.bytes ELSE 0 END),0) guest_memory,
+              coalesce(sum(CASE WHEN x.kind='host_overhead' THEN x.bytes ELSE 0 END),0) host_overhead,
+              coalesce(sum(CASE WHEN x.kind='disk_growth' THEN x.bytes ELSE 0 END),0) disk_growth
+            FROM runs r JOIN vms v ON v.id=r.vm_id
+            JOIN reservations x ON x.run_id=r.id AND x.released_at IS NULL
+            WHERE r.termination_confirmed_at IS NULL
+            GROUP BY r.id,r.vm_id,v.mode,r.started_at ORDER BY r.started_at,r.id;
+            """)
+        let runs = try runRows.map { row -> LiveRunReservation in
+            guard let runID = row.text("run_id"), let vmID = row.text("vm_id"),
+                  let modeText = row.text("mode"), let mode = VMMode(rawValue: modeText),
+                  let startedAt = row.text("started_at"),
+                  let guest = row.integer("guest_memory"),
+                  let overhead = row.integer("host_overhead"),
+                  let growth = row.integer("disk_growth") else {
+                throw StateStoreError.invalidInput("invalid reservation row")
+            }
+            return LiveRunReservation(
+                runID: runID, vmID: vmID, mode: mode, startedAt: startedAt,
+                guestMemoryBytes: guest, hostOverheadBytes: overhead,
+                diskGrowthBytes: growth)
+        }
+        return ResourceReservationSnapshot(
+            guestMemoryBytes: totals[ReservationKind.guestMemory.rawValue] ?? 0,
+            hostOverheadBytes: totals[ReservationKind.hostOverhead.rawValue] ?? 0,
+            preparationBytes: totals[ReservationKind.preparation.rawValue] ?? 0,
+            diskGrowthBytes: totals[ReservationKind.diskGrowth.rawValue] ?? 0,
+            runs: runs)
     }
 
     public func advanceOperation(
@@ -1064,6 +1217,39 @@ public actor StateStore {
         guard values.allSatisfy({ !$0.isEmpty }) else {
             throw StateStoreError.invalidInput("required string is empty")
         }
+    }
+
+    private func validateCapacity(_ capacity: AdmissionCapacity) throws {
+        guard capacity.physicalMemoryBytes > 0,
+              capacity.memoryReserveBytes >= 0,
+              capacity.memoryReserveBytes <= capacity.physicalMemoryBytes,
+              capacity.filesystemCapacityBytes > 0,
+              capacity.filesystemAvailableBytes >= 0,
+              capacity.filesystemAvailableBytes <= capacity.filesystemCapacityBytes,
+              capacity.diskReserveBytes >= 0,
+              capacity.diskReserveBytes <= capacity.filesystemCapacityBytes else {
+            throw StateStoreError.invalidInput("invalid admission capacity")
+        }
+    }
+
+    private func reservationBytes(
+        _ reservations: [RunReservation], kind: ReservationKind
+    ) throws -> Int64 {
+        let matches = reservations.filter { $0.kind == kind }
+        guard matches.count == 1 else {
+            throw StateStoreError.invalidInput(
+                "admitted run requires exactly one \(kind.rawValue) reservation")
+        }
+        guard matches[0].bytes >= 0 else {
+            throw StateStoreError.invalidInput("reservation bytes must be nonnegative")
+        }
+        return matches[0].bytes
+    }
+
+    private func checkedAdd(_ lhs: Int64, _ rhs: Int64) throws -> Int64 {
+        let (result, overflow) = lhs.addingReportingOverflow(rhs)
+        guard !overflow else { throw StateStoreError.arithmeticOverflow }
+        return result
     }
 
     private func optional(_ value: String?) -> SQLiteValue {

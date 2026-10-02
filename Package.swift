@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "KoalaStorage", targets: ["KoalaStorage"]),
         .library(name: "KoalaNetwork", targets: ["KoalaNetwork"]),
         .library(name: "KoalaWorker", targets: ["KoalaWorker"]),
+        .library(name: "KoalaResources", targets: ["KoalaResources"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
@@ -20,6 +21,7 @@ let package = Package(
         .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
         .executable(name: "koala-network-fixture", targets: ["KoalaNetworkFixture"]),
         .executable(name: "koala-worker-fixture", targets: ["KoalaWorkerFixture"]),
+        .executable(name: "koala-resources-fixture", targets: ["KoalaResourcesFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -62,6 +64,10 @@ let package = Package(
             ],
             linkerSettings: [.linkedFramework("Virtualization")]
         ),
+        .target(
+            name: "KoalaResources",
+            dependencies: ["KoalaCore"]
+        ),
         .executableTarget(
             name: "KoalaHarness",
             path: "Sources/KoalaHarness"
@@ -95,6 +101,10 @@ let package = Package(
             name: "KoalaWorkerFixture",
             dependencies: ["KoalaWorker"]
         ),
+        .executableTarget(
+            name: "KoalaResourcesFixture",
+            dependencies: ["KoalaCore", "KoalaResources"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -124,6 +134,10 @@ let package = Package(
         .testTarget(
             name: "KoalaWorkerTests",
             dependencies: ["KoalaWorker"]
+        ),
+        .testTarget(
+            name: "KoalaResourcesTests",
+            dependencies: ["KoalaCore", "KoalaResources"]
         ),
     ]
 )

@@ -1,0 +1,16 @@
+[Unit]
+Description=Koala full-guest command broker
+After=local-fs.target
+Before=koala-guest-agent.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/koala-host-exec server
+Restart=on-failure
+RestartSec=1s
+RuntimeDirectory=koala
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

@@ -345,12 +345,24 @@ func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 	response := new(mdns.Msg)
 	response.SetReply(request)
 	response.RecursionAvailable = s.policy.Internet
-	if len(request.Question) != 1 || request.Question[0].Qtype != mdns.TypeA {
+	if len(request.Question) != 1 {
 		response.Rcode = mdns.RcodeRefused
 		_ = writer.WriteMsg(response)
 		return
 	}
 	question := request.Question[0]
+	if question.Qtype == mdns.TypeAAAA && s.policy.Internet {
+		// The phase-1 dataplane is IPv4-only. A successful empty response lets
+		// libc resolvers that issue A and AAAA in parallel use the A answer.
+		s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": true, "reason": "ipv6-unavailable", "answers": 0})
+		_ = writer.WriteMsg(response)
+		return
+	}
+	if question.Qtype != mdns.TypeA {
+		response.Rcode = mdns.RcodeRefused
+		_ = writer.WriteMsg(response)
+		return
+	}
 	if address, ok := s.policy.ResolveAlias(question.Name); ok {
 		response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name, Rrtype: mdns.TypeA,
 			Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})

@@ -1,0 +1,259 @@
+#define _GNU_SOURCE
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define SOCKET_PATH "/run/koala-host-exec.sock"
+#define MAX_COMMAND (1024U * 1024U)
+#define MAX_OUTPUT (2U * 1024U * 1024U)
+#define MAX_RUNTIME_MS (300U * 1000U)
+
+static int transfer(int from, int to, size_t count) {
+  char buffer[16384];
+  while (count > 0) {
+    size_t wanted = count < sizeof(buffer) ? count : sizeof(buffer);
+    ssize_t n = read(from, buffer, wanted);
+    if (n == 0) return -1;
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    size_t offset = 0;
+    while (offset < (size_t)n) {
+      ssize_t written = write(to, buffer + offset, (size_t)n - offset);
+      if (written < 0) {
+        if (errno == EINTR) continue;
+        return -1;
+      }
+      offset += (size_t)written;
+    }
+    count -= (size_t)n;
+  }
+  return 0;
+}
+
+static int read_exact(int fd, void *buffer, size_t count) {
+  size_t offset = 0;
+  while (offset < count) {
+    ssize_t n = read(fd, (char *)buffer + offset, count - offset);
+    if (n == 0) return -1;
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    offset += (size_t)n;
+  }
+  return 0;
+}
+
+static int write_exact(int fd, const void *buffer, size_t count) {
+  size_t offset = 0;
+  while (offset < count) {
+    ssize_t n = write(fd, (const char *)buffer + offset, count - offset);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    offset += (size_t)n;
+  }
+  return 0;
+}
+
+static int command_status(int status) {
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+  return 125;
+}
+
+static int handle_connection(int client) {
+  uint32_t encoded_length;
+  if (read_exact(client, &encoded_length, sizeof(encoded_length)) != 0) return 1;
+  uint32_t length = ntohl(encoded_length);
+  if (length == 0 || length > MAX_COMMAND) return 1;
+
+  char *command = calloc((size_t)length + 1, 1);
+  if (command == NULL || read_exact(client, command, length) != 0) {
+    free(command);
+    return 1;
+  }
+
+  char stdout_path[] = "/run/koala-host-exec.stdout.XXXXXX";
+  char stderr_path[] = "/run/koala-host-exec.stderr.XXXXXX";
+  int stdout_fd = mkstemp(stdout_path);
+  int stderr_fd = mkstemp(stderr_path);
+  if (stdout_fd < 0 || stderr_fd < 0) {
+    if (stdout_fd >= 0) close(stdout_fd);
+    if (stderr_fd >= 0) close(stderr_fd);
+    free(command);
+    return 1;
+  }
+  unlink(stdout_path);
+  unlink(stderr_path);
+
+  pid_t pid = fork();
+  if (pid == 0) {
+    (void)setpgid(0, 0);
+    if (dup2(stdout_fd, STDOUT_FILENO) < 0 || dup2(stderr_fd, STDERR_FILENO) < 0) _exit(126);
+    close(stdout_fd);
+    close(stderr_fd);
+    execl("/bin/bash", "bash", "-lc", command, (char *)NULL);
+    _exit(127);
+  }
+  free(command);
+  if (pid < 0) {
+    close(stdout_fd);
+    close(stderr_fd);
+    return 1;
+  }
+  (void)setpgid(pid, pid);
+
+  int wait_status = 0;
+  int forced_status = 0;
+  unsigned int elapsed_ms = 0;
+  for (;;) {
+    pid_t waited = waitpid(pid, &wait_status, WNOHANG);
+    if (waited == pid) break;
+    if (waited < 0 && errno != EINTR) {
+      close(stdout_fd);
+      close(stderr_fd);
+      return 1;
+    }
+    struct stat stdout_info;
+    struct stat stderr_info;
+    if (fstat(stdout_fd, &stdout_info) != 0 || fstat(stderr_fd, &stderr_info) != 0) {
+      (void)kill(-pid, SIGKILL);
+      (void)waitpid(pid, &wait_status, 0);
+      close(stdout_fd);
+      close(stderr_fd);
+      return 1;
+    }
+    if (stdout_info.st_size > MAX_OUTPUT || stderr_info.st_size > MAX_OUTPUT) {
+      forced_status = 125;
+    } else if (elapsed_ms >= MAX_RUNTIME_MS) {
+      forced_status = 124;
+    }
+    if (forced_status != 0) {
+      (void)kill(-pid, SIGKILL);
+      while (waitpid(pid, &wait_status, 0) < 0 && errno == EINTR) {}
+      break;
+    }
+    usleep(10000);
+    elapsed_ms += 10;
+  }
+
+  off_t stdout_size = lseek(stdout_fd, 0, SEEK_END);
+  off_t stderr_size = lseek(stderr_fd, 0, SEEK_END);
+  if (stdout_size > MAX_OUTPUT) {
+    stdout_size = MAX_OUTPUT;
+    if (ftruncate(stdout_fd, stdout_size) != 0) {
+      close(stdout_fd);
+      close(stderr_fd);
+      return 1;
+    }
+  }
+  if (stderr_size > MAX_OUTPUT) {
+    stderr_size = MAX_OUTPUT;
+    if (ftruncate(stderr_fd, stderr_size) != 0) {
+      close(stdout_fd);
+      close(stderr_fd);
+      return 1;
+    }
+  }
+  if (stdout_size < 0 || stderr_size < 0 ||
+      lseek(stdout_fd, 0, SEEK_SET) < 0 || lseek(stderr_fd, 0, SEEK_SET) < 0) {
+    close(stdout_fd);
+    close(stderr_fd);
+    return 1;
+  }
+
+  uint32_t header[3] = {
+      htonl((uint32_t)(forced_status != 0 ? forced_status : command_status(wait_status))),
+      htonl((uint32_t)stdout_size),
+      htonl((uint32_t)stderr_size)};
+  int result = write_exact(client, header, sizeof(header));
+  if (result == 0) result = transfer(stdout_fd, client, (size_t)stdout_size);
+  if (result == 0) result = transfer(stderr_fd, client, (size_t)stderr_size);
+  close(stdout_fd);
+  close(stderr_fd);
+  return result == 0 ? 0 : 1;
+}
+
+static int run_server(void) {
+  int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (listener < 0) return 1;
+  struct sockaddr_un address = {.sun_family = AF_UNIX};
+  if (strlen(SOCKET_PATH) >= sizeof(address.sun_path)) return 1;
+  strcpy(address.sun_path, SOCKET_PATH);
+  unlink(SOCKET_PATH);
+  if (bind(listener, (struct sockaddr *)&address, sizeof(address)) != 0 ||
+      chmod(SOCKET_PATH, 0600) != 0 || listen(listener, 16) != 0) {
+    perror("koala-host-exec: listen");
+    return 1;
+  }
+
+  struct sigaction action = {.sa_handler = SIG_IGN, .sa_flags = SA_NOCLDWAIT};
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGCHLD, &action, NULL);
+  for (;;) {
+    int client = accept(listener, NULL, NULL);
+    if (client < 0) {
+      if (errno == EINTR) continue;
+      return 1;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+      signal(SIGCHLD, SIG_DFL);
+      close(listener);
+      int result = handle_connection(client);
+      close(client);
+      _exit(result);
+    }
+    close(client);
+    if (pid < 0) return 1;
+  }
+}
+
+static int run_client(const char *command) {
+  size_t length = strlen(command);
+  if (length == 0 || length > MAX_COMMAND) return 64;
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return 70;
+  struct sockaddr_un address = {.sun_family = AF_UNIX};
+  strcpy(address.sun_path, SOCKET_PATH);
+  if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+    perror("koala-host-exec: connect");
+    return 69;
+  }
+  uint32_t encoded_length = htonl((uint32_t)length);
+  if (write_exact(fd, &encoded_length, sizeof(encoded_length)) != 0 ||
+      write_exact(fd, command, length) != 0) return 70;
+
+  uint32_t header[3];
+  if (read_exact(fd, header, sizeof(header)) != 0) return 70;
+  int status = (int)ntohl(header[0]);
+  size_t stdout_size = ntohl(header[1]);
+  size_t stderr_size = ntohl(header[2]);
+  if (stdout_size > MAX_OUTPUT || stderr_size > MAX_OUTPUT ||
+      transfer(fd, STDOUT_FILENO, stdout_size) != 0 ||
+      transfer(fd, STDERR_FILENO, stderr_size) != 0) return 70;
+  close(fd);
+  return status > 255 ? 125 : status;
+}
+
+int main(int argc, char **argv) {
+  if (argc == 2 && strcmp(argv[1], "server") == 0) return run_server();
+  if (argc == 3 && strcmp(argv[1], "client") == 0) return run_client(argv[2]);
+  fputs("usage: koala-host-exec server | koala-host-exec client COMMAND\n", stderr);
+  return 64;
+}

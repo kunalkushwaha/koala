@@ -168,7 +168,7 @@ public final class LocalAPIServer: @unchecked Sendable {
                     self.releaseConnection()
                 }
                 do {
-                    let request = try self.readRequest(from: connection)
+                    let request = try self.readRequest(from: connection, peerUID: peerUID)
                     let response = await self.router.route(request)
                     self.write(response, to: connection)
                 } catch let failure as APIProtocolFailure {
@@ -200,7 +200,7 @@ public final class LocalAPIServer: @unchecked Sendable {
         stateLock.unlock()
     }
 
-    private func readRequest(from descriptor: Int32) throws -> APIRequest {
+    private func readRequest(from descriptor: Int32, peerUID: uid_t) throws -> APIRequest {
         var data = Data()
         let separator = Data("\r\n\r\n".utf8)
         var headerRange: Range<Data.Index>?
@@ -272,7 +272,8 @@ public final class LocalAPIServer: @unchecked Sendable {
             query[item.name] = item.value ?? ""
         }
         return APIRequest(
-            method: method, path: path, query: query, headers: headers, body: body)
+            method: method, path: path, query: query, headers: headers, body: body,
+            peerUID: UInt32(peerUID))
     }
 
     private func receive(_ descriptor: Int32, maximum: Int) throws -> Data {

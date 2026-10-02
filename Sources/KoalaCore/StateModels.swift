@@ -246,6 +246,25 @@ public struct OperationCancellationResult: Sendable {
     public let cancellationAccepted: Bool
 }
 
+public struct ArtifactRecord: Codable, Equatable, Sendable {
+    public let digest: String
+    public let kind: String
+    public let relativePath: String
+    public let logicalBytes: Int64
+    public let verifiedAt: String
+
+    public init(
+        digest: String, kind: String, relativePath: String,
+        logicalBytes: Int64, verifiedAt: String
+    ) {
+        self.digest = digest
+        self.kind = kind
+        self.relativePath = relativePath
+        self.logicalBytes = logicalBytes
+        self.verifiedAt = verifiedAt
+    }
+}
+
 public struct StateStoreInspection: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let journalMode: String

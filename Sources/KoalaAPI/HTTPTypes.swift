@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum JSONValue: Codable, Equatable, Sendable {
@@ -47,12 +48,13 @@ public struct APIRequest: Sendable {
     public let body: Data
     public let requestID: String
     public let pathParameters: [String: String]
+    public let peerUID: UInt32
 
     public init(
         method: String, path: String, query: [String: String] = [:],
         headers: [String: String] = [:], body: Data = Data(),
         requestID: String = UUID().uuidString.lowercased(),
-        pathParameters: [String: String] = [:]
+        pathParameters: [String: String] = [:], peerUID: UInt32 = UInt32(geteuid())
     ) {
         self.method = method
         self.path = path
@@ -61,13 +63,14 @@ public struct APIRequest: Sendable {
         self.body = body
         self.requestID = requestID
         self.pathParameters = pathParameters
+        self.peerUID = peerUID
     }
 
     func replacing(body: Data? = nil, pathParameters: [String: String]? = nil) -> APIRequest {
         APIRequest(
             method: method, path: path, query: query, headers: headers,
             body: body ?? self.body, requestID: requestID,
-            pathParameters: pathParameters ?? self.pathParameters)
+            pathParameters: pathParameters ?? self.pathParameters, peerUID: peerUID)
     }
 }
 

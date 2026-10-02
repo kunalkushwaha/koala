@@ -386,6 +386,66 @@ public actor StateStore {
         try database.scalarInt("SELECT count(*) FROM idempotency_keys;")
     }
 
+    public func recordArtifact(_ artifact: ArtifactRecord) throws {
+        try requireNonempty([
+            artifact.digest, artifact.kind, artifact.relativePath, artifact.verifiedAt,
+        ])
+        guard artifact.logicalBytes >= 0 else {
+            throw StateStoreError.invalidInput("artifact bytes must be nonnegative")
+        }
+        try database.transaction {
+            if let existing = try database.rows(
+                """
+                SELECT kind,relative_path,logical_bytes,verified_at
+                FROM artifacts WHERE digest=?;
+                """, [.text(artifact.digest)]).first {
+                guard existing.text("kind") == artifact.kind,
+                      existing.text("relative_path") == artifact.relativePath,
+                      existing.integer("logical_bytes") == artifact.logicalBytes else {
+                    throw StateStoreError.constraint("artifact identity conflict")
+                }
+                return
+            }
+            try database.execute(
+                """
+                INSERT INTO artifacts
+                  (digest,kind,relative_path,logical_bytes,verified_at)
+                VALUES (?,?,?,?,?);
+                """, [.text(artifact.digest), .text(artifact.kind),
+                       .text(artifact.relativePath), .integer(artifact.logicalBytes),
+                       .text(artifact.verifiedAt)])
+        }
+    }
+
+    public func artifact(digest: String) throws -> ArtifactRecord {
+        guard let row = try database.rows(
+            """
+            SELECT digest,kind,relative_path,logical_bytes,verified_at
+            FROM artifacts WHERE digest=?;
+            """, [.text(digest)]).first else {
+            throw StateStoreError.notFound("artifact \(digest)")
+        }
+        return try artifactRecord(row)
+    }
+
+    public func artifacts(kind: String? = nil) throws -> [ArtifactRecord] {
+        let rows: [[String: SQLiteValue]]
+        if let kind {
+            rows = try database.rows(
+                """
+                SELECT digest,kind,relative_path,logical_bytes,verified_at
+                FROM artifacts WHERE kind=? ORDER BY digest;
+                """, [.text(kind)])
+        } else {
+            rows = try database.rows(
+                """
+                SELECT digest,kind,relative_path,logical_bytes,verified_at
+                FROM artifacts ORDER BY digest;
+                """)
+        }
+        return try rows.map(artifactRecord)
+    }
+
     public func updateCleanupIntent(
         vmID: String, state: String, checkpoint: String,
         retryAfter: String? = nil, lastError: String? = nil
@@ -613,6 +673,18 @@ public actor StateStore {
             ownerInstanceID: owner, terminationConfirmedAt: row.text("termination_confirmed_at"),
             lastIngestedSequence: highWater, liveLeaseCount: leases,
             liveReservationBytes: bytes)
+    }
+
+    private func artifactRecord(_ row: [String: SQLiteValue]) throws -> ArtifactRecord {
+        guard let digest = row.text("digest"), let kind = row.text("kind"),
+              let relativePath = row.text("relative_path"),
+              let logicalBytes = row.integer("logical_bytes"),
+              let verifiedAt = row.text("verified_at") else {
+            throw StateStoreError.sqlite(code: 20, message: "invalid artifact row")
+        }
+        return ArtifactRecord(
+            digest: digest, kind: kind, relativePath: relativePath,
+            logicalBytes: logicalBytes, verifiedAt: verifiedAt)
     }
 
     private func crashIfRequested(_ point: StoreFaultPoint) {

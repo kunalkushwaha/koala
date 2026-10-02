@@ -3,6 +3,7 @@ import Foundation
 public enum RouteBodyPolicy: Sendable {
     case none
     case json(allowedTopLevelKeys: Set<String>)
+    case binary(contentType: String, maximumBytes: Int)
 }
 
 public enum IfMatchPolicy: Sendable {
@@ -83,6 +84,21 @@ public struct APIRouter: Sendable {
                 return .failure(
                     status: 400, code: "INVALID_ARGUMENT",
                     message: "The request body must be a valid JSON object.", retryable: false,
+                    requestID: request.requestID)
+            }
+        case .binary(let contentType, let maximumBytes):
+            guard request.headers["content-type"]?.lowercased()
+                .split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces)
+                == contentType.lowercased() else {
+                return .failure(
+                    status: 400, code: "INVALID_ARGUMENT",
+                    message: "The binary request Content-Type is invalid.", retryable: false,
+                    requestID: request.requestID)
+            }
+            guard !request.body.isEmpty, request.body.count <= maximumBytes else {
+                return .failure(
+                    status: 413, code: "PAYLOAD_TOO_LARGE",
+                    message: "The binary request exceeds its endpoint limit.", retryable: false,
                     requestID: request.requestID)
             }
         }

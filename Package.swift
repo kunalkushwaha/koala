@@ -9,8 +9,10 @@ let package = Package(
         .executable(name: "koala-harness", targets: ["KoalaHarness"]),
         .library(name: "KoalaCore", targets: ["KoalaCore"]),
         .library(name: "KoalaAPI", targets: ["KoalaAPI"]),
+        .library(name: "KoalaImage", targets: ["KoalaImage"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
+        .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
     ],
     targets: [
         .target(
@@ -20,6 +22,11 @@ let package = Package(
         .target(
             name: "KoalaAPI",
             dependencies: ["KoalaCore"]
+        ),
+        .target(
+            name: "KoalaImage",
+            dependencies: ["KoalaAPI", "KoalaCore"],
+            linkerSettings: [.linkedFramework("Security")]
         ),
         .executableTarget(
             name: "KoalaHarness",
@@ -33,6 +40,11 @@ let package = Package(
             name: "KoalaAPIFixture",
             dependencies: ["KoalaAPI", "KoalaCore"]
         ),
+        .executableTarget(
+            name: "KoalaImageFixture",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage"],
+            linkerSettings: [.linkedFramework("Security")]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -45,6 +57,11 @@ let package = Package(
         .testTarget(
             name: "KoalaAPITests",
             dependencies: ["KoalaAPI", "KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaImageTests",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage"],
+            linkerSettings: [.linkedFramework("Security")]
         ),
     ]
 )

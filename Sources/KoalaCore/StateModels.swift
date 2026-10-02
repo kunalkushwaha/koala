@@ -29,6 +29,10 @@ public enum DiskKind: String, Codable, Sendable {
     case writable, volume
 }
 
+public enum DiskState: String, Codable, Sendable {
+    case preparing, ready, deleting, deleted
+}
+
 public enum ReservationKind: String, Codable, Sendable {
     case guestMemory = "guest_memory"
     case hostOverhead = "host_overhead"
@@ -110,6 +114,26 @@ public struct DiskCreation: Sendable {
         self.fileIdentity = fileIdentity
         self.capacityBytes = capacityBytes
     }
+}
+
+public struct DiskAttachmentSnapshot: Codable, Equatable, Sendable {
+    public let vmID: String
+    public let destination: String
+    public let readOnly: Bool
+}
+
+public struct DiskSnapshot: Codable, Equatable, Sendable {
+    public let id: String
+    public let kind: DiskKind
+    public let name: String?
+    public let vmID: String?
+    public let relativePath: String
+    public let fileIdentity: String?
+    public let capacityBytes: Int64
+    public let state: DiskState
+    public let operationID: String?
+    public let liveLeaseCount: Int
+    public let attachments: [DiskAttachmentSnapshot]
 }
 
 public struct RunLease: Sendable {

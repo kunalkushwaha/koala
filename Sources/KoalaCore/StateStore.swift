@@ -187,6 +187,161 @@ public actor StateStore {
                    optional(request.fileIdentity), .integer(request.capacityBytes)])
     }
 
+    public func beginDiskPreparation(
+        _ request: DiskCreation, operationID: String, ownerInstanceID: String,
+        createdAt: String
+    ) throws -> DiskSnapshot {
+        try validateDiskCreation(request)
+        try requireNonempty([operationID, ownerInstanceID, createdAt])
+        try database.transaction {
+            try database.execute(
+                """
+                INSERT INTO disks
+                  (id,kind,name,vm_id,relative_path,file_identity,capacity_bytes,state)
+                VALUES (?,?,?,?,?,NULL,?,'preparing');
+                """, [.text(request.id), .text(request.kind.rawValue), optional(request.name),
+                       optional(request.vmID), .text(request.relativePath),
+                       .integer(request.capacityBytes)])
+            try database.execute(
+                """
+                INSERT INTO leases
+                  (id,disk_id,operation_id,owner_instance_id,acquired_at)
+                VALUES (?,?,?,?,?);
+                """, [.text("disk-prepare-\(request.id)"), .text(request.id),
+                       .text(operationID), .text(ownerInstanceID), .text(createdAt)])
+        }
+        return try disk(id: request.id)
+    }
+
+    public func finishDiskPreparation(
+        id: String, fileIdentity: String, completedAt: String
+    ) throws -> DiskSnapshot {
+        try requireNonempty([id, fileIdentity, completedAt])
+        try database.transaction {
+            let changed = try database.execute(
+                "UPDATE disks SET file_identity=?,state='ready' WHERE id=? AND state='preparing';",
+                [.text(fileIdentity), .text(id)])
+            guard changed == 1 else { throw StateStoreError.invalidInput("disk is not preparing") }
+            try database.execute(
+                "UPDATE leases SET released_at=? WHERE disk_id=? AND operation_id IS NOT NULL AND released_at IS NULL;",
+                [.text(completedAt), .text(id)])
+        }
+        return try disk(id: id)
+    }
+
+    public func attachDisk(
+        diskID: String, vmID: String, destination: String, readOnly: Bool
+    ) throws {
+        try requireNonempty([diskID, vmID, destination])
+        guard destination.hasPrefix("/"), !destination.contains("//"),
+              !destination.split(separator: "/").contains("..") else {
+            throw StateStoreError.invalidInput("invalid volume destination")
+        }
+        guard let row = try database.rows(
+            "SELECT kind,state FROM disks WHERE id=?;", [.text(diskID)]).first,
+              row.text("kind") == DiskKind.volume.rawValue,
+              row.text("state") == DiskState.ready.rawValue else {
+            throw StateStoreError.notFound("ready volume \(diskID)")
+        }
+        try database.execute(
+            "INSERT INTO disk_attachments(disk_id,vm_id,destination,read_only) VALUES (?,?,?,?);",
+            [.text(diskID), .text(vmID), .text(destination), .integer(readOnly ? 1 : 0)])
+    }
+
+    public func detachDisk(diskID: String, vmID: String) throws {
+        guard try database.execute(
+            "DELETE FROM disk_attachments WHERE disk_id=? AND vm_id=?;",
+            [.text(diskID), .text(vmID)]) == 1 else {
+            throw StateStoreError.notFound("disk attachment")
+        }
+    }
+
+    public func beginDiskDeletion(
+        id: String, operationID: String, ownerInstanceID: String, createdAt: String
+    ) throws -> DiskSnapshot {
+        try beginDiskDeletion(
+            id: id, expectedKind: .volume, operationID: operationID,
+            ownerInstanceID: ownerInstanceID, createdAt: createdAt)
+    }
+
+    public func beginWritableDiskDeletion(
+        id: String, operationID: String, ownerInstanceID: String, createdAt: String
+    ) throws -> DiskSnapshot {
+        try beginDiskDeletion(
+            id: id, expectedKind: .writable, operationID: operationID,
+            ownerInstanceID: ownerInstanceID, createdAt: createdAt)
+    }
+
+    private func beginDiskDeletion(
+        id: String, expectedKind: DiskKind, operationID: String,
+        ownerInstanceID: String, createdAt: String
+    ) throws -> DiskSnapshot {
+        try requireNonempty([id, operationID, ownerInstanceID, createdAt])
+        try database.transaction {
+            guard let row = try database.rows(
+                "SELECT kind,state FROM disks WHERE id=?;", [.text(id)]).first,
+                  row.text("kind") == expectedKind.rawValue,
+                  row.text("state") == DiskState.ready.rawValue else {
+                throw StateStoreError.notFound("ready disk \(id)")
+            }
+            guard try database.scalarInt(
+                "SELECT count(*) FROM disk_attachments WHERE disk_id=?;", [.text(id)]) == 0 else {
+                throw StateStoreError.constraint("volume is attached")
+            }
+            guard try database.scalarInt(
+                "SELECT count(*) FROM leases WHERE disk_id=? AND released_at IS NULL;", [.text(id)]) == 0 else {
+                throw StateStoreError.constraint("volume is leased")
+            }
+            try database.execute("UPDATE disks SET state='deleting' WHERE id=?;", [.text(id)])
+            try database.execute(
+                """
+                INSERT INTO leases(id,disk_id,operation_id,owner_instance_id,acquired_at)
+                VALUES (?,?,?,?,?);
+                """, [.text("disk-delete-\(id)"), .text(id), .text(operationID),
+                       .text(ownerInstanceID), .text(createdAt)])
+        }
+        return try disk(id: id)
+    }
+
+    public func finishDiskDeletion(id: String, completedAt: String) throws -> DiskSnapshot {
+        try database.transaction {
+            guard try database.execute(
+                "UPDATE disks SET state='deleted' WHERE id=? AND state='deleting';",
+                [.text(id)]) == 1 else {
+                throw StateStoreError.invalidInput("disk is not deleting")
+            }
+            try database.execute(
+                "UPDATE leases SET released_at=? WHERE disk_id=? AND operation_id IS NOT NULL AND released_at IS NULL;",
+                [.text(completedAt), .text(id)])
+        }
+        return try disk(id: id)
+    }
+
+    public func disk(id: String) throws -> DiskSnapshot {
+        guard let row = try database.rows(
+            """
+            SELECT d.*,
+              (SELECT count(*) FROM leases l WHERE l.disk_id=d.id AND l.released_at IS NULL) live_leases,
+              (SELECT l.operation_id FROM leases l WHERE l.disk_id=d.id AND l.released_at IS NULL
+               AND l.operation_id IS NOT NULL LIMIT 1) operation_id
+            FROM disks d WHERE d.id=?;
+            """, [.text(id)]).first else { throw StateStoreError.notFound("disk \(id)") }
+        return try diskSnapshot(row)
+    }
+
+    public func disks(includeDeleted: Bool = false) throws -> [DiskSnapshot] {
+        let clause = includeDeleted ? "" : " WHERE d.state <> 'deleted'"
+        let rows = try database.rows(
+            """
+            SELECT d.*,
+              (SELECT count(*) FROM leases l WHERE l.disk_id=d.id AND l.released_at IS NULL) live_leases,
+              (SELECT l.operation_id FROM leases l WHERE l.disk_id=d.id AND l.released_at IS NULL
+               AND l.operation_id IS NOT NULL LIMIT 1) operation_id
+            FROM disks d\(clause) ORDER BY d.id;
+            """)
+        return try rows.map(diskSnapshot)
+    }
+
     public func markVMStopped(_ vmID: String) throws {
         let changed = try database.execute(
             "UPDATE vms SET observed_state='Stopped' WHERE id=? AND observed_state='Creating';",
@@ -738,6 +893,50 @@ public actor StateStore {
         return ArtifactRecord(
             digest: digest, kind: kind, relativePath: relativePath,
             logicalBytes: logicalBytes, verifiedAt: verifiedAt)
+    }
+
+    private func validateDiskCreation(_ request: DiskCreation) throws {
+        try requireNonempty([request.id, request.relativePath])
+        guard request.capacityBytes > 0 else {
+            throw StateStoreError.invalidInput("disk capacity must be positive")
+        }
+        switch request.kind {
+        case .writable where request.vmID == nil:
+            throw StateStoreError.invalidInput("writable disk requires vmID")
+        case .volume where request.vmID != nil || request.name == nil:
+            throw StateStoreError.invalidInput("volume requires name and no vmID")
+        default: break
+        }
+    }
+
+    private func diskSnapshot(_ row: [String: SQLiteValue]) throws -> DiskSnapshot {
+        guard let id = row.text("id"), let rawKind = row.text("kind"),
+              let kind = DiskKind(rawValue: rawKind),
+              let relativePath = row.text("relative_path"),
+              let capacity = row.integer("capacity_bytes"),
+              let rawState = row.text("state"), let state = DiskState(rawValue: rawState),
+              let liveLeases = row.integer("live_leases") else {
+            throw StateStoreError.sqlite(code: 20, message: "invalid disk row")
+        }
+        let attachmentRows = try database.rows(
+            """
+            SELECT vm_id,destination,read_only FROM disk_attachments
+            WHERE disk_id=? ORDER BY vm_id,destination;
+            """, [.text(id)])
+        let attachments = try attachmentRows.map { attachment -> DiskAttachmentSnapshot in
+            guard let vmID = attachment.text("vm_id"),
+                  let destination = attachment.text("destination"),
+                  let readOnly = attachment.integer("read_only") else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid disk attachment row")
+            }
+            return DiskAttachmentSnapshot(
+                vmID: vmID, destination: destination, readOnly: readOnly == 1)
+        }
+        return DiskSnapshot(
+            id: id, kind: kind, name: row.text("name"), vmID: row.text("vm_id"),
+            relativePath: relativePath, fileIdentity: row.text("file_identity"),
+            capacityBytes: capacity, state: state, operationID: row.text("operation_id"),
+            liveLeaseCount: Int(liveLeases), attachments: attachments)
     }
 
     private func crashIfRequested(_ point: StoreFaultPoint) {

@@ -1,0 +1,95 @@
+import Darwin
+import Foundation
+import KoalaCore
+
+public enum StorageError: Error, Equatable, Sendable, CustomStringConvertible {
+    case invalidIdentifier
+    case invalidName
+    case invalidCapacity
+    case unsafePath(String)
+    case identityMismatch(String)
+    case diskBusy(String)
+    case hostSpaceExhausted
+    case unsupportedFilesystem(String)
+    case filesystem(String)
+
+    public var description: String {
+        switch self {
+        case .invalidIdentifier: "storage identifier must be a canonical lowercase UUID"
+        case .invalidName: "volume name must contain 1 to 63 lowercase letters, digits, or dashes"
+        case .invalidCapacity: "disk capacity must be 4-KiB aligned and at least 128 MiB"
+        case .unsafePath(let value): "unsafe storage path: \(value)"
+        case .identityMismatch(let value): "disk identity mismatch: \(value)"
+        case .diskBusy(let value): "disk is already in use: \(value)"
+        case .hostSpaceExhausted: "host filesystem has no space for disk preparation"
+        case .unsupportedFilesystem(let value): "unsupported ext4 template: \(value)"
+        case .filesystem(let value): "storage filesystem failure: \(value)"
+        }
+    }
+}
+
+public enum DiskCreationStrategy: String, Codable, Sendable {
+    case clone, sparseCopy = "sparse-copy", format
+}
+
+public enum StorageCheckpoint: String, Codable, Sendable {
+    case intentRecorded = "disk-intent-recorded"
+    case staged = "disk-staged"
+    case published = "disk-published"
+    case ready = "disk-ready"
+    case deleteIntentRecorded = "disk-delete-intent-recorded"
+    case trashed = "disk-trashed"
+    case deleted = "disk-deleted"
+}
+
+public enum StorageFaultPoint: String, Codable, Sendable {
+    case clone
+    case uuidUpdate = "uuid-update"
+    case publish
+    case unlink
+}
+
+public struct DiskFileMetrics: Codable, Equatable, Sendable {
+    public let fileIdentity: String
+    public let filesystemUUID: String
+    public let logicalBytes: Int64
+    public let allocatedBytes: Int64
+}
+
+public struct ManagedDiskResult: Codable, Equatable, Sendable {
+    public let disk: DiskSnapshot
+    public let metrics: DiskFileMetrics
+    public let strategy: DiskCreationStrategy
+}
+
+public struct VolumeView: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let state: DiskState
+    public let capacityBytes: Int64
+    public let logicalBytes: Int64?
+    public let allocatedBytes: Int64?
+    public let filesystemUUID: String?
+    public let attachments: [DiskAttachmentSnapshot]
+    public let leased: Bool
+}
+
+public struct VolumeList: Codable, Equatable, Sendable {
+    public let items: [VolumeView]
+    public let nextCursor: String?
+    public init(items: [VolumeView]) { self.items = items; self.nextCursor = nil }
+}
+
+public final class DiskFileLease: @unchecked Sendable {
+    public let descriptor: Int32
+    public let diskID: String
+
+    init(descriptor: Int32, diskID: String) {
+        self.descriptor = descriptor; self.diskID = diskID
+    }
+
+    deinit {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
+}

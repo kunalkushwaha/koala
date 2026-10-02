@@ -10,10 +10,12 @@ let package = Package(
         .library(name: "KoalaCore", targets: ["KoalaCore"]),
         .library(name: "KoalaAPI", targets: ["KoalaAPI"]),
         .library(name: "KoalaImage", targets: ["KoalaImage"]),
+        .library(name: "KoalaStorage", targets: ["KoalaStorage"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
+        .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -38,6 +40,14 @@ let package = Package(
             ],
             linkerSettings: [.linkedFramework("Security"), .linkedLibrary("z")]
         ),
+        .target(
+            name: "KoalaStorage",
+            dependencies: [
+                "KoalaAPI", "KoalaCore",
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
         .executableTarget(
             name: "KoalaHarness",
             path: "Sources/KoalaHarness"
@@ -59,6 +69,10 @@ let package = Package(
             name: "KoalaImageExtractor",
             dependencies: ["KoalaImage"]
         ),
+        .executableTarget(
+            name: "KoalaStorageFixture",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaStorage"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -76,6 +90,10 @@ let package = Package(
             name: "KoalaImageTests",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage"],
             linkerSettings: [.linkedFramework("Security")]
+        ),
+        .testTarget(
+            name: "KoalaStorageTests",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaStorage"]
         ),
     ]
 )

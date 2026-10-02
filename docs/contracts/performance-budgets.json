@@ -1,0 +1,67 @@
+{
+  "admission": {
+    "disk": {
+      "activeJobGrowthMiB": 256,
+      "hostReserveMinimumMiB": 2048,
+      "hostReservePercent": 2,
+      "persistentGrowthMiB": 1024
+    },
+    "memory": {
+      "balloonCreditAllowed": false,
+      "fullPerVMOverheadMiB": 256,
+      "hostReserveMinimumMiB": 4096,
+      "hostReservePercent": 20,
+      "leanPerVMOverheadMiB": 192
+    },
+    "networkHelperPlacement": "dedicated-per-vm"
+  },
+  "baseline": {
+    "architecture": "arm64",
+    "hostMemoryMiB": 49152,
+    "hostModel": "Apple M5 Pro",
+    "macOSBuild": "25E253",
+    "macOSVersion": "26.4.1",
+    "storage": "APFS"
+  },
+  "budgets": {
+    "diskCloneP95Milliseconds": 25,
+    "fullGracefulStopP95Milliseconds": 5000,
+    "fullIdleAttributableMiB": 1280,
+    "fullWarmReadinessP95Milliseconds": 1000,
+    "lean32GroupReadinessMilliseconds": 35000,
+    "lean32TeardownMilliseconds": 1000,
+    "leanIdleAttributableMiB": 448,
+    "leanNetworkAggregateMinimumMegabitsPerSecond": 300,
+    "leanNetworkRequestP95Milliseconds": 10,
+    "leanSingleStopP95Milliseconds": 250,
+    "leanWarmReadinessP95Milliseconds": 1500
+  },
+  "density": {
+    "fullVMs": 8,
+    "leanVMs": 32
+  },
+  "profiles": {
+    "full": {
+      "diskMiB": 8192,
+      "memoryMiB": 1024,
+      "readiness": "guest-agent, systemd and Docker active",
+      "vcpus": 2
+    },
+    "lean": {
+      "diskMiB": 1024,
+      "memoryMiB": 256,
+      "readiness": "guest-agent ready and bounded /bin/true exec succeeds",
+      "vcpus": 1
+    }
+  },
+  "releaseAcceptance": {
+    "coldPreparationExcludedFromBootLatency": true,
+    "fullWarmSequentialTrials": 10,
+    "leanWarmSequentialTrials": 20,
+    "outlierPolicy": "retain unless a separately recorded fixture failure invalidates the run",
+    "owner": "R03",
+    "percentileMethod": "nearest-rank",
+    "status": "selected-pending-production-acceptance"
+  },
+  "schemaVersion": 1
+}

@@ -385,9 +385,22 @@ There is one authoritative `specGeneration` for all user configuration, includin
 
 Apple describes `memorySize` as guest physical memory, allocated on demand; it is not a total macOS process-footprint limit. Validate counts/sizes against runtime-supported VZ bounds. This resource interpretation must be reflected in CLI help and SDK fields. [Apple VM configuration](https://developer.apple.com/documentation/virtualization/vzvirtualmachineconfiguration)
 
-Initial lean-job defaults are 2 vCPUs, 512 MiB guest RAM, and a 1 GiB writable disk; persistent lean environments start at 8 GiB writable capacity. Validate memory and storage needs for each runtime profile in phase 1; catalog profiles may request larger defaults and the caller may override them within host bounds.
+The selected lean default is 1 vCPU, 256 MiB guest RAM and a 1 GiB writable
+disk. The selected full default is 2 vCPUs, 1024 MiB guest RAM and an 8 GiB
+writable disk. A caller may override these values within catalog and host bounds.
+The full profile is the default for persistent environments that need systemd or
+Docker; a persistent lean workload may request a larger disk explicitly.
 
-The manager reserves configured RAM plus an empirically measured worker/network/framework overhead allowance before spawning. Keep a host reserve of at least `max(4 GiB, 20% of physical RAM)` as an initial safety margin. Serialize reservation changes in SQLite; bound concurrent starts and image preparation. Reject a start with a typed resource error when reservations or a configurable concurrency ceiling are exceeded. Ballooning is present, but no reservation is released based solely on a request or guest-reported free memory. Long-lived page-cache growth and post-workload reclamation must be measured. CPU counts may exceed physical cores across VMs; report oversubscription and set a configurable aggregate budget without claiming a host CPU quota.
+The manager reserves configured RAM plus 192 MiB for each lean VM or 256 MiB
+for each full VM before spawning. Keep a host reserve of at least
+`max(4 GiB, 20% of physical RAM)`. Serialize reservation changes in SQLite; bound
+concurrent starts and image preparation. Reject a start with a typed resource
+error when reservations or a configurable concurrency ceiling are exceeded.
+Ballooning is present, but no reservation is released based solely on a request
+or guest-reported free memory. Long-lived page-cache growth and post-workload
+reclamation must be measured. CPU counts may exceed physical cores across VMs;
+report oversubscription and set a configurable aggregate budget without claiming
+a host CPU quota.
 
 For disk admission, use `filesystemAvailable - hostReserve - pendingPreparationBytes - activeGrowthHeadroom >= newInitialAllocation + newGrowthHeadroom`. Already allocated bytes are reflected in filesystem available space and must not be subtracted twice. Track per-file allocated bytes for telemetry, but do not sum clone block counts as if they were unique physical usage. Initial headroom is configurable, starting at 256 MiB per active lean job and 1 GiB per persistent VM; image expansion has its own bounded preparation reservation. A host reserve starts at `max(2 GiB, 2% of volume capacity)` and is validated on representative storage.
 
@@ -489,7 +502,13 @@ Generate or implement Python/TypeScript/Go clients from the reviewed API schema 
 
 ## Validation and performance plan
 
-Establish numeric performance targets from the phase-1 baseline. Record macOS build, Mac model, physical RAM, power mode, kernel/runtime/image digests, storage medium, network backend version, and workload command for every result.
+The numeric release targets are frozen in
+[`performance-budgets.json`](contracts/performance-budgets.json) from the phase-1
+baseline and decision [ADR 0004](decisions/0004-phase-1-gate.md). Record macOS
+build, Mac model, physical RAM, power mode, kernel/runtime/image digests, storage
+medium, network backend version and workload command for every result. R03 owns
+the full production acceptance sample counts; phase-1 observations remain linked
+as feasibility evidence and are not relabelled as release percentiles.
 
 | Question | Measurement | Conditions |
 | --- | --- | --- |
@@ -575,4 +594,4 @@ Proposed source layout: `Sources/KoalaCLI`, `KoalaDaemon`, `KoalaCore`, `KoalaVZ
 | R37–R38 | Guest profiles, stopped-only network edits and deferred peer grants |
 | R39 | Mandatory per-task development workflow |
 
-The user approved both guest profiles, the Go backend exception, and deferral of live policy changes and peer-VM grants on 2026-10-02. Distribution/license, the exact curated Linux release and performance targets remain open. Helper placement, dependency pins, wire schemas and default budgets are phase-1 deliverables.
+The user approved both guest profiles, the Go backend exception, and deferral of live policy changes and peer-VM grants on 2026-10-02. Phase 1 selected the dedicated helper, curated guest/runtime identities, wire schemas, profile defaults and measurable release budgets. Distribution channel and license remain release decisions.

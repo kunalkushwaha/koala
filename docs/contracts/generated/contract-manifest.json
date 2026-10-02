@@ -6,6 +6,11 @@
       "sizeBytes": 27675
     },
     {
+      "path": "performance-budgets.json",
+      "sha256": "6970d7476d736184985c265a0ed488341fdf073c524c9add020b00f49e0705a8",
+      "sizeBytes": 1886
+    },
+    {
       "path": "state.sql",
       "sha256": "bc915142532ae32b2199f44a5f4fc321ee34fb0b987520b2c69671e9d56b0192",
       "sizeBytes": 8121
@@ -132,8 +137,8 @@
     },
     {
       "path": "fixtures/manifests/valid/catalog-lean.json",
-      "sha256": "76fcfc226cef6e1bacaab16b514d68183b9498ad65ea0b49dd85962468c5b04a",
-      "sizeBytes": 718
+      "sha256": "8696acaa5f25bb93e1c3c9eb761a375b71a8935a176975204a867fc54879bb0b",
+      "sizeBytes": 725
     },
     {
       "path": "fixtures/manifests/valid/runtime-full.json",
@@ -166,6 +171,6 @@
       "sizeBytes": 832
     }
   ],
-  "generatorVersion": 1,
+  "generatorVersion": 2,
   "schemaVersion": 1
 }

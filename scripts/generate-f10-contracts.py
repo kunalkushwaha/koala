@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 
-GENERATOR_VERSION = 1
+GENERATOR_VERSION = 2
 
 
 class DuplicateKey(ValueError):
@@ -47,7 +47,7 @@ def canonical_jsonl(path: Path) -> bytes:
 
 
 def authored_files(root: Path) -> list[Path]:
-    files = [root / "openapi.json", root / "state.sql"]
+    files = [root / "openapi.json", root / "performance-budgets.json", root / "state.sql"]
     files += sorted((root / "schemas").glob("*.json"))
     files += sorted(path for path in (root / "fixtures").rglob("*") if path.is_file())
     return files

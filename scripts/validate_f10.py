@@ -369,12 +369,23 @@ def main() -> int:
             "full profile measured defaults changed")
         catalog_lean = load(
             contracts / "fixtures/manifests/valid/catalog-lean.json")["instance"]
-        checks.require(catalog_lean["resources"]["status"] == "candidate",
-                       "F10 selected a lean default before F11")
+        checks.require(catalog_lean["resources"] == {
+            "vcpus": 1, "memoryMiB": 256, "diskMiB": 1024, "measured": True,
+            "status": "selected-default"},
+            "F11 lean measured defaults changed")
+        performance = load(contracts / "performance-budgets.json")
+        checks.require(performance["schemaVersion"] == 1
+                       and performance["releaseAcceptance"]["owner"] == "R03"
+                       and performance["admission"]["memory"]["balloonCreditAllowed"] is False,
+                       "performance budget contract changed")
         checks.require(worker["sandbox"]["mechanism"] == "seatbelt-per-run"
                        and {"packet-socket", "network-lifecycle", "auth-secret"}
                        <= set(worker["descriptors"]), "F09 worker topology missing")
         manifest = load(contracts / "generated/contract-manifest.json")
+        checks.require(manifest["generatorVersion"] == 2
+                       and any(item["path"] == "performance-budgets.json"
+                               for item in manifest["files"]),
+                       "F11 budget contract is absent from generator version 2")
         checks.require(len(manifest["files"]) >= 33, "contract manifest is incomplete")
         report = {
             "schemaVersion": 1,

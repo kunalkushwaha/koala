@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F10 are Complete**; the remaining tasks are in Design.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 are Complete**; phase 1 is closed and the remaining tasks are in Design.
 
-Next: complete **[F11 — phase-1 gate and performance budget decision](F11.md)**. Every task follows **design → implement → test → verify → review**.
+Next: complete **[C01 — durable state store and migrations](C01.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 

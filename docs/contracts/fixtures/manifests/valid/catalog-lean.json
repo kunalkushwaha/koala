@@ -12,8 +12,8 @@
     "resources": {
       "diskMiB": 1024,
       "measured": true,
-      "memoryMiB": 384,
-      "status": "candidate",
+      "memoryMiB": 256,
+      "status": "selected-default",
       "vcpus": 1
     },
     "runtimeFamily": "lean-v1",

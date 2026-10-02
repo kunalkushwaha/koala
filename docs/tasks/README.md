@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01, F02, F04, F05 and F06 are Complete**; F03 is in verification and the remaining tasks are in Design.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01, F02, F04, F05, F06 and F07 are Complete**; F03 is in verification and the remaining tasks are in Design.
 
-Next: finish the logout/login verification for **[F03 — launchd ownership, logout and QoS proof](F03.md)**. F06 is complete, so F07 is dependency-ready. Every task follows **design → implement → test → verify → review**.
+Next: finish the logout/login verification for **[F03 — launchd ownership, logout and QoS proof](F03.md)** while proceeding with dependency-ready **[F08 — full systemd and Docker guest proof](F08.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 

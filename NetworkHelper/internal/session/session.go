@@ -226,6 +226,7 @@ func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
 		guest := gonet.NewTCPConn(&wq, endpoint)
 		flowID, err := s.flows.add(multiCloser{guest, outbound})
 		if err != nil {
+			s.events.emit("flow-denied", map[string]any{"protocol": "tcp", "reason": "active-flow-limit"})
 			_ = guest.Close()
 			_ = outbound.Close()
 			return
@@ -257,6 +258,7 @@ func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
 		}
 		flowID, err := s.flows.add(multiCloser{guest, outbound})
 		if err != nil {
+			s.events.emit("flow-denied", map[string]any{"protocol": "udp", "reason": "active-flow-limit"})
 			_ = guest.Close()
 			_ = outbound.Close()
 			return

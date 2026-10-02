@@ -45,7 +45,8 @@ public struct F06Policy: Codable, Sendable {
 
   public init(
     vmID: String, runID: String, internet: Bool, prohibitedPrefixes: [String],
-    grants: [F06Grant], aliases: [F06Alias], routeRevision: UInt64 = 1
+    grants: [F06Grant], aliases: [F06Alias], routeRevision: UInt64 = 1,
+    maxActiveFlows: Int = 64, maxDNSAnswers: Int = 8
   ) {
     self.schemaVersion = 1
     self.vmID = vmID
@@ -60,8 +61,8 @@ public struct F06Policy: Codable, Sendable {
     self.prohibitedPrefixes = prohibitedPrefixes
     self.grants = grants
     self.aliases = aliases
-    self.maxActiveFlows = 64
-    self.maxDNSAnswers = 8
+    self.maxActiveFlows = maxActiveFlows
+    self.maxDNSAnswers = maxDNSAnswers
   }
 }
 

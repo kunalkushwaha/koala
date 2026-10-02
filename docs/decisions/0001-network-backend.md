@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted by the user on 2026-10-02. R19 keeps the CLI, manager and VM runtime in Swift, with an approved Go networking-backend exception subject to phase-1 security and performance validation. Process placement is a separate measurement decision; choosing Go does not choose one Go process per VM.
+Accepted by the user on 2026-10-02. R19 keeps the CLI, manager and VM runtime in Swift, with an approved Go networking-backend exception. F06 passed the guest-root security feasibility gate and F07 selected one dedicated Go helper per VM as the v0.1 default. The stable provider interface remains placement-independent.
 
 ## Context
 
@@ -45,6 +45,38 @@ In per-VM mode the worker supervises its helper. In shared/pool mode the manager
 Measure idle and active memory, first-session latency, incremental memory per session, throughput/latency, flow churn, CPU, and cleanup at 1/4/8/16/32 VMs where RAM allows. Account for manager, workers, helpers and all attributable framework processes; separate shared and private memory to avoid double counting. Include full connection/buffer budgets rather than measuring only idle stacks.
 
 Inject helper crashes, a hostile high-flow guest, quota exhaustion and malformed frames while unrelated VMs run. Verify per-session isolation, fair bounded processing and teardown with both dedicated and shared placement. Select and record a deployment default from measured results and accepted blast radius; the product API and VM configuration remain unchanged. A pool is considered only if neither extreme meets the cost/isolation target.
+
+## Measured placement decision
+
+F07 completed on 2026-10-02 on a 48 GB Apple-silicon Mac running macOS 26.4.1
+build 25E253. The signed fixture booted real 256 MiB VZ guests at 1, 4, 8, 16
+and 32 sessions for both layouts, with three repetitions at four sessions. Every
+size passed the conservative configured-RAM-plus-overhead admission check. The
+full report and independent 194-check validation are linked from
+[`F07`](../tasks/F07.md).
+
+At 32 sessions, dedicated helpers used 406.85 MiB idle and 622.15 MiB active
+physical footprint in aggregate. The single shared helper used 22.66 MiB idle
+and 43.86 MiB active. Apple Virtualization XPC processes dominated either layout
+at roughly 2.8 GiB idle aggregate. Dedicated/shared request latency was
+3.354/3.015 ms and measured bulk echo throughput was 461.70/486.37 Mbit/s in this
+workload. These are single-host feasibility measurements, not release targets;
+F11 owns final budgets and comparison conditions.
+
+Malformed frames and one session's eight-flow quota were contained in both
+layouts. Logical session close did not interrupt another stack, and every helper
+and framework process was reaped at teardown. Killing a dedicated helper removed
+networking from one VM. Killing the shared helper removed networking from all
+three still-attached VMs while their VZ control channels remained responsive.
+The shared process therefore saves substantial Go runtime memory but retains the
+documented all-session failure and compromise radius.
+
+**Decision:** v0.1 uses one dedicated network helper per VM. The 32-VM run shows
+that the dedicated arrangement is feasible on the reference host, and its
+one-VM failure/compromise boundary is preferable for malicious guest and agent
+sandbox workloads. A bounded pool is not required. Production code continues to
+depend on `NetworkSessionProvider` so a future measured product decision can add
+shared or pooled placement without changing the VM or public API contract.
 
 ## Consequences
 

@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F08 are Complete**; the remaining tasks are in Design.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F09 are Complete**; the remaining tasks are in Design.
 
-Next: implement **[F09 — signed helper sandbox feasibility](F09.md)**. Every task follows **design → implement → test → verify → review**.
+Next: implement **[F10 — freeze versioned API and internal contracts](F10.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 

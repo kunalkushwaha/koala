@@ -1,0 +1,79 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+
+	"github.com/koala-vm/koala/networkhelper/internal/policy"
+	"github.com/koala-vm/koala/networkhelper/internal/session"
+)
+
+func run(arguments []string) error {
+	flags := flag.NewFlagSet("koala-net", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	packetFD := flags.Int("packet-fd", 3, "connected datagram packet descriptor")
+	controlFD := flags.Int("control-fd", 4, "host-only control descriptor")
+	policyFD := flags.Int("policy-fd", 5, "immutable policy descriptor")
+	if err := flags.Parse(arguments); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	if *packetFD < 3 || *controlFD < 3 || *policyFD < 3 {
+		return fmt.Errorf("all inherited descriptors must be >= 3")
+	}
+	if *packetFD == *controlFD || *packetFD == *policyFD || *controlFD == *policyFD {
+		return fmt.Errorf("inherited descriptors must be distinct")
+	}
+
+	policyFile := os.NewFile(uintptr(*policyFD), "koala-policy")
+	if policyFile == nil {
+		return fmt.Errorf("invalid policy descriptor")
+	}
+	defer policyFile.Close()
+	raw, err := io.ReadAll(io.LimitReader(policyFile, (1<<20)+1))
+	if err != nil {
+		return fmt.Errorf("read policy: %w", err)
+	}
+	if len(raw) > 1<<20 {
+		return fmt.Errorf("policy exceeds 1 MiB")
+	}
+	compiled, err := policy.Parse(raw)
+	if err != nil {
+		return err
+	}
+
+	packetFile := os.NewFile(uintptr(*packetFD), "koala-packet")
+	if packetFile == nil {
+		return fmt.Errorf("invalid packet descriptor")
+	}
+	packet, err := net.FileConn(packetFile)
+	_ = packetFile.Close()
+	if err != nil {
+		return fmt.Errorf("open packet descriptor: %w", err)
+	}
+	control := os.NewFile(uintptr(*controlFD), "koala-control")
+	if control == nil {
+		_ = packet.Close()
+		return fmt.Errorf("invalid control descriptor")
+	}
+	defer control.Close()
+
+	networkSession, err := session.New(compiled, packet, os.Stdout, nil)
+	if err != nil {
+		_ = packet.Close()
+		return err
+	}
+	return networkSession.Run(control)
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "koala-net: %v\n", err)
+		os.Exit(1)
+	}
+}

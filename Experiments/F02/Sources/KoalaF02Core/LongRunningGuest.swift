@@ -20,9 +20,11 @@
   /// across host-process lifecycle experiments.
   public final class F02LongRunningGuest: @unchecked Sendable {
     private let container: LinuxContainer
+    private let grantAllGuestCapabilities: Bool
 
-    private init(container: LinuxContainer) {
+    private init(container: LinuxContainer, grantAllGuestCapabilities: Bool) {
       self.container = container
+      self.grantAllGuestCapabilities = grantAllGuestCapabilities
     }
 
     public static func start(
@@ -30,7 +32,10 @@
       bundle: F02ArtifactBundle,
       writableBlock: URL,
       bootLog: URL,
-      memoryInBytes: UInt64 = 256 * 1024 * 1024
+      memoryInBytes: UInt64 = 256 * 1024 * 1024,
+      interfaces: [any Interface] = [],
+      dns: DNS? = nil,
+      grantAllGuestCapabilities: Bool = false
     ) async throws -> F02LongRunningGuest {
       try bundle.validateFiles()
       let kernel = Kernel(path: bundle.kernel, platform: .linuxArm)
@@ -60,15 +65,23 @@
       ) { config in
         config.cpus = 1
         config.memoryInBytes = memoryInBytes
+        config.interfaces = interfaces
+        config.dns = dns
         config.process.arguments = [
           "/bin/sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 1; done",
         ]
+        if grantAllGuestCapabilities {
+          config.process.capabilities = .allCapabilities
+        }
         config.bootLog = .file(path: bootLog, append: false)
       }
       do {
         try await container.create()
         try await container.start()
-        return F02LongRunningGuest(container: container)
+        return F02LongRunningGuest(
+          container: container,
+          grantAllGuestCapabilities: grantAllGuestCapabilities
+        )
       } catch {
         try? await container.stop()
         throw error
@@ -86,6 +99,9 @@
       let stderr = F02BoundedBuffer(limit: 64 * 1024)
       let process = try await container.exec("f02-exec-\(UUID().uuidString)") { config in
         config.arguments = arguments
+        if self.grantAllGuestCapabilities {
+          config.capabilities = .allCapabilities
+        }
         config.stdout = stdout
         config.stderr = stderr
       }

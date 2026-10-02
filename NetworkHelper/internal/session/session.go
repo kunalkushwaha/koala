@@ -1,0 +1,386 @@
+package session
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/containers/gvisor-tap-vsock/pkg/tap"
+	"github.com/containers/gvisor-tap-vsock/pkg/types"
+	"github.com/koala-vm/koala/networkhelper/internal/policy"
+	mdns "github.com/miekg/dns"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/icmp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"gvisor.dev/gvisor/pkg/waiter"
+)
+
+type Dialer interface {
+	DialContext(context.Context, string, string) (net.Conn, error)
+}
+
+type Session struct {
+	policy     *policy.Compiled
+	packet     net.Conn
+	guard      *frameGuard
+	events     *eventSink
+	dialer     Dialer
+	stack      *stack.Stack
+	switcher   *tap.Switch
+	flows      *flowSet
+	ctx        context.Context
+	cancel     context.CancelFunc
+	closeOnce  sync.Once
+	wg         sync.WaitGroup
+	dnsClosers []io.Closer
+}
+
+type controlMessage struct {
+	Command            string   `json:"command"`
+	RouteRevision      uint64   `json:"routeRevision"`
+	PolicyDigest       string   `json:"policyDigest"`
+	ProhibitedPrefixes []string `json:"prohibitedPrefixes"`
+}
+
+func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Dialer) (*Session, error) {
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	}
+	guestMAC, err := net.ParseMAC(compiled.GuestMAC)
+	if err != nil {
+		return nil, fmt.Errorf("guest MAC: %w", err)
+	}
+	gatewayMAC, err := net.ParseMAC(compiled.GatewayMAC)
+	if err != nil {
+		return nil, fmt.Errorf("gateway MAC: %w", err)
+	}
+	_ = gatewayMAC
+	sink := &eventSink{w: events}
+	guard := newFrameGuard(packet, guestMAC, net.ParseIP(compiled.GuestAddress), sink)
+	endpoint, err := tap.NewLinkEndpoint(false, 1500, compiled.GatewayMAC, compiled.GatewayAddress, aliasStrings(compiled))
+	if err != nil {
+		return nil, err
+	}
+	switcher := tap.NewSwitch(false, 1500)
+	endpoint.Connect(switcher)
+	switcher.Connect(endpoint)
+	s := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4},
+	})
+	if terr := s.CreateNIC(1, endpoint); terr != nil {
+		return nil, errors.New(terr.String())
+	}
+	gateway := net.ParseIP(compiled.GatewayAddress).To4()
+	if terr := s.AddProtocolAddress(1, tcpip.ProtocolAddress{
+		Protocol:          ipv4.ProtocolNumber,
+		AddressWithPrefix: tcpip.AddrFrom4Slice(gateway).WithPrefix(),
+	}, stack.AddressProperties{}); terr != nil {
+		return nil, errors.New(terr.String())
+	}
+	s.SetSpoofing(1, true)
+	s.SetPromiscuousMode(1, true)
+	_, cidr, _ := net.ParseCIDR("192.168.127.0/24")
+	subnet, terr := tcpip.NewSubnet(tcpip.AddrFrom4Slice(cidr.IP.To4()), tcpip.MaskFromBytes(cidr.Mask))
+	if terr != nil {
+		return nil, terr
+	}
+	s.SetRouteTable([]tcpip.Route{{Destination: subnet, NIC: 1}})
+	ctx, cancel := context.WithCancel(context.Background())
+	session := &Session{policy: compiled, packet: packet, guard: guard, events: sink, dialer: dialer,
+		stack: s, switcher: switcher, flows: newFlowSet(compiled.MaxActiveFlows), ctx: ctx, cancel: cancel}
+	if err := session.installDNS(); err != nil {
+		cancel()
+		return nil, err
+	}
+	tcpForwarder := tcp.NewForwarder(s, 0, compiled.MaxActiveFlows, session.forwardTCP)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
+	udpForwarder := udp.NewForwarder(s, session.forwardUDP)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
+	return session, nil
+}
+
+func aliasStrings(compiled *policy.Compiled) []string {
+	result := make([]string, 0, len(compiled.Aliases))
+	for _, alias := range compiled.Aliases {
+		result = append(result, alias.GuestAddress)
+	}
+	return result
+}
+
+func (s *Session) Run(control io.Reader) error {
+	s.events.emit("ready", map[string]any{"vmID": s.policy.VMID, "runID": s.policy.RunID,
+		"policyDigest": s.policy.Digest(), "routeRevision": s.policy.RouteRevision})
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if err := s.controlLoop(control); err != nil && !errors.Is(err, io.EOF) {
+			s.events.emit("control-failure", map[string]any{"error": err.Error()})
+		}
+		s.Close("control-closed")
+	}()
+	err := s.switcher.Accept(s.ctx, s.guard, types.VfkitProtocol)
+	if err != nil && s.ctx.Err() == nil {
+		s.events.emit("packet-failure", map[string]any{"error": err.Error()})
+	}
+	s.Close("packet-closed")
+	s.wg.Wait()
+	return nil
+}
+
+func (s *Session) Close(reason string) {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		closed := s.flows.closeAll()
+		for _, closer := range s.dnsClosers {
+			_ = closer.Close()
+		}
+		_ = s.packet.Close()
+		s.events.emit("closed", map[string]any{"reason": reason, "flowsClosed": closed,
+			"framesDenied": s.guard.dropped.Load()})
+	})
+}
+
+func (s *Session) controlLoop(reader io.Reader) error {
+	decoder := json.NewDecoder(bufio.NewReader(io.LimitReader(reader, 1<<20)))
+	for {
+		var message controlMessage
+		if err := decoder.Decode(&message); err != nil {
+			return err
+		}
+		switch message.Command {
+		case "suspend":
+			s.policy.Suspend()
+			closed := s.flows.closeAll()
+			s.events.emit("suspended", map[string]any{"requestedRevision": message.RouteRevision, "flowsClosed": closed})
+		case "resume":
+			if message.PolicyDigest != s.policy.Digest() {
+				return errors.New("resume policy digest mismatch")
+			}
+			if err := s.policy.Resume(message.RouteRevision, message.ProhibitedPrefixes); err != nil {
+				return err
+			}
+			s.events.emit("resumed", map[string]any{"routeRevision": message.RouteRevision})
+		case "close":
+			return io.EOF
+		default:
+			return fmt.Errorf("unsupported control command %q", message.Command)
+		}
+	}
+}
+
+func (s *Session) authorize(protocolValue policy.Protocol, guest tcpip.Address, port uint16) (policy.Decision, netip.Addr) {
+	guestAddress, ok := netip.AddrFromSlice(guest.AsSlice())
+	if !ok {
+		decision := policy.Decision{Reason: "malformed-address", Protocol: string(protocolValue), Port: port,
+			RouteRevision: s.policy.RouteRevision}
+		s.events.emit("dial-decision", decisionMap(decision))
+		return decision, netip.Addr{}
+	}
+	final := s.policy.Translate(guestAddress)
+	revision := s.policy.CurrentRouteRevision()
+	decision := s.policy.Authorize(protocolValue, guestAddress, port, revision)
+	s.events.emit("dial-decision", decisionMap(decision))
+	return decision, final
+}
+
+func decisionMap(decision policy.Decision) map[string]any {
+	return map[string]any{"allowed": decision.Allowed, "reason": decision.Reason, "protocol": decision.Protocol,
+		"guestAddress": decision.GuestAddress, "finalAddress": decision.FinalAddress, "port": decision.Port,
+		"routeRevision": decision.RouteRevision}
+}
+
+func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
+	go func() {
+		id := request.ID()
+		decision, final := s.authorize(policy.TCP, id.LocalAddress, id.LocalPort)
+		if !decision.Allowed {
+			request.Complete(true)
+			return
+		}
+		outbound, err := s.dialer.DialContext(s.ctx, "tcp4", net.JoinHostPort(final.String(), fmt.Sprint(id.LocalPort)))
+		if err != nil {
+			s.events.emit("dial-failure", map[string]any{"protocol": "tcp", "address": final.String(), "port": id.LocalPort, "error": err.Error()})
+			request.Complete(true)
+			return
+		}
+		var wq waiter.Queue
+		endpoint, terr := request.CreateEndpoint(&wq)
+		request.Complete(terr != nil)
+		if terr != nil {
+			_ = outbound.Close()
+			return
+		}
+		guest := gonet.NewTCPConn(&wq, endpoint)
+		flowID, err := s.flows.add(multiCloser{guest, outbound})
+		if err != nil {
+			_ = guest.Close()
+			_ = outbound.Close()
+			return
+		}
+		defer s.flows.remove(flowID)
+		s.events.emit("flow-open", map[string]any{"id": flowID, "protocol": "tcp", "address": final.String(), "port": id.LocalPort})
+		proxyStream(guest, outbound)
+		s.events.emit("flow-close", map[string]any{"id": flowID})
+	}()
+}
+
+func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
+	go func() {
+		id := request.ID()
+		decision, final := s.authorize(policy.UDP, id.LocalAddress, id.LocalPort)
+		if !decision.Allowed {
+			return
+		}
+		var wq waiter.Queue
+		endpoint, terr := request.CreateEndpoint(&wq)
+		if terr != nil {
+			return
+		}
+		guest := gonet.NewUDPConn(&wq, endpoint)
+		outbound, err := s.dialer.DialContext(s.ctx, "udp4", net.JoinHostPort(final.String(), fmt.Sprint(id.LocalPort)))
+		if err != nil {
+			_ = guest.Close()
+			return
+		}
+		flowID, err := s.flows.add(multiCloser{guest, outbound})
+		if err != nil {
+			_ = guest.Close()
+			_ = outbound.Close()
+			return
+		}
+		defer s.flows.remove(flowID)
+		s.events.emit("flow-open", map[string]any{"id": flowID, "protocol": "udp", "address": final.String(), "port": id.LocalPort})
+		proxyDatagrams(guest, outbound)
+		s.events.emit("flow-close", map[string]any{"id": flowID})
+	}()
+}
+
+type multiCloser []io.Closer
+
+func (m multiCloser) Close() error {
+	for _, closer := range m {
+		_ = closer.Close()
+	}
+	return nil
+}
+
+func proxyStream(a, b net.Conn) {
+	done := make(chan struct{}, 2)
+	copyOne := func(destination, source net.Conn) {
+		_, _ = io.Copy(destination, source)
+		if half, ok := destination.(interface{ CloseWrite() error }); ok {
+			_ = half.CloseWrite()
+		}
+		done <- struct{}{}
+	}
+	go copyOne(a, b)
+	go copyOne(b, a)
+	<-done
+	<-done
+	_ = a.Close()
+	_ = b.Close()
+}
+
+func proxyDatagrams(a, b net.Conn) {
+	done := make(chan struct{}, 2)
+	copyOne := func(destination, source net.Conn) {
+		buffer := make([]byte, 65507)
+		for {
+			_ = source.SetReadDeadline(time.Now().Add(10 * time.Second))
+			n, err := source.Read(buffer)
+			if err != nil {
+				break
+			}
+			if _, err = destination.Write(buffer[:n]); err != nil {
+				break
+			}
+		}
+		done <- struct{}{}
+	}
+	go copyOne(a, b)
+	go copyOne(b, a)
+	<-done
+	_ = a.Close()
+	_ = b.Close()
+	<-done
+}
+
+func (s *Session) installDNS() error {
+	address := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4Slice(net.ParseIP(s.policy.GatewayAddress).To4()), Port: 53}
+	udpConn, err := gonet.DialUDP(s.stack, &address, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		return err
+	}
+	tcpListener, err := gonet.ListenTCP(s.stack, address, ipv4.ProtocolNumber)
+	if err != nil {
+		_ = udpConn.Close()
+		return err
+	}
+	handler := mdns.HandlerFunc(s.handleDNS)
+	udpServer := &mdns.Server{PacketConn: udpConn, Handler: handler, UDPSize: 1232}
+	tcpServer := &mdns.Server{Listener: tcpListener, Handler: handler}
+	s.dnsClosers = append(s.dnsClosers, udpConn, tcpListener)
+	s.wg.Add(2)
+	go func() { defer s.wg.Done(); _ = udpServer.ActivateAndServe() }()
+	go func() { defer s.wg.Done(); _ = tcpServer.ActivateAndServe() }()
+	return nil
+}
+
+func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
+	response := new(mdns.Msg)
+	response.SetReply(request)
+	response.RecursionAvailable = s.policy.Internet
+	if len(request.Question) != 1 || request.Question[0].Qtype != mdns.TypeA {
+		response.Rcode = mdns.RcodeRefused
+		_ = writer.WriteMsg(response)
+		return
+	}
+	question := request.Question[0]
+	if address, ok := s.policy.ResolveAlias(question.Name); ok {
+		response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name, Rrtype: mdns.TypeA,
+			Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
+		s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": true, "reason": "host-service-alias"})
+		_ = writer.WriteMsg(response)
+		return
+	}
+	if !s.policy.Internet {
+		response.Rcode = mdns.RcodeRefused
+		s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": false, "reason": "internet-disabled"})
+		_ = writer.WriteMsg(response)
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", question.Name)
+	if err != nil {
+		response.Rcode = mdns.RcodeNameError
+	} else {
+		for _, address := range addresses {
+			if len(response.Answer) >= s.policy.MaxDNSAnswers {
+				break
+			}
+			address = address.Unmap()
+			if !address.Is4() {
+				continue
+			}
+			response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name,
+				Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
+		}
+	}
+	s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": true, "reason": "internet", "answers": len(response.Answer)})
+	response.Truncate(1232)
+	_ = writer.WriteMsg(response)
+}

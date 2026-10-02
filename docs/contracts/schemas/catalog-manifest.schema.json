@@ -1,0 +1,108 @@
+{
+  "$defs": {
+    "CatalogManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "catalogId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "catalogVersion": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "imageDigest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "platform": {
+          "const": "linux/arm64"
+        },
+        "profile": {
+          "enum": [
+            "lean",
+            "full"
+          ]
+        },
+        "provenance": {
+          "additionalProperties": false,
+          "properties": {
+            "packageLockSHA256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "sourceReference": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "sourceReference",
+            "packageLockSHA256"
+          ],
+          "type": "object"
+        },
+        "resources": {
+          "additionalProperties": false,
+          "properties": {
+            "diskMiB": {
+              "minimum": 256,
+              "type": "integer"
+            },
+            "measured": {
+              "const": true
+            },
+            "memoryMiB": {
+              "minimum": 128,
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "candidate",
+                "selected-default"
+              ]
+            },
+            "vcpus": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "vcpus",
+            "memoryMiB",
+            "diskMiB",
+            "measured",
+            "status"
+          ],
+          "type": "object"
+        },
+        "runtimeFamily": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "signedPayloadDigest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "catalogId",
+        "catalogVersion",
+        "platform",
+        "profile",
+        "imageDigest",
+        "runtimeFamily",
+        "resources",
+        "provenance"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/catalog-manifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

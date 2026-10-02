@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "Configuration": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/VMFile"
+        },
+        {
+          "$ref": "#/$defs/DaemonConfiguration"
+        }
+      ]
+    },
+    "DaemonConfiguration": {
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": {
+          "const": "koala.dev/v1alpha1"
+        },
+        "kind": {
+          "const": "DaemonConfiguration"
+        },
+        "settings": {
+          "additionalProperties": false,
+          "properties": {
+            "diskAdmission": {
+              "additionalProperties": false,
+              "properties": {
+                "hostReservePercent": {
+                  "maximum": 50,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "jobGrowthHeadroomMiB": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "minimumHostReserveMiB": {
+                  "minimum": 256,
+                  "type": "integer"
+                },
+                "persistentGrowthHeadroomMiB": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "minimumHostReserveMiB",
+                "hostReservePercent",
+                "jobGrowthHeadroomMiB",
+                "persistentGrowthHeadroomMiB"
+              ],
+              "type": "object"
+            },
+            "logs": {
+              "additionalProperties": false,
+              "properties": {
+                "completedRetentionHours": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "perRunMiB": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "totalMiB": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "perRunMiB",
+                "totalMiB",
+                "completedRetentionHours"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "logs",
+            "diskAdmission"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "settings"
+      ],
+      "type": "object"
+    },
+    "VMFile": {
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": {
+          "const": "koala.dev/v1alpha1"
+        },
+        "kind": {
+          "const": "VirtualMachine"
+        },
+        "spec": {
+          "$ref": "https://koala.dev/contracts/v1/vm-spec.schema.json#/$defs/VMSpec"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "spec"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/configuration.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,172 @@
+{
+  "$defs": {
+    "RuntimeManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "role": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sha256": {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "sizeBytes": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "role",
+              "sha256",
+              "sizeBytes"
+            ],
+            "type": "object"
+          },
+          "minItems": 3,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "deviceProfileMajor": {
+          "const": 1
+        },
+        "filesystemBuilder": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "koalaGuestProtocol": {
+          "additionalProperties": false,
+          "properties": {
+            "maximum": {
+              "$ref": "https://koala.dev/contracts/v1/common.schema.json#/$defs/ProtocolVersion"
+            },
+            "minimum": {
+              "$ref": "https://koala.dev/contracts/v1/common.schema.json#/$defs/ProtocolVersion"
+            },
+            "transcriptSHA256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "minimum",
+            "maximum",
+            "transcriptSHA256"
+          ],
+          "type": "object"
+        },
+        "operations": {
+          "items": {
+            "enum": [
+              "prepare",
+              "exec",
+              "transfer",
+              "stats",
+              "ping",
+              "shutdown"
+            ]
+          },
+          "minItems": 3,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "platform": {
+          "const": "linux/arm64"
+        },
+        "profileFamily": {
+          "enum": [
+            "lean",
+            "full"
+          ]
+        },
+        "reservedHostServices": {
+          "items": {
+            "enum": [
+              "dev.koala.host-service.gpu.v1"
+            ]
+          },
+          "type": "array"
+        },
+        "runtimeDigest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sandboxCompatibility": {
+          "additionalProperties": false,
+          "properties": {
+            "requiresProfileDigest": {
+              "const": true
+            },
+            "workerMechanism": {
+              "const": "seatbelt-per-run"
+            }
+          },
+          "required": [
+            "workerMechanism",
+            "requiresProfileDigest"
+          ],
+          "type": "object"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "upstreamAdapter": {
+          "additionalProperties": false,
+          "properties": {
+            "artifactDigest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "commit": {
+              "pattern": "^[0-9a-f]{40}$",
+              "type": "string"
+            },
+            "evidenceSHA256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "apple-containerization-v3"
+            },
+            "port": {
+              "const": 1024
+            },
+            "service": {
+              "const": "com.apple.containerization.sandbox.v3"
+            }
+          },
+          "required": [
+            "kind",
+            "service",
+            "port",
+            "commit",
+            "artifactDigest",
+            "evidenceSHA256"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "runtimeDigest",
+        "platform",
+        "profileFamily",
+        "koalaGuestProtocol",
+        "upstreamAdapter",
+        "deviceProfileMajor",
+        "artifacts",
+        "operations",
+        "sandboxCompatibility"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/runtime-manifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

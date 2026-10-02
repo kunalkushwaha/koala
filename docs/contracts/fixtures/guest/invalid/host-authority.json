@@ -1,0 +1,14 @@
+{
+  "expectedCode": "INVALID_GUEST_MESSAGE",
+  "expectedPointer": "/body/hostPath",
+  "instance": {
+    "body": {
+      "hostPath": "/Users/example/.ssh"
+    },
+    "requestId": "r",
+    "runId": "run",
+    "schemaVersion": 1,
+    "type": "ExecStart"
+  },
+  "schema": "https://koala.dev/contracts/v1/guest-control.schema.json#/$defs/Envelope"
+}

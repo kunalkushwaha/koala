@@ -1,0 +1,139 @@
+{
+  "$defs": {
+    "DescriptorRole": {
+      "enum": [
+        "bootstrap-manifest",
+        "auth-secret",
+        "packet-socket",
+        "network-lifecycle",
+        "serial-output",
+        "event-output",
+        "control-listener"
+      ]
+    },
+    "Digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "Error": {
+      "additionalProperties": true,
+      "properties": {
+        "code": {
+          "enum": [
+            "CONFLICT",
+            "DEADLINE_EXCEEDED",
+            "EVENT_CURSOR_EXPIRED",
+            "GRANT_REQUIRED",
+            "GUEST_UNAVAILABLE",
+            "IDEMPOTENCY_CONFLICT",
+            "IMAGE_INCOMPATIBLE",
+            "INTERNAL",
+            "INVALID_ARGUMENT",
+            "INVALID_FRAME",
+            "INVALID_SPEC",
+            "INVALID_STATE",
+            "NOT_FOUND",
+            "PAYLOAD_TOO_LARGE",
+            "PERMISSION_DENIED",
+            "RATE_LIMITED",
+            "RESOURCE_BUSY",
+            "RESOURCE_EXHAUSTED",
+            "RETENTION_EXPIRED",
+            "STALE_GENERATION",
+            "UNAUTHORIZED_PEER",
+            "UNSUPPORTED_ARCHITECTURE",
+            "UNSUPPORTED_CAPABILITY",
+            "WORKER_FAILED"
+          ],
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pointer": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Id": {
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "Operation": {
+      "additionalProperties": true,
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "kind": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "result": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ProtocolVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "major": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minor": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/common.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

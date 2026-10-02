@@ -1,0 +1,39 @@
+{
+  "instance": {
+    "aliases": [],
+    "descriptors": {
+      "network-lifecycle": 4,
+      "packet-socket": 3
+    },
+    "gateway": {
+      "ipv4": "192.0.2.1",
+      "mac": "02:00:00:00:00:01"
+    },
+    "grants": [
+      {
+        "address": "127.0.0.1",
+        "port": 443,
+        "protocol": "tcp"
+      }
+    ],
+    "guest": {
+      "ipv4": "192.0.2.2",
+      "mac": "02:00:00:00:00:02"
+    },
+    "policyDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "policySchemaVersion": 1,
+    "prohibitedPrefixes": [
+      "10.0.0.0/8"
+    ],
+    "quotas": {
+      "maxFlows": 256,
+      "maxPendingDials": 32
+    },
+    "routeRevision": 1,
+    "runId": "run-1",
+    "schemaVersion": 1,
+    "specGeneration": 1,
+    "vmId": "vm-1"
+  },
+  "schema": "https://koala.dev/contracts/v1/network-session.schema.json#/$defs/Activation"
+}

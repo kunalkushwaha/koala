@@ -1,0 +1,411 @@
+{
+  "$defs": {
+    "VMSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "oci",
+                "catalog"
+              ]
+            },
+            "platform": {
+              "const": "linux/arm64"
+            },
+            "reference": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reference",
+            "platform"
+          ],
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9./_-]{1,128}$"
+          },
+          "type": "object"
+        },
+        "mode": {
+          "enum": [
+            "job",
+            "service",
+            "environment"
+          ]
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "network": {
+          "additionalProperties": false,
+          "properties": {
+            "allow": {
+              "items": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "address": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "host-service"
+                      },
+                      "ports": {
+                        "items": {
+                          "maximum": 65535,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "protocol": {
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "address",
+                      "protocol",
+                      "ports"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cidr": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "lan"
+                      },
+                      "ports": {
+                        "items": {
+                          "maximum": 65535,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "protocol": {
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "cidr",
+                      "protocol",
+                      "ports"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "internet": {
+              "type": "boolean"
+            },
+            "publish": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "guestPort": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "hostAddress": {
+                    "enum": [
+                      "127.0.0.1",
+                      "::1"
+                    ],
+                    "type": "string"
+                  },
+                  "hostPort": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "protocol": {
+                    "enum": [
+                      "tcp",
+                      "udp"
+                    ]
+                  }
+                },
+                "required": [
+                  "protocol",
+                  "hostAddress",
+                  "hostPort",
+                  "guestPort"
+                ],
+                "type": "object"
+              },
+              "maxItems": 64,
+              "type": "array"
+            }
+          },
+          "required": [
+            "internet",
+            "allow",
+            "publish"
+          ],
+          "type": "object"
+        },
+        "process": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "items": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "maxItems": 4096,
+              "type": "array"
+            },
+            "entrypoint": {
+              "items": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "environment": {
+              "additionalProperties": {
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "maxProperties": 1024,
+              "type": "object"
+            },
+            "terminal": {
+              "type": "boolean"
+            },
+            "timeoutSeconds": {
+              "maximum": 604800,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "user": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "workingDirectory": {
+              "maxLength": 4096,
+              "pattern": "^/",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "profile": {
+          "enum": [
+            "lean",
+            "full"
+          ]
+        },
+        "resources": {
+          "additionalProperties": false,
+          "properties": {
+            "diskMiB": {
+              "maximum": 1048576,
+              "minimum": 256,
+              "type": "integer"
+            },
+            "memoryMiB": {
+              "maximum": 131072,
+              "minimum": 128,
+              "type": "integer"
+            },
+            "vcpus": {
+              "maximum": 32,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "vcpus",
+            "memoryMiB",
+            "diskMiB"
+          ],
+          "type": "object"
+        },
+        "runtime": {
+          "additionalProperties": false,
+          "properties": {
+            "bundleDigest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "bundleDigest"
+          ],
+          "type": "object"
+        },
+        "secrets": {
+          "items": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "destination": {
+                    "pattern": "^/",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "const": "file"
+                  },
+                  "name": {
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "destination",
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "environment"
+                  },
+                  "name": {
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+                    "type": "string"
+                  },
+                  "variable": {
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "variable",
+                  "mode"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "shares": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "destination": {
+                "pattern": "^/",
+                "type": "string"
+              },
+              "readOnly": {
+                "type": "boolean"
+              },
+              "source": {
+                "pattern": "^/",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "destination",
+              "readOnly"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "volumes": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "destination": {
+                "pattern": "^/",
+                "type": "string"
+              },
+              "name": {
+                "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                "type": "string"
+              },
+              "readOnly": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "destination",
+              "readOnly"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "mode",
+        "profile",
+        "image",
+        "resources",
+        "process",
+        "network",
+        "shares",
+        "volumes",
+        "secrets",
+        "labels"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/vm-spec.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

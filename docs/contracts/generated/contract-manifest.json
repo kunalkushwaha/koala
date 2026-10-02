@@ -1,0 +1,171 @@
+{
+  "files": [
+    {
+      "path": "openapi.json",
+      "sha256": "a38531d862d9e5233a192a3099849da0e43151c0c8eb875692f2d5ad72b63be2",
+      "sizeBytes": 27675
+    },
+    {
+      "path": "state.sql",
+      "sha256": "bc915142532ae32b2199f44a5f4fc321ee34fb0b987520b2c69671e9d56b0192",
+      "sizeBytes": 8121
+    },
+    {
+      "path": "schemas/catalog-manifest.schema.json",
+      "sha256": "cad71ad4dcc9ef4c392c58d5793e78b42ef2bb18f12797d2f10f9b8afa67ed75",
+      "sizeBytes": 2609
+    },
+    {
+      "path": "schemas/common.schema.json",
+      "sha256": "568c64d12963d9c31a0c52345c0f3bd3af75d97ad685bce1b63ce22d4b43b31e",
+      "sizeBytes": 3080
+    },
+    {
+      "path": "schemas/configuration.schema.json",
+      "sha256": "c23cd1db3e6a5593a024194fcc63b2fe770c75a61a448fd4fa5520aceaf765d4",
+      "sizeBytes": 2963
+    },
+    {
+      "path": "schemas/guest-control.schema.json",
+      "sha256": "d5b128a5c6ac35529eb486202e228e791e81df748eee28232c6d9734e95894d4",
+      "sizeBytes": 2050
+    },
+    {
+      "path": "schemas/network-session.schema.json",
+      "sha256": "1addcef8303b44f7850e6d08aa44d453d2405066ac3d60cb40a780c246dbc145",
+      "sizeBytes": 6846
+    },
+    {
+      "path": "schemas/public-api.schema.json",
+      "sha256": "a2183730423c143274838e33774935bd9bb8f73ef9f8846f099d7d0adf5e289a",
+      "sizeBytes": 3938
+    },
+    {
+      "path": "schemas/runtime-manifest.schema.json",
+      "sha256": "bf2af35c7ecb76aac34582aa45973060ba4974e768425c81215de20059176e9b",
+      "sizeBytes": 4389
+    },
+    {
+      "path": "schemas/vm-spec.schema.json",
+      "sha256": "cfc5918fcf948e796e061baf48344684fce51f218fd05e373bc8a2aa4c375de5",
+      "sizeBytes": 11104
+    },
+    {
+      "path": "schemas/worker-ipc.schema.json",
+      "sha256": "f24df5107b36e70f1cd82531c1f2561c0e8e0045947cefe91f5699a4c0107264",
+      "sizeBytes": 5723
+    },
+    {
+      "path": "fixtures/api/invalid/legacy-mode.json",
+      "sha256": "4a24929de4d15af8ef6b8b35674df5bfa35da224fe3582e5670eaf5d30d8809b",
+      "sizeBytes": 848
+    },
+    {
+      "path": "fixtures/api/invalid/peer-grant.json",
+      "sha256": "bf83fe6c9d09b84c0bcc28c984e2eca7fe2bec7daf2c9640cddf4544b98ae5ce",
+      "sizeBytes": 880
+    },
+    {
+      "path": "fixtures/api/valid/omission-empty.json",
+      "sha256": "aa1432d186c552466890f9a862fa26366af844c3a35ad16762321eb99ece1b41",
+      "sizeBytes": 711
+    },
+    {
+      "path": "fixtures/api/valid/system.json",
+      "sha256": "9e8d5c1254e91a92a05cd862e63d7caee013baec8187df35e42f0bf1203369aa",
+      "sizeBytes": 313
+    },
+    {
+      "path": "fixtures/api/valid/vm-create.json",
+      "sha256": "60b423a1ae6bf56d713bc07debef14cad1ad9adf6d0d89eaabc8e9cab565c931",
+      "sizeBytes": 769
+    },
+    {
+      "path": "fixtures/configuration/invalid/duplicate-key.json",
+      "sha256": "e99da9e2f99f07a80c4d7e25f667f0ae21fbd9ba6412b7348b712b43713b57fb",
+      "sizeBytes": 251
+    },
+    {
+      "path": "fixtures/configuration/invalid/inline-secret.json",
+      "sha256": "f14f12776ee96b561e53ecce1c0b6c4ef84bbd30f342b5521d6686f92aa73fcc",
+      "sizeBytes": 1125
+    },
+    {
+      "path": "fixtures/configuration/valid/daemon.json",
+      "sha256": "637eb54a7816f8015d4eabab4cc50fe3a6dba6759e9c4c366d79152ba6d65058",
+      "sizeBytes": 521
+    },
+    {
+      "path": "fixtures/configuration/valid/vm.json",
+      "sha256": "1fb1a128de6c6158fcd20db7dcee3a2d6f5aebc2e4297447881e7ff84985bdd1",
+      "sizeBytes": 921
+    },
+    {
+      "path": "fixtures/database/cases.json",
+      "sha256": "5670d3e9a214a3e5ee452bcc7c3a1295d177cd0b7c13d7beca4b37aa25e26c89",
+      "sizeBytes": 507
+    },
+    {
+      "path": "fixtures/guest/full/transcript.jsonl",
+      "sha256": "05122aa78db92bb81697b0bd052ee184d39024a7d2208c55974845a3a242324d",
+      "sizeBytes": 514
+    },
+    {
+      "path": "fixtures/guest/invalid/host-authority.json",
+      "sha256": "e23f696fdab2743e3720db0a0861ed67208ff8daa751d16ad06368fe3444495c",
+      "sizeBytes": 345
+    },
+    {
+      "path": "fixtures/guest/lean/transcript.jsonl",
+      "sha256": "5f58073061cb46f1e7e5247287ea975654f50007f6ba17bbe9af4f82abf38a3c",
+      "sizeBytes": 469
+    },
+    {
+      "path": "fixtures/manifests/invalid/conflated-protocol.json",
+      "sha256": "708687f90ce5284106c2b93ed808e3ff0d8cd9252151502ab9bab8442087531c",
+      "sizeBytes": 1938
+    },
+    {
+      "path": "fixtures/manifests/valid/catalog-full.json",
+      "sha256": "15bba4ae4ec60c25ecac95aa4218529036ad8d34fd9e0639b68e89f67229bf3b",
+      "sizeBytes": 721
+    },
+    {
+      "path": "fixtures/manifests/valid/catalog-lean.json",
+      "sha256": "76fcfc226cef6e1bacaab16b514d68183b9498ad65ea0b49dd85962468c5b04a",
+      "sizeBytes": 718
+    },
+    {
+      "path": "fixtures/manifests/valid/runtime-full.json",
+      "sha256": "e15553ad5a7605e2bfe23405473560e308a3cca977c97cd8af9b9c5ee20a6d5f",
+      "sizeBytes": 1848
+    },
+    {
+      "path": "fixtures/manifests/valid/runtime-lean.json",
+      "sha256": "1758b3d012cf19235d7b26e5ed20f1075099a52b4785d87e33a66b5da0829223",
+      "sizeBytes": 1855
+    },
+    {
+      "path": "fixtures/network/invalid/live-policy.json",
+      "sha256": "d2ad9fa4b0ee927fb4a5a11cc74753056fa2d8c50276a5218d3557ebcd926ed4",
+      "sizeBytes": 234
+    },
+    {
+      "path": "fixtures/network/valid/activation.json",
+      "sha256": "c1640d9fd2ee7bb98e1aa2a8a93b71371d2be91d29667be074ec7fffc8897679",
+      "sizeBytes": 869
+    },
+    {
+      "path": "fixtures/worker/invalid/wrong-major.json",
+      "sha256": "1c7ef3bfb768c3f4f4f2ffd78b602c5088a65746eb668bb830eaa460800f9efd",
+      "sizeBytes": 959
+    },
+    {
+      "path": "fixtures/worker/valid/bootstrap.json",
+      "sha256": "1ea55a63c221f6e8ffc6b428c8b8597b6530860f3c617d2eeab913a3139a1c9e",
+      "sizeBytes": 832
+    }
+  ],
+  "generatorVersion": 1,
+  "schemaVersion": 1
+}

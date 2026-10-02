@@ -1,0 +1,242 @@
+{
+  "$defs": {
+    "Bootstrap": {
+      "additionalProperties": false,
+      "properties": {
+        "descriptors": {
+          "additionalProperties": {
+            "maximum": 1023,
+            "minimum": 3,
+            "type": "integer"
+          },
+          "minProperties": 5,
+          "propertyNames": {
+            "$ref": "https://koala.dev/contracts/v1/common.schema.json#/$defs/DescriptorRole"
+          },
+          "type": "object"
+        },
+        "deviceProfileMajor": {
+          "const": 1
+        },
+        "protocol": {
+          "$ref": "https://koala.dev/contracts/v1/common.schema.json#/$defs/ProtocolVersion"
+        },
+        "requiredFeatures": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "runtimeDigest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sandbox": {
+          "additionalProperties": false,
+          "properties": {
+            "mechanism": {
+              "const": "seatbelt-per-run"
+            },
+            "profileSHA256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mechanism",
+            "profileSHA256"
+          ],
+          "type": "object"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "specGeneration": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "type": {
+          "const": "bootstrap"
+        },
+        "vmId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "workerInstanceId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "vmId",
+        "runId",
+        "workerInstanceId",
+        "specGeneration",
+        "protocol",
+        "requiredFeatures",
+        "runtimeDigest",
+        "deviceProfileMajor",
+        "sandbox",
+        "descriptors"
+      ],
+      "type": "object"
+    },
+    "ControlRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "nonce": {
+          "pattern": "^[0-9a-f]{32,128}$",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "status",
+            "stop"
+          ]
+        },
+        "proof": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "control-request"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "operation",
+        "runId",
+        "nonce",
+        "proof"
+      ],
+      "type": "object"
+    },
+    "ControlResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "helperStatus": {
+          "enum": [
+            "starting",
+            "ready",
+            "absent",
+            "stopped"
+          ]
+        },
+        "lastJournalSequence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nonce": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "starting",
+            "ready",
+            "degraded",
+            "stopping",
+            "stopped"
+          ]
+        },
+        "proof": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "https://koala.dev/contracts/v1/common.schema.json#/$defs/ProtocolVersion"
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "control-response"
+        },
+        "workerInstanceId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "runId",
+        "workerInstanceId",
+        "nonce",
+        "proof",
+        "protocol",
+        "phase",
+        "lastJournalSequence",
+        "helperStatus"
+      ],
+      "type": "object"
+    },
+    "JournalRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "hostTimestamp": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "kind": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "sequence": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "workerInstanceId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "runId",
+        "workerInstanceId",
+        "sequence",
+        "kind",
+        "hostTimestamp",
+        "payload"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/worker-ipc.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

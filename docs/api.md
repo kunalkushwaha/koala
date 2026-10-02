@@ -1,6 +1,10 @@
 # Koala local API and CLI contract
 
-**Status:** proposed v0.1 contract accompanying the [architecture design](design.md). Endpoints, examples, defaults, and names here specify intended behavior; they are not a working API. An OpenAPI schema and generated compatibility tests are implementation-phase deliverables. This document is the semantic contract to review before generating them.
+**Status:** frozen v0.1 semantic contract accompanying the
+[architecture design](design.md). The machine-readable
+[OpenAPI 3.1 document](contracts/openapi.json), component schemas and compatibility
+fixtures are the F10 implementation baseline. This still specifies intended API
+behavior; it does not claim that the production server exists.
 
 ## Transport and access
 

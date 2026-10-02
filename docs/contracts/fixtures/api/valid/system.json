@@ -1,0 +1,13 @@
+{
+  "instance": {
+    "apiVersion": "v1",
+    "capabilities": {
+      "cloning": false,
+      "gpuDelegation": false,
+      "livePolicyReplacement": false,
+      "peerVMGrants": false,
+      "snapshots": false
+    }
+  },
+  "schema": "https://koala.dev/contracts/v1/public-api.schema.json#/$defs/SystemResponse"
+}

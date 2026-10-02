@@ -1,0 +1,32 @@
+{
+  "instance": {
+    "descriptors": {
+      "auth-secret": 4,
+      "bootstrap-manifest": 3,
+      "control-listener": 13,
+      "network-lifecycle": 12,
+      "packet-socket": 8
+    },
+    "deviceProfileMajor": 1,
+    "protocol": {
+      "major": 1,
+      "minor": 0
+    },
+    "requiredFeatures": [
+      "exec",
+      "recovery"
+    ],
+    "runId": "run-1",
+    "runtimeDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "sandbox": {
+      "mechanism": "seatbelt-per-run",
+      "profileSHA256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "schemaVersion": 1,
+    "specGeneration": 1,
+    "type": "bootstrap",
+    "vmId": "vm-1",
+    "workerInstanceId": "worker-1"
+  },
+  "schema": "https://koala.dev/contracts/v1/worker-ipc.schema.json#/$defs/Bootstrap"
+}

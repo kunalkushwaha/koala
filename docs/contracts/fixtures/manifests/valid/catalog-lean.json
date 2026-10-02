@@ -1,0 +1,23 @@
+{
+  "instance": {
+    "catalogId": "lean-linux-arm64-v1",
+    "catalogVersion": 1,
+    "imageDigest": "sha256:28a33e0390da2b341d05e53803c6766977039baedfc8a82a4910d5acc4755b66",
+    "platform": "linux/arm64",
+    "profile": "lean",
+    "provenance": {
+      "packageLockSHA256": "4c1836052eafcbc944c403fb23ded06562962d2402c9dcc651495a32300614df",
+      "sourceReference": "ghcr.io/linuxcontainers/alpine:3.20"
+    },
+    "resources": {
+      "diskMiB": 1024,
+      "measured": true,
+      "memoryMiB": 384,
+      "status": "candidate",
+      "vcpus": 1
+    },
+    "runtimeFamily": "lean-v1",
+    "schemaVersion": 1
+  },
+  "schema": "https://koala.dev/contracts/v1/catalog-manifest.schema.json#/$defs/CatalogManifest"
+}

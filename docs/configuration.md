@@ -1,6 +1,10 @@
 # Configuration contract
 
-Status: v0.1 design contract. No parser is implemented yet. Public API, configuration-file, database, worker and guest protocol versions evolve independently.
+Status: frozen v0.1 contract. The
+[configuration schema](contracts/schemas/configuration.schema.json) and fixtures
+are the F10 implementation baseline. No production parser is implemented yet.
+Public API, configuration-file, database, worker and guest protocol versions
+evolve independently.
 
 ## VM files
 
@@ -76,4 +80,11 @@ The runtime socket location comes from the OS per-user temporary directory. A CL
 
 ## Version changes
 
-Each file declares its schema version. Unknown versions fail with a supported-version list; never attempt a permissive fallback. A future migration command reads an old file and writes a new file for review without mutating VMs. Within a version, newly optional fields require explicit capability support; readers reject unknown request fields to prevent misspelled grants. The implementation phase publishes JSON Schema alongside the OpenAPI contract and validates examples against both. The accepted baseline includes explicit lean/full profiles, stopped-only network policy edits, and rejection of peer-VM grants.
+Each file declares its schema version. Unknown versions fail with a
+supported-version list; never attempt a permissive fallback. A future migration
+command reads an old file and writes a new file for review without mutating VMs.
+Within a version, newly optional fields require explicit capability support;
+readers reject unknown request fields to prevent misspelled grants. F10 publishes
+JSON Schema alongside the OpenAPI contract and validates examples against both.
+The accepted baseline includes explicit lean/full profiles, stopped-only network
+policy edits, and rejection of peer-VM grants.

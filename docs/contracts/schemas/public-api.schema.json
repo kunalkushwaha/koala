@@ -1,0 +1,176 @@
+{
+  "$defs": {
+    "ExecutionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "items": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "minItems": 1,
+          "type": "array"
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "terminal": {
+          "type": "boolean"
+        },
+        "timeoutSeconds": {
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "arguments"
+      ],
+      "type": "object"
+    },
+    "RuntimeUpdate": {
+      "additionalProperties": false,
+      "properties": {
+        "bundleDigest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "rollback": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bundleDigest"
+      ],
+      "type": "object"
+    },
+    "SystemResponse": {
+      "additionalProperties": true,
+      "properties": {
+        "apiVersion": {
+          "const": "v1"
+        },
+        "capabilities": {
+          "additionalProperties": true,
+          "properties": {
+            "cloning": {
+              "const": false
+            },
+            "gpuDelegation": {
+              "const": false
+            },
+            "livePolicyReplacement": {
+              "const": false
+            },
+            "peerVMGrants": {
+              "const": false
+            },
+            "snapshots": {
+              "const": false
+            }
+          },
+          "required": [
+            "snapshots",
+            "cloning",
+            "gpuDelegation",
+            "peerVMGrants",
+            "livePolicyReplacement"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "UnsupportedCapability": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "enum": [
+            "snapshots",
+            "cloning",
+            "gpuDelegation",
+            "peerVMGrants",
+            "livePolicyReplacement"
+          ]
+        }
+      },
+      "required": [
+        "capability"
+      ],
+      "type": "object"
+    },
+    "VMCreateRequest": {
+      "$ref": "https://koala.dev/contracts/v1/vm-spec.schema.json#/$defs/VMSpec"
+    },
+    "VMResponse": {
+      "additionalProperties": true,
+      "properties": {
+        "appliedNetworkSpecGeneration": {
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "bootSpecGeneration": {
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "observedState": {
+          "enum": [
+            "Creating",
+            "Stopped",
+            "Starting",
+            "Running",
+            "Degraded",
+            "Stopping",
+            "TerminationUnknown",
+            "Failed",
+            "Deleting",
+            "Deleted"
+          ]
+        },
+        "routeRevision": {
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "spec": {
+          "$ref": "https://koala.dev/contracts/v1/vm-spec.schema.json#/$defs/VMSpec"
+        },
+        "specGeneration": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "specGeneration",
+        "observedState",
+        "spec"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/public-api.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

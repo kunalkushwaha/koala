@@ -48,7 +48,13 @@ flowchart TB
     worker -.->|Authorized operations only| gpu
 ```
 
-Repeat the worker, network session/stack, and guest for every running VM. The network helper may be dedicated, shared per user, or pooled; the deployment choice follows phase-1 measurements through the same session interface. The manager and cache are shared within one macOS user account. No common Ethernet bridge connects guests. Count attributable Apple framework/XPC processes as well as Koala processes in overhead measurements. See [ADR 0001](decisions/0001-network-backend.md).
+Repeat the worker, dedicated network helper/stack, and guest for every running VM.
+F07 selected one helper per VM for the v0.1 failure and compromise boundary; the
+placement-independent provider interface preserves measured shared/pool options
+for a future release. The manager and cache are shared within one macOS user
+account. No common Ethernet bridge connects guests. Count attributable Apple
+framework/XPC processes as well as Koala processes in overhead measurements. See
+[ADR 0001](decisions/0001-network-backend.md).
 
 ### Components and authority
 
@@ -58,7 +64,7 @@ Repeat the worker, network session/stack, and guest for every running VM. The ne
 | `koalad` | Swift | Durable operations, VM specifications, policy, image references, admission, worker supervision | State directory, credential references, spawning signed helpers; never executes guest commands on macOS |
 | `koala-vm` | Swift | Own one `VZVirtualMachine`, device configuration, guest RPC, execution sessions, bounded log spool | This VM's disks, granted directories, per-VM sockets; no registry credentials |
 | `koala-image` | Swift with selected Apple libraries | Fetch verified blobs and construct immutable Linux filesystem images | Staging/cache files; short-lived registry authorization where needed; no VM control socket |
-| `koala-net` | Go helper using gVisor netstack; placement measured in phase 1 | Per-VM Ethernet endpoint, TCP/UDP flows, DNS, publishing, host-side network policy | Network sockets and inherited per-VM control/packet descriptors; no VM disks or secrets |
+| `koala-net` | Dedicated Go helper using gVisor netstack | Per-VM Ethernet endpoint, TCP/UDP flows, DNS, publishing, host-side network policy | Network sockets and inherited per-VM control/packet descriptors; no VM disks or secrets |
 | Linux guest agent | Lean: pinned Swift `vminitd` adapter; full: guest-control service under systemd | Mount/setup integration, processes, PTYs, file transfer, lifecycle | Guest root only; responses treated as untrusted by host |
 | GPU broker | Deferred | Serve explicitly granted GPU operations | To be scoped separately; never an arbitrary host command executor |
 
@@ -90,7 +96,19 @@ Set `ProcessType=Interactive` for the user-requested VM service rather than the 
 
 ### Host sandbox target
 
-Use macOS App Sandbox profiles/entitlements for helpers where supported, with only per-VM file grants and required IPC/network permissions. The image extraction stage should have no network or Keychain access once blobs are downloaded. The packet helper needs network access but no general host file access. The worker needs VZ and its explicitly granted files, not outbound internet access of its own. Dynamic file grants and inherited-descriptor behavior must be tested with the shipped signing arrangement.
+Use App Sandbox for the dedicated network helper and image extractor. The network
+helper has client-network authority and no general user-file or Keychain access;
+the extractor has neither network nor Keychain authority and writes only exact
+preopened outputs after a sandboxed validation pass. F09 found that App Sandbox
+directory URLs cannot cross into the Virtualization XPC service through the
+worker's `/dev/fd` namespace. The v0.1 worker therefore uses a mode-0600,
+deny-default, per-run Seatbelt profile containing exact canonical VZ resources,
+share roots and required bounded extension issuance. Packet and helper-lifecycle
+authority remain inherited descriptors. The worker has the virtualization
+entitlement and no outbound network permission. Because custom Seatbelt profiles
+and `sandbox-exec` are deprecated, R02 must repeat this exact boundary with the
+Developer ID signed, hardened and notarized package; failure reopens the worker
+sandbox architecture before release.
 
 All processes still run as the controlling user. Until these sandbox profiles are validated, a same-UID process boundary provides crash containment but is not a proven filesystem security boundary after a host-process compromise. A sandbox incompatibility is a design gate, not grounds for describing an unsandboxed build as hardened. Protection against compromised macOS, its hypervisor, or the controlling developer is outside the agreed threat model.
 

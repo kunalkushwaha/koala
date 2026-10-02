@@ -1,0 +1,89 @@
+{
+  "$defs": {
+    "Envelope": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": true,
+          "maxProperties": 64,
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "hostPath",
+                "hostExecutable",
+                "hostSocket",
+                "credentialLookup"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "requestId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "enum": [
+            "Hello",
+            "HelloReply",
+            "Prepare",
+            "Prepared",
+            "ExecStart",
+            "ExecStarted",
+            "ExecExited",
+            "ExecQuery",
+            "ExecStatus",
+            "ExecInputEOF",
+            "ExecResize",
+            "ExecSignal",
+            "TransferOpen",
+            "TransferCommit",
+            "TransferCancel",
+            "CollectStats",
+            "Shutdown",
+            "Ping",
+            "Pong",
+            "Error"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "requestId",
+        "runId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "FrameLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "maxControlBytes": {
+          "const": 1048576
+        },
+        "maxDataBytes": {
+          "const": 65536
+        },
+        "maxStreamBufferBytes": {
+          "const": 4194304
+        }
+      },
+      "required": [
+        "maxControlBytes",
+        "maxDataBytes",
+        "maxStreamBufferBytes"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/guest-control.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,6 +1,10 @@
 # State store and recovery contract
 
-The manager is the only writer to SQLite. [state.sql](contracts/state.sql) defines schema version 1 as a design artifact; it is not an installed database or runtime migration. Enable foreign keys, WAL and `synchronous=FULL`. Hold a separate exclusive manager lock. Bound transaction duration; never perform downloads, VZ calls or guest RPC within a transaction.
+The manager is the only writer to SQLite. [state.sql](contracts/state.sql) is the
+frozen F10 schema-version-1 contract; it is not an installed database or runtime
+migration. Enable foreign keys, WAL and `synchronous=FULL`. Hold a separate
+exclusive manager lock. Bound transaction duration; never perform downloads, VZ
+calls or guest RPC within a transaction.
 
 ## Records and authority
 

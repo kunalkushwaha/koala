@@ -79,7 +79,18 @@ CREATE TABLE executions (
     finished_at TEXT,
     logs_truncated INTEGER NOT NULL DEFAULT 0 CHECK (logs_truncated IN (0,1)),
     vm_stopped_for_enforcement INTEGER NOT NULL DEFAULT 0
-        CHECK (vm_stopped_for_enforcement IN (0,1))
+        CHECK (vm_stopped_for_enforcement IN (0,1)),
+    CHECK (
+      (state IN ('pending','running') AND reason IS NULL AND finished_at IS NULL
+       AND exit_code IS NULL AND signal IS NULL)
+      OR
+      (state = 'completed' AND reason IN ('exited','signaled') AND finished_at IS NOT NULL)
+      OR
+      (state = 'failed' AND reason IN ('timed_out','cancelled','lost','start_failed')
+       AND finished_at IS NOT NULL)
+    ),
+    CHECK (reason = 'exited' OR exit_code IS NULL),
+    CHECK (reason = 'signaled' OR signal IS NULL)
 );
 
 CREATE TABLE artifacts (
@@ -99,7 +110,7 @@ CREATE TABLE artifact_refs (
 CREATE TABLE disks (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('writable','volume')),
-    name TEXT UNIQUE,
+    name TEXT,
     vm_id TEXT REFERENCES vms(id),
     relative_path TEXT NOT NULL UNIQUE,
     file_identity TEXT,
@@ -108,6 +119,8 @@ CREATE TABLE disks (
     CHECK ((kind = 'writable' AND vm_id IS NOT NULL) OR
            (kind = 'volume' AND vm_id IS NULL AND name IS NOT NULL))
 );
+CREATE UNIQUE INDEX disk_active_volume_name ON disks(name)
+    WHERE kind = 'volume' AND state <> 'deleted';
 CREATE TABLE disk_attachments (
     disk_id TEXT NOT NULL REFERENCES disks(id),
     vm_id TEXT NOT NULL REFERENCES vms(id),
@@ -136,8 +149,33 @@ CREATE TABLE reservations (
     operation_id TEXT REFERENCES operations(id),
     kind TEXT NOT NULL CHECK (kind IN ('guest_memory','host_overhead','preparation','disk_growth')),
     bytes INTEGER NOT NULL CHECK (bytes >= 0),
-    released_at TEXT
+    released_at TEXT,
+    CHECK ((run_id IS NOT NULL) <> (operation_id IS NOT NULL)),
+    CHECK ((run_id IS NULL OR kind IN ('guest_memory','host_overhead','disk_growth')) AND
+           (operation_id IS NULL OR kind IN ('preparation','disk_growth')))
 );
+CREATE TRIGGER reservation_vm_insert BEFORE INSERT ON reservations
+BEGIN
+  SELECT CASE
+    WHEN NEW.run_id IS NOT NULL AND
+         (SELECT vm_id FROM runs WHERE id = NEW.run_id) IS NOT NEW.vm_id
+      THEN RAISE(ABORT, 'reservation vm does not match run')
+    WHEN NEW.operation_id IS NOT NULL AND
+         (SELECT vm_id FROM operations WHERE id = NEW.operation_id) IS NOT NEW.vm_id
+      THEN RAISE(ABORT, 'reservation vm does not match operation')
+  END;
+END;
+CREATE TRIGGER reservation_vm_update BEFORE UPDATE ON reservations
+BEGIN
+  SELECT CASE
+    WHEN NEW.run_id IS NOT NULL AND
+         (SELECT vm_id FROM runs WHERE id = NEW.run_id) IS NOT NEW.vm_id
+      THEN RAISE(ABORT, 'reservation vm does not match run')
+    WHEN NEW.operation_id IS NOT NULL AND
+         (SELECT vm_id FROM operations WHERE id = NEW.operation_id) IS NOT NEW.vm_id
+      THEN RAISE(ABORT, 'reservation vm does not match operation')
+  END;
+END;
 CREATE TABLE cleanup_intents (
     vm_id TEXT PRIMARY KEY REFERENCES vms(id),
     operation_id TEXT REFERENCES operations(id),

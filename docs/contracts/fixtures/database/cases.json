@@ -1,0 +1,18 @@
+{
+  "cases": [
+    "deferred-vm-first-spec",
+    "active-vm-name-reuse-rejected",
+    "deleted-vm-name-reuse-allowed",
+    "active-volume-name-reuse-rejected",
+    "deleted-volume-name-reuse-allowed",
+    "orphan-reservation-rejected",
+    "reservation-vm-mismatch-rejected",
+    "execution-terminal-shape-rejected",
+    "duplicate-worker-sequence-rejected",
+    "one-unterminated-run-rejected",
+    "one-live-disk-lease-rejected",
+    "integrity-check",
+    "foreign-key-check"
+  ],
+  "schemaVersion": 1
+}

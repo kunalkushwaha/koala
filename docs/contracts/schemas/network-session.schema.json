@@ -1,0 +1,290 @@
+{
+  "$defs": {
+    "Activation": {
+      "additionalProperties": false,
+      "properties": {
+        "aliases": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "finalAddress": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "guestAddress": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "guestAddress",
+              "finalAddress"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "descriptors": {
+          "additionalProperties": false,
+          "properties": {
+            "network-lifecycle": {
+              "minimum": 3,
+              "type": "integer"
+            },
+            "packet-socket": {
+              "minimum": 3,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "packet-socket",
+            "network-lifecycle"
+          ],
+          "type": "object"
+        },
+        "gateway": {
+          "additionalProperties": false,
+          "properties": {
+            "ipv4": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "mac": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "ipv4",
+            "mac"
+          ],
+          "type": "object"
+        },
+        "grants": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "address": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "port": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "protocol": {
+                "enum": [
+                  "tcp",
+                  "udp"
+                ]
+              }
+            },
+            "required": [
+              "protocol",
+              "address",
+              "port"
+            ],
+            "type": "object"
+          },
+          "maxItems": 8192,
+          "type": "array"
+        },
+        "guest": {
+          "additionalProperties": false,
+          "properties": {
+            "ipv4": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "mac": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "ipv4",
+            "mac"
+          ],
+          "type": "object"
+        },
+        "policyDigest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "policySchemaVersion": {
+          "const": 1
+        },
+        "prohibitedPrefixes": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quotas": {
+          "additionalProperties": false,
+          "properties": {
+            "maxFlows": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxPendingDials": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "maxFlows",
+            "maxPendingDials"
+          ],
+          "type": "object"
+        },
+        "routeRevision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "specGeneration": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "vmId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "policySchemaVersion",
+        "vmId",
+        "runId",
+        "specGeneration",
+        "routeRevision",
+        "policyDigest",
+        "guest",
+        "gateway",
+        "prohibitedPrefixes",
+        "grants",
+        "aliases",
+        "quotas",
+        "descriptors"
+      ],
+      "type": "object"
+    },
+    "Control": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "suspend",
+                "close"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "policyDigest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "prohibitedPrefixes": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "routeRevision": {
+              "minimum": 2,
+              "type": "integer"
+            },
+            "type": {
+              "const": "resume"
+            }
+          },
+          "required": [
+            "type",
+            "routeRevision",
+            "policyDigest",
+            "prohibitedPrefixes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Event": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "type": "object"
+        },
+        "kind": {
+          "enum": [
+            "ready",
+            "flow-open",
+            "flow-close",
+            "frame-denied",
+            "suspended",
+            "resumed",
+            "closed"
+          ]
+        },
+        "routeRevision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "sequence": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "runId",
+        "sequence",
+        "kind",
+        "routeRevision"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://koala.dev/contracts/v1/network-session.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

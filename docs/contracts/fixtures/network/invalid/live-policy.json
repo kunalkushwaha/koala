@@ -1,0 +1,9 @@
+{
+  "expectedCode": "UNSUPPORTED_CAPABILITY",
+  "expectedPointer": "/type",
+  "instance": {
+    "grants": [],
+    "type": "replace-policy"
+  },
+  "schema": "https://koala.dev/contracts/v1/network-session.schema.json#/$defs/Control"
+}

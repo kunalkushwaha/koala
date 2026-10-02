@@ -1,6 +1,14 @@
 # Guest control protocol v1
 
-Status: semantic and framing contract for the Koala guest adapter. This is not a claim that Apple's `vminitd` already implements this wire format. Phase 1 either implements this adapter over the pinned upstream agent or records a reviewed mapping to its existing protocol before freezing a wire schema. The lean profile uses direct init/agent supervision; the full profile runs the guest-control agent as a systemd service. Both implement the same host-facing contract.
+Status: frozen logical Koala guest-adapter contract. The
+[message schema](contracts/schemas/guest-control.schema.json) and normalized
+[lean](contracts/fixtures/guest/lean/transcript.jsonl) and
+[full](contracts/fixtures/guest/full/transcript.jsonl) transcripts are the F10
+baseline. This does not claim that Apple's `vminitd` directly implements Koala's
+wire format: each runtime manifest pins the reviewed mapping to upstream
+`com.apple.containerization.sandbox.v3`. The lean profile uses direct init/agent
+supervision; the full profile runs the guest-control agent as a systemd service.
+Both implement the same host-facing contract.
 
 ## Transport and identity
 

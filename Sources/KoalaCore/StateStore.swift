@@ -1,0 +1,607 @@
+import Darwin
+import Foundation
+
+public actor StateStore {
+    public static let supportedSchemaVersion = 1
+
+    @_spi(Testing) public static func bundledSchemaData() throws -> Data {
+        guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
+            throw StateStoreError.migrationFailed("bundled state-v1.sql missing")
+        }
+        return try Data(contentsOf: url)
+    }
+
+    public let root: URL
+    public let databaseURL: URL
+    public let managerID: String
+
+    private let managerLock: ManagerLock
+    private let database: SQLiteConnection
+    private let testing: StateStoreTestingOptions
+    private let backupDirectory: URL
+    private let emergencyReserveURL: URL
+
+    public init(root: URL, managerID: String = UUID().uuidString.lowercased()) throws {
+        try self.init(root: root, managerID: managerID, testing: StateStoreTestingOptions())
+    }
+
+    @_spi(Testing) public init(
+        root: URL, managerID: String = UUID().uuidString.lowercased(),
+        testing: StateStoreTestingOptions
+    ) throws {
+        self.root = root.standardizedFileURL
+        self.databaseURL = self.root.appendingPathComponent("state.sqlite3")
+        self.backupDirectory = self.root.appendingPathComponent("backups", isDirectory: true)
+        self.emergencyReserveURL = self.root.appendingPathComponent("emergency.reserve")
+        self.managerID = managerID
+        self.testing = testing
+
+        try FileManager.default.createDirectory(
+            at: self.root, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        try Self.requireOwnedDirectory(self.root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: self.root.path)
+        let startedAt = ISO8601DateFormatter().string(from: Date())
+        self.managerLock = try ManagerLock(
+            url: self.root.appendingPathComponent("manager.lock"),
+            managerID: managerID, startedAt: startedAt)
+
+        let existed = FileManager.default.fileExists(atPath: self.databaseURL.path)
+        if existed { try Self.requireOwnedRegularFile(self.databaseURL) }
+        self.database = try SQLiteConnection(path: self.databaseURL.path)
+        do {
+            let installedVersion = Int(try database.scalarInt("PRAGMA user_version;"))
+            if installedVersion > Self.supportedSchemaVersion {
+                throw StateStoreError.unsupportedDowngrade(
+                    found: installedVersion, supported: Self.supportedSchemaVersion)
+            }
+            try database.configure()
+            try Self.migrate(
+                database: database, root: self.root, backupDirectory: backupDirectory,
+                preexisting: existed, testing: testing)
+            if let maximumPageCount = testing.maximumPageCount {
+                try database.executeScript("PRAGMA max_page_count = \(maximumPageCount);")
+            }
+            try Self.ensureEmergencyReserve(
+                at: emergencyReserveURL, byteCount: testing.emergencyReserveBytes)
+            guard chmod(self.databaseURL.path, 0o600) == 0 else {
+                throw StateStoreError.sqlite(code: errno, message: "secure database permissions")
+            }
+        } catch {
+            database.close()
+            throw error
+        }
+    }
+
+    deinit {
+        // Keep the exclusive manager lock held until SQLite has released all
+        // database and WAL descriptors.
+        database.close()
+    }
+
+    public func createVM(_ request: VMCreation) throws -> VMSnapshot {
+        try requireNonempty([
+            request.id, request.name, request.imageDigest, request.runtimeDigest,
+            request.profileID, request.operationID, request.createdAt,
+        ])
+        if request.mode == .job && request.cleanupPolicy != .remove {
+            throw StateStoreError.invalidInput("job cleanup policy must be remove")
+        }
+        let spec = try CanonicalJSON.objectString(request.normalizedSpec)
+        let snapshot = try database.transaction {
+            try database.execute(
+                """
+                INSERT INTO vms
+                  (id,name,mode,current_spec_generation,observed_state,cleanup_policy,created_at)
+                VALUES (?,?,?,1,'Creating',?,?);
+                """, [.text(request.id), .text(request.name), .text(request.mode.rawValue),
+                       .text(request.cleanupPolicy.rawValue), .text(request.createdAt)])
+            try database.execute(
+                """
+                INSERT INTO vm_specs
+                  (vm_id,generation,normalized_json,image_digest,runtime_digest,profile_id,created_at)
+                VALUES (?,1,?,?,?,?,?);
+                """, [.text(request.id), .text(spec), .text(request.imageDigest),
+                       .text(request.runtimeDigest), .text(request.profileID), .text(request.createdAt)])
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,kind,state,checkpoint,created_at)
+                VALUES (?,?,'create','pending','accepted',?);
+                """, [.text(request.operationID), .text(request.id), .text(request.createdAt)])
+            if request.mode == .job {
+                try database.execute(
+                    """
+                    INSERT INTO cleanup_intents (vm_id,operation_id,state,checkpoint)
+                    VALUES (?,?,'armed','created');
+                    """, [.text(request.id), .text(request.operationID)])
+            }
+            crashIfRequested(.afterCreateRowsBeforeCommit)
+            return try vmSnapshot(id: request.id)
+        }
+        crashIfRequested(.afterCreateCommit)
+        return snapshot
+    }
+
+    @discardableResult
+    public func appendSpec(_ request: SpecAppend) throws -> Int64 {
+        let spec = try CanonicalJSON.objectString(request.normalizedSpec)
+        return try database.transaction {
+            guard let row = try database.rows(
+                """
+                SELECT v.current_spec_generation,v.observed_state,s.profile_id
+                FROM vms v JOIN vm_specs s
+                  ON s.vm_id=v.id AND s.generation=v.current_spec_generation
+                WHERE v.id=? AND v.deleted_at IS NULL;
+                """, [.text(request.vmID)]).first,
+                  let actual = row.integer("current_spec_generation") else {
+                throw StateStoreError.notFound("vm \(request.vmID)")
+            }
+            guard row.text("observed_state") == VMObservedState.stopped.rawValue else {
+                throw StateStoreError.invalidInput("VM must be stopped before spec replacement")
+            }
+            guard row.text("profile_id") == request.profileID else {
+                throw StateStoreError.invalidInput("VM profile identity is immutable")
+            }
+            guard actual == request.expectedGeneration else {
+                throw StateStoreError.generationConflict(
+                    expected: request.expectedGeneration, actual: actual)
+            }
+            let generation = actual + 1
+            try database.execute(
+                """
+                INSERT INTO vm_specs
+                  (vm_id,generation,normalized_json,image_digest,runtime_digest,profile_id,created_at)
+                VALUES (?,?,?,?,?,?,?);
+                """, [.text(request.vmID), .integer(generation), .text(spec),
+                       .text(request.imageDigest), .text(request.runtimeDigest),
+                       .text(request.profileID), .text(request.createdAt)])
+            let changed = try database.execute(
+                "UPDATE vms SET current_spec_generation=? WHERE id=? AND current_spec_generation=?;",
+                [.integer(generation), .text(request.vmID), .integer(actual)])
+            guard changed == 1 else {
+                throw StateStoreError.generationConflict(expected: actual, actual: actual + 1)
+            }
+            return generation
+        }
+    }
+
+    public func createDisk(_ request: DiskCreation) throws {
+        guard request.capacityBytes > 0 else {
+            throw StateStoreError.invalidInput("disk capacity must be positive")
+        }
+        switch request.kind {
+        case .writable where request.vmID == nil:
+            throw StateStoreError.invalidInput("writable disk requires vmID")
+        case .volume where request.vmID != nil || request.name == nil:
+            throw StateStoreError.invalidInput("volume requires name and no vmID")
+        default: break
+        }
+        try database.execute(
+            """
+            INSERT INTO disks
+              (id,kind,name,vm_id,relative_path,file_identity,capacity_bytes,state)
+            VALUES (?,?,?,?,?,?,?,'ready');
+            """, [.text(request.id), .text(request.kind.rawValue), optional(request.name),
+                   optional(request.vmID), .text(request.relativePath),
+                   optional(request.fileIdentity), .integer(request.capacityBytes)])
+    }
+
+    public func markVMStopped(_ vmID: String) throws {
+        let changed = try database.execute(
+            "UPDATE vms SET observed_state='Stopped' WHERE id=? AND observed_state='Creating';",
+            [.text(vmID)])
+        guard changed == 1 else { throw StateStoreError.notFound("creating vm \(vmID)") }
+    }
+
+    public func beginRun(_ request: RunCreation) throws -> RunSnapshot {
+        try database.transaction {
+            guard let vm = try database.rows(
+                "SELECT current_spec_generation,observed_state FROM vms WHERE id=? AND deleted_at IS NULL;",
+                [.text(request.vmID)]).first else {
+                throw StateStoreError.notFound("vm \(request.vmID)")
+            }
+            guard vm.text("observed_state") == VMObservedState.stopped.rawValue,
+                  let generation = vm.integer("current_spec_generation") else {
+                throw StateStoreError.invalidInput("VM must be stopped before start")
+            }
+            try database.execute(
+                """
+                INSERT INTO runs
+                  (id,vm_id,boot_spec_generation,applied_network_spec_generation,
+                   owner_instance_id,owner_pid,owner_start_identity,started_at)
+                VALUES (?,?,?,?,?,?,?,?);
+                """, [.text(request.id), .text(request.vmID), .integer(generation),
+                       .integer(generation), .text(request.ownerInstanceID),
+                       request.ownerPID.map { .integer(Int64($0)) } ?? .null,
+                       optional(request.ownerStartIdentity), .text(request.createdAt)])
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,run_id,kind,state,checkpoint,created_at)
+                VALUES (?,?,?,'start','running','run-recorded',?);
+                """, [.text(request.operationID), .text(request.vmID), .text(request.id),
+                       .text(request.createdAt)])
+            for lease in request.leases {
+                try database.execute(
+                    """
+                    INSERT INTO leases
+                      (id,disk_id,run_id,owner_instance_id,acquired_at)
+                    VALUES (?,?,?,?,?);
+                    """, [.text(lease.id), .text(lease.diskID), .text(request.id),
+                           .text(request.ownerInstanceID), .text(request.createdAt)])
+            }
+            for reservation in request.reservations {
+                guard reservation.bytes >= 0 else {
+                    throw StateStoreError.invalidInput("reservation bytes must be nonnegative")
+                }
+                try database.execute(
+                    """
+                    INSERT INTO reservations
+                      (id,vm_id,run_id,kind,bytes)
+                    VALUES (?,?,?,?,?);
+                    """, [.text(reservation.id), .text(request.vmID), .text(request.id),
+                           .text(reservation.kind.rawValue), .integer(reservation.bytes)])
+            }
+            try database.execute(
+                "UPDATE vms SET observed_state='Starting' WHERE id=?;", [.text(request.vmID)])
+        }
+        return try runSnapshot(id: request.id)
+    }
+
+    public func advanceOperation(
+        id: String, state: OperationState, checkpoint: String,
+        resultJSON: Data? = nil, errorCode: String? = nil, completedAt: String? = nil
+    ) throws {
+        let terminal = [.succeeded, .failed, .cancelled].contains(state)
+        guard terminal == (completedAt != nil) else {
+            throw StateStoreError.invalidInput(
+                terminal ? "terminal operation requires completedAt"
+                         : "nonterminal operation cannot have completedAt")
+        }
+        let result = try resultJSON.map(CanonicalJSON.objectString)
+        let changed = try database.execute(
+            """
+            UPDATE operations SET state=?,checkpoint=?,result_json=?,error_code=?,completed_at=?
+            WHERE id=?;
+            """, [.text(state.rawValue), .text(checkpoint), optional(result),
+                   optional(errorCode), optional(completedAt), .text(id)])
+        guard changed == 1 else { throw StateStoreError.notFound("operation \(id)") }
+    }
+
+    public func updateCleanupIntent(
+        vmID: String, state: String, checkpoint: String,
+        retryAfter: String? = nil, lastError: String? = nil
+    ) throws {
+        let states = ["armed", "waiting_termination", "removing", "done"]
+        guard let requested = states.firstIndex(of: state) else {
+            throw StateStoreError.invalidInput("cleanup state")
+        }
+        try database.transaction {
+            guard let currentState = try database.rows(
+                "SELECT state FROM cleanup_intents WHERE vm_id=?;", [.text(vmID)])
+                .first?.text("state"), let current = states.firstIndex(of: currentState) else {
+                throw StateStoreError.notFound("cleanup \(vmID)")
+            }
+            guard requested == current || requested == current + 1 else {
+                throw StateStoreError.invalidInput("cleanup transition \(currentState) -> \(state)")
+            }
+            try database.execute(
+                """
+                UPDATE cleanup_intents
+                SET state=?,checkpoint=?,retry_after=?,last_error=? WHERE vm_id=?;
+                """, [.text(state), .text(checkpoint), optional(retryAfter),
+                       optional(lastError), .text(vmID)])
+        }
+    }
+
+    @discardableResult
+    public func ingestWorkerEvents(runID: String, events: [WorkerEventInput]) throws -> Int64 {
+        let canonical = try events.map { event in
+            (event, try CanonicalJSON.objectString(event.metadata))
+        }
+        return try database.transaction {
+            guard var highWater = try database.rows(
+                "SELECT last_ingested_sequence FROM runs WHERE id=?;", [.text(runID)])
+                .first?.integer("last_ingested_sequence") else {
+                throw StateStoreError.notFound("run \(runID)")
+            }
+            for (event, metadata) in canonical {
+                guard event.sequence > 0 else {
+                    throw StateStoreError.invalidInput("worker sequence must be positive")
+                }
+                if event.sequence <= highWater {
+                    if let existing = try database.rows(
+                        "SELECT type,metadata_json FROM worker_events WHERE run_id=? AND sequence=?;",
+                        [.text(runID), .integer(event.sequence)]).first,
+                       existing.text("type") != event.type || existing.text("metadata_json") != metadata {
+                        throw StateStoreError.journalConflict(sequence: event.sequence)
+                    }
+                    continue
+                }
+                let expected = highWater + 1
+                guard event.sequence == expected else {
+                    throw StateStoreError.journalGap(expected: expected, found: event.sequence)
+                }
+                try database.execute(
+                    """
+                    INSERT INTO worker_events (run_id,sequence,type,metadata_json,received_at)
+                    VALUES (?,?,?,?,?);
+                    """, [.text(runID), .integer(event.sequence), .text(event.type),
+                           .text(metadata), .text(event.receivedAt)])
+                highWater = event.sequence
+            }
+            try database.execute(
+                "UPDATE runs SET last_ingested_sequence=? WHERE id=?;",
+                [.integer(highWater), .text(runID)])
+            return highWater
+        }
+    }
+
+    public func pruneWorkerEvents(runID: String, through sequence: Int64) throws -> Int32 {
+        guard let highWater = try database.rows(
+            "SELECT last_ingested_sequence FROM runs WHERE id=?;", [.text(runID)])
+            .first?.integer("last_ingested_sequence") else {
+            throw StateStoreError.notFound("run \(runID)")
+        }
+        guard sequence <= highWater else {
+            throw StateStoreError.invalidInput("cannot prune beyond high-water mark")
+        }
+        return try database.execute(
+            "DELETE FROM worker_events WHERE run_id=? AND sequence<=?;",
+            [.text(runID), .integer(sequence)])
+    }
+
+    public func confirmTermination(
+        runID: String, at timestamp: String, evidence: Data, operationID: String
+    ) throws {
+        let canonicalEvidence = try CanonicalJSON.objectString(evidence)
+        try database.transaction {
+            guard let vmID = try database.rows(
+                "SELECT vm_id FROM runs WHERE id=? AND termination_confirmed_at IS NULL;",
+                [.text(runID)]).first?.text("vm_id") else {
+                throw StateStoreError.notFound("unterminated run \(runID)")
+            }
+            try database.execute(
+                "UPDATE runs SET termination_confirmed_at=?,termination_evidence=? WHERE id=?;",
+                [.text(timestamp), .text(canonicalEvidence), .text(runID)])
+            try database.execute(
+                "UPDATE leases SET released_at=? WHERE run_id=? AND released_at IS NULL;",
+                [.text(timestamp), .text(runID)])
+            try database.execute(
+                "UPDATE reservations SET released_at=? WHERE run_id=? AND released_at IS NULL;",
+                [.text(timestamp), .text(runID)])
+            try database.execute(
+                "UPDATE vms SET observed_state='Stopped' WHERE id=?;", [.text(vmID)])
+            let changed = try database.execute(
+                """
+                UPDATE operations SET state='succeeded',checkpoint='termination-confirmed',completed_at=?
+                WHERE id=? AND run_id=?;
+                """, [.text(timestamp), .text(operationID), .text(runID)])
+            guard changed == 1 else { throw StateStoreError.notFound("run operation") }
+        }
+    }
+
+    public func vm(id: String) throws -> VMSnapshot { try vmSnapshot(id: id) }
+    public func run(id: String) throws -> RunSnapshot { try runSnapshot(id: id) }
+
+    public func operation(id: String) throws -> OperationSnapshot {
+        guard let row = try database.rows(
+            "SELECT id,vm_id,run_id,kind,state,checkpoint FROM operations WHERE id=?;",
+            [.text(id)]).first,
+              let identifier = row.text("id"), let kind = row.text("kind"),
+              let stateRaw = row.text("state"), let state = OperationState(rawValue: stateRaw),
+              let checkpoint = row.text("checkpoint") else {
+            throw StateStoreError.notFound("operation \(id)")
+        }
+        return OperationSnapshot(
+            id: identifier, vmID: row.text("vm_id"), runID: row.text("run_id"),
+            kind: kind, state: state, checkpoint: checkpoint)
+    }
+
+    public func inspect() throws -> StateStoreInspection {
+        let foreignRows = try database.rows("PRAGMA foreign_key_check;")
+        return StateStoreInspection(
+            schemaVersion: Int(try database.scalarInt("PRAGMA user_version;")),
+            journalMode: try database.scalarText("PRAGMA journal_mode;"),
+            integrityCheck: try database.scalarText("PRAGMA integrity_check;"),
+            foreignKeyViolationCount: foreignRows.count,
+            vmCount: Int(try database.scalarInt("SELECT count(*) FROM vms;")),
+            operationCount: Int(try database.scalarInt("SELECT count(*) FROM operations;")),
+            cleanupIntentCount: Int(try database.scalarInt("SELECT count(*) FROM cleanup_intents;")),
+            liveRunCount: Int(try database.scalarInt(
+                "SELECT count(*) FROM runs WHERE termination_confirmed_at IS NULL;")),
+            liveLeaseCount: Int(try database.scalarInt(
+                "SELECT count(*) FROM leases WHERE released_at IS NULL;")),
+            liveReservationBytes: try database.scalarInt(
+                "SELECT coalesce(sum(bytes),0) FROM reservations WHERE released_at IS NULL;"),
+            backupCount: (try? FileManager.default.contentsOfDirectory(
+                at: backupDirectory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "sqlite3" }.count) ?? 0)
+    }
+
+    @discardableResult
+    public func releaseEmergencyReserve() throws -> Bool {
+        guard FileManager.default.fileExists(atPath: emergencyReserveURL.path) else { return false }
+        try FileManager.default.removeItem(at: emergencyReserveURL)
+        return true
+    }
+
+    private func vmSnapshot(id: String) throws -> VMSnapshot {
+        guard let row = try database.rows(
+            """
+            SELECT v.id,v.name,v.mode,v.current_spec_generation,v.observed_state,
+                   v.cleanup_policy,c.state AS cleanup_state
+            FROM vms v LEFT JOIN cleanup_intents c ON c.vm_id=v.id WHERE v.id=?;
+            """, [.text(id)]).first,
+              let identifier = row.text("id"), let name = row.text("name"),
+              let modeRaw = row.text("mode"), let mode = VMMode(rawValue: modeRaw),
+              let generation = row.integer("current_spec_generation"),
+              let stateRaw = row.text("observed_state"),
+              let state = VMObservedState(rawValue: stateRaw),
+              let cleanupRaw = row.text("cleanup_policy"),
+              let cleanup = CleanupPolicy(rawValue: cleanupRaw) else {
+            throw StateStoreError.notFound("vm \(id)")
+        }
+        return VMSnapshot(
+            id: identifier, name: name, mode: mode,
+            currentSpecGeneration: generation, observedState: state,
+            cleanupPolicy: cleanup, cleanupState: row.text("cleanup_state"))
+    }
+
+    private func runSnapshot(id: String) throws -> RunSnapshot {
+        guard let row = try database.rows(
+            """
+            SELECT r.id,r.vm_id,r.boot_spec_generation,r.owner_instance_id,
+                   r.termination_confirmed_at,r.last_ingested_sequence,
+                   (SELECT count(*) FROM leases l WHERE l.run_id=r.id AND l.released_at IS NULL) live_leases,
+                   (SELECT coalesce(sum(bytes),0) FROM reservations x
+                    WHERE x.run_id=r.id AND x.released_at IS NULL) live_reservation_bytes
+            FROM runs r WHERE r.id=?;
+            """, [.text(id)]).first,
+              let identifier = row.text("id"), let vmID = row.text("vm_id"),
+              let generation = row.integer("boot_spec_generation"),
+              let owner = row.text("owner_instance_id"),
+              let highWater = row.integer("last_ingested_sequence"),
+              let leases = row.integer("live_leases"),
+              let bytes = row.integer("live_reservation_bytes") else {
+            throw StateStoreError.notFound("run \(id)")
+        }
+        return RunSnapshot(
+            id: identifier, vmID: vmID, bootSpecGeneration: generation,
+            ownerInstanceID: owner, terminationConfirmedAt: row.text("termination_confirmed_at"),
+            lastIngestedSequence: highWater, liveLeaseCount: leases,
+            liveReservationBytes: bytes)
+    }
+
+    private func crashIfRequested(_ point: StoreFaultPoint) {
+        if testing.faultPoint == point { Darwin._exit(86) }
+    }
+
+    private static func migrate(
+        database: SQLiteConnection, root: URL, backupDirectory: URL,
+        preexisting: Bool, testing: StateStoreTestingOptions
+    ) throws {
+        let version = Int(try database.scalarInt("PRAGMA user_version;"))
+        if version > supportedSchemaVersion {
+            throw StateStoreError.unsupportedDowngrade(
+                found: version, supported: supportedSchemaVersion)
+        }
+        guard version < supportedSchemaVersion else {
+            guard try database.scalarText("PRAGMA integrity_check;") == "ok",
+                  try database.rows("PRAGMA foreign_key_check;").isEmpty else {
+                throw StateStoreError.migrationFailed("installed database failed integrity")
+            }
+            return
+        }
+        guard version == 0 else {
+            throw StateStoreError.migrationFailed("no migration from schema \(version)")
+        }
+        if preexisting {
+            try FileManager.default.createDirectory(
+                at: backupDirectory, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+            try requireOwnedDirectory(backupDirectory)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: backupDirectory.path)
+            let backup = backupDirectory.appendingPathComponent(
+                "pre-v1-\(UUID().uuidString.lowercased()).sqlite3")
+            try database.backup(to: backup)
+            guard chmod(backup.path, 0o600) == 0 else {
+                throw StateStoreError.sqlite(code: errno, message: "secure backup permissions")
+            }
+            try syncDirectory(backupDirectory)
+        }
+        let existingTables = try database.scalarInt(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")
+        guard existingTables == 0 else {
+            throw StateStoreError.migrationFailed("unversioned database contains unknown tables")
+        }
+        guard let schemaURL = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
+            throw StateStoreError.migrationFailed("bundled state-v1.sql missing")
+        }
+        let source = try String(contentsOf: schemaURL, encoding: .utf8)
+        let migration = source.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("PRAGMA ") }
+            .joined(separator: "\n")
+        try database.transaction {
+            try database.executeScript(migration)
+            if testing.faultPoint == .afterMigrationDDLBeforeCommit { Darwin._exit(86) }
+            try database.executeScript("PRAGMA user_version = 1;")
+        }
+        guard try database.scalarText("PRAGMA integrity_check;") == "ok",
+              try database.rows("PRAGMA foreign_key_check;").isEmpty else {
+            throw StateStoreError.migrationFailed("migrated database failed integrity")
+        }
+    }
+
+    private static func ensureEmergencyReserve(at url: URL, byteCount: Int) throws {
+        guard byteCount > 0 else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try requireOwnedRegularFile(url)
+            guard chmod(url.path, 0o600) == 0 else {
+                throw StateStoreError.sqlite(code: errno, message: "secure emergency reserve")
+            }
+            return
+        }
+        let descriptor = open(
+            url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else {
+            if errno == EEXIST { return }
+            throw StateStoreError.sqlite(code: errno, message: "create emergency reserve")
+        }
+        defer { close(descriptor) }
+        let block = [UInt8](repeating: 0, count: min(64 * 1024, byteCount))
+        var remaining = byteCount
+        while remaining > 0 {
+            let amount = min(block.count, remaining)
+            let written = block.withUnsafeBytes { write(descriptor, $0.baseAddress, amount) }
+            guard written == amount else {
+                throw StateStoreError.sqlite(code: errno, message: "write emergency reserve")
+            }
+            remaining -= amount
+        }
+        guard fsync(descriptor) == 0 else {
+            throw StateStoreError.sqlite(code: errno, message: "sync emergency reserve")
+        }
+    }
+
+    private static func syncDirectory(_ url: URL) throws {
+        let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw StateStoreError.sqlite(code: errno, message: "open backup directory")
+        }
+        defer { close(descriptor) }
+        guard fsync(descriptor) == 0 else {
+            throw StateStoreError.sqlite(code: errno, message: "sync backup directory")
+        }
+    }
+
+    private static func requireOwnedDirectory(_ url: URL) throws {
+        var information = stat()
+        guard lstat(url.path, &information) == 0,
+              (information.st_mode & S_IFMT) == S_IFDIR,
+              information.st_uid == geteuid() else {
+            throw StateStoreError.invalidInput("state root must be an owned directory without symlink traversal")
+        }
+    }
+
+    private static func requireOwnedRegularFile(_ url: URL) throws {
+        var information = stat()
+        guard lstat(url.path, &information) == 0,
+              (information.st_mode & S_IFMT) == S_IFREG,
+              information.st_uid == geteuid() else {
+            throw StateStoreError.invalidInput("state file must be an owned regular file")
+        }
+    }
+
+    private func requireNonempty(_ values: [String]) throws {
+        guard values.allSatisfy({ !$0.isEmpty }) else {
+            throw StateStoreError.invalidInput("required string is empty")
+        }
+    }
+
+    private func optional(_ value: String?) -> SQLiteValue {
+        value.map(SQLiteValue.text) ?? .null
+    }
+}

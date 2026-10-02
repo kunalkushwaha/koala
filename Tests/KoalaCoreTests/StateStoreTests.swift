@@ -1,0 +1,132 @@
+import Foundation
+import SQLite3
+import Testing
+@_spi(Testing) @testable import KoalaCore
+
+private let fixedTime = "2026-10-02T00:00:00Z"
+
+private func temporaryRoot(_ name: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-c01-\(name)-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+private func json(_ marker: String) -> Data {
+    Data("{\"z\":\"\(marker)\",\"a\":1}".utf8)
+}
+
+private func request(
+    id: String = "vm-1", name: String = "vm-one", mode: VMMode = .job,
+    cleanup: CleanupPolicy = .remove
+) -> VMCreation {
+    VMCreation(
+        id: id, name: name, mode: mode, cleanupPolicy: cleanup,
+        normalizedSpec: json(id), imageDigest: "sha256:image",
+        runtimeDigest: "sha256:runtime", profileID: "lean-v1",
+        operationID: "op-\(id)", createdAt: fixedTime)
+}
+
+@Test func bundledSchemaMatchesFrozenContract() throws {
+    let testFile = URL(fileURLWithPath: #filePath)
+    let repo = testFile.deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let contract = try Data(contentsOf: repo.appendingPathComponent("docs/contracts/state.sql"))
+    #expect(try StateStore.bundledSchemaData() == contract)
+}
+
+@Test func newStoreUsesDurablePragmasAndSchema() async throws {
+    let root = try temporaryRoot("pragmas")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root, managerID: "test-manager")
+    let inspection = try await store.inspect()
+    #expect(inspection.schemaVersion == 1)
+    #expect(inspection.journalMode.lowercased() == "wal")
+    #expect(inspection.integrityCheck == "ok")
+    #expect(inspection.foreignKeyViolationCount == 0)
+    #expect(FileManager.default.fileExists(
+        atPath: root.appendingPathComponent("emergency.reserve").path))
+}
+
+@Test func jobCreationIsAtomicAndRequiresCleanup() async throws {
+    let root = try temporaryRoot("create")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    var rejected = false
+    do { _ = try await store.createVM(request(cleanup: .retain)) }
+    catch StateStoreError.invalidInput { rejected = true }
+    #expect(rejected)
+    #expect(try await store.inspect().vmCount == 0)
+
+    let vm = try await store.createVM(request())
+    #expect(vm.cleanupState == "armed")
+    #expect(try await store.inspect().operationCount == 1)
+    #expect(try await store.inspect().cleanupIntentCount == 1)
+}
+
+@Test func managerLockRejectsConcurrentOwner() async throws {
+    let root = try temporaryRoot("lock")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try StateStore(root: root, managerID: "first\"manager")
+    _ = try await first.inspect()
+    let recordData = try Data(contentsOf: root.appendingPathComponent("manager.lock"))
+    let record = try #require(
+        JSONSerialization.jsonObject(with: recordData) as? [String: Any])
+    #expect(record["managerID"] as? String == "first\"manager")
+    #expect(record["pid"] as? Int == Int(getpid()))
+    var rejected = false
+    do { _ = try StateStore(root: root, managerID: "second") }
+    catch StateStoreError.managerAlreadyRunning { rejected = true }
+    #expect(rejected)
+}
+
+@Test func specGenerationIsImmutableAndCompareAndSwap() async throws {
+    let root = try temporaryRoot("spec")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    _ = try await store.createVM(request())
+    var runningEditRejected = false
+    do {
+        _ = try await store.appendSpec(SpecAppend(
+            vmID: "vm-1", expectedGeneration: 1, normalizedSpec: json("too-early"),
+            imageDigest: "sha256:image", runtimeDigest: "sha256:runtime-2",
+            profileID: "lean-v1", createdAt: fixedTime))
+    } catch StateStoreError.invalidInput { runningEditRejected = true }
+    #expect(runningEditRejected)
+    try await store.markVMStopped("vm-1")
+    var profileChangeRejected = false
+    do {
+        _ = try await store.appendSpec(SpecAppend(
+            vmID: "vm-1", expectedGeneration: 1, normalizedSpec: json("wrong-profile"),
+            imageDigest: "sha256:image", runtimeDigest: "sha256:runtime-2",
+            profileID: "full-v1", createdAt: fixedTime))
+    } catch StateStoreError.invalidInput { profileChangeRejected = true }
+    #expect(profileChangeRejected)
+    let second = try await store.appendSpec(SpecAppend(
+        vmID: "vm-1", expectedGeneration: 1, normalizedSpec: json("second"),
+        imageDigest: "sha256:image", runtimeDigest: "sha256:runtime-2",
+        profileID: "lean-v1", createdAt: fixedTime))
+    #expect(second == 2)
+    var conflict = false
+    do {
+        _ = try await store.appendSpec(SpecAppend(
+            vmID: "vm-1", expectedGeneration: 1, normalizedSpec: json("stale"),
+            imageDigest: "sha256:image", runtimeDigest: "sha256:runtime-3",
+            profileID: "lean-v1", createdAt: fixedTime))
+    } catch StateStoreError.generationConflict { conflict = true }
+    #expect(conflict)
+    #expect(try await store.vm(id: "vm-1").currentSpecGeneration == 2)
+}
+
+@Test func stateRootSymlinkIsRejected() throws {
+    let parent = try temporaryRoot("symlink")
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let target = parent.appendingPathComponent("target")
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let link = parent.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+    var rejected = false
+    do { _ = try StateStore(root: link) }
+    catch StateStoreError.invalidInput { rejected = true }
+    #expect(rejected)
+}

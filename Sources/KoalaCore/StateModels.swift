@@ -1,0 +1,274 @@
+import Foundation
+
+public enum VMMode: String, Codable, Sendable {
+    case job, service, environment
+}
+
+public enum CleanupPolicy: String, Codable, Sendable {
+    case remove, retain
+}
+
+public enum VMObservedState: String, Codable, Sendable {
+    case creating = "Creating"
+    case stopped = "Stopped"
+    case starting = "Starting"
+    case running = "Running"
+    case degraded = "Degraded"
+    case stopping = "Stopping"
+    case terminationUnknown = "TerminationUnknown"
+    case failed = "Failed"
+    case deleting = "Deleting"
+    case deleted = "Deleted"
+}
+
+public enum OperationState: String, Codable, Sendable {
+    case pending, running, succeeded, failed, cancelled
+}
+
+public enum DiskKind: String, Codable, Sendable {
+    case writable, volume
+}
+
+public enum ReservationKind: String, Codable, Sendable {
+    case guestMemory = "guest_memory"
+    case hostOverhead = "host_overhead"
+    case preparation
+    case diskGrowth = "disk_growth"
+}
+
+public struct VMCreation: Sendable {
+    public let id: String
+    public let name: String
+    public let mode: VMMode
+    public let cleanupPolicy: CleanupPolicy
+    public let normalizedSpec: Data
+    public let imageDigest: String
+    public let runtimeDigest: String
+    public let profileID: String
+    public let operationID: String
+    public let createdAt: String
+
+    public init(
+        id: String, name: String, mode: VMMode, cleanupPolicy: CleanupPolicy,
+        normalizedSpec: Data, imageDigest: String, runtimeDigest: String,
+        profileID: String, operationID: String, createdAt: String
+    ) {
+        self.id = id
+        self.name = name
+        self.mode = mode
+        self.cleanupPolicy = cleanupPolicy
+        self.normalizedSpec = normalizedSpec
+        self.imageDigest = imageDigest
+        self.runtimeDigest = runtimeDigest
+        self.profileID = profileID
+        self.operationID = operationID
+        self.createdAt = createdAt
+    }
+}
+
+public struct SpecAppend: Sendable {
+    public let vmID: String
+    public let expectedGeneration: Int64
+    public let normalizedSpec: Data
+    public let imageDigest: String
+    public let runtimeDigest: String
+    public let profileID: String
+    public let createdAt: String
+
+    public init(
+        vmID: String, expectedGeneration: Int64, normalizedSpec: Data,
+        imageDigest: String, runtimeDigest: String, profileID: String, createdAt: String
+    ) {
+        self.vmID = vmID
+        self.expectedGeneration = expectedGeneration
+        self.normalizedSpec = normalizedSpec
+        self.imageDigest = imageDigest
+        self.runtimeDigest = runtimeDigest
+        self.profileID = profileID
+        self.createdAt = createdAt
+    }
+}
+
+public struct DiskCreation: Sendable {
+    public let id: String
+    public let kind: DiskKind
+    public let name: String?
+    public let vmID: String?
+    public let relativePath: String
+    public let fileIdentity: String?
+    public let capacityBytes: Int64
+
+    public init(
+        id: String, kind: DiskKind, name: String? = nil, vmID: String? = nil,
+        relativePath: String, fileIdentity: String? = nil, capacityBytes: Int64
+    ) {
+        self.id = id
+        self.kind = kind
+        self.name = name
+        self.vmID = vmID
+        self.relativePath = relativePath
+        self.fileIdentity = fileIdentity
+        self.capacityBytes = capacityBytes
+    }
+}
+
+public struct RunLease: Sendable {
+    public let id: String
+    public let diskID: String
+    public init(id: String, diskID: String) {
+        self.id = id
+        self.diskID = diskID
+    }
+}
+
+public struct RunReservation: Sendable {
+    public let id: String
+    public let kind: ReservationKind
+    public let bytes: Int64
+    public init(id: String, kind: ReservationKind, bytes: Int64) {
+        self.id = id
+        self.kind = kind
+        self.bytes = bytes
+    }
+}
+
+public struct RunCreation: Sendable {
+    public let id: String
+    public let vmID: String
+    public let operationID: String
+    public let ownerInstanceID: String
+    public let ownerPID: Int32?
+    public let ownerStartIdentity: String?
+    public let createdAt: String
+    public let leases: [RunLease]
+    public let reservations: [RunReservation]
+
+    public init(
+        id: String, vmID: String, operationID: String, ownerInstanceID: String,
+        ownerPID: Int32? = nil, ownerStartIdentity: String? = nil,
+        createdAt: String, leases: [RunLease], reservations: [RunReservation]
+    ) {
+        self.id = id
+        self.vmID = vmID
+        self.operationID = operationID
+        self.ownerInstanceID = ownerInstanceID
+        self.ownerPID = ownerPID
+        self.ownerStartIdentity = ownerStartIdentity
+        self.createdAt = createdAt
+        self.leases = leases
+        self.reservations = reservations
+    }
+}
+
+public struct WorkerEventInput: Sendable {
+    public let sequence: Int64
+    public let type: String
+    public let metadata: Data
+    public let receivedAt: String
+    public init(sequence: Int64, type: String, metadata: Data, receivedAt: String) {
+        self.sequence = sequence
+        self.type = type
+        self.metadata = metadata
+        self.receivedAt = receivedAt
+    }
+}
+
+public struct VMSnapshot: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let mode: VMMode
+    public let currentSpecGeneration: Int64
+    public let observedState: VMObservedState
+    public let cleanupPolicy: CleanupPolicy
+    public let cleanupState: String?
+}
+
+public struct RunSnapshot: Codable, Equatable, Sendable {
+    public let id: String
+    public let vmID: String
+    public let bootSpecGeneration: Int64
+    public let ownerInstanceID: String
+    public let terminationConfirmedAt: String?
+    public let lastIngestedSequence: Int64
+    public let liveLeaseCount: Int64
+    public let liveReservationBytes: Int64
+}
+
+public struct OperationSnapshot: Codable, Equatable, Sendable {
+    public let id: String
+    public let vmID: String?
+    public let runID: String?
+    public let kind: String
+    public let state: OperationState
+    public let checkpoint: String
+}
+
+public struct StateStoreInspection: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let journalMode: String
+    public let integrityCheck: String
+    public let foreignKeyViolationCount: Int
+    public let vmCount: Int
+    public let operationCount: Int
+    public let cleanupIntentCount: Int
+    public let liveRunCount: Int
+    public let liveLeaseCount: Int
+    public let liveReservationBytes: Int64
+    public let backupCount: Int
+}
+
+public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible {
+    case managerAlreadyRunning
+    case unsupportedDowngrade(found: Int, supported: Int)
+    case databaseFull
+    case busy
+    case constraint(String)
+    case invalidInput(String)
+    case notFound(String)
+    case generationConflict(expected: Int64, actual: Int64)
+    case journalGap(expected: Int64, found: Int64)
+    case journalConflict(sequence: Int64)
+    case sqlite(code: Int32, message: String)
+    case migrationFailed(String)
+
+    public var description: String {
+        switch self {
+        case .managerAlreadyRunning: "manager already owns the state store"
+        case .unsupportedDowngrade(let found, let supported):
+            "database schema \(found) is newer than supported schema \(supported)"
+        case .databaseFull: "database capacity exhausted"
+        case .busy: "database is busy"
+        case .constraint(let message): "database constraint: \(message)"
+        case .invalidInput(let message): "invalid input: \(message)"
+        case .notFound(let value): "not found: \(value)"
+        case .generationConflict(let expected, let actual):
+            "spec generation conflict: expected \(expected), actual \(actual)"
+        case .journalGap(let expected, let found):
+            "worker journal gap: expected \(expected), found \(found)"
+        case .journalConflict(let sequence): "worker journal conflict at \(sequence)"
+        case .sqlite(let code, let message): "SQLite \(code): \(message)"
+        case .migrationFailed(let message): "migration failed: \(message)"
+        }
+    }
+}
+
+@_spi(Testing) public enum StoreFaultPoint: String, Sendable {
+    case afterCreateRowsBeforeCommit
+    case afterCreateCommit
+    case afterMigrationDDLBeforeCommit
+}
+
+@_spi(Testing) public struct StateStoreTestingOptions: Sendable {
+    public let faultPoint: StoreFaultPoint?
+    public let maximumPageCount: Int32?
+    public let emergencyReserveBytes: Int
+
+    public init(
+        faultPoint: StoreFaultPoint? = nil, maximumPageCount: Int32? = nil,
+        emergencyReserveBytes: Int = 1024 * 1024
+    ) {
+        self.faultPoint = faultPoint
+        self.maximumPageCount = maximumPageCount
+        self.emergencyReserveBytes = emergencyReserveBytes
+    }
+}

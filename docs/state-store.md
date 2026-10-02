@@ -42,3 +42,23 @@ On manager startup, acquire the manager lock, check schema version and integrity
 Disk-pressure recovery must still be able to record teardown and cleanup. Reserve a small preallocated emergency metadata file that can be removed to recover write headroom; close admission before reaching that point. If SQLite cannot commit, fail new mutations and preserve existing ownership rather than pretending cleanup succeeded. Test WAL growth, database-full and disk-full independently.
 
 Schema migrations run with exclusive manager ownership and a verified backup, and must preserve compatibility with any surviving worker journals. Refuse an unsupported downgrade. Schema constraints enforce identity and basic uniqueness; manager transactions enforce lifecycle transitions, immutable spec content, foreign artifact references, retention, and cleanup ordering. The feasibility suite must exercise these cross-table invariants and crashes after every durable checkpoint.
+
+## Version 1 implementation
+
+`KoalaCore.StateStore` implements this contract as an actor that owns the only
+SQLite connection. It exposes typed lifecycle mutations and read snapshots; the
+SQLite handle and unrestricted SQL remain internal. The version-1 migration is
+bundled as `state-v1.sql`, and tests require it to remain byte-identical to the
+frozen contract in this directory.
+
+The store root is an owned directory with mode `0700`. The database, manager
+lock, emergency reserve and migration backups use mode `0600`; symbolic links in
+these paths are rejected. Startup acquires a nonblocking BSD file lock, checks
+the schema version before enabling WAL, rejects newer schemas without changing
+them, and creates a verified SQLite backup before migrating a pre-existing
+version-0 database. Migrations commit atomically with their `user_version`.
+
+The `koala-state-fixture` executable is a test tool for crash injection, lock
+contention, migration rollback and bounded database-full checks. It is excluded
+from a future runtime distribution even though SwiftPM exposes it to the local
+test harness.

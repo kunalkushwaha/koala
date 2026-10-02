@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 are Complete**; phase 1 is closed and the remaining tasks are in Design.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 and C01 are Complete**; phase 1 is closed and phase 2 is underway.
 
-Next: complete **[C01 — durable state store and migrations](C01.md)**. Every task follows **design → implement → test → verify → review**.
+Next: complete **[C02 — private local API and durable operations](C02.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 
@@ -151,4 +151,4 @@ The rows below identify owning work, not proof of completion. Each task must lin
 
 ## Backlog planning review
 
-Self-review of the planning artifacts checks scope, prerequisite ordering, unique IDs, requirement coverage and the presence of all five stage records. The dependency graph is acyclic, every dependency exists, and R04 transitively depends on every other task. These are backlog checks only; no implementation task is marked Complete and no runtime gate has been exercised by creating these documents.
+Self-review of the planning artifacts checks scope, prerequisite ordering, unique IDs, requirement coverage and the presence of all five stage records. The dependency graph is acyclic, every dependency exists, and R04 transitively depends on every other task. These planning checks do not establish implementation behavior; completed tasks link their own runtime evidence.

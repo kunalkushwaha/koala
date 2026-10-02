@@ -1,8 +1,10 @@
 # Koala
 
-Koala is a proposed developer microVM runtime for macOS 26 or newer on Apple silicon, using Apple's Virtualization framework. The initial scope includes ARM64 Linux guests, OCI and ready-to-use Linux images, disposable jobs, persistent environments, and explicit host-access grants.
+Koala is a developer microVM runtime for macOS 26 or newer on Apple silicon, using Apple's Virtualization framework. The initial scope includes ARM64 Linux guests, OCI and ready-to-use Linux images, disposable jobs, persistent environments, and explicit host-access grants.
 
-This repository currently contains requirements and design documents. There is no runnable VM manager yet.
+This repository contains the approved design, completed Phase 1 feasibility
+prototypes, and the first production-core component: a durable state store. The
+VM manager and user-facing CLI are still under construction.
 
 - [Agreed requirements](docs/requirements.md)
 - [Full architecture and design](docs/design.md)
@@ -18,7 +20,7 @@ This repository currently contains requirements and design documents. There is n
 
 ![Koala architecture](docs/diagrams/architecture.svg)
 
-The accepted design uses Swift for the manager, CLI and VM workers, with a Go networking backend whose process placement is selected through benchmarks. v0.1 includes lean workloads and a full systemd/Docker Linux profile. Network-policy edits require stop/restart; live edits and peer-VM grants are deferred alongside SDK delivery, GPU delegation, snapshots and cloning. Performance has not yet been measured.
+The accepted design uses Swift for the manager, CLI and VM workers, with a Go networking backend whose process placement is selected through benchmarks. v0.1 includes lean workloads and a full systemd/Docker Linux profile. Network-policy edits require stop/restart; live edits and peer-VM grants are deferred alongside SDK delivery, GPU delegation, snapshots and cloning. Phase 1 measured and froze the feasibility budgets; production acceptance remains tied to the requirements and task evidence.
 
 Every implementation task follows **design → implement → test → verify → review**. Required gates and evidence must be complete before a task is marked done.
 
@@ -34,4 +36,8 @@ scripts/run-experiment.sh example .artifacts/f01/bin/koala-harness self-test
 
 `check-portable.sh` validates pinned configuration and the Go stub without making macOS/VZ claims. `check-integration.sh` fails unless it is running on Apple silicon with macOS 26+, then builds, tests, ad-hoc signs and inspects the Swift host harness and Go helper stub. Build output goes to `.artifacts/f01`; experiment logs and result metadata go to unique directories under `.artifacts/experiments`. These generated paths are ignored by version control.
 
-Ad-hoc signing verifies the local F01 path only. Developer ID signing, notarization and distribution packaging remain in task R02. The current harness loads Virtualization.framework and reports platform limits; it does not boot a VM. Start VM feasibility work with [F02](docs/tasks/F02.md) after reviewing the completed [F01 evidence](docs/tasks/F01.md).
+Ad-hoc signing verifies the local feasibility path only. Developer ID signing,
+notarization and distribution packaging remain in task R02. F01 through F11 are
+complete; their task records contain the measured evidence and the Phase 1 go
+decision. Phase 2 starts with the durable store in
+[C01](docs/tasks/C01.md), which later manager and CLI tasks will consume.

@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01, F02, F04, F05, F06, F07 and F08 are Complete**; F03 is in verification and the remaining tasks are in Design.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F08 are Complete**; the remaining tasks are in Design.
 
-Next: finish the user-driven logout/login verification for **[F03 — launchd ownership, logout and QoS proof](F03.md)**. That completion unlocks **[F09 — signed helper sandbox feasibility](F09.md)**. Every task follows **design → implement → test → verify → review**.
+Next: implement **[F09 — signed helper sandbox feasibility](F09.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 

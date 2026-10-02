@@ -11,11 +11,13 @@ let package = Package(
         .library(name: "KoalaAPI", targets: ["KoalaAPI"]),
         .library(name: "KoalaImage", targets: ["KoalaImage"]),
         .library(name: "KoalaStorage", targets: ["KoalaStorage"]),
+        .library(name: "KoalaNetwork", targets: ["KoalaNetwork"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
         .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
+        .executable(name: "koala-network-fixture", targets: ["KoalaNetworkFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -48,6 +50,7 @@ let package = Package(
                 .product(name: "SystemPackage", package: "swift-system"),
             ]
         ),
+        .target(name: "KoalaNetwork"),
         .executableTarget(
             name: "KoalaHarness",
             path: "Sources/KoalaHarness"
@@ -73,6 +76,10 @@ let package = Package(
             name: "KoalaStorageFixture",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaStorage"]
         ),
+        .executableTarget(
+            name: "KoalaNetworkFixture",
+            dependencies: ["KoalaNetwork"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -94,6 +101,10 @@ let package = Package(
         .testTarget(
             name: "KoalaStorageTests",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaStorage"]
+        ),
+        .testTarget(
+            name: "KoalaNetworkTests",
+            dependencies: ["KoalaNetwork"]
         ),
     ]
 )

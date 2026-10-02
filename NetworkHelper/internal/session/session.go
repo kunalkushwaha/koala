@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,7 @@ type Session struct {
 	stack      *stack.Stack
 	switcher   *tap.Switch
 	flows      *flowSet
+	pending    chan struct{}
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closeOnce  sync.Once
@@ -48,6 +50,7 @@ type Session struct {
 }
 
 type controlMessage struct {
+	Type               string   `json:"type,omitempty"`
 	Command            string   `json:"command"`
 	RouteRevision      uint64   `json:"routeRevision"`
 	PolicyDigest       string   `json:"policyDigest"`
@@ -100,7 +103,8 @@ func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Di
 	s.SetRouteTable([]tcpip.Route{{Destination: subnet, NIC: 1}})
 	ctx, cancel := context.WithCancel(context.Background())
 	session := &Session{policy: compiled, packet: packet, guard: guard, events: sink, dialer: dialer,
-		stack: s, switcher: switcher, flows: newFlowSet(compiled.MaxActiveFlows), ctx: ctx, cancel: cancel}
+		stack: s, switcher: switcher, flows: newFlowSet(compiled.MaxActiveFlows),
+		pending: make(chan struct{}, compiled.MaxPendingDials), ctx: ctx, cancel: cancel}
 	if err := session.installDNS(); err != nil {
 		cancel()
 		return nil, err
@@ -154,13 +158,30 @@ func (s *Session) Close(reason string) {
 }
 
 func (s *Session) controlLoop(reader io.Reader) error {
-	decoder := json.NewDecoder(bufio.NewReader(io.LimitReader(reader, 1<<20)))
-	for {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
 		var message controlMessage
+		decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
+		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&message); err != nil {
 			return err
 		}
-		switch message.Command {
+		var trailing any
+		if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+			if err == nil {
+				return errors.New("control contains trailing value")
+			}
+			return err
+		}
+		command := message.Command
+		if message.Type != "" {
+			if command != "" {
+				return errors.New("control contains both type and command")
+			}
+			command = message.Type
+		}
+		switch command {
 		case "suspend":
 			s.policy.Suspend()
 			closed := s.flows.closeAll()
@@ -176,9 +197,13 @@ func (s *Session) controlLoop(reader io.Reader) error {
 		case "close":
 			return io.EOF
 		default:
-			return fmt.Errorf("unsupported control command %q", message.Command)
+			return fmt.Errorf("unsupported control command %q", command)
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return io.EOF
 }
 
 func (s *Session) authorize(protocolValue policy.Protocol, guest tcpip.Address, port uint16) (policy.Decision, netip.Addr) {
@@ -203,7 +228,18 @@ func decisionMap(decision policy.Decision) map[string]any {
 }
 
 func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
+	if !s.beginDial() {
+		request.Complete(true)
+		s.events.emit("flow-denied", map[string]any{"protocol": "tcp", "reason": "pending-dial-limit"})
+		return
+	}
 	go func() {
+		pending := true
+		defer func() {
+			if pending {
+				s.endDial()
+			}
+		}()
 		id := request.ID()
 		decision, final := s.authorize(policy.TCP, id.LocalAddress, id.LocalPort)
 		if !decision.Allowed {
@@ -211,6 +247,8 @@ func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
 			return
 		}
 		outbound, err := s.dialer.DialContext(s.ctx, "tcp4", net.JoinHostPort(final.String(), fmt.Sprint(id.LocalPort)))
+		s.endDial()
+		pending = false
 		if err != nil {
 			s.events.emit("dial-failure", map[string]any{"protocol": "tcp", "address": final.String(), "port": id.LocalPort, "error": err.Error()})
 			request.Complete(true)
@@ -239,7 +277,17 @@ func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
 }
 
 func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
+	if !s.beginDial() {
+		s.events.emit("flow-denied", map[string]any{"protocol": "udp", "reason": "pending-dial-limit"})
+		return
+	}
 	go func() {
+		pending := true
+		defer func() {
+			if pending {
+				s.endDial()
+			}
+		}()
 		id := request.ID()
 		decision, final := s.authorize(policy.UDP, id.LocalAddress, id.LocalPort)
 		if !decision.Allowed {
@@ -252,6 +300,8 @@ func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
 		}
 		guest := gonet.NewUDPConn(&wq, endpoint)
 		outbound, err := s.dialer.DialContext(s.ctx, "udp4", net.JoinHostPort(final.String(), fmt.Sprint(id.LocalPort)))
+		s.endDial()
+		pending = false
 		if err != nil {
 			_ = guest.Close()
 			return
@@ -269,6 +319,17 @@ func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
 		s.events.emit("flow-close", map[string]any{"id": flowID})
 	}()
 }
+
+func (s *Session) beginDial() bool {
+	select {
+	case s.pending <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Session) endDial() { <-s.pending }
 
 type multiCloser []io.Closer
 

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"io"
 	"net"
 	"os"
 
+	"github.com/koala-vm/koala/networkhelper/internal/contract"
 	"github.com/koala-vm/koala/networkhelper/internal/policy"
 	"github.com/koala-vm/koala/networkhelper/internal/session"
 )
@@ -17,11 +19,16 @@ func run(arguments []string) error {
 	packetFD := flags.Int("packet-fd", 3, "connected datagram packet descriptor")
 	controlFD := flags.Int("control-fd", 4, "host-only control descriptor")
 	policyFD := flags.Int("policy-fd", 5, "immutable policy descriptor")
+	lifecycleFD := flags.Int("lifecycle-fd", 4, "production lifecycle descriptor")
+	production := flags.Bool("production", false, "use frozen production lifecycle protocol")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	if *production {
+		return runProduction(*packetFD, *lifecycleFD)
 	}
 	if *packetFD < 3 || *controlFD < 3 || *policyFD < 3 {
 		return fmt.Errorf("all inherited descriptors must be >= 3")
@@ -69,6 +76,36 @@ func run(arguments []string) error {
 		return err
 	}
 	return networkSession.Run(control)
+}
+
+func runProduction(packetFD, lifecycleFD int) error {
+	if packetFD != 3 || lifecycleFD != 4 {
+		return fmt.Errorf("production descriptors must be packet=3 lifecycle=4")
+	}
+	packetFile := os.NewFile(uintptr(packetFD), "koala-packet")
+	lifecycle := os.NewFile(uintptr(lifecycleFD), "koala-lifecycle")
+	if packetFile == nil || lifecycle == nil {
+		return fmt.Errorf("invalid production descriptor")
+	}
+	defer lifecycle.Close()
+	packet, err := net.FileConn(packetFile)
+	_ = packetFile.Close()
+	if err != nil {
+		return fmt.Errorf("open packet descriptor: %w", err)
+	}
+	reader := bufio.NewReader(lifecycle)
+	activation, compiled, err := contract.ReadActivation(reader)
+	if err != nil {
+		_ = packet.Close()
+		return err
+	}
+	events := contract.NewEventWriter(lifecycle, activation.RunID, activation.RouteRevision)
+	networkSession, err := session.New(compiled, packet, events, nil)
+	if err != nil {
+		_ = packet.Close()
+		return err
+	}
+	return networkSession.Run(reader)
 }
 
 func main() {

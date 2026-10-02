@@ -79,3 +79,18 @@ func TestFlowSetBoundsAndRevokes(t *testing.T) {
 		t.Fatal("flows retained after revoke")
 	}
 }
+
+func TestPendingDialQuotaIsNonblockingAndReusable(t *testing.T) {
+	s := &Session{pending: make(chan struct{}, 1)}
+	if !s.beginDial() {
+		t.Fatal("first pending dial rejected")
+	}
+	if s.beginDial() {
+		t.Fatal("pending dial quota exceeded")
+	}
+	s.endDial()
+	if !s.beginDial() {
+		t.Fatal("released pending dial was not reusable")
+	}
+	s.endDial()
+}

@@ -1,0 +1,161 @@
+package contract
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"regexp"
+	"sync"
+
+	"github.com/koala-vm/koala/networkhelper/internal/policy"
+)
+
+type Endpoint struct {
+	IPv4 string `json:"ipv4"`
+	MAC  string `json:"mac"`
+}
+
+type Grant struct {
+	Protocol policy.Protocol `json:"protocol"`
+	Address  string          `json:"address"`
+	Port     uint16          `json:"port"`
+}
+
+type Alias struct {
+	Name         string `json:"name"`
+	GuestAddress string `json:"guestAddress"`
+	FinalAddress string `json:"finalAddress"`
+}
+
+type Quotas struct {
+	MaxFlows        int `json:"maxFlows"`
+	MaxPendingDials int `json:"maxPendingDials"`
+}
+
+type Activation struct {
+	SchemaVersion       int            `json:"schemaVersion"`
+	PolicySchemaVersion int            `json:"policySchemaVersion"`
+	VMID                string         `json:"vmId"`
+	RunID               string         `json:"runId"`
+	SpecGeneration      uint64         `json:"specGeneration"`
+	RouteRevision       uint64         `json:"routeRevision"`
+	PolicyDigest        string         `json:"policyDigest"`
+	Guest               Endpoint       `json:"guest"`
+	Gateway             Endpoint       `json:"gateway"`
+	ProhibitedPrefixes  []string       `json:"prohibitedPrefixes"`
+	Grants              []Grant        `json:"grants"`
+	Aliases             []Alias        `json:"aliases"`
+	Quotas              Quotas         `json:"quotas"`
+	Descriptors         map[string]int `json:"descriptors"`
+}
+
+var identity = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
+var digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
+	var activation Activation
+	decoder := json.NewDecoder(io.LimitReader(reader, (1<<20)+1))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&activation); err != nil {
+		return activation, nil, fmt.Errorf("decode activation: %w", err)
+	}
+	if activation.SchemaVersion != 1 || activation.PolicySchemaVersion != 1 {
+		return activation, nil, errors.New("unsupported activation schema")
+	}
+	if !identity.MatchString(activation.VMID) || !identity.MatchString(activation.RunID) ||
+		activation.SpecGeneration == 0 || activation.RouteRevision == 0 ||
+		!digest.MatchString(activation.PolicyDigest) {
+		return activation, nil, errors.New("invalid activation identity")
+	}
+	if len(activation.Descriptors) != 2 || activation.Descriptors["packet-socket"] != 3 ||
+		activation.Descriptors["network-lifecycle"] != 4 {
+		return activation, nil, errors.New("activation descriptor roles do not match inherited descriptors")
+	}
+	if len(activation.Grants) > 8192 || activation.Quotas.MaxFlows < 1 ||
+		activation.Quotas.MaxFlows > 4096 || activation.Quotas.MaxPendingDials < 1 ||
+		activation.Quotas.MaxPendingDials > 256 {
+		return activation, nil, errors.New("activation quota exceeded")
+	}
+	if net.ParseIP(activation.Guest.IPv4).To4() == nil ||
+		net.ParseIP(activation.Gateway.IPv4).To4() == nil {
+		return activation, nil, errors.New("activation requires IPv4 endpoints")
+	}
+	grants := make([]policy.Grant, 0, len(activation.Grants))
+	for _, grant := range activation.Grants {
+		grants = append(grants, policy.Grant{Kind: "host-service", Protocol: grant.Protocol,
+			Address: grant.Address, Port: grant.Port})
+	}
+	aliases := make([]policy.Alias, 0, len(activation.Aliases))
+	for _, alias := range activation.Aliases {
+		aliases = append(aliases, policy.Alias{Name: alias.Name,
+			GuestAddress: alias.GuestAddress, FinalAddress: alias.FinalAddress})
+	}
+	compiled, err := policy.Compile(policy.Policy{
+		SchemaVersion: 1, VMID: activation.VMID, RunID: activation.RunID,
+		SpecGeneration: activation.SpecGeneration, RouteRevision: activation.RouteRevision,
+		Internet: true, GuestAddress: activation.Guest.IPv4, GuestMAC: activation.Guest.MAC,
+		GatewayAddress: activation.Gateway.IPv4, GatewayMAC: activation.Gateway.MAC,
+		ProhibitedPrefixes: activation.ProhibitedPrefixes, Grants: grants, Aliases: aliases,
+		MaxActiveFlows:  activation.Quotas.MaxFlows,
+		MaxPendingDials: activation.Quotas.MaxPendingDials, MaxDNSAnswers: 64,
+	})
+	if err == nil {
+		compiled.UseControlDigest(activation.PolicyDigest)
+	}
+	return activation, compiled, err
+}
+
+type EventWriter struct {
+	mu       sync.Mutex
+	w        io.Writer
+	runID    string
+	revision uint64
+	sequence uint64
+}
+
+func NewEventWriter(writer io.Writer, runID string, revision uint64) *EventWriter {
+	return &EventWriter{w: writer, runID: runID, revision: revision}
+}
+
+func (w *EventWriter) Write(data []byte) (int, error) {
+	var source map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(data), &source); err != nil {
+		return 0, err
+	}
+	kind, _ := source["kind"].(string)
+	if (kind == "dial-decision" || kind == "dns-decision") && source["allowed"] == true {
+		return len(data), nil
+	}
+	allowed := map[string]bool{"ready": true, "flow-open": true, "flow-close": true,
+		"frame-denied": true, "suspended": true, "resumed": true, "closed": true}
+	if !allowed[kind] {
+		source["originalKind"] = kind
+		kind = "frame-denied"
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if value, ok := source["routeRevision"].(float64); ok && uint64(value) >= w.revision {
+		w.revision = uint64(value)
+	}
+	for _, key := range []string{"kind", "at", "vmID", "runID", "routeRevision"} {
+		delete(source, key)
+	}
+	w.sequence++
+	event := map[string]any{"schemaVersion": 1, "runId": w.runID,
+		"sequence": w.sequence, "kind": kind, "routeRevision": w.revision}
+	if len(source) > 0 {
+		event["detail"] = source
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		return 0, err
+	}
+	encoded = append(encoded, '\n')
+	if _, err := w.w.Write(encoded); err != nil {
+		return 0, err
+	}
+	return len(data), nil
+}

@@ -1,0 +1,581 @@
+import Darwin
+import Foundation
+
+private final class LiveNetworkSession: @unchecked Sendable {
+    let handle: NetworkSessionHandle
+    let activation: NetworkActivation
+    let pid: pid_t
+    let packetEndpoint: NetworkPacketEndpoint
+    var lifecycleFD: Int32
+    var phase: NetworkSessionPhase = .opened
+    var lastSequence: UInt64 = 0
+    var routeRevision: UInt64
+    var activeFlows = 0
+    var openedFlows: UInt64 = 0
+    var closedFlows: UInt64 = 0
+    var denialEvents: UInt64 = 0
+    var failure: String?
+    var reserved = true
+    var reaped = false
+
+    init(
+        handle: NetworkSessionHandle, activation: NetworkActivation,
+        pid: pid_t, packetEndpoint: NetworkPacketEndpoint, lifecycleFD: Int32
+    ) {
+        self.handle = handle; self.activation = activation
+        self.pid = pid; self.packetEndpoint = packetEndpoint; self.lifecycleFD = lifecycleFD
+        self.routeRevision = activation.routeRevision
+    }
+}
+
+private struct LifecycleControl: Encodable {
+    let type: String
+    let routeRevision: UInt64?
+    let policyDigest: String?
+    let prohibitedPrefixes: [String]?
+}
+
+private enum ReadResult { case line(Data), timeout, eof }
+
+public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
+    private let helper: URL
+    private let diagnosticsRoot: URL
+    private let limits: NetworkProviderLimits
+    private var sessions: [NetworkSessionHandle: LiveNetworkSession] = [:]
+    private var retiredRunIDs: Set<String> = []
+    private var reservedFlows = 0
+    private var reservedPendingDials = 0
+    private var reservedSocketBytes = 0
+    private var reservedDescriptors = 0
+
+    public init(
+        helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init()
+    ) throws {
+        self.helper = helper.standardizedFileURL
+        self.diagnosticsRoot = diagnosticsRoot.standardizedFileURL
+        self.limits = limits
+        try Self.validateHelper(self.helper)
+        try Self.secureDirectory(self.diagnosticsRoot)
+        guard limits.maxSessions > 0, limits.maxAggregateFlows > 0,
+              limits.maxAggregatePendingDials > 0,
+              limits.maxAggregateSocketBytes > 0,
+              limits.maxAggregateDescriptors > 0,
+              limits.packetSendBytes > 0, limits.packetReceiveBytes > 0 else {
+            throw NetworkProviderError.invalidActivation("provider limits must be positive")
+        }
+    }
+
+    deinit {
+        for record in sessions.values {
+            try? record.packetEndpoint.fileHandle.close()
+            if record.lifecycleFD >= 0 { close(record.lifecycleFD) }
+            _ = Darwin.kill(record.pid, SIGKILL)
+            var status: Int32 = 0
+            _ = waitpid(record.pid, &status, WNOHANG)
+        }
+    }
+
+    public func openSession(
+        _ activation: NetworkActivation
+    ) async throws -> NetworkSessionOpenResult {
+        try Self.validate(activation)
+        guard !retiredRunIDs.contains(activation.runId),
+              !sessions.values.contains(where: { $0.activation.runId == activation.runId }) else {
+            throw NetworkProviderError.invalidActivation("run ID was already used")
+        }
+        let socketBytes = 2 * (Int(limits.packetSendBytes) + Int(limits.packetReceiveBytes))
+        let descriptors = 5
+        guard sessions.values.lazy.filter(\.reserved).count < limits.maxSessions else {
+            throw NetworkProviderError.resourceExhausted("session limit")
+        }
+        guard reservedFlows + activation.quotas.maxFlows <= limits.maxAggregateFlows else {
+            throw NetworkProviderError.resourceExhausted("aggregate flow limit")
+        }
+        guard reservedPendingDials + activation.quotas.maxPendingDials
+                <= limits.maxAggregatePendingDials else {
+            throw NetworkProviderError.resourceExhausted("aggregate pending-dial limit")
+        }
+        guard reservedSocketBytes + socketBytes <= limits.maxAggregateSocketBytes else {
+            throw NetworkProviderError.resourceExhausted("aggregate socket-buffer limit")
+        }
+        guard reservedDescriptors + descriptors <= limits.maxAggregateDescriptors else {
+            throw NetworkProviderError.resourceExhausted("aggregate descriptor limit")
+        }
+
+        let handle = NetworkSessionHandle(rawValue: UUID().uuidString.lowercased())
+        let spawned = try spawn(handle: handle)
+        let packetEndpoint = NetworkPacketEndpoint(descriptor: spawned.packetFD)
+        let record = LiveNetworkSession(
+            handle: handle, activation: activation, pid: spawned.pid,
+            packetEndpoint: packetEndpoint, lifecycleFD: spawned.lifecycleFD)
+        sessions[handle] = record
+        retiredRunIDs.insert(activation.runId)
+        reservedFlows += activation.quotas.maxFlows
+        reservedPendingDials += activation.quotas.maxPendingDials
+        reservedSocketBytes += socketBytes
+        reservedDescriptors += descriptors
+        return NetworkSessionOpenResult(
+            handle: handle, packetEndpoint: packetEndpoint,
+            helperPID: spawned.pid)
+    }
+
+    public func activate(
+        _ handle: NetworkSessionHandle
+    ) async throws -> NetworkSessionObservation {
+        let record = try live(handle)
+        guard record.phase == .opened else {
+            throw NetworkProviderError.invalidPhase(record.phase.rawValue)
+        }
+        do {
+            var data = try Self.encoder.encode(record.activation); data.append(0x0a)
+            try Self.writeAll(record.lifecycleFD, data)
+            let event = try await readEvent(record, timeoutMilliseconds: 10_000)
+            guard event == "ready" else {
+                throw NetworkProviderError.protocolViolation("first event was \(event)")
+            }
+            guard sessions[handle] === record else { throw NetworkProviderError.staleHandle }
+            record.phase = .active
+            return observation(record)
+        } catch {
+            fail(record, error: error); throw error
+        }
+    }
+
+    public func observe(
+        _ handle: NetworkSessionHandle
+    ) async throws -> NetworkSessionObservation {
+        let record = try live(handle)
+        do {
+            while true {
+                let result = await Task.detached {
+                    Self.readLine(record.lifecycleFD, timeoutMilliseconds: 0)
+                }.value
+                switch result {
+                case .line(let data): _ = try ingest(data, record: record)
+                case .timeout: return checkProcess(record)
+                case .eof:
+                    fail(record, error: NetworkProviderError.helperFailed("lifecycle EOF"))
+                    return observation(record)
+                }
+            }
+        } catch {
+            fail(record, error: error); throw error
+        }
+    }
+
+    public func suspendEgress(
+        _ handle: NetworkSessionHandle, reason: String
+    ) async throws -> NetworkSessionObservation {
+        let record = try live(handle)
+        guard record.phase == .active else {
+            throw NetworkProviderError.invalidPhase(record.phase.rawValue)
+        }
+        guard !reason.isEmpty && reason.utf8.count <= 256 else {
+            throw NetworkProviderError.invalidActivation("suspension reason")
+        }
+        do {
+            try send(LifecycleControl(
+                type: "suspend", routeRevision: nil, policyDigest: nil,
+                prohibitedPrefixes: nil), to: record)
+            let event = try await readEvent(record, timeoutMilliseconds: 5_000)
+            guard event == "suspended" else {
+                throw NetworkProviderError.protocolViolation("expected suspended, got \(event)")
+            }
+            record.phase = .suspended
+            return observation(record)
+        } catch { fail(record, error: error); throw error }
+    }
+
+    public func resumeEgress(
+        _ handle: NetworkSessionHandle, routeRevision: UInt64,
+        prohibitedPrefixes: [String], policyDigest: String
+    ) async throws -> NetworkSessionObservation {
+        let record = try live(handle)
+        guard record.phase == .suspended else {
+            throw NetworkProviderError.invalidPhase(record.phase.rawValue)
+        }
+        guard routeRevision > record.routeRevision,
+              policyDigest == record.activation.policyDigest else {
+            throw NetworkProviderError.invalidActivation("resume revision or policy digest")
+        }
+        try Self.validatePrefixes(prohibitedPrefixes)
+        do {
+            try send(LifecycleControl(
+                type: "resume", routeRevision: routeRevision, policyDigest: policyDigest,
+                prohibitedPrefixes: prohibitedPrefixes), to: record)
+            let event = try await readEvent(record, timeoutMilliseconds: 5_000)
+            guard event == "resumed", record.routeRevision == routeRevision else {
+                throw NetworkProviderError.protocolViolation("resume acknowledgement mismatch")
+            }
+            record.phase = .active
+            return observation(record)
+        } catch { fail(record, error: error); throw error }
+    }
+
+    public func closeSession(_ handle: NetworkSessionHandle) async throws {
+        let record = try live(handle)
+        if record.lifecycleFD >= 0 {
+            try? send(LifecycleControl(
+                type: "close", routeRevision: nil, policyDigest: nil,
+                prohibitedPrefixes: nil), to: record)
+            shutdown(record.lifecycleFD, SHUT_WR)
+        }
+        let pid = record.pid
+        var exited = await Task.detached { Self.wait(pid, milliseconds: 2_000) }.value
+        if !exited {
+            _ = Darwin.kill(pid, SIGTERM)
+            exited = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
+        }
+        if !exited {
+            _ = Darwin.kill(pid, SIGKILL)
+            _ = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
+        }
+        record.reaped = true
+        try? record.packetEndpoint.fileHandle.close()
+        if record.lifecycleFD >= 0 { close(record.lifecycleFD); record.lifecycleFD = -1 }
+        release(record)
+        sessions.removeValue(forKey: handle)
+    }
+
+    @_spi(Testing) public func killHelper(_ handle: NetworkSessionHandle) throws {
+        let record = try live(handle)
+        guard Darwin.kill(record.pid, SIGKILL) == 0 else {
+            throw NetworkProviderError.system("kill helper", errno)
+        }
+    }
+
+    @_spi(Testing) public func dropWorkerAuthority(_ handle: NetworkSessionHandle) throws {
+        let record = try live(handle)
+        guard record.lifecycleFD >= 0 else { throw NetworkProviderError.staleHandle }
+        close(record.lifecycleFD); record.lifecycleFD = -1
+    }
+
+    @_spi(Testing) public func aggregateReservation() -> (Int, Int, Int, Int) {
+        (reservedFlows, reservedPendingDials, reservedSocketBytes, reservedDescriptors)
+    }
+
+    private func live(_ handle: NetworkSessionHandle) throws -> LiveNetworkSession {
+        guard let value = sessions[handle] else { throw NetworkProviderError.staleHandle }
+        return value
+    }
+
+    private func readEvent(
+        _ record: LiveNetworkSession, timeoutMilliseconds: Int32
+    ) async throws -> String {
+        let result = await Task.detached {
+            Self.readLine(record.lifecycleFD, timeoutMilliseconds: timeoutMilliseconds)
+        }.value
+        guard sessions[record.handle] === record else { throw NetworkProviderError.staleHandle }
+        switch result {
+        case .line(let data): return try ingest(data, record: record)
+        case .timeout: throw NetworkProviderError.helperFailed("event timeout")
+        case .eof: throw NetworkProviderError.helperFailed("lifecycle EOF")
+        }
+    }
+
+    private func ingest(_ data: Data, record: LiveNetworkSession) throws -> String {
+        guard data.count <= 1 << 20,
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NetworkProviderError.protocolViolation("event is not a bounded object")
+        }
+        let allowed: Set<String> = ["schemaVersion", "runId", "sequence", "kind", "routeRevision", "detail"]
+        guard Set(object.keys).isSubset(of: allowed), object["schemaVersion"] as? Int == 1,
+              object["runId"] as? String == record.activation.runId,
+              let sequence = Self.positiveInteger(object["sequence"]),
+              sequence == record.lastSequence + 1,
+              let revision = Self.positiveInteger(object["routeRevision"]),
+              let kind = object["kind"] as? String,
+              ["ready", "flow-open", "flow-close", "frame-denied", "suspended", "resumed", "closed"].contains(kind),
+              object["detail"] == nil || object["detail"] is [String: Any],
+              kind == "resumed" ? revision > record.routeRevision : revision == record.routeRevision else {
+            throw NetworkProviderError.protocolViolation("invalid event envelope")
+        }
+        guard kind != "ready" || (record.phase == .opened && sequence == 1),
+              kind != "flow-open" || record.activeFlows < record.activation.quotas.maxFlows,
+              kind != "flow-close" || record.activeFlows > 0 else {
+            throw NetworkProviderError.protocolViolation("invalid event transition")
+        }
+        record.lastSequence = sequence; record.routeRevision = revision
+        switch kind {
+        case "flow-open": record.activeFlows += 1; record.openedFlows += 1
+        case "flow-close": record.activeFlows = max(0, record.activeFlows - 1); record.closedFlows += 1
+        case "frame-denied": record.denialEvents += 1
+        case "closed": record.activeFlows = 0
+        default: break
+        }
+        return kind
+    }
+
+    private func checkProcess(_ record: LiveNetworkSession) -> NetworkSessionObservation {
+        if !record.reaped {
+            var status: Int32 = 0
+            let result = waitpid(record.pid, &status, WNOHANG)
+            if result == record.pid {
+                record.reaped = true
+                fail(record, error: NetworkProviderError.helperFailed("helper exited status \(status)"))
+            }
+        }
+        return observation(record)
+    }
+
+    private func fail(_ record: LiveNetworkSession, error: Error) {
+        record.phase = .failed; record.failure = String(describing: error)
+        record.activeFlows = 0
+        try? record.packetEndpoint.fileHandle.close()
+        if record.lifecycleFD >= 0 {
+            close(record.lifecycleFD); record.lifecycleFD = -1
+        }
+        if !record.reaped { _ = Darwin.kill(record.pid, SIGTERM) }
+        release(record)
+    }
+
+    private func release(_ record: LiveNetworkSession) {
+        guard record.reserved else { return }
+        record.reserved = false
+        reservedFlows -= record.activation.quotas.maxFlows
+        reservedPendingDials -= record.activation.quotas.maxPendingDials
+        reservedSocketBytes -= 2 * (Int(limits.packetSendBytes) + Int(limits.packetReceiveBytes))
+        reservedDescriptors -= 5
+    }
+
+    private func observation(_ record: LiveNetworkSession) -> NetworkSessionObservation {
+        NetworkSessionObservation(
+            handle: record.handle, runId: record.activation.runId,
+            helperPID: record.pid, phase: record.phase,
+            helperAlive: !record.reaped && record.phase != .failed,
+            lastSequence: record.lastSequence, routeRevision: record.routeRevision,
+            activeFlows: record.activeFlows, openedFlows: record.openedFlows,
+            closedFlows: record.closedFlows, denialEvents: record.denialEvents,
+            failure: record.failure)
+    }
+
+    private func send(_ control: LifecycleControl, to record: LiveNetworkSession) throws {
+        var data = try Self.encoder.encode(control); data.append(0x0a)
+        try Self.writeAll(record.lifecycleFD, data)
+    }
+
+    private struct Spawned { let pid: pid_t; let packetFD: Int32; let lifecycleFD: Int32 }
+
+    private func spawn(handle: NetworkSessionHandle) throws -> Spawned {
+        var packet: [Int32] = [-1, -1], lifecycle: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &packet) == 0 else {
+            throw NetworkProviderError.system("packet socketpair", errno)
+        }
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &lifecycle) == 0 else {
+            packet.forEach { close($0) }; throw NetworkProviderError.system("lifecycle socketpair", errno)
+        }
+        do {
+            for descriptor in packet + lifecycle {
+                try Self.closeOnExec(descriptor)
+                var noPipe: Int32 = 1
+                guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noPipe,
+                                 socklen_t(MemoryLayout.size(ofValue: noPipe))) == 0 else {
+                    throw NetworkProviderError.system("SO_NOSIGPIPE", errno)
+                }
+            }
+            for descriptor in packet {
+                var send = limits.packetSendBytes, receive = limits.packetReceiveBytes
+                guard setsockopt(descriptor, SOL_SOCKET, SO_SNDBUF, &send,
+                                 socklen_t(MemoryLayout.size(ofValue: send))) == 0,
+                      setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &receive,
+                                 socklen_t(MemoryLayout.size(ofValue: receive))) == 0 else {
+                    throw NetworkProviderError.system("packet buffer", errno)
+                }
+            }
+            let stderrURL = diagnosticsRoot.appendingPathComponent("\(handle.rawValue).stderr.log")
+            let stderr = open(stderrURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            let null = open("/dev/null", O_RDWR | O_CLOEXEC)
+            guard stderr >= 0, null >= 0 else { throw NetworkProviderError.system("open helper IO", errno) }
+            defer { close(stderr); close(null) }
+            let packetChild = try Self.spawnDuplicate(packet[1])
+            let lifecycleChild = try Self.spawnDuplicate(lifecycle[1])
+            defer { close(packetChild); close(lifecycleChild) }
+            var actions: posix_spawn_file_actions_t? = nil
+            var attributes: posix_spawnattr_t? = nil
+            guard posix_spawn_file_actions_init(&actions) == 0,
+                  posix_spawnattr_init(&attributes) == 0 else {
+                throw NetworkProviderError.system("spawn initialization", errno)
+            }
+            defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
+            guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else {
+                throw NetworkProviderError.system("spawn close-on-exec", errno)
+            }
+            for (source, target) in [(null, Int32(0)), (null, 1), (stderr, 2),
+                                     (packetChild, 3), (lifecycleChild, 4)] {
+                guard posix_spawn_file_actions_adddup2(&actions, source, target) == 0 else {
+                    throw NetworkProviderError.system("spawn descriptor map", errno)
+                }
+            }
+            let arguments = [helper.path, "--production", "--packet-fd", "3", "--lifecycle-fd", "4"]
+            var argv = arguments.map { strdup($0) as UnsafeMutablePointer<CChar>? }; argv.append(nil)
+            defer { argv.compactMap { $0 }.forEach { free($0) } }
+            var pid: pid_t = 0
+            let result = posix_spawn(&pid, helper.path, &actions, &attributes, &argv, environ)
+            guard result == 0 else { throw NetworkProviderError.system("posix_spawn helper", result) }
+            close(packet[1]); packet[1] = -1
+            close(lifecycle[1]); lifecycle[1] = -1
+            return Spawned(pid: pid, packetFD: packet[0], lifecycleFD: lifecycle[0])
+        } catch {
+            for descriptor in packet + lifecycle where descriptor >= 0 { close(descriptor) }
+            throw error
+        }
+    }
+
+    private static var encoder: JSONEncoder {
+        let value = JSONEncoder(); value.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return value
+    }
+
+    private static func readLine(_ descriptor: Int32, timeoutMilliseconds: Int32) -> ReadResult {
+        var output = Data(), remaining = timeoutMilliseconds
+        let start = Date()
+        while output.count <= 1 << 20 {
+            var item = pollfd(fd: descriptor, events: Int16(POLLIN | POLLHUP), revents: 0)
+            let result = poll(&item, 1, remaining)
+            if result == 0 { return .timeout }
+            if result < 0 { if errno == EINTR { continue }; return .eof }
+            var byte: UInt8 = 0
+            let count = Darwin.read(descriptor, &byte, 1)
+            if count == 0 { return .eof }
+            if count < 0 { if errno == EINTR { continue }; return .eof }
+            if byte == 0x0a { return .line(output) }
+            output.append(byte)
+            if timeoutMilliseconds > 0 {
+                remaining = max(0, timeoutMilliseconds - Int32(Date().timeIntervalSince(start) * 1000))
+            }
+        }
+        return .eof
+    }
+
+    private static func writeAll(_ descriptor: Int32, _ data: Data) throws {
+        try data.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.write(
+                    descriptor, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                if count < 0 { if errno == EINTR { continue }; throw NetworkProviderError.system("write lifecycle", errno) }
+                offset += count
+            }
+        }
+    }
+
+    private static func wait(_ pid: pid_t, milliseconds: Int32) -> Bool {
+        let iterations = max(1, milliseconds / 10)
+        for _ in 0..<iterations {
+            var status: Int32 = 0
+            let value = waitpid(pid, &status, WNOHANG)
+            if value == pid || (value < 0 && errno == ECHILD) { return true }
+            usleep(10_000)
+        }
+        return false
+    }
+
+    private static func closeOnExec(_ descriptor: Int32) throws {
+        let flags = fcntl(descriptor, F_GETFD)
+        guard flags >= 0, fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) == 0 else {
+            throw NetworkProviderError.system("fcntl close-on-exec", errno)
+        }
+    }
+
+    private static func spawnDuplicate(_ descriptor: Int32) throws -> Int32 {
+        let value = fcntl(descriptor, F_DUPFD_CLOEXEC, 10)
+        guard value >= 0 else { throw NetworkProviderError.system("duplicate spawn descriptor", errno) }
+        return value
+    }
+
+    private static func secureDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        var value = stat()
+        guard lstat(url.path, &value) == 0, (value.st_mode & S_IFMT) == S_IFDIR,
+              value.st_uid == geteuid(), chmod(url.path, 0o700) == 0 else {
+            throw NetworkProviderError.invalidActivation("unsafe diagnostics directory")
+        }
+    }
+
+    private static func validateHelper(_ url: URL) throws {
+        var value = stat()
+        guard lstat(url.path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
+              value.st_uid == geteuid(), (value.st_mode & 0o111) != 0 else {
+            throw NetworkProviderError.invalidActivation("unsafe helper executable")
+        }
+    }
+
+    private static func validate(_ value: NetworkActivation) throws {
+        guard value.schemaVersion == 1, value.policySchemaVersion == 1,
+              validIdentity(value.vmId), validIdentity(value.runId),
+              value.specGeneration > 0, value.routeRevision > 0,
+              validDigest(value.policyDigest), value.descriptors == NetworkDescriptorRoles(),
+              validIPv4(value.guest.ipv4), validIPv4(value.gateway.ipv4),
+              value.guest.ipv4 != value.gateway.ipv4,
+              validMAC(value.guest.mac), validMAC(value.gateway.mac),
+              value.guest.mac.lowercased() != value.gateway.mac.lowercased() else {
+            throw NetworkProviderError.invalidActivation("identity, endpoint, or descriptor")
+        }
+        guard (1...4096).contains(value.quotas.maxFlows),
+              (1...256).contains(value.quotas.maxPendingDials),
+              value.grants.count <= 8192, value.aliases.count <= 1024 else {
+            throw NetworkProviderError.invalidActivation("quota")
+        }
+        try validatePrefixes(value.prohibitedPrefixes)
+        var grants: Set<String> = [], aliases: Set<String> = [], guestAliases: Set<String> = []
+        for grant in value.grants {
+            guard validIPv4(grant.address), grant.port > 0,
+                  grants.insert("\(grant.protocolName.rawValue):\(grant.address):\(grant.port)").inserted else {
+                throw NetworkProviderError.invalidActivation("unsupported or duplicate grant")
+            }
+        }
+        for alias in value.aliases {
+            let name = alias.name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            guard !name.isEmpty, name.hasSuffix(".koala.internal"),
+                  validIPv4(alias.guestAddress), validIPv4(alias.finalAddress),
+                  aliases.insert(name).inserted,
+                  guestAliases.insert(alias.guestAddress).inserted else {
+                throw NetworkProviderError.invalidActivation("unsupported or duplicate alias")
+            }
+        }
+    }
+
+    private static func validatePrefixes(_ values: [String]) throws {
+        guard values.count <= 1024 else { throw NetworkProviderError.invalidActivation("prefix quota") }
+        for raw in values {
+            let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2, validIPv4(String(parts[0])),
+                  let length = Int(parts[1]), (0...32).contains(length) else {
+                throw NetworkProviderError.invalidActivation("unsupported prefix \(raw)")
+            }
+        }
+    }
+
+    private static func validIPv4(_ raw: String) -> Bool {
+        var address = in_addr(); return raw.withCString { inet_pton(AF_INET, $0, &address) == 1 }
+    }
+
+    private static func validMAC(_ raw: String) -> Bool {
+        let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count == 6 && parts.allSatisfy { $0.count == 2 && UInt8($0, radix: 16) != nil }
+    }
+
+    private static func validIdentity(_ raw: String) -> Bool {
+        guard (1...128).contains(raw.utf8.count), let first = raw.utf8.first,
+              asciiAlphaNumeric(first) else { return false }
+        return raw.utf8.allSatisfy { asciiAlphaNumeric($0) || [46, 95, 58, 45].contains($0) }
+    }
+
+    private static func asciiAlphaNumeric(_ value: UInt8) -> Bool {
+        (48...57).contains(value) || (65...90).contains(value) || (97...122).contains(value)
+    }
+
+    private static func validDigest(_ raw: String) -> Bool {
+        raw.utf8.count == 71 && raw.hasPrefix("sha256:")
+            && raw.dropFirst(7).utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private static func positiveInteger(_ raw: Any?) -> UInt64? {
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let value = UInt64(number.stringValue), value > 0 else { return nil }
+        return value
+    }
+}

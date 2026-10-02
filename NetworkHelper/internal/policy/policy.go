@@ -50,6 +50,7 @@ type Policy struct {
 	Grants             []Grant  `json:"grants"`
 	Aliases            []Alias  `json:"aliases"`
 	MaxActiveFlows     int      `json:"maxActiveFlows"`
+	MaxPendingDials    int      `json:"maxPendingDials,omitempty"`
 	MaxDNSAnswers      int      `json:"maxDNSAnswers"`
 }
 
@@ -118,6 +119,12 @@ func Compile(p Policy) (*Compiled, error) {
 	}
 	if p.MaxActiveFlows < 1 || p.MaxActiveFlows > 4096 {
 		return nil, errors.New("maxActiveFlows must be between 1 and 4096")
+	}
+	if p.MaxPendingDials == 0 {
+		p.MaxPendingDials = min(p.MaxActiveFlows, 32)
+	}
+	if p.MaxPendingDials < 1 || p.MaxPendingDials > 256 {
+		return nil, errors.New("maxPendingDials must be between 1 and 256")
 	}
 	if p.MaxDNSAnswers < 1 || p.MaxDNSAnswers > 64 {
 		return nil, errors.New("maxDNSAnswers must be between 1 and 64")
@@ -190,9 +197,10 @@ func Compile(p Policy) (*Compiled, error) {
 	return c, nil
 }
 
-func (c *Compiled) Digest() string        { return c.digest }
-func (c *Compiled) GuestIP() netip.Addr   { return c.guest }
-func (c *Compiled) GatewayIP() netip.Addr { return c.gateway }
+func (c *Compiled) Digest() string                { return c.digest }
+func (c *Compiled) UseControlDigest(value string) { c.digest = value }
+func (c *Compiled) GuestIP() netip.Addr           { return c.guest }
+func (c *Compiled) GatewayIP() netip.Addr         { return c.gateway }
 func (c *Compiled) CurrentRouteRevision() uint64 {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 and C01–C06 are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 and C01–C07 are Complete**; phase 1 is closed and phase 2 is underway.
 
-Next: complete **[C07 — production VZ worker and serial diagnostics](C07.md)**. Every task follows **design → implement → test → verify → review**.
+Next: complete **[C08 — admission reservations and resource telemetry](C08.md)**. Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 

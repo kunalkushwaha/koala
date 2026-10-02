@@ -1,0 +1,452 @@
+import Containerization
+import ContainerizationExtras
+import Darwin
+import Foundation
+import KoalaNetwork
+@preconcurrency import Virtualization
+
+public struct WorkerNetworkAttachment: @unchecked Sendable {
+    public let fileHandle: FileHandle
+    public let activated: Bool
+    private let revokeHandler: @Sendable () async throws -> Void
+    public init(
+        fileHandle: FileHandle, activated: Bool,
+        revoke: (@Sendable () async throws -> Void)? = nil
+    ) {
+        self.fileHandle = fileHandle; self.activated = activated
+        self.revokeHandler = revoke ?? { try fileHandle.close() }
+    }
+    public func revoke() async throws { try await revokeHandler() }
+
+    public init(
+        opened: NetworkSessionOpenResult, activation: NetworkSessionObservation,
+        provider: any NetworkSessionProvider
+    ) throws {
+        guard activation.handle == opened.handle, activation.phase == .active,
+              activation.helperAlive else {
+            throw WorkerError.invalidPlan("network session is not active")
+        }
+        fileHandle = opened.packetEndpoint.fileHandle; activated = true
+        revokeHandler = { try await provider.closeSession(opened.handle) }
+    }
+}
+
+public protocol VirtualMachineBackend: Sendable {
+    func boot(
+        plan: WorkerLaunchPlan, serialOutput: FileHandle,
+        network: WorkerNetworkAttachment?
+    ) async throws
+    func verifyReadiness(profile: WorkerProfile, timeoutSeconds: Int) async throws
+    func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws
+    func forceStop() async throws
+    func observedState() async throws -> String
+}
+
+private struct WorkerDeviceExtension: VZInstanceExtension {
+    let full: Bool
+
+    func configureVZ(
+        _ config: inout VZVirtualMachineConfiguration,
+        allocator: any AddressAllocator<Character>, storageDeviceCount: Int,
+        mountsByID: [String: [Containerization.Mount]]
+    ) throws {
+        config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+        if full {
+            guard let loader = config.bootLoader as? VZLinuxBootLoader else {
+                throw WorkerError.backend("expected Linux direct boot")
+            }
+            var tokens = loader.commandLine.split(separator: " ").map(String.init)
+            tokens.removeAll { $0 == "ro" || $0.hasPrefix("init=") }
+            tokens += ["rw", "init=/sbin/init", "systemd.unified_cgroup_hierarchy=1",
+                       "systemd.legacy_systemd_cgroup_controller=0"]
+            loader.commandLine = tokens.joined(separator: " ")
+        }
+        try config.validate()
+    }
+}
+
+private struct WorkerVMM: VirtualMachineManager {
+    let base: VZVirtualMachineManager
+    let full: Bool
+
+    init(kernel: URL, initialFilesystem: Containerization.Mount, full: Bool) {
+        base = VZVirtualMachineManager(
+            kernel: Kernel(path: kernel, platform: .linuxArm),
+            initialFilesystem: initialFilesystem)
+        self.full = full
+    }
+
+    func create(config: some VMCreationConfig) async throws -> any VirtualMachineInstance {
+        var configuration = config.configuration
+        configuration.extensions.append(WorkerDeviceExtension(full: full))
+        return try base.create(config: StandardVMConfig(configuration: configuration))
+    }
+}
+
+private final class WorkerInterface: Interface, VZInterface, @unchecked Sendable {
+    let ipv4Address: CIDRv4
+    let ipv4Gateway: IPv4Address?
+    let ipv6Address: CIDRv6? = nil
+    let ipv6Gateway: IPv6Address? = nil
+    let macAddress: MACAddress?
+    let mtu: UInt32 = 1500
+    private let handle: FileHandle
+
+    init(handle: FileHandle) throws {
+        self.handle = handle
+        ipv4Address = try CIDRv4("192.168.127.2/24")
+        ipv4Gateway = try IPv4Address("192.168.127.1")
+        macAddress = try MACAddress("5a:94:ef:e4:0c:ee")
+    }
+
+    func device() throws -> VZVirtioNetworkDeviceConfiguration {
+        let device = VZVirtioNetworkDeviceConfiguration()
+        guard let address = VZMACAddress(string: "5a:94:ef:e4:0c:ee") else {
+            throw WorkerError.backend("invalid static guest MAC")
+        }
+        device.macAddress = address
+        let attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: handle)
+        attachment.maximumTransmissionUnit = Int(mtu); device.attachment = attachment
+        return device
+    }
+}
+
+public actor ContainerizationVZBackend: VirtualMachineBackend {
+    private var container: LinuxContainer?
+    private var virtualMachine: (any VirtualMachineInstance)?
+
+    public init() {}
+
+    public func boot(
+        plan: WorkerLaunchPlan, serialOutput: FileHandle,
+        network: WorkerNetworkAttachment?
+    ) async throws {
+        guard container == nil else { throw WorkerError.invalidPhase("backend already booted") }
+        if let network, !network.activated {
+            throw WorkerError.invalidPlan("network session is not activated")
+        }
+        try Self.validatePlanFiles(plan)
+        let initial = Containerization.Mount.block(
+            format: "ext4", source: plan.initialFilesystemPath, destination: "/",
+            options: plan.profile == .lean ? ["ro"] : [])
+        let root = Containerization.Mount.block(
+            format: "ext4", source: plan.rootFilesystemPath, destination: "/", options: ["ro"])
+        let writable = Containerization.Mount.block(
+            format: "ext4", source: plan.writableFilesystemPath, destination: "/")
+        let vmm = WorkerVMM(
+            kernel: URL(fileURLWithPath: plan.kernelPath), initialFilesystem: initial,
+            full: plan.profile == .full)
+        let value = try LinuxContainer(
+            "koala-\(UUID().uuidString.lowercased())", rootfs: root,
+            writableLayer: writable, vmm: vmm,
+            vm: VMResources(
+                cpus: plan.cpuCount, memoryInBytes: UInt64(plan.memoryMiB) << 20)
+        ) { config in
+            config.cpus = plan.cpuCount
+            config.memoryInBytes = UInt64(plan.memoryMiB) << 20
+            if let network {
+                config.interfaces = [try WorkerInterface(handle: network.fileHandle)]
+                config.dns = DNS(nameservers: ["192.168.127.1"], options: ["timeout:1", "attempts:2"])
+            }
+            config.process.arguments = [
+                "/bin/sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 1; done",
+            ]
+            config.process.capabilities = .allCapabilities
+            config.bootLog = .fileHandle(serialOutput)
+            if plan.profile == .full {
+                config.mounts.append(.any(
+                    type: "none", source: "/mnt/koala-host/root", destination: "/host",
+                    options: ["rbind", "rw"]))
+                config.maskedPaths = []; config.readonlyPaths = []
+            }
+        }
+        container = value
+        do {
+            try await value.create(); try await value.start()
+            virtualMachine = try await value.withVirtualMachineInstance { $0 }
+        } catch {
+            try? await value.stop(); container = nil; virtualMachine = nil
+            throw WorkerError.backend("boot: \(error)")
+        }
+    }
+
+    public func verifyReadiness(profile: WorkerProfile, timeoutSeconds: Int) async throws {
+        guard let container else { throw WorkerError.invalidPhase("backend absent") }
+        let arguments: [String]
+        switch profile {
+        case .lean: arguments = ["/bin/echo", "koala-ready-lean"]
+        case .full:
+            arguments = [
+                "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec",
+                "client", "systemctl is-system-running --wait >/dev/null; test -S /run/docker.sock",
+            ]
+        }
+        let process = try await container.exec("ready-\(UUID().uuidString)") { config in
+            config.arguments = arguments; config.capabilities = .allCapabilities
+        }
+        do {
+            try await process.start()
+            let status = try await process.wait(timeoutInSeconds: Int64(timeoutSeconds))
+            try await process.delete()
+            guard status.exitCode == 0 else {
+                throw WorkerError.incompatible("guest readiness exit \(status.exitCode)")
+            }
+        } catch {
+            try? await process.delete(); throw error
+        }
+    }
+
+    public func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws {
+        guard let container else { throw WorkerError.invalidPhase("backend absent") }
+        if profile == .full {
+            let process = try await container.exec("shutdown-\(UUID().uuidString)") { config in
+                config.arguments = [
+                    "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec",
+                    "client", "systemctl poweroff",
+                ]
+                config.capabilities = .allCapabilities
+            }
+            try? await process.start()
+            _ = try? await process.wait(timeoutInSeconds: Int64(min(timeoutSeconds, 10)))
+            try? await process.delete()
+            for _ in 0..<(max(1, timeoutSeconds) * 10) {
+                if try await observedState() == "stopped" { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            return
+        }
+        try await container.stop()
+    }
+
+    public func forceStop() async throws {
+        guard let container else { throw WorkerError.invalidPhase("backend absent") }
+        try await container.stop()
+    }
+
+    public func observedState() async throws -> String {
+        guard let virtualMachine else { return "absent" }
+        return switch virtualMachine.state {
+        case .stopped: "stopped"
+        case .running: "running"
+        case .starting: "starting"
+        case .stopping: "stopping"
+        case .unknown: "unknown"
+        @unknown default: "unknown"
+        }
+    }
+
+    private static func validatePlanFiles(_ plan: WorkerLaunchPlan) throws {
+        guard plan.schemaVersion == 1, (1...32).contains(plan.cpuCount),
+              (256...262_144).contains(plan.memoryMiB),
+              (1...300).contains(plan.bootTimeoutSeconds) else {
+            throw WorkerError.invalidPlan("resource limits")
+        }
+        let paths = [plan.kernelPath, plan.initialFilesystemPath,
+                     plan.rootFilesystemPath, plan.writableFilesystemPath]
+        guard Set(paths).count == paths.count else { throw WorkerError.invalidPlan("duplicate disk role") }
+        for path in paths {
+            guard path.hasPrefix("/"), URL(fileURLWithPath: path).standardizedFileURL.path == path else {
+                throw WorkerError.invalidPlan("noncanonical path")
+            }
+            var value = stat()
+            guard lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
+                  value.st_uid == geteuid(), value.st_mode & 0o022 == 0 else {
+                throw WorkerError.invalidPlan("unsafe artifact")
+            }
+        }
+        for (path, readOnly) in [
+            (plan.initialFilesystemPath, plan.profile == .lean),
+            (plan.rootFilesystemPath, true), (plan.writableFilesystemPath, false),
+        ] {
+            do {
+                _ = try VZDiskImageStorageDeviceAttachment(
+                    url: URL(fileURLWithPath: path), readOnly: readOnly)
+            } catch { throw WorkerError.invalidPlan("disk attachment: \(error)") }
+        }
+    }
+}
+
+public actor ProductionVZWorker {
+    private let bootstrap: WorkerBootstrap
+    private let plan: WorkerLaunchPlan
+    private let backend: any VirtualMachineBackend
+    private let journal: WorkerJournal
+    private let serial = BoundedSerialRing()
+    private var serialPipe: Pipe?
+    private var phase: WorkerPhase = .starting
+    private var helperStatus: WorkerHelperStatus = .absent
+    private var termination: WorkerTerminationEvidence?
+    private var networkAttachment: WorkerNetworkAttachment?
+
+    public init(
+        bootstrap: WorkerBootstrap, plan: WorkerLaunchPlan, journalURL: URL,
+        backend: any VirtualMachineBackend = ContainerizationVZBackend()
+    ) throws {
+        try Self.validate(bootstrap: bootstrap, plan: plan)
+        self.bootstrap = bootstrap; self.plan = plan; self.backend = backend
+        journal = try WorkerJournal(
+            url: journalURL, runID: bootstrap.runId, workerID: bootstrap.workerInstanceId)
+    }
+
+    public func start(network: WorkerNetworkAttachment? = nil) async throws -> WorkerObservation {
+        guard phase == .starting, journal.highWater == 0 else {
+            throw WorkerError.invalidPhase(phase.rawValue)
+        }
+        if let network, !network.activated {
+            throw WorkerError.invalidPlan("network session is not activated")
+        }
+        networkAttachment = network
+        if network != nil { helperStatus = .ready }
+        try journal.append(kind: "starting", payload: ["profile": plan.profile.rawValue], durable: true)
+        let pipe = Pipe(); serialPipe = pipe
+        let ring = serial
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if !data.isEmpty { ring.append(data) }
+        }
+        do {
+            try await backend.boot(
+                plan: plan, serialOutput: pipe.fileHandleForWriting, network: network)
+            await waitForPendingSerialData()
+            let early = serial.snapshot
+            if !early.data.isEmpty {
+                try journal.append(
+                    kind: "serial-observed", payload: ["bytes": "\(early.data.count)"], durable: false)
+            }
+            try await backend.verifyReadiness(
+                profile: plan.profile, timeoutSeconds: plan.bootTimeoutSeconds)
+            await waitForPendingSerialData()
+            phase = .ready
+            try journal.append(kind: "ready", payload: ["profile": plan.profile.rawValue], durable: true)
+            return observation()
+        } catch {
+            _ = try? journal.append(kind: "boot-failed", payload: ["error": "\(error)"], durable: true)
+            let evidence = await stop(force: true)
+            if !evidence.confirmed { phase = .terminationUnknown }
+            throw error
+        }
+    }
+
+    public func stop(force: Bool, graceSeconds: Int = 15) async -> WorkerTerminationEvidence {
+        if let termination { return termination }
+        phase = .stopping
+        _ = try? journal.append(kind: "stopping", payload: ["forced": "\(force)"], durable: true)
+        var usedForce = force
+        do {
+            if force {
+                do { try await backend.forceStop() }
+                catch {
+                    let state = try await backend.observedState()
+                    guard state == "stopped" || state == "absent" else { throw error }
+                }
+            }
+            else {
+                try await backend.gracefulStop(profile: plan.profile, timeoutSeconds: graceSeconds)
+                if try await backend.observedState() != "stopped" {
+                    usedForce = true; try await backend.forceStop()
+                }
+            }
+            let state = try await backend.observedState()
+            if let networkAttachment {
+                try await networkAttachment.revoke()
+                self.networkAttachment = nil; helperStatus = .stopped
+            }
+            try serialPipe?.fileHandleForWriting.close()
+            try? await Task.sleep(for: .milliseconds(10))
+            serialPipe?.fileHandleForReading.readabilityHandler = nil
+            let snapshot = serial.snapshot
+            let confirmed = state == "stopped" || state == "absent"
+            let evidence = WorkerTerminationEvidence(
+                confirmed: confirmed, forced: usedForce, observedState: state,
+                serialBytes: snapshot.data.count, serialDiscardedBytes: snapshot.discardedBytes)
+            termination = evidence; phase = confirmed ? .stopped : .terminationUnknown
+            if confirmed {
+                _ = try? journal.append(kind: "stopped", payload: ["forced": "\(usedForce)"], durable: true)
+            } else {
+                _ = try? journal.append(kind: "termination-unknown", payload: ["state": state], durable: true)
+            }
+            return evidence
+        } catch {
+            if let networkAttachment {
+                _ = try? await networkAttachment.revoke()
+                self.networkAttachment = nil; helperStatus = .stopped
+            }
+            try? serialPipe?.fileHandleForWriting.close()
+            serialPipe?.fileHandleForReading.readabilityHandler = nil
+            let snapshot = serial.snapshot
+            let evidence = WorkerTerminationEvidence(
+                confirmed: false, forced: usedForce, observedState: "unavailable",
+                serialBytes: snapshot.data.count, serialDiscardedBytes: snapshot.discardedBytes)
+            termination = evidence; phase = .terminationUnknown
+            _ = try? journal.append(kind: "termination-unknown", payload: ["error": "\(error)"], durable: true)
+            return evidence
+        }
+    }
+
+    public func observation() -> WorkerObservation {
+        let snapshot = serial.snapshot
+        return WorkerObservation(
+            phase: phase, profile: plan.profile, runId: bootstrap.runId,
+            workerInstanceId: bootstrap.workerInstanceId,
+            lastJournalSequence: journal.highWater, helperStatus: helperStatus,
+            serialTail: snapshot.data, serialDiscardedBytes: snapshot.discardedBytes,
+            termination: termination)
+    }
+
+    private func waitForPendingSerialData() async {
+        for _ in 0..<20 {
+            if !serial.snapshot.data.isEmpty { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private static func validate(bootstrap: WorkerBootstrap, plan: WorkerLaunchPlan) throws {
+        let identity = try! NSRegularExpression(pattern: "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
+        func validID(_ value: String) -> Bool {
+            identity.firstMatch(
+                in: value, range: NSRange(value.startIndex..., in: value)) != nil
+        }
+        guard bootstrap.schemaVersion == 1, bootstrap.type == "bootstrap",
+              validID(bootstrap.vmId), validID(bootstrap.runId),
+              validID(bootstrap.workerInstanceId), bootstrap.specGeneration > 0,
+              bootstrap.protocolVersion.major == 1, bootstrap.protocolVersion.minor >= 0,
+              bootstrap.deviceProfileMajor == 1,
+              bootstrap.sandbox.mechanism == "seatbelt-per-run",
+              Self.isLowerHex(bootstrap.sandbox.profileSHA256, count: 64) else {
+            throw WorkerError.invalidBootstrap("identity or protocol")
+        }
+        guard Set(bootstrap.requiredFeatures).isSuperset(of: ["exec", "recovery"]),
+              bootstrap.requiredFeatures.count == Set(bootstrap.requiredFeatures).count else {
+            throw WorkerError.incompatible("required features")
+        }
+        let requiredRoles = ["bootstrap-manifest", "auth-secret", "control-listener",
+                             "serial-output", "event-output"]
+        guard requiredRoles.allSatisfy({ bootstrap.descriptors[$0] != nil }),
+              Set(bootstrap.descriptors.values).count == bootstrap.descriptors.count,
+              bootstrap.descriptors.values.allSatisfy({ (3...1023).contains($0) }) else {
+            throw WorkerError.invalidBootstrap("descriptor roles")
+        }
+        guard bootstrap.runtimeDigest == plan.runtimeDigest,
+              bootstrap.runtimeDigest.hasPrefix("sha256:"),
+              Self.isLowerHex(String(bootstrap.runtimeDigest.dropFirst(7)), count: 64) else {
+            throw WorkerError.incompatible("runtime digest")
+        }
+        guard plan.runtimeProfile == plan.profile, plan.platform == "linux/arm64" else {
+            throw WorkerError.incompatible("runtime profile or platform")
+        }
+        guard plan.deviceProfileMajor == bootstrap.deviceProfileMajor,
+              plan.guestProtocolMinimum.major == 1,
+              plan.guestProtocolMinimum.minor <= bootstrap.protocolVersion.minor,
+              plan.guestProtocolMaximum.major == 1,
+              plan.guestProtocolMaximum.minor >= bootstrap.protocolVersion.minor,
+              plan.adapterCommit == "bc994b88df46207fad7775b0eabc51947e315881" else {
+            throw WorkerError.incompatible("device, guest protocol, or adapter identity")
+        }
+    }
+
+    private static func isLowerHex(_ value: String, count: Int) -> Bool {
+        value.utf8.count == count && value.utf8.allSatisfy {
+            (48...57).contains($0) || (97...102).contains($0)
+        }
+    }
+}

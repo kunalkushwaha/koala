@@ -1,0 +1,249 @@
+import Darwin
+import Foundation
+import Testing
+@testable import KoalaWorker
+
+private func temporary(_ name: String) throws -> URL {
+    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("koala-worker-tests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    return root.appendingPathComponent(name)
+}
+
+private func bootstrap(runtime: String = "sha256:" + String(repeating: "1", count: 64)) -> WorkerBootstrap {
+    WorkerBootstrap(
+        vmId: "vm-1", runId: "run-1", workerInstanceId: "worker-1",
+        specGeneration: 1, runtimeDigest: runtime,
+        descriptors: [
+            "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
+            "event-output": 6, "control-listener": 7,
+        ])
+}
+
+private func plan(runtime: String = "sha256:" + String(repeating: "1", count: 64)) -> WorkerLaunchPlan {
+    WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: runtime, kernelPath: "/tmp/kernel",
+        initialFilesystemPath: "/tmp/init", rootFilesystemPath: "/tmp/root",
+        writableFilesystemPath: "/tmp/writable")
+}
+
+private actor FakeBackend: VirtualMachineBackend {
+    enum Mode { case normal, observationFailure, readinessFailure }
+    let mode: Mode
+    var state = "absent"
+    init(_ mode: Mode = .normal) { self.mode = mode }
+
+    func boot(
+        plan: WorkerLaunchPlan, serialOutput: FileHandle,
+        network: WorkerNetworkAttachment?
+    ) async throws {
+        try serialOutput.write(contentsOf: Data("early-kernel-output".utf8)); state = "running"
+    }
+    func verifyReadiness(profile: WorkerProfile, timeoutSeconds: Int) async throws {
+        if mode == .readinessFailure { throw WorkerError.backend("readiness timeout") }
+    }
+    func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws { state = "stopped" }
+    func forceStop() async throws { state = "stopped" }
+    func observedState() async throws -> String {
+        if mode == .observationFailure { throw WorkerError.backend("observation unavailable") }
+        return state
+    }
+}
+
+private actor RevocationFlag {
+    private(set) var revoked = false
+    func mark() { revoked = true }
+}
+
+private actor AbsentBackend: VirtualMachineBackend {
+    func boot(
+        plan: WorkerLaunchPlan, serialOutput: FileHandle,
+        network: WorkerNetworkAttachment?
+    ) async throws { throw WorkerError.invalidPlan("preflight rejected") }
+    func verifyReadiness(profile: WorkerProfile, timeoutSeconds: Int) async throws {}
+    func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws {
+        throw WorkerError.invalidPhase("absent")
+    }
+    func forceStop() async throws { throw WorkerError.invalidPhase("absent") }
+    func observedState() async throws -> String { "absent" }
+}
+
+@Test func serialRingRetainsTailAndCountsFlood() {
+    let ring = BoundedSerialRing(capacity: 8)
+    ring.append(Data("012345".utf8)); ring.append(Data("6789".utf8))
+    let snapshot = ring.snapshot
+    #expect(String(decoding: snapshot.data, as: UTF8.self) == "23456789")
+    #expect(snapshot.discardedBytes == 2)
+}
+
+@Test func reconnectProofBindsRunOperationAndRejectsReplay() throws {
+    let auth = try ReconnectAuthenticator(secret: Data(repeating: 7, count: 32), runID: "run-1")
+    let nonce = String(repeating: "a", count: 32)
+    let request = WorkerControlRequest(
+        operation: "status", runId: "run-1", nonce: nonce,
+        proof: auth.proof(operation: "status", nonce: nonce))
+    try auth.authenticate(request)
+    #expect(throws: WorkerError.replayedNonce) { try auth.authenticate(request) }
+    let forged = WorkerControlRequest(
+        operation: "stop", runId: "run-1", nonce: String(repeating: "b", count: 32),
+        proof: auth.proof(operation: "status", nonce: String(repeating: "b", count: 32)))
+    #expect(throws: WorkerError.authenticationFailed) { try auth.authenticate(forged) }
+}
+
+@Test func journalReopensOnlyContiguousBoundPrefix() throws {
+    let url = try temporary("events.jsonl")
+    var journal: WorkerJournal? = try WorkerJournal(url: url, runID: "run-1", workerID: "worker-1")
+    try journal?.append(kind: "starting", durable: true)
+    try journal?.append(kind: "ready", durable: true)
+    #expect(journal?.highWater == 2); journal = nil
+    let reopened = try WorkerJournal(url: url, runID: "run-1", workerID: "worker-1")
+    #expect(reopened.highWater == 2)
+}
+
+@Test func journalRejectsIncompleteTail() throws {
+    let url = try temporary("truncated.jsonl")
+    try Data("{\"schemaVersion\":1}".utf8).write(to: url)
+    #expect(throws: WorkerError.self) {
+        _ = try WorkerJournal(url: url, runID: "run-1", workerID: "worker-1")
+    }
+}
+
+@Test func workerRecordsConfirmedAndUncertainTermination() async throws {
+    let firstJournal = try temporary("first.jsonl")
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: firstJournal,
+        backend: FakeBackend())
+    let ready = try await worker.start()
+    #expect(ready.phase == .ready)
+    #expect(String(decoding: ready.serialTail, as: UTF8.self).contains("early-kernel"))
+    let stopped = await worker.stop(force: false)
+    #expect(stopped.confirmed && stopped.observedState == "stopped")
+
+    let secondJournal = try temporary("second.jsonl")
+    let uncertain = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: secondJournal,
+        backend: FakeBackend(.observationFailure))
+    _ = try await uncertain.start()
+    let evidence = await uncertain.stop(force: true)
+    #expect(!evidence.confirmed)
+    #expect(await uncertain.observation().phase == .terminationUnknown)
+}
+
+@Test func readinessFailureForcesConfirmedCleanupWithoutReady() async throws {
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("timeout.jsonl"),
+        backend: FakeBackend(.readinessFailure))
+    await #expect(throws: WorkerError.self) { try await worker.start() }
+    let observation = await worker.observation()
+    #expect(observation.phase == .stopped)
+    #expect(observation.termination?.confirmed == true)
+}
+
+@Test func preflightFailureConfirmsBackendRemainedAbsent() async throws {
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("preflight.jsonl"),
+        backend: AbsentBackend())
+    await #expect(throws: WorkerError.self) { try await worker.start() }
+    let observation = await worker.observation()
+    #expect(observation.phase == .stopped)
+    #expect(observation.termination?.confirmed == true)
+    #expect(observation.termination?.observedState == "absent")
+}
+
+@Test func bootstrapRejectsRuntimeAndDescriptorMismatch() throws {
+    let journal = try temporary("mismatch.jsonl")
+    #expect(throws: WorkerError.self) {
+        _ = try ProductionVZWorker(
+            bootstrap: bootstrap(runtime: "sha256:" + String(repeating: "2", count: 64)),
+            plan: plan(), journalURL: journal, backend: FakeBackend())
+    }
+}
+
+@Test func controlEndpointStrictlyAuthenticatesReconnectAndBindsResponse() async throws {
+    let secret = Data(repeating: 4, count: 32)
+    let client = try ReconnectAuthenticator(secret: secret, runID: "run-1")
+    let serverAuth = try ReconnectAuthenticator(secret: secret, runID: "run-1")
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("control.jsonl"),
+        backend: FakeBackend())
+    _ = try await worker.start()
+    let endpoint = WorkerControlEndpoint(worker: worker, authenticator: serverAuth)
+    let nonce = String(repeating: "d", count: 32)
+    let request = WorkerControlRequest(
+        operation: "status", runId: "run-1", nonce: nonce,
+        proof: client.proof(operation: "status", nonce: nonce))
+    let encoded = try JSONEncoder().encode(request)
+    let response = try JSONDecoder().decode(
+        WorkerControlResponse.self, from: await endpoint.handle(encoded))
+    #expect(response.phase == .ready)
+    #expect(response.nonce == nonce)
+    #expect(response.proof == client.proof(operation: "response", nonce: nonce))
+    await #expect(throws: WorkerError.replayedNonce) { try await endpoint.handle(encoded) }
+    let duplicate = Data("{\"schemaVersion\":1,\"schemaVersion\":1}".utf8)
+    await #expect(throws: WorkerError.authenticationFailed) {
+        try await endpoint.handle(duplicate)
+    }
+    _ = await worker.stop(force: true)
+}
+
+@Test func launchPlanRejectsUnapprovedAdapterIdentity() throws {
+    let invalid = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        kernelPath: "/tmp/kernel", initialFilesystemPath: "/tmp/init",
+        rootFilesystemPath: "/tmp/root", writableFilesystemPath: "/tmp/writable",
+        adapterCommit: String(repeating: "0", count: 40))
+    #expect(throws: WorkerError.self) {
+        _ = try ProductionVZWorker(
+            bootstrap: bootstrap(), plan: invalid,
+            journalURL: try temporary("adapter.jsonl"), backend: FakeBackend())
+    }
+}
+
+@Test func launchPlanRejectsMismatchedRuntimeProfile() throws {
+    let invalid = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        kernelPath: "/tmp/kernel", initialFilesystemPath: "/tmp/init",
+        rootFilesystemPath: "/tmp/root", writableFilesystemPath: "/tmp/writable",
+        runtimeProfile: .full)
+    #expect(throws: WorkerError.self) {
+        _ = try ProductionVZWorker(
+            bootstrap: bootstrap(), plan: invalid,
+            journalURL: try temporary("profile.jsonl"), backend: FakeBackend())
+    }
+}
+
+@Test func networkRequiresActivationAndIsRevokedBeforeConfirmedStop() async throws {
+    let inactiveWorker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("inactive.jsonl"),
+        backend: FakeBackend())
+    let inactive = WorkerNetworkAttachment(
+        fileHandle: FileHandle(fileDescriptor: dup(STDIN_FILENO), closeOnDealloc: true),
+        activated: false)
+    await #expect(throws: WorkerError.self) { try await inactiveWorker.start(network: inactive) }
+
+    let flag = RevocationFlag()
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("active.jsonl"),
+        backend: FakeBackend())
+    let active = WorkerNetworkAttachment(
+        fileHandle: FileHandle(fileDescriptor: dup(STDIN_FILENO), closeOnDealloc: true),
+        activated: true, revoke: { await flag.mark() })
+    _ = try await worker.start(network: active)
+    let stopped = await worker.stop(force: true)
+    #expect(stopped.confirmed)
+    #expect(await flag.revoked)
+    #expect(await worker.observation().helperStatus == .stopped)
+}
+
+@Test func backendRejectsDuplicateDiskRolesBeforeVZConstruction() async throws {
+    let duplicate = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        kernelPath: "/tmp/same", initialFilesystemPath: "/tmp/same",
+        rootFilesystemPath: "/tmp/root", writableFilesystemPath: "/tmp/writable")
+    let backend = ContainerizationVZBackend()
+    let pipe = Pipe()
+    await #expect(throws: WorkerError.self) {
+        try await backend.boot(
+            plan: duplicate, serialOutput: pipe.fileHandleForWriting, network: nil)
+    }
+}

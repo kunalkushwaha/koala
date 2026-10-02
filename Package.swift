@@ -12,12 +12,14 @@ let package = Package(
         .library(name: "KoalaImage", targets: ["KoalaImage"]),
         .library(name: "KoalaStorage", targets: ["KoalaStorage"]),
         .library(name: "KoalaNetwork", targets: ["KoalaNetwork"]),
+        .library(name: "KoalaWorker", targets: ["KoalaWorker"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
         .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
         .executable(name: "koala-network-fixture", targets: ["KoalaNetworkFixture"]),
+        .executable(name: "koala-worker-fixture", targets: ["KoalaWorkerFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -51,6 +53,15 @@ let package = Package(
             ]
         ),
         .target(name: "KoalaNetwork"),
+        .target(
+            name: "KoalaWorker",
+            dependencies: [
+                "KoalaAPI", "KoalaNetwork",
+                .product(name: "Containerization", package: "containerization"),
+                .product(name: "ContainerizationExtras", package: "containerization"),
+            ],
+            linkerSettings: [.linkedFramework("Virtualization")]
+        ),
         .executableTarget(
             name: "KoalaHarness",
             path: "Sources/KoalaHarness"
@@ -80,6 +91,10 @@ let package = Package(
             name: "KoalaNetworkFixture",
             dependencies: ["KoalaNetwork"]
         ),
+        .executableTarget(
+            name: "KoalaWorkerFixture",
+            dependencies: ["KoalaWorker"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -105,6 +120,10 @@ let package = Package(
         .testTarget(
             name: "KoalaNetworkTests",
             dependencies: ["KoalaNetwork"]
+        ),
+        .testTarget(
+            name: "KoalaWorkerTests",
+            dependencies: ["KoalaWorker"]
         ),
     ]
 )

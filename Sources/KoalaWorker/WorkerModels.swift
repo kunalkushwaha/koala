@@ -1,0 +1,203 @@
+import Foundation
+
+public enum WorkerError: Error, Equatable, Sendable, CustomStringConvertible {
+    case invalidBootstrap(String)
+    case incompatible(String)
+    case invalidPlan(String)
+    case invalidPhase(String)
+    case authenticationFailed
+    case replayedNonce
+    case journalFull
+    case backend(String)
+
+    public var description: String {
+        switch self {
+        case .invalidBootstrap(let value): "invalid worker bootstrap: \(value)"
+        case .incompatible(let value): "incompatible worker runtime: \(value)"
+        case .invalidPlan(let value): "invalid worker plan: \(value)"
+        case .invalidPhase(let value): "invalid worker phase: \(value)"
+        case .authenticationFailed: "worker control authentication failed"
+        case .replayedNonce: "worker control nonce was replayed"
+        case .journalFull: "worker journal is full"
+        case .backend(let value): "worker backend failed: \(value)"
+        }
+    }
+}
+
+public struct WorkerProtocolVersion: Codable, Equatable, Sendable {
+    public let major: Int
+    public let minor: Int
+    public init(major: Int = 1, minor: Int = 0) { self.major = major; self.minor = minor }
+}
+
+public struct WorkerSandboxIdentity: Codable, Equatable, Sendable {
+    public let mechanism: String
+    public let profileSHA256: String
+    public init(mechanism: String, profileSHA256: String) {
+        self.mechanism = mechanism; self.profileSHA256 = profileSHA256
+    }
+}
+
+public struct WorkerBootstrap: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let type: String
+    public let vmId: String
+    public let runId: String
+    public let workerInstanceId: String
+    public let specGeneration: UInt64
+    public let protocolVersion: WorkerProtocolVersion
+    public let requiredFeatures: [String]
+    public let runtimeDigest: String
+    public let deviceProfileMajor: Int
+    public let sandbox: WorkerSandboxIdentity
+    public let descriptors: [String: Int]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, type, vmId, runId, workerInstanceId, specGeneration
+        case protocolVersion = "protocol"
+        case requiredFeatures, runtimeDigest, deviceProfileMajor, sandbox, descriptors
+    }
+
+    public init(
+        vmId: String, runId: String, workerInstanceId: String,
+        specGeneration: UInt64, runtimeDigest: String,
+        requiredFeatures: [String] = ["exec", "recovery"],
+        descriptors: [String: Int]
+    ) {
+        self.schemaVersion = 1; self.type = "bootstrap"
+        self.vmId = vmId; self.runId = runId; self.workerInstanceId = workerInstanceId
+        self.specGeneration = specGeneration; self.protocolVersion = .init()
+        self.requiredFeatures = requiredFeatures; self.runtimeDigest = runtimeDigest
+        self.deviceProfileMajor = 1
+        self.sandbox = .init(
+            mechanism: "seatbelt-per-run", profileSHA256: String(repeating: "2", count: 64))
+        self.descriptors = descriptors
+    }
+}
+
+public enum WorkerProfile: String, Codable, Sendable { case lean, full }
+
+public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let profile: WorkerProfile
+    public let runtimeProfile: WorkerProfile
+    public let platform: String
+    public let runtimeDigest: String
+    public let guestProtocolMinimum: WorkerProtocolVersion
+    public let guestProtocolMaximum: WorkerProtocolVersion
+    public let deviceProfileMajor: Int
+    public let adapterCommit: String
+    public let kernelPath: String
+    public let initialFilesystemPath: String
+    public let rootFilesystemPath: String
+    public let writableFilesystemPath: String
+    public let cpuCount: Int
+    public let memoryMiB: Int
+    public let bootTimeoutSeconds: Int
+
+    public init(
+        profile: WorkerProfile, runtimeDigest: String, kernelPath: String,
+        initialFilesystemPath: String, rootFilesystemPath: String,
+        writableFilesystemPath: String, cpuCount: Int = 1, memoryMiB: Int = 384,
+        bootTimeoutSeconds: Int = 30,
+        guestProtocolMinimum: WorkerProtocolVersion = .init(),
+        guestProtocolMaximum: WorkerProtocolVersion = .init(),
+        deviceProfileMajor: Int = 1,
+        adapterCommit: String = "bc994b88df46207fad7775b0eabc51947e315881",
+        runtimeProfile: WorkerProfile? = nil, platform: String = "linux/arm64"
+    ) {
+        self.schemaVersion = 1; self.profile = profile; self.runtimeDigest = runtimeDigest
+        self.runtimeProfile = runtimeProfile ?? profile; self.platform = platform
+        self.guestProtocolMinimum = guestProtocolMinimum
+        self.guestProtocolMaximum = guestProtocolMaximum
+        self.deviceProfileMajor = deviceProfileMajor; self.adapterCommit = adapterCommit
+        self.kernelPath = kernelPath; self.initialFilesystemPath = initialFilesystemPath
+        self.rootFilesystemPath = rootFilesystemPath
+        self.writableFilesystemPath = writableFilesystemPath
+        self.cpuCount = cpuCount; self.memoryMiB = memoryMiB
+        self.bootTimeoutSeconds = bootTimeoutSeconds
+    }
+}
+
+public enum WorkerPhase: String, Codable, Sendable {
+    case starting, ready, degraded, stopping, stopped, terminationUnknown
+}
+
+public enum WorkerControlPhase: String, Codable, Sendable {
+    case starting, ready, degraded, stopping, stopped
+}
+
+public enum WorkerHelperStatus: String, Codable, Sendable {
+    case starting, ready, absent, stopped
+}
+
+public struct WorkerTerminationEvidence: Codable, Equatable, Sendable {
+    public let confirmed: Bool
+    public let forced: Bool
+    public let observedState: String
+    public let serialBytes: Int
+    public let serialDiscardedBytes: Int
+    public init(
+        confirmed: Bool, forced: Bool, observedState: String,
+        serialBytes: Int, serialDiscardedBytes: Int
+    ) {
+        self.confirmed = confirmed; self.forced = forced
+        self.observedState = observedState; self.serialBytes = serialBytes
+        self.serialDiscardedBytes = serialDiscardedBytes
+    }
+}
+
+public struct WorkerObservation: Codable, Equatable, Sendable {
+    public let phase: WorkerPhase
+    public let profile: WorkerProfile
+    public let runId: String
+    public let workerInstanceId: String
+    public let lastJournalSequence: UInt64
+    public let helperStatus: WorkerHelperStatus
+    public let serialTail: Data
+    public let serialDiscardedBytes: Int
+    public let termination: WorkerTerminationEvidence?
+}
+
+public struct WorkerControlRequest: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let type: String
+    public let operation: String
+    public let runId: String
+    public let nonce: String
+    public let proof: String
+    public init(operation: String, runId: String, nonce: String, proof: String) {
+        self.schemaVersion = 1; self.type = "control-request"
+        self.operation = operation; self.runId = runId
+        self.nonce = nonce; self.proof = proof
+    }
+}
+
+public struct WorkerControlResponse: Codable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let type = "control-response"
+    public let runId: String
+    public let workerInstanceId: String
+    public let nonce: String
+    public let proof: String
+    public let protocolVersion = WorkerProtocolVersion()
+    public let phase: WorkerControlPhase
+    public let lastJournalSequence: UInt64
+    public let helperStatus: WorkerHelperStatus
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, type, runId, workerInstanceId, nonce, proof
+        case protocolVersion = "protocol"
+        case phase, lastJournalSequence, helperStatus
+    }
+
+    public init(
+        runId: String, workerInstanceId: String, nonce: String, proof: String,
+        phase: WorkerControlPhase, lastJournalSequence: UInt64,
+        helperStatus: WorkerHelperStatus
+    ) {
+        self.runId = runId; self.workerInstanceId = workerInstanceId
+        self.nonce = nonce; self.proof = proof; self.phase = phase
+        self.lastJournalSequence = lastJournalSequence; self.helperStatus = helperStatus
+    }
+}

@@ -1,0 +1,292 @@
+# Koala local API and CLI contract
+
+**Status:** proposed v0.1 contract accompanying the [architecture design](design.md). Endpoints, examples, defaults, and names here specify intended behavior; they are not a working API. An OpenAPI schema and generated compatibility tests are implementation-phase deliverables. This document is the semantic contract to review before generating them.
+
+## Transport and access
+
+Serve HTTP/1.1 over a user-private Unix-domain socket. The socket path is discovered through a stable CLI/runtime-directory convention and may be overridden explicitly. Its directory is mode `0700`, the socket is `0600`, and the server checks peer UID. Never listen on TCP or expose this API to a guest in v0.1. No browser cookies, browser-oriented endpoints, or unauthenticated localhost service are involved.
+
+Use UTF-8 JSON for control messages. Reject duplicate keys and unknown request fields to catch misspelled security settings. Future clients use capability negotiation before sending new fields; response readers must tolerate unknown additive fields. Require `Content-Type: application/json` for JSON bodies. IDs are opaque UUIDs, times are UTC RFC 3339, sizes are explicit integers with units in field names, and command arguments are arrays.
+
+The API major is `/v1`. `GET /v1/system` reports API version, server build, supported macOS/architecture, runtime bundle versions, and capabilities. Feature availability must not be inferred from an operating-system version alone. Future SDKs call this API; guest-agent RPC and internal worker IPC have separate versions and must not leak through public models.
+
+Proposed protocol budgets: 1 MiB control body, 64 KiB individual binary I/O chunk, 256 KiB maximum text stream frame, 4 MiB pending buffer per active session, and bounded per-user/per-VM session counts. File content uses streaming endpoints rather than JSON/base64 bodies. Admission errors are explicit when connection or buffer budgets are exhausted. The implementation must bound decompressed size as well as wire size if compression is ever introduced; compression is disabled initially.
+
+## Resources
+
+| Resource | Identity and lifetime |
+| --- | --- |
+| VM | UUID plus unique user-visible name; persists until removed |
+| Run | New UUID for every actual boot attempt; separates stale events and worker identities |
+| Execution | UUID for the primary process or an `exec` session; result survives VM cleanup for its retention window |
+| Operation | UUID for an asynchronous mutation; persisted before side effects |
+| Image | Resolved manifest digest plus platform; tag is a user input, not stable identity |
+| Volume | UUID/name and fixed capacity; survives VM deletion |
+| Grant | Explicit typed permission attached to a VM specification generation |
+| Secret | Name and opaque host credential reference; APIs never return its stored value |
+
+## VM specification
+
+Example of a proposed persistent OCI service. Values are examples, not tuned recommendations. This service explicitly receives one host directory, one volume, and one localhost port mapping; it receives no secrets or local-network grants.
+
+```json
+{
+  "name": "web-dev",
+  "mode": "service",
+  "profile": "lean",
+  "image": {
+    "kind": "oci",
+    "reference": "docker.io/library/nginx:stable",
+    "platform": "linux/arm64"
+  },
+  "resources": {
+    "vcpus": 2,
+    "memoryMiB": 512,
+    "diskMiB": 8192
+  },
+  "process": {
+    "environment": {},
+    "terminal": false
+  },
+  "network": {
+    "internet": true,
+    "allow": [],
+    "publish": [
+      {"protocol": "tcp", "hostAddress": "127.0.0.1", "hostPort": 8080, "guestPort": 80}
+    ]
+  },
+  "shares": [
+    {"source": "/Users/developer/project/public", "destination": "/usr/share/nginx/html", "readOnly": true}
+  ],
+  "volumes": [
+    {"name": "web-cache", "destination": "/var/cache/nginx", "readOnly": false}
+  ],
+  "secrets": [],
+  "labels": {"project": "example"}
+}
+```
+
+`mode` is one of `job`, `service`, or `environment` in both API and CLI. Service and environment modes are persistent. The image kind is `oci` or `catalog`; a catalog reference resolves to a signed, versioned Koala profile and its immutable artifacts. Only `linux/arm64` is accepted initially. `process` fields omitted by the request use image defaults. An environment accepts later executions without automatically launching the OCI entrypoint.
+
+`profile` is `lean` or `full`, independently of mode. Raw OCI images default to lean; the curated Ubuntu catalog environment defaults to full. An explicit profile must be supported by the selected artifact, otherwise return `IMAGE_INCOMPATIBLE`. Full provides systemd and a tested Docker Engine; lean provides direct workload supervision without those capabilities. Inspect/export always includes the resolved profile. Profile is immutable for an existing VM in v0.1; runtime updates must remain compatible with it. See [guest profiles](design.md#guest-profiles).
+
+An optional `runtime` object on creation selects `bundleDigest`; omission selects a compatible signed bundle from the chosen catalog/runtime profile. Inspect/export includes the resolved bundle digest and profile identity. `PUT /spec` must retain that runtime identity and the creation-time mode/cleanup policy; `POST /runtime-updates` accepts `{"bundleDigest":"sha256:<digest>"}` and performs compatibility checks before committing a new spec generation. The same operation can select the retained previous bundle for rollback. Base-image replacement remains unsupported on an existing writable layer.
+
+Optional process fields are `entrypoint`, `arguments`, `environment`, `workingDirectory`, `user`, `terminal`, and `timeoutSeconds`. Missing `entrypoint`/`arguments` inherits image values; an explicitly empty entrypoint clears it, and a resulting empty command is invalid for job/service mode. Merge environment overrides by exact key. Never interpolate environment values or expand a shell command on the host. `timeoutSeconds: null` means no execution deadline; positive values establish a host-managed deadline.
+
+`readOnly` is required on share and volume attachments. Host shares require canonical absolute paths and explicit grants. Guest destinations must be absolute and may not shadow reserved init/control mounts. Reject duplicate or overlapping mount destinations where semantics would be ambiguous. A VM's `diskMiB` covers its private writable disk; named volumes and host shares are accounted separately.
+
+Possible network grants are:
+
+```json
+[
+  {"kind": "host-service", "address": "127.0.0.1", "protocol": "tcp", "ports": [5432]},
+  {"kind": "lan", "cidr": "192.168.1.20/32", "protocol": "tcp", "ports": [443]}
+]
+```
+
+These examples are separate from the VM example above. Host-service grants map to controlled aliases rather than relying on the guest's loopback address. Peer-VM destinations are blocked and `vm-service` grants are rejected as unsupported in v0.1. Internet disablement does not erase explicit local grants. GPU grants are also rejected as unsupported, not accepted as no-ops.
+
+Secret entries name an existing secret and a guest destination, for example `{"name":"build-token","destination":"/run/secrets/build-token","mode":"file"}`. Environment mode additionally names the variable. Secret values never appear in a VM response. API input for a secret value is a bounded binary stream from the trusted host client to Keychain, without request-body logging.
+
+### Host broker integration without guest secrets
+
+For an agent that must not receive credentials, use `secrets: []`, no credential-bearing host shares, and a grant to a dedicated host broker endpoint. `network.internet` may be false while that grant remains active. The guest calls the application's broker API; it never calls Koala's manager API to obtain a secret value. A host application can independently call the agent's explicitly published localhost port to submit tasks and receive results.
+
+Example application-level request to a developer-supplied broker, **not a Koala control endpoint**:
+
+```json
+{
+  "operation": "model.generate",
+  "requestId": "00000000-0000-4000-8000-000000000040",
+  "input": {"messages": [{"role": "user", "content": "Explain this build failure."}]}
+}
+```
+
+There is no provider key, arbitrary upstream URL, or authoritative VM identity in this message. The broker's host configuration determines the provider, allowed model/operations, credentials, quotas and destination. Any VM identity used for authorization comes from a dedicated endpoint or a trusted host adapter, not from request fields. Broker-protocol schemas and provider adapters are outside the initial Koala API scope; the [design's broker section](design.md#agents-with-no-credentials-inside-the-vm) explains the security and integration boundaries.
+
+## Endpoint contract
+
+Responses use `200` for reads/completed updates, `201` for synchronous resource creation, `202` plus `Location` for asynchronous work, and `204` for completed no-body deletions. List responses contain `items` and an opaque `nextCursor`; sort order and page limits are stable within the server contract.
+
+| Method and path | Purpose and completion semantics |
+| --- | --- |
+| `GET /v1/system` | Versions, capabilities, global admission and pressure summary |
+| `POST /v1/images/pull` | Resolve/verify/prepare an image; returns operation |
+| `GET /v1/images` | List cached image records and reference/lease status |
+| `POST /v1/images/prune` | Remove unreferenced cached content; returns operation and bytes actually reclaimed |
+| `POST /v1/registry-logins` | Accept registry/username metadata; return an owner-bound, single-use credential upload ID with 60-second expiry |
+| `PUT /v1/credential-uploads/{id}` | Bounded binary credential upload; store in Keychain and return registry-login metadata only |
+| `GET /v1/credential-uploads/{id}` | Owner-bound upload status and metadata-only result for recovery after a lost receipt |
+| `DELETE /v1/registry-logins/{registryId}` | Forget host credential; does not revoke an already issued registry token |
+| `POST /v1/vms` | Create definition and prepare storage without booting; returns operation with resulting VM ID |
+| `POST /v1/jobs` | Convenience transaction: create job VM, boot, start primary execution; returns operation resolving to VM/execution IDs |
+| `GET /v1/vms` | List observed state, active operation, spec generation, mode and current run ID; no desired-state field |
+| `GET /v1/vms/{id}` | Inspect spec, digests, grants, resources, actual state, degradation and last result |
+| `PUT /v1/vms/{id}/spec` | Replace stopped VM spec with generation precondition; base image immutable; runtime changes use the dedicated operation |
+| `POST /v1/vms/{id}/runtime-updates` | Select verified compatible runtime digest on a stopped VM with generation precondition; returns operation; preserve previous digest for explicit rollback through the same endpoint |
+| `POST /v1/vms/{id}/start` | Boot and wait for agent readiness; start primary process if job/service; returns operation |
+| `POST /v1/vms/{id}/stop` | Graceful or force stop; returns operation only complete after termination is confirmed |
+| `DELETE /v1/vms/{id}` | Remove stopped VM; optional explicit force for running VM; never delete named volumes; returns operation |
+| `GET /v1/vms/{id}/stats` | Host and guest metrics with provenance, timestamp and unavailable fields |
+| `POST /v1/vms/{id}/executions` | Start additional guest command in a running VM; returns execution ID |
+| `GET /v1/executions/{id}` | Status and terminal result, independent of disposable VM retention |
+| `POST /v1/executions/{id}/cancel` | Bounded cancellation and potential VM-stop escalation; returns operation |
+| `GET /v1/executions/{id}/attach` | WebSocket upgrade for stdin/stdout/stderr/PTY and session events |
+| `GET /v1/vms/{id}/logs` | Paginated logs; `follow=true` streams with sequence cursors and gap markers |
+| `GET /v1/vms/{id}/console` | Read-only serial output over the same bounded stream contract; require expected run ID; works before guest-agent readiness |
+| `POST /v1/vms/{id}/file-transfers` | Authorize transfer direction/path/limits; return transfer ID and stream endpoint |
+| `GET /v1/file-transfers/{id}/stream` | WebSocket for bounded file chunks and entry metadata; completion and cancellation are explicit |
+| `GET /v1/file-transfers/{id}` | Transfer progress and terminal result after stream disconnection |
+| `POST /v1/file-transfers/{id}/cancel` | Cancel transfer and clean transfer-owned temporary files |
+| `POST /v1/volumes` | Create named fixed-capacity volume; returns operation |
+| `GET /v1/volumes` | Capacity, attachments and lease state |
+| `DELETE /v1/volumes/{id}` | Explicit delete; reject any attachment/lease, including stopped VM references |
+| `POST /v1/secrets/{name}` | Dedicated bounded binary secret-value upload; metadata-only response |
+| `GET /v1/secrets/{name}` | Existence, version and update time only; never the value |
+| `DELETE /v1/secrets/{name}` | Remove future availability; cannot retract previously injected guest copies |
+| `GET /v1/operations/{id}` | Durable progress, result resource IDs or structured error |
+| `POST /v1/operations/{id}/cancel` | Request cancellation at a safe boundary; already committed work is reported |
+| `GET /v1/events` | SSE events; resume by cursor/Last-Event-ID |
+
+Registry login is a JSON metadata handshake followed by a binary credential upload; never encode the credential into the path/query. A credential upload ID is bound to the host user and requested registry, expires after 60 seconds, and permits at most 64 KiB. Its successful result is retained for idempotent retries without returning secret bytes. Public registry URLs do not imply that credentials may be forwarded across unrelated origins.
+
+`Idempotency-Key` is optional. The CLI generates and preserves it for retryable mutations; SDKs should do the same. With no key, each accepted request is a new operation and callers must not automatically retry an uncertain job submission or command start. A supplied key covers the complete operation, including job creation through primary execution. Return an operation ID before long-running work and expose the original receipt on a keyed retry.
+
+Require `If-Match` for replacement of a spec/network policy and for runtime updates, where a stale client could overwrite permissions or configuration. It is optional for lifecycle actions such as start, stop, cancel and remove. If supplied, check it; otherwise serialize the action against the current observed state under the VM operation lock. Starting an already running VM returns its current run instead of booting another worker. Conflicting transitions return `CONFLICT` with current state/generation.
+
+Execution, console and file-transfer creation require the expected `runId`; reject requests referring to a previous boot rather than acting on a replacement guest. There is exactly one writable configuration generation: `specGeneration`, covering network, resources, mounts and runtime selection. `bootSpecGeneration` and `appliedNetworkSpecGeneration` are read-only observations pointing to versions of that same spec. A host-route revision is a separate environmental observation, not a policy version or source of user permissions.
+
+All user network-policy edits use `PUT /spec` on a stopped VM and take effect at the next explicit start. There is no separate network mutation endpoint in v0.1. Boot and network observations refer to the same spec snapshot for the entire run. To revoke access immediately, stop the VM before editing its policy; a spec write alone never terminates active flows. Host route/VPN reclassification remains active during the run and closes newly denied flows without expanding user permissions.
+
+Retain supplied idempotency keys for 24 hours after terminal completion; never evict pending records. The same key with a different request returns `IDEMPOTENCY_CONFLICT`. Clients must not assume exactly-once behavior beyond that window. Do not accept idempotency keys on raw secret/credential uploads. Registry credential upload IDs are single-use, with queryable metadata after a lost receipt. Named secret uploads atomically replace a Keychain value and return a new metadata version; an uncertain caller may inspect metadata or deliberately replace it again, never query secret bytes. Never persist credential payloads or payload hashes. This removes the secret-keyed-digest subsystem from v0.1.
+
+## Operation and execution results
+
+Example asynchronous receipt:
+
+```json
+{
+  "operationId": "00000000-0000-4000-8000-000000000010",
+  "state": "pending",
+  "kind": "vm.start",
+  "resourceId": "00000000-0000-4000-8000-000000000001"
+}
+```
+
+Operation states are `pending`, `running`, `succeeded`, `failed`, and `cancelled`. An operation result can include `vmId`, `runId`, `executionId`, or reclaimed bytes. Progress stages are informative and may grow additively; clients rely on terminal state and result fields. Cancelling creation after storage was committed reports what was created and whether compensating deletion completed. VM states are `Creating`, `Stopped`, `Starting`, `Running`, `Degraded`, `Stopping`, `TerminationUnknown`, `Failed`, `Deleting`, and `Deleted`. A failed operation need not imply VM termination: expose its observed state and cleanup progress separately. Job cleanup is automatic after confirmed termination, including failed starts and cancellation; uncertainty retains leases and blocks reuse.
+
+Example terminal execution result:
+
+```json
+{
+  "executionId": "00000000-0000-4000-8000-000000000020",
+  "vmId": "00000000-0000-4000-8000-000000000001",
+  "runId": "00000000-0000-4000-8000-000000000002",
+  "state": "completed",
+  "reason": "exited",
+  "exitCode": 0,
+  "signal": null,
+  "startedAt": "2026-10-02T01:00:00Z",
+  "finishedAt": "2026-10-02T01:00:02Z",
+  "logsTruncated": false,
+  "vmStoppedForEnforcement": false
+}
+```
+
+For `timed_out`, `cancelled`, or `lost`, preserve an observed exit code only if actually received and label the reason independently. Missing observations remain null. A successful API call that observes a command exiting nonzero is not an API error. A guest agent failing to start a process is `EXEC_START_FAILED`, not a fabricated workload exit status.
+
+## Errors and compatibility
+
+```json
+{
+  "error": {
+    "code": "RESOURCE_EXHAUSTED",
+    "message": "Insufficient unreserved memory to start this VM.",
+    "retryable": true,
+    "requestId": "00000000-0000-4000-8000-000000000030",
+    "details": {"resource": "memory", "requestedMiB": 512}
+  }
+}
+```
+
+| HTTP status | Stable error families |
+| --- | --- |
+| `400` | `INVALID_ARGUMENT`, `INVALID_SPEC`, `INVALID_FRAME` |
+| `401/403` | `UNAUTHORIZED_PEER`, `PERMISSION_DENIED`, `GRANT_REQUIRED` |
+| `404` | `NOT_FOUND` |
+| `409/412` | `CONFLICT`, `INVALID_STATE`, `STALE_GENERATION`, `RESOURCE_BUSY`, `IDEMPOTENCY_CONFLICT` |
+| `410` | `RETENTION_EXPIRED`, `EVENT_CURSOR_EXPIRED` |
+| `413` | `PAYLOAD_TOO_LARGE` |
+| `422` | `UNSUPPORTED_ARCHITECTURE`, `UNSUPPORTED_CAPABILITY`, `IMAGE_INCOMPATIBLE` |
+| `429` | `RESOURCE_EXHAUSTED`, `RATE_LIMITED` |
+| `500/502/503/504` | `INTERNAL`, `GUEST_UNAVAILABLE`, `WORKER_FAILED`, `DEADLINE_EXCEEDED` |
+
+Error codes are machine contracts; human messages may change. Do not expose raw credentials, arbitrary host paths, backtraces, or guest-controlled terminal escapes in error formatting. `retryable` is guidance, never permission to blindly re-execute a job. Retrieve the operation under its original idempotency key after uncertain connection outcomes.
+
+v0.1 remains a pre-stable contract. Additive response fields/capabilities are permitted within `/v1`; incompatible behavior requires a new API major or a documented pre-release migration. Separate the internal database version, public API version, worker IPC version, and guest protocol version. Mixed incompatible manager/worker binaries fail before a new VM starts; upgrades with active incompatible workers require drain or the explicitly supported coexistence path.
+
+## Streams and terminal sessions
+
+Execution attach is a WebSocket over the same Unix socket. Authenticate the connection as a host client, then bind it to the requested execution ID and current run. It is not a guest-reachable port. Client text frames are tagged JSON: `stdin_eof`, `resize`, `signal`, or `detach`. Binary stdin frames contain a channel byte followed by at most 64 KiB. Server binary frames contain channel byte, 64-bit big-endian sequence, and bytes; channels distinguish stdout and stderr. In PTY mode output is one terminal byte stream and resize is supported.
+
+Server text frames are `attached`, `gap`, `execution_result`, and `error`. Results are also durable and queryable over HTTP. A reconnect may request retained output after a sequence number; if bytes expired, send an explicit `gap` range before continuing. v0.1 permits one stdin writer per execution, with multiple read-only followers. stdin bytes are not replayed after reconnect because replay could duplicate input side effects. Disconnect does not automatically send EOF or cancel; the client chooses those actions explicitly.
+
+Apply independent flow control to terminal I/O, file transfers, logs and API operations so a noisy guest cannot block control messages. Limit PTY dimensions, resize frequency, and signal set. Never send arbitrary host signals based on a guest-provided PID. Terminal output is intentionally raw only in interactive attach; structured logs and human status rendering escape control characters.
+
+`koala console VM --follow` exposes the bounded read-only serial ring, including early boot and panic output when vsock is unavailable. Noninteractive output escapes terminal control characters. v0.1 does not enable an interactive serial login or install an SSH server. The supported shell is `koala exec -it`. Developers may install/configure guest SSH and publish port 22 explicitly; Koala neither copies their host private keys nor relaxes the network policy for it.
+
+File transfers begin with an explicit host-authorized direction and guest path. A host destination/source is handled by the CLI and is not selected by guest metadata. Frame entry paths, type, size and checksum separately from content. Reject traversal, unsupported special files, excessive entry counts, and a total payload larger than the declared budget. Completion requires an acknowledged final manifest; cancellation removes only partial transfer-owned temporary files, not preexisting destination files.
+
+## CLI proposal
+
+Examples show intended syntax; they are not executable in the current documentation-only workspace.
+
+```sh
+# Inspect support and install/start the user service through the setup flow.
+koala system info
+koala system start
+
+# Fetch images and create a persistent development environment.
+koala image pull docker.io/library/ubuntu:24.04
+koala create dev --image catalog:ubuntu --mode environment --profile full
+koala start dev
+koala exec -it dev -- /bin/bash
+# The full catalog profile supplies systemd and Docker Engine.
+koala exec dev -- systemctl status docker
+koala exec dev -- docker run --rm alpine:3 echo hello
+
+# Run a disposable job with a host-managed deadline.
+koala run --rm --image docker.io/library/alpine:3 \
+  --timeout 60s -- /bin/sh -c 'printf "hello from the guest\n"'
+
+# Create a background service with an explicit localhost publication.
+koala create web --image docker.io/library/nginx:stable --mode service \
+  --publish 127.0.0.1:8080:80/tcp
+koala start web
+koala logs --follow web
+
+# Volumes, explicit shares, copying, and inspection.
+koala volume create data --size 8GiB
+koala create build --image catalog:ubuntu --mode environment \
+  --volume data:/data:rw --mount "$PWD:/workspace:ro"
+koala start build
+koala cp ./input.txt build:/tmp/input.txt
+koala cp build:/tmp/result.txt ./result.txt
+koala inspect build --json
+koala stats build --json
+koala stop build
+# Select a compatible kernel/init bundle independently of the base image.
+koala runtime update build --bundle sha256:<verified-runtime-digest>
+koala console build
+koala rm build
+# The named data volume still exists.
+```
+
+CLI names are resolved to UUIDs before mutations. `--json` emits documented schemas on stdout, with progress on stderr. For attached execution, stdout/stderr remain workload streams; use `--result-file` or `execution inspect --json` for metadata so binary workload output is never mixed with JSON. Human status output must render untrusted names safely.
+
+For `run`/`exec`, propagate observed normal exit codes in the shell's range. Use documented mappings for timeout (`124`), Koala infrastructure failure (`125`), and signal termination (`128 + signal`); the structured execution reason disambiguates collisions with a workload that deliberately exits with those values. A CLI transport failure directs the caller to the execution/operation ID rather than implying the workload stopped.
+
+All public mutation features pass through the manager. No CLI command edits the database or disk files while bypassing leases and policy. `system stop` refuses while VMs run unless the developer explicitly requests stopping them. `system uninstall` removes service registration/binaries separately from a separately explicit data-purge operation; persistent data is retained by default.
+
+Versioned configuration files, validation, precedence and `koala create --file` are specified in [configuration.md](configuration.md). The internal guest protocol is specified separately in [guest-protocol.md](guest-protocol.md).

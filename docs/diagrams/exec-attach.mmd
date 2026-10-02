@@ -1,0 +1,31 @@
+sequenceDiagram
+    participant C as CLI or SDK
+    participant M as Manager
+    participant W as VM worker
+    participant G as Guest agent
+    C->>M: POST execution with expected run ID
+    M->>M: Persist execution and operation intent
+    M->>W: Start execution UUID on current run
+    W->>W: Journal start intent
+    W->>G: ExecStart with execution UUID and stream IDs
+    G-->>W: ExecStarted or existing result
+    W-->>M: Execution identity and status
+    M-->>C: Execution ID and attach URL
+    C->>M: WebSocket attach with output cursor
+    M->>W: Attach streams and acquire stdin writer lease
+    W-->>C: Retained output then live output through manager
+    C->>G: Input or resize through manager and worker
+    opt Client disconnects and reconnects
+        C->>M: Attach same execution after last sequence
+        M-->>C: Retained bytes or explicit gap, no stdin replay
+    end
+    opt Cancel or host deadline
+        M->>W: Cancel execution group
+        W->>G: ExecSignal and bounded grace
+        W->>W: Force VM stop if guest cannot confirm completion
+    end
+    G-->>W: ExecExited when observable
+    W->>W: Persist terminal result or host-enforced lost result
+    W-->>M: Idempotent result event
+    M->>M: Commit durable result and trigger job cleanup
+    M-->>C: Result event, HTTP query survives disconnect

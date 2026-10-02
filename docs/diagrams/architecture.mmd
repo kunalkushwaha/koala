@@ -1,0 +1,21 @@
+flowchart TB
+    cli[Swift CLI] -->|HTTP over private Unix socket| manager[Swift koalad]
+    sdk[Future SDKs] -.->|Same API| manager
+    manager --> state[(SQLite state and operations)]
+    manager --> images[Swift image preparation helper]
+    images --> cache[(Verified image and runtime cache)]
+    registry[OCI registries] --> images
+    manager -->|Private worker IPC| worker[Swift VM worker: one per VM]
+    cache -->|Read-only base disk| worker
+    disks[(Private writable disks and volumes)] --> worker
+    shares[Explicitly granted host directories] -->|VirtioFS| worker
+    worker -->|Virtualization framework| guest[ARM64 Linux: init agent and workload]
+    worker <-->|Host-initiated vsock RPC| guest
+    worker -->|Session and policy| net[Network backend: isolated stack per VM]
+    guest <-->|Virtio-net over datagram socket| net
+    net -->|Policy-checked host sockets| outside[Internet and explicitly granted destinations]
+    net -->|Explicit host-service grant| broker[Developer host broker: credentials stay here]
+    broker -->|Authorized authenticated requests| upstream[External service]
+    net -.->|Deferred beyond v0.1| peer[Future explicit peer-VM channel]
+    manager -.->|Future capability grants| gpu[Future GPU host service]
+    worker -.->|Authorized operations only| gpu

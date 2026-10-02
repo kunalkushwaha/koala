@@ -1,0 +1,27 @@
+stateDiagram-v2
+    [*] --> Creating
+    Creating --> Stopped: definition and storage committed
+    Creating --> Failed: preparation failure
+    Creating --> Deleting: cancelled before boot
+    Stopped --> Starting: start accepted
+    Starting --> Running: guest agent ready
+    Starting --> Failed: boot failed and termination confirmed
+    Starting --> Stopping: cancellation or boot deadline
+    Starting --> TerminationUnknown: worker ownership uncertain
+    Running --> Stopping: stop or primary exit
+    Running --> Degraded: network or guest control unavailable
+    Degraded --> Running: explicit recovery succeeds
+    Degraded --> Stopping: stop or deadline enforcement
+    Running --> Failed: guest or worker failed and termination confirmed
+    Running --> TerminationUnknown: live ownership uncertain
+    Degraded --> TerminationUnknown: live ownership uncertain
+    Stopping --> Stopped: persistent VM
+    Stopping --> Deleting: disposable job
+    Stopping --> TerminationUnknown: unable to confirm termination
+    TerminationUnknown --> Stopping: owner found and stop requested
+    TerminationUnknown --> Failed: termination confirmed
+    Failed --> Starting: explicit retry for persistent VM
+    Failed --> Deleting: automatic for job or explicit remove
+    Stopped --> Deleting: remove
+    Deleting --> Deleted: all leases released and files removed
+    Deleted --> [*]

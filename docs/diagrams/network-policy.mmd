@@ -1,0 +1,10 @@
+flowchart LR
+    guest[Untrusted guest frames] --> stack[Per-VM packet stack]
+    stack --> policy[Validate final destination and grant]
+    policy -->|Denied| drop[Reject and count]
+    policy -->|Internet allowed| internet[Host TCP or UDP socket]
+    policy -->|Host grant| host[Fixed host address and port]
+    policy -->|Peer destination in v0.1| drop
+    developer[Developer API] --> grants[Authoritative spec generation]
+    grants --> policy
+    guest -.->|No access| admin[Manager and helper control sockets]

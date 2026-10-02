@@ -1,0 +1,21 @@
+sequenceDiagram
+    participant C as CLI
+    participant M as Manager
+    participant I as Image helper
+    participant W as VM worker
+    participant N as Network session provider
+    participant G as Guest init
+    C->>M: Create/start with optional idempotency key
+    M->>M: Validate spec and persist operation
+    M->>I: Resolve, verify and prepare image
+    I-->>M: Immutable artifact digests
+    M->>M: Reserve resources and exclusive disk leases
+    M->>W: Spawn with run ID and scoped descriptors
+    W->>N: Install complete policy before network attachment
+    N-->>W: Spec generation policy ready
+    W->>W: Validate VZ configuration and start
+    W->>G: Connect vsock, check protocol, mount and configure
+    G-->>W: Guest ready
+    W-->>M: Ready event for current run ID
+    M-->>C: Operation completed and VM running
+    C->>M: Start or attach execution session

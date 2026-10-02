@@ -1,0 +1,25 @@
+name: koala-ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version: "1.26.2"
+          cache-dependency-path: NetworkHelper/go.mod
+      - run: scripts/check-portable.sh
+
+  macos-26-arm64-integration:
+    runs-on: [self-hosted, macOS, ARM64, koala-integration]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: scripts/check-integration.sh

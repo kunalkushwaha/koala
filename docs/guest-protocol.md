@@ -1,0 +1,49 @@
+# Guest control protocol v1
+
+Status: semantic and framing contract for the Koala guest adapter. This is not a claim that Apple's `vminitd` already implements this wire format. Phase 1 either implements this adapter over the pinned upstream agent or records a reviewed mapping to its existing protocol before freezing a wire schema. The lean profile uses direct init/agent supervision; the full profile runs the guest-control agent as a systemd service. Both implement the same host-facing contract.
+
+## Transport and identity
+
+The worker initiates a Virtio socket connection to the agent's fixed guest control port, 1024, after VZ starts. This is an internal device protocol, not TCP and not a published port. One control connection is bound to one `(vmId, runId)` by the owning worker. The guest cannot choose another VM identity or open host management endpoints. A handshake echoes a fresh host nonce to distinguish stale streams; this is correlation, not attestation against guest root.
+
+Host sends `Hello` with protocol major/minor, run ID, nonce, supported features and frame limits. Guest returns its supported version range, agent/runtime identity, feature set and nonce. Host requires the selected major, essential features and pinned compatibility manifest before reporting ready. Major mismatch or missing required features fails boot. Minor additions are negotiated; do not silently ignore unknown required fields. Guest-supplied identity/version strings are diagnostic evidence, never authority to increase grants.
+
+## Framing and flow control
+
+Every frame has a 4-byte unsigned big-endian length followed by a 1-byte frame kind, a 4-byte unsigned stream ID, and the payload. Length counts all bytes after the prefix, so the minimum is five. Validate length before allocation. Maximum control frame is 1 MiB; data payload is at most 64 KiB; total buffering per logical stream is at most 4 MiB. Compression is disabled.
+
+Frame kinds: `0x01` control JSON, `0x02` stdin bytes, `0x03` stdout bytes, `0x04` stderr bytes, `0x05` file bytes, `0x06` window update, `0x07` stream close. Window updates carry a 4-byte unsigned byte credit with overflow checks. Stream close is empty. Stream 0 carries connection-level control only; the host allocates other stream IDs, never reuses them on a connection, and rejects data for unallocated/closed streams. A negotiated lower limit wins. Bound total streams and aggregate buffers per VM as well as per stream.
+
+Each JSON envelope has `type`, `requestId`, `runId`, and a typed `body`. Responses reference the request ID; events use a monotonically increasing per-run `sequence`. Integers, string lengths, enum values and nested collections have explicit schema limits. The complete generated message schema is a phase-1 artifact implementing the operation table below. Use strict decoding with unknown required types rejected. No guest message names a host executable, host signal target, arbitrary socket, credential lookup or host filesystem path.
+
+Reserve a control queue independent of data credit so shutdown/cancel is always serviceable. Stop reading an over-budget data stream, send a bounded error, and close it; repeated framing violations mark guest control Degraded. A malicious guest can lie or become unavailable. The host still enforces network policy, guest RAM/vCPU configuration and whole-VM stop.
+
+## Operations
+
+| Host request | Guest reply/events | Contract |
+| --- | --- | --- |
+| `Prepare` | `Prepared` or typed error | Supply guest-visible disk roles, mount tags, workload settings; no arbitrary host paths. Idempotent once per run. Agent verifies required mounts before readiness. |
+| `ExecStart` | `ExecStarted`, output, `ExecExited` | Host execution UUID, argv arrays, env, cwd, UID/GID, terminal options and allocated I/O streams. Same execution UUID returns its existing result within this run; never launch it twice. |
+| `ExecQuery` | `ExecStatus` | Resolve uncertain start/results after reconnection using execution UUID. Unknown execution is explicit. |
+| `ExecInputEOF` | acknowledgement | Close stdin without cancelling the process. |
+| `ExecResize` | acknowledgement/error | PTY only; validated dimensions 1–4096 and bounded frequency. |
+| `ExecSignal` | acknowledgement/error | Execution UUID and allowlisted guest signal, not a host PID. Cancellation targets the execution group/cgroup. |
+| `TransferOpen` | transfer stream allocation/error | Explicit direction, guest path, entry/byte budgets, host-created transfer UUID. |
+| `TransferCommit` / `TransferCancel` | checksum/manifest or cancellation result | No successful completion before the final manifest is acknowledged. |
+| `CollectStats` | timestamped guest observations | Optional; label guest data separately from host measurements. |
+| `Shutdown` | acknowledgement and eventual disconnect | Request shutdown with a grace period; acknowledgement does not prove termination. |
+| `Ping` | `Pong` | Health/latency observation only; not evidence that the workload is progressing. |
+
+`ExecExited` contains execution UUID, observed exit code or signal, and agent timestamps. Host records its own receive time and enforcement reason. Missing results become `lost`, never fabricated exit codes. Guest deduplication improves benign recovery but is not trusted to prove a compromised guest's actions. The worker durably records start intent before sending it and result before acknowledging ingestion. Host receipt of `Prepared` establishes guest-control readiness; service-specific health checks are separate.
+
+File-entry metadata permits relative names, regular files, directories and bounded safe relative symlinks. Reject absolute paths, `..`, unsupported special files, conflicting entries, oversized totals and checksum mismatch. For guest-to-host copies, the host CLI owns destination traversal and no-follow checks; guest validation is insufficient. Secrets, when explicitly granted, use bounded memory-only setup streams and guest tmpfs destinations, excluded from replay journals and protocol logs. Broker-only guests receive no such streams.
+
+## Reconnection and failure
+
+The worker retains the host execution ledger and sequence high-water mark. A fresh connection repeats the handshake and asks for current execution states. It may replay only declared idempotent control operations; stdin and uncommitted file bytes are never automatically replayed. Missing output yields a gap marker. A restarted agent that lost its execution registry does not authorize replay of `ExecStart`; mark the execution uncertain/lost and stop the VM if needed to resolve a deadline.
+
+Heartbeats default to five seconds with three missed responses before Degraded, subject to feasibility measurement. Host sleep suspends heartbeat decisions; on wake revalidate elapsed execution deadlines and network routes before admitting operations. Guest control failure cannot erase host ownership. Force-stop through VZ, then verify teardown before releasing disks or reporting Failed. Serial diagnostics use an independent VZ serial device and remain available when this protocol fails.
+
+## Compatibility tests
+
+Test version negotiation, missing features, malformed lengths and JSON, unsolicited streams, overflowed credits, duplicate requests/events, stale run IDs, output floods, slow readers, reconnect around process creation, partial transfers, agent death, and cancellation under blocked I/O. Include host-selected secret/broker isolation and guest-root attempts to request host authority. Freeze a captured handshake and execution transcript for each pinned runtime bundle before shipping it.

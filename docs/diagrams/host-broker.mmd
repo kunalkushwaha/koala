@@ -1,0 +1,9 @@
+flowchart LR
+    hostapp[Trusted host application] -->|Explicit localhost publication| agent[Agent service inside Koala]
+    agent -->|Request an allowed operation| channel[Per-VM authorized service channel]
+    channel --> broker[Host service broker]
+    keys[Host Keychain or credential store] -->|Host access only| broker
+    broker -->|Add credentials on the host| upstream[External API or service]
+    upstream -->|Response| broker
+    broker -->|Scoped result without credentials| channel
+    channel --> agent

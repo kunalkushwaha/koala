@@ -1,0 +1,154 @@
+# Implementation backlog
+
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 and F02 are Complete**; the remaining tasks are in Design.
+
+Next: complete the detailed Design gate for **[F03 — launchd ownership, logout and QoS proof](F03.md)**, then follow **design → implement → test → verify → review**. F03–F06 are now eligible after the completed lean boot proof.
+
+## How to use this backlog
+
+- Each task file is the authoritative status/evidence record. The tables below provide navigation and dependencies, not a second editable status database.
+- Dependencies must be Complete before implementation begins. Designs may be refined earlier, but must be reconciled with prerequisite findings.
+- Phases group outcomes; task dependencies determine execution order. In particular, S01 networking completes before W09's CLI journey tests. F11 is a hard prerequisite for all production-core work.
+- A task starts at Design with a planning brief. That is not a passed design gate. Record concrete interfaces, fixtures and commands before coding.
+- A failed gate returns work to the affected stage. Missing required hardware, credentials, evidence or product decisions blocks the task.
+- Review may be an explicitly labelled self-review unless a separate reviewer is assigned. The loop does not add routine user-approval steps.
+- Split oversized tasks before coding, retain their acceptance criteria and update dependent links. Do not hide required work in follow-ups.
+- No delivery dates or numeric performance targets are invented here; F11 establishes the agreed measured budgets.
+- Prototype code may be promoted after review, but production tasks must still meet their own contracts and evidence gates.
+
+## Phase gates and scope
+
+| Gate | Completion evidence |
+| --- | --- |
+| Phase 1 / F11 | Actual launchd, balloon, sparse-storage, network, guest-profile and sandbox results; frozen contracts and agreed performance budgets. Core implementation cannot start before this passes. |
+| Phase 2 / C09 plus C10 | Durable persistent lifecycle, authenticated recovery, resource admission and compatible runtime updates using production workers. This is a development milestone, not a v0.1 security/release claim. |
+| Phase 3 / W09 | End-to-end CLI developer workflows, bounded streams, automatic failed-job cleanup, files/shares/secrets and retained results. |
+| Phase 4 / S02–S04 | Integrated malicious-guest tests, secret-free broker example, and crash/pressure/endurance evidence. Domain security checks also occur in earlier tasks. |
+| Phase 5 / R04 | Signed artifacts, clean installation/upgrade, measured target compliance, full requirement/evidence coverage and completed task reviews. |
+
+Direct guest GPU access, built-in broker/provider plugins, SDK releases, snapshots/clones, live user-policy updates, peer-VM grants, native image building, auto-restart and x86 support remain outside v0.1. F10 preserves appropriate future identities/compatibility boundaries without implementing those features. Docker builds inside the full Linux guest remain included.
+
+Host-service grants and route/VPN reclassification remain required. Both lean and full systemd/Docker profiles ship; Go is approved, while dedicated/shared networking is decided by F07.
+
+## External decisions and resources
+
+| Item | Owning task | Required by |
+| --- | --- | --- |
+| Apple-silicon Mac on macOS 26+, toolchains and suitable isolated test resources | F01 | Hardware experiments from F02 onward |
+| Pinned curated Linux/kernel/Docker versions and measured profile defaults | F08 | F10/F11 contracts and production work |
+| Numeric performance budgets, hardware/workload baseline and any feasibility-driven scope revision | F11 | Core implementation and release acceptance |
+| Distribution channel/license, signing/notarization access and clean install test account | R02 | Distribution qualification; missing access remains Blocked |
+| Final publishing authorization | Outside this backlog's implementation scope | Publishing a reviewed release candidate |
+
+## 1 — Feasibility and contracts
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| [F01](F01.md) | Reproducible build and experiment harness | None |
+| [F02](F02.md) | Lean Linux boot and guest-control proof | [F01](F01.md) |
+| [F03](F03.md) | launchd ownership, logout and QoS proof | [F02](F02.md) |
+| [F04](F04.md) | Balloon reclamation and memory accounting proof | [F02](F02.md) |
+| [F05](F05.md) | Sparse ext4 templates and APFS density proof | [F02](F02.md) |
+| [F06](F06.md) | Host-enforced network boundary proof | [F02](F02.md) |
+| [F07](F07.md) | Network-helper placement benchmark | [F04](F04.md), [F06](F06.md) |
+| [F08](F08.md) | Full systemd and Docker guest proof | [F02](F02.md), [F05](F05.md), [F06](F06.md) |
+| [F09](F09.md) | Signed helper sandbox feasibility | [F03](F03.md), [F06](F06.md), [F08](F08.md) |
+| [F10](F10.md) | Freeze versioned API and internal contracts | [F02](F02.md), [F06](F06.md), [F08](F08.md), [F09](F09.md) |
+| [F11](F11.md) | Phase-1 gate and performance budget decision | [F03](F03.md), [F04](F04.md), [F05](F05.md), [F07](F07.md), [F08](F08.md), [F09](F09.md), [F10](F10.md) |
+
+## 2 — Persistent core
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| [C01](C01.md) | Durable state store and migrations | [F11](F11.md) |
+| [C02](C02.md) | Private local API and durable operations | [C01](C01.md) |
+| [C03](C03.md) | OCI fetch and private-registry credentials | [C02](C02.md) |
+| [C04](C04.md) | OCI extraction and immutable image cache | [C03](C03.md) |
+| [C05](C05.md) | Managed disks, volume leases and cleanup primitives | [C01](C01.md), [C04](C04.md) |
+| [C06](C06.md) | Production network session provider | [C02](C02.md), [F07](F07.md) |
+| [C07](C07.md) | Production VZ worker and serial diagnostics | [C02](C02.md), [C05](C05.md), [C06](C06.md) |
+| [C08](C08.md) | Admission reservations and resource telemetry | [C05](C05.md), [C07](C07.md) |
+| [C09](C09.md) | Manager lifecycle and crash reconciliation | [C02](C02.md), [C07](C07.md), [C08](C08.md) |
+| [C10](C10.md) | Stopped-VM runtime updates and rollback | [C09](C09.md) |
+
+## 3 — Developer workflows
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| [W01](W01.md) | Guest executions and durable results | [C09](C09.md) |
+| [W02](W02.md) | Interactive attach and stream backpressure | [W01](W01.md) |
+| [W03](W03.md) | Disposable jobs, deadlines and automatic cleanup | [W01](W01.md), [C08](C08.md) |
+| [W04](W04.md) | Bounded guest file transfers | [W02](W02.md) |
+| [W05](W05.md) | Explicit VirtioFS directory grants | [C09](C09.md), [W01](W01.md) |
+| [W06](W06.md) | Explicit guest secrets and host credential isolation | [C03](C03.md), [W01](W01.md) |
+| [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md) |
+| [W08](W08.md) | Logs, audit events and bounded retention | [W01](W01.md), [C02](C02.md) |
+| [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
+
+## 4 — Security and resilience
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| [S01](S01.md) | DNS, explicit grants, publication and route changes | [C06](C06.md), [C09](C09.md) |
+| [S02](S02.md) | Integrated guest-root adversarial and parser suite | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md) |
+| [S03](S03.md) | Secret-free host-broker integration example | [W09](W09.md), [S01](S01.md) |
+| [S04](S04.md) | Crash, pressure and endurance qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md) |
+
+## 5 — Distribution and acceptance
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| [R01](R01.md) | Versioned catalog and runtime artifact pipeline | [C04](C04.md), [C10](C10.md), [F08](F08.md) |
+| [R02](R02.md) | Signed packaging, installation and upgrade | [R01](R01.md), [W09](W09.md), [S02](S02.md), [S04](S04.md) |
+| [R03](R03.md) | Performance and density acceptance | [R02](R02.md), [S04](S04.md) |
+| [R04](R04.md) | v0.1 acceptance and release review | [R03](R03.md), [S03](S03.md) |
+
+## Requirement traceability
+
+The rows below identify owning work, not proof of completion. Each task must link actual evidence before closing. R05, R10, R11 and R13 are future capabilities: their v0.1 work is limited to reviewed extension contracts. R36/R38 enforce deferrals. R39 applies to every task.
+
+| Requirement | Tasks |
+| --- | --- |
+| R01 | [F01](F01.md), [F02](F02.md), [C07](C07.md) |
+| R02 | [W09](W09.md), [R04](R04.md) |
+| R03 | [F08](F08.md), [W01](W01.md), [W03](W03.md), [W09](W09.md), [S03](S03.md), [R04](R04.md) |
+| R04 | [F10](F10.md), [C02](C02.md), [W02](W02.md), [W07](W07.md), [W09](W09.md), [R02](R02.md), [R04](R04.md) |
+| R05 | [F10](F10.md) |
+| R06 | [F04](F04.md), [F07](F07.md), [F11](F11.md), [C08](C08.md), [S04](S04.md), [R03](R03.md) |
+| R07 | [F02](F02.md), [F05](F05.md), [F07](F07.md), [F11](F11.md), [C04](C04.md), [R03](R03.md) |
+| R08 | [F06](F06.md), [F09](F09.md), [S02](S02.md) |
+| R09 | [F04](F04.md), [F05](F05.md), [F07](F07.md), [F11](F11.md), [C05](C05.md), [C08](C08.md), [S04](S04.md), [R03](R03.md) |
+| R10 | [F10](F10.md), [C10](C10.md) |
+| R11 | [F10](F10.md), [C10](C10.md) |
+| R12 | [F11](F11.md), [R04](R04.md) |
+| R13 | [F10](F10.md) |
+| R14 | [F02](F02.md), [C07](C07.md) |
+| R15 | [F02](F02.md), [F08](F08.md), [C03](C03.md), [C04](C04.md), [R01](R01.md) |
+| R16 | [F06](F06.md), [C06](C06.md), [S01](S01.md) |
+| R17 | [F06](F06.md), [F09](F09.md), [C02](C02.md), [C03](C03.md), [W05](W05.md), [W06](W06.md), [S01](S01.md), [S02](S02.md), [S03](S03.md) |
+| R18 | [F01](F01.md) |
+| R19 | [F01](F01.md), [F07](F07.md), [F09](F09.md), [F10](F10.md), [C06](C06.md), [R02](R02.md) |
+| R20 | [F05](F05.md), [C01](C01.md), [C05](C05.md), [C09](C09.md), [W03](W03.md), [W08](W08.md), [W09](W09.md), [S04](S04.md) |
+| R21 | [F03](F03.md), [F08](F08.md), [C01](C01.md), [C05](C05.md), [C07](C07.md), [C09](C09.md), [C10](C10.md), [W01](W01.md), [W07](W07.md), [S04](S04.md), [R02](R02.md) |
+| R22 | [F02](F02.md), [F08](F08.md), [C07](C07.md), [W01](W01.md), [W02](W02.md), [W03](W03.md), [W08](W08.md), [W09](W09.md) |
+| R23 | [F05](F05.md), [C01](C01.md), [C05](C05.md), [W09](W09.md), [S04](S04.md) |
+| R24 | [W04](W04.md), [W09](W09.md) |
+| R25 | [F09](F09.md), [W05](W05.md), [W09](W09.md) |
+| R26 | [F01](F01.md), [C03](C03.md), [R01](R01.md) |
+| R27 | [F03](F03.md), [F06](F06.md), [F09](F09.md), [C02](C02.md), [C04](C04.md), [C06](C06.md), [C09](C09.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [S01](S01.md), [S02](S02.md), [S03](S03.md), [R02](R02.md) |
+| R28 | [F06](F06.md), [C06](C06.md), [S01](S01.md), [S03](S03.md) |
+| R29 | [F06](F06.md), [C06](C06.md), [S01](S01.md), [S02](S02.md) |
+| R30 | [F06](F06.md), [S01](S01.md) |
+| R31 | [F01](F01.md), [C07](C07.md), [R02](R02.md) |
+| R32 | [F08](F08.md), [C03](C03.md), [C04](C04.md), [W06](W06.md), [R01](R01.md) |
+| R33 | [F04](F04.md), [F05](F05.md), [F07](F07.md), [F11](F11.md), [C05](C05.md), [C06](C06.md), [C08](C08.md), [W03](W03.md), [S04](S04.md), [R03](R03.md) |
+| R34 | [F03](F03.md), [C01](C01.md), [C02](C02.md), [C08](C08.md), [C09](C09.md), [C10](C10.md), [W07](W07.md), [W08](W08.md), [W09](W09.md), [S04](S04.md), [R04](R04.md) |
+| R35 | [F10](F10.md), [C02](C02.md), [W02](W02.md), [W07](W07.md), [W08](W08.md), [S02](S02.md), [R04](R04.md) |
+| R36 | [R04](R04.md) |
+| R37 | [F02](F02.md), [F08](F08.md), [F10](F10.md), [C07](C07.md), [W01](W01.md), [W07](W07.md), [R01](R01.md), [R04](R04.md) |
+| R38 | [F06](F06.md), [F10](F10.md), [C06](C06.md), [W07](W07.md), [S01](S01.md), [R04](R04.md) |
+| R39 | All tasks |
+
+## Backlog planning review
+
+Self-review of the planning artifacts checks scope, prerequisite ordering, unique IDs, requirement coverage and the presence of all five stage records. The dependency graph is acyclic, every dependency exists, and R04 transitively depends on every other task. These are backlog checks only; no implementation task is marked Complete and no runtime gate has been exercised by creating these documents.

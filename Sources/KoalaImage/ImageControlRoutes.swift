@@ -5,9 +5,9 @@ import KoalaCore
 public enum ImageControlRoutes {
     public static func make(
         uploads: CredentialUploadService, images: ImagePullService,
-        operations: OperationService
+        operations: OperationService, preparation: ImagePreparationService? = nil
     ) -> [APIRoute] {
-        [
+        var routes: [APIRoute] = [
             APIRoute(
                 method: "POST", pathPattern: "/v1/registry-logins",
                 bodyPolicy: .json(allowedTopLevelKeys: ["registry", "username"]),
@@ -77,7 +77,8 @@ public enum ImageControlRoutes {
                         Task {
                             do {
                                 let result = try await images.pull(
-                                    reference: reference, registryLoginID: login)
+                                    reference: reference, registryLoginID: login,
+                                    operationID: receipt.operationId)
                                 let data = try JSONEncoder.sorted.encode(result)
                                 try await operations.complete(
                                     id: receipt.operationId, state: .succeeded,
@@ -104,6 +105,37 @@ public enum ImageControlRoutes {
                 } catch { return map(error, request) }
             },
         ]
+        if let preparation {
+            routes.append(APIRoute(
+                method: "POST", pathPattern: "/v1/images/prune",
+                bodyPolicy: .json(allowedTopLevelKeys: []), allowsIdempotencyKey: true
+            ) { request in
+                do {
+                    let receipt = try await operations.accept(
+                        kind: "image.prune", scope: "POST /v1/images/prune", request: request)
+                    if !receipt.replayed {
+                        Task {
+                            do {
+                                let result = try await preparation.prune()
+                                try await operations.complete(
+                                    id: receipt.operationId, state: .succeeded,
+                                    checkpoint: "prune-complete",
+                                    resultJSON: try JSONEncoder.sorted.encode(result))
+                            } catch {
+                                try? await operations.complete(
+                                    id: receipt.operationId, state: .failed,
+                                    checkpoint: "prune-failed", errorCode: errorCode(error))
+                            }
+                        }
+                    }
+                    return .json(status: 202, receipt, headers: [
+                        "Location": "/v1/operations/\(receipt.operationId)",
+                        "X-Request-ID": request.requestID,
+                    ])
+                } catch { return map(error, request) }
+            })
+        }
+        return routes
     }
 
     public static func errorCode(_ error: Error) -> String {
@@ -114,8 +146,10 @@ public enum ImageControlRoutes {
         case .unsupportedArchitecture: return "UNSUPPORTED_ARCHITECTURE"
         case .unsupportedMediaType, .invalidDescriptor, .digestMismatch, .sizeMismatch:
             return "IMAGE_INCOMPATIBLE"
+        case .diffIDMismatch, .extractionRejected: return "IMAGE_INCOMPATIBLE"
         case .unauthorized, .credentialOwnerMismatch: return "UNAUTHORIZED"
-        case .responseTooLarge, .imageTooLarge, .tooManyLayers, .credentialTooLarge:
+        case .responseTooLarge, .imageTooLarge, .tooManyLayers, .credentialTooLarge,
+             .expansionLimit:
             return "RESOURCE_EXHAUSTED"
         case .credentialUploadNotFound, .contentUnavailable: return "NOT_FOUND"
         case .credentialUploadExpired: return "UPLOAD_EXPIRED"
@@ -125,6 +159,7 @@ public enum ImageControlRoutes {
         case .invalidChallenge: return "REGISTRY_AUTH_INVALID"
         case .invalidReference: return "INVALID_ARGUMENT"
         case .filesystem: return "INTERNAL"
+        case .preparationTimeout: return "PREPARATION_TIMEOUT"
         }
     }
 

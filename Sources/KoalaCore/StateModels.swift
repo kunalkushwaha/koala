@@ -265,6 +265,13 @@ public struct ArtifactRecord: Codable, Equatable, Sendable {
     }
 }
 
+public enum ArtifactOwnerKind: String, Codable, Sendable {
+    case vmSpec = "vm_spec"
+    case run
+    case operation
+    case rollback
+}
+
 public struct StateStoreInspection: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let journalMode: String

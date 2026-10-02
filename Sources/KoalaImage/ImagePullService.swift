@@ -24,21 +24,34 @@ public actor ImagePullService {
     private let content: ContentStore
     private let credentials: CredentialUploadService
     private let limits: ImagePullLimits
+    private let preparer: (any ImagePreparer)?
     private var inflight: [String: Task<ResolvedImage, Error>] = [:]
 
     public init(
         http: RegistryHTTPClient, content: ContentStore,
-        credentials: CredentialUploadService, limits: ImagePullLimits = ImagePullLimits()
+        credentials: CredentialUploadService, limits: ImagePullLimits = ImagePullLimits(),
+        preparer: (any ImagePreparer)? = nil
     ) {
         self.http = http; self.content = content
         self.credentials = credentials; self.limits = limits
+        self.preparer = preparer
     }
 
-    public func pull(reference raw: String, registryLoginID: String? = nil) async throws -> ResolvedImage {
+    public func pull(
+        reference raw: String, registryLoginID: String? = nil,
+        operationID: String? = nil
+    ) async throws -> ResolvedImage {
         let reference = try OCIReference.parse(raw)
         let key = reference.normalized + "\u{0}" + (registryLoginID ?? "")
-        if let task = inflight[key] { return try await task.value }
+        if let task = inflight[key] {
+            let value = try await task.value
+            if let prepared = value.prepared, let operationID, let preparer {
+                try await preparer.retainPrepared(prepared, operationID: operationID)
+            }
+            return value
+        }
         let http = http, content = content, credentials = credentials, limits = limits
+        let preparer = preparer
         let task = Task<ResolvedImage, Error> {
             let credential: RegistryCredential?
             if let registryLoginID {
@@ -130,23 +143,41 @@ public actor ImagePullService {
                         credential: credential, to: url, maximumBytes: min(descriptor.size, limits.blobBytes))
                 }
             }
-            let image = ResolvedImage(
+            var image = ResolvedImage(
                 reference: reference.normalized, manifestDigest: manifestDigest,
                 configDigest: manifest.config.digest,
                 layerDigests: manifest.layers.map(\.digest), compressedBytes: compressed)
+            if let preparer {
+                let prepared = try await preparer.prepare(image: image, operationID: nil)
+                image = ResolvedImage(
+                    reference: image.reference, manifestDigest: image.manifestDigest,
+                    configDigest: image.configDigest, layerDigests: image.layerDigests,
+                    platform: image.platform, compressedBytes: image.compressedBytes,
+                    prepared: prepared)
+            }
             try await content.writeReference(image)
             return image
         }
         inflight[key] = task
         do {
-            let value = try await task.value; inflight[key] = nil; return value
+            let value = try await task.value
+            if let prepared = value.prepared, let operationID, let preparer {
+                try await preparer.retainPrepared(prepared, operationID: operationID)
+            }
+            inflight[key] = nil; return value
         } catch {
             inflight[key] = nil; throw error
         }
     }
 
     public func resolveOffline(reference raw: String) async throws -> ResolvedImage {
-        try await content.resolveOffline(OCIReference.parse(raw))
+        let image = try await content.resolveOffline(OCIReference.parse(raw))
+        if let prepared = image.prepared, let preparer {
+            try await preparer.validatePrepared(prepared)
+        } else if preparer != nil {
+            throw ImageError.contentUnavailable(image.reference)
+        }
+        return image
     }
 
     public func cachedImages() async throws -> [ResolvedImage] { try await content.listReferences() }

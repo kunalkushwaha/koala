@@ -157,6 +157,17 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 
 Registry login is a JSON metadata handshake followed by a binary credential upload; never encode the credential into the path/query. A credential upload ID is bound to the host user and requested registry, expires after 60 seconds, and permits at most 64 KiB. Its successful result is retained for idempotent retries without returning secret bytes. Public registry URLs do not imply that credentials may be forwarded across unrelated origins.
 
+A successful `image.pull` operation result pins the normalized reference,
+manifest/config/layer digests, `linux/arm64` platform and compressed byte count.
+Once preparation is enabled it also contains `prepared.cacheKey`,
+`artifactDigest`, logical and allocated bytes, `builderVersion` and
+`formatVersion`; success means both verified OCI provenance and the immutable
+ext4 artifact are durable. Offline resolution rehashes both stores. A successful
+`image.prune` result contains `artifactsRemoved` and
+`allocatedBytesReclaimed`, where reclaimed bytes use the host allocation count
+instead of sparse logical capacity. Operation, VM/run and rollback references
+make an artifact ineligible for pruning.
+
 `Idempotency-Key` is optional. The CLI generates and preserves it for retryable mutations; SDKs should do the same. With no key, each accepted request is a new operation and callers must not automatically retry an uncertain job submission or command start. A supplied key covers the complete operation, including job creation through primary execution. Return an operation ID before long-running work and expose the original receipt on a keyed retry.
 
 Require `If-Match` for replacement of a spec/network policy and for runtime updates, where a stale client could overwrite permissions or configuration. It is optional for lifecycle actions such as start, stop, cancel and remove. If supplied, check it; otherwise serialize the action against the current observed state under the VM operation lock. Starting an already running VM returns its current run instead of booting another worker. Conflicting transitions return `CONFLICT` with current state/generation.

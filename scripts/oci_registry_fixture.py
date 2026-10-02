@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
+import io
 import json
 import ssl
+import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -86,6 +89,120 @@ TRUNCATED_INDEX = encoded({
 })
 
 
+def tar(entries):
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for entry in entries:
+            info = tarfile.TarInfo(entry["name"])
+            info.mtime = 1_700_000_000
+            info.mode = entry.get("mode", 0o644)
+            info.uid = entry.get("uid", 0)
+            info.gid = entry.get("gid", 0)
+            kind = entry.get("kind", "file")
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE; info.size = 0
+                archive.addfile(info)
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE; info.linkname = entry["target"]; info.size = 0
+                archive.addfile(info)
+            elif kind == "hardlink":
+                info.type = tarfile.LNKTYPE; info.linkname = entry["target"]; info.size = 0
+                archive.addfile(info)
+            elif kind == "char":
+                info.type = tarfile.CHRTYPE; info.devmajor = 1; info.devminor = 3; info.size = 0
+                archive.addfile(info)
+            else:
+                body = entry.get("body", b"")
+                info.size = len(body)
+                if "xattr" in entry:
+                    info.pax_headers = {"SCHILY.xattr.user.koala": entry["xattr"]}
+                archive.addfile(info, io.BytesIO(body))
+    return output.getvalue()
+
+
+def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_media=None):
+    compressed = [gzip.compress(layer, compresslevel=6, mtime=0) for layer in layer_tars]
+    if trailing_gzip: compressed[-1] += b"koala-trailing-data"
+    media = layer_media or "application/vnd.oci.image.layer.v1.tar+gzip"
+    layer_descs = [descriptor(media, body)
+                   for body in compressed]
+    diffids = ["sha256:" + hashlib.sha256(layer).hexdigest() for layer in layer_tars]
+    if bad_diffid: diffids[-1] = "sha256:" + "0" * 64
+    config = encoded({
+        "architecture": "arm64", "os": "linux", "config": {},
+        "rootfs": {"type": "layers", "diff_ids": diffids},
+    })
+    config_desc = descriptor("application/vnd.oci.image.config.v1+json", config)
+    manifest = json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": config_desc,
+        "layers": layer_descs,
+    }, sort_keys=True, indent=1).encode()
+    manifest_desc = descriptor(
+        "application/vnd.oci.image.manifest.v1+json", manifest,
+        {"os": "linux", "architecture": "arm64", "variant": "v8"})
+    index = encoded({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [manifest_desc],
+    })
+    blobs = {config_desc["digest"]: config}
+    blobs.update({item["digest"]: body for item, body in zip(layer_descs, compressed)})
+    return {"index": index, "manifest": manifest, "manifest_desc": manifest_desc,
+            "config_desc": config_desc, "layer_descs": layer_descs, "blobs": blobs,
+            "diffids": diffids}
+
+
+BASE_LAYER = tar([
+    {"name": "etc", "kind": "dir", "mode": 0o755},
+    {"name": "etc/passwd", "body": b"root:x:0:0:root:/root:/bin/sh\nagent:x:1001:1001:Agent:/home/agent:/bin/sh\n"},
+    {"name": "app", "kind": "dir", "mode": 0o755},
+    {"name": "app/remove.txt", "body": b"remove-me\n"},
+    {"name": "app/keep.txt", "body": b"old\n"},
+    {"name": "app/opaque", "kind": "dir", "mode": 0o755},
+    {"name": "app/opaque/old.txt", "body": b"old-opaque\n"},
+    {"name": "home", "kind": "dir", "mode": 0o755},
+    {"name": "home/agent", "kind": "dir", "mode": 0o750, "uid": 1001, "gid": 1001},
+])
+UPDATE_LAYER = tar([
+    {"name": "app/.wh.remove.txt", "body": b""},
+    {"name": "app/keep.txt", "body": b"new\n", "mode": 0o640,
+     "uid": 1001, "gid": 1001, "xattr": "present"},
+    {"name": "app/opaque/.wh..wh..opq", "body": b""},
+    {"name": "app/opaque/new.txt", "body": b"new-opaque\n"},
+    {"name": "app/keep-hard", "kind": "hardlink", "target": "app/keep.txt"},
+    {"name": "app/relative-link", "kind": "symlink", "target": "keep.txt"},
+    {"name": "app/absolute-link", "kind": "symlink", "target": "/etc/passwd"},
+    {"name": "home/agent/data", "body": b"agent-data\n", "mode": 0o640,
+     "uid": 1001, "gid": 1001},
+])
+PREPARED_IMAGES = {
+    "prepared/demo": prepared_image([BASE_LAYER, UPDATE_LAYER]),
+    "traversal/demo": prepared_image([tar([{"name": "../../host-escape", "body": b"bad"}])]),
+    "hardlink/demo": prepared_image([tar([
+        {"name": "safe", "body": b"safe"},
+        {"name": "escape", "kind": "hardlink", "target": "../../host"},
+    ])]),
+    "duplicate/demo": prepared_image([tar([
+        {"name": "same", "body": b"one"}, {"name": "same", "body": b"two"},
+    ])]),
+    "special/demo": prepared_image([tar([{"name": "dev/host", "kind": "char"}])]),
+    "diffid/demo": prepared_image([tar([{"name": "bad", "body": b"bad"}])], bad_diffid=True),
+    "whiteout/demo": prepared_image([tar([{"name": ".wh.bad", "body": b"not-empty"}])]),
+    "bomb/demo": prepared_image([tar([{"name": "large", "body": b"x" * (2 * 1024 * 1024)}])]),
+    "trailing/demo": prepared_image([tar([{"name": "safe", "body": b"safe"}])], trailing_gzip=True),
+    "zstd/demo": prepared_image(
+        [tar([{"name": "safe", "body": b"safe"}])],
+        layer_media="application/vnd.oci.image.layer.v1.tar+zstd"),
+}
+PREPARED_BLOBS = {}
+PREPARED_MANIFESTS = {}
+for _repo, _image in PREPARED_IMAGES.items():
+    PREPARED_BLOBS.update(_image["blobs"])
+    PREPARED_MANIFESTS[_image["manifest_desc"]["digest"]] = _image["manifest"]
+
+
 class State:
     def __init__(self, audit: Path):
         self.audit = audit
@@ -152,10 +269,11 @@ class Handler(BaseHTTPRequestHandler):
                     "mismatch/demo": MISMATCH,
                     "truncated/demo": TRUNCATED_INDEX,
                 }
-                body = choices.get(repo, INDEX)
+                body = PREPARED_IMAGES.get(repo, {}).get("index", choices.get(repo, INDEX))
             elif selector == MANIFEST_DESC["digest"]: body = MANIFEST
             elif selector == MISMATCH_DESC["digest"]: body = MANIFEST
             elif selector == TRUNCATED_MANIFEST_DESC["digest"]: body = TRUNCATED_MANIFEST
+            elif selector in PREPARED_MANIFESTS: body = PREPARED_MANIFESTS[selector]
             else: self.send(404, head=head); return
             media = json.loads(body)["mediaType"]
             self.send(200, body, media, {"Docker-Content-Digest": "sha256:" + hashlib.sha256(body).hexdigest()}, head)
@@ -167,6 +285,13 @@ class Handler(BaseHTTPRequestHandler):
             if selector == LAYER_DESC["digest"]:
                 location = f"https://127.0.0.1:{self.state.content_port}/content/{selector}"
                 self.send(307, headers={"Location": location}, head=head); return
+            if selector in PREPARED_BLOBS:
+                body = PREPARED_BLOBS[selector]
+                if any(selector == layer["digest"] for image in PREPARED_IMAGES.values()
+                       for layer in image["layer_descs"]):
+                    location = f"https://127.0.0.1:{self.state.content_port}/content/{selector}"
+                    self.send(307, headers={"Location": location}, head=head); return
+                self.send(200, body, "application/octet-stream", head=head); return
         self.send(404, head=head)
 
 
@@ -177,8 +302,13 @@ class ContentHandler(BaseHTTPRequestHandler):
     def do_GET(self): self.handle_request(False)
     def handle_request(self, head):
         path = urlparse(self.path).path
-        status = 200 if path == "/content/" + LAYER_DESC["digest"] else 404
-        body = LAYER if status == 200 else b""
+        digest = path.removeprefix("/content/")
+        if path == "/content/" + LAYER_DESC["digest"]:
+            status, body = 200, LAYER
+        elif digest in PREPARED_BLOBS:
+            status, body = 200, PREPARED_BLOBS[digest]
+        else:
+            status, body = 404, b""
         self.send_response(status); self.send_header("Content-Length", str(len(body))); self.end_headers()
         if not head and body: self.wfile.write(body)
         self.server.state.log("content", self.command, path, status,
@@ -208,6 +338,12 @@ def main():
         "content": f"127.0.0.1:{state.content_port}",
         "manifestDigest": MANIFEST_DESC["digest"],
         "configDigest": CONFIG_DESC["digest"], "layerDigest": LAYER_DESC["digest"],
+        "prepared": {
+            "manifestDigest": PREPARED_IMAGES["prepared/demo"]["manifest_desc"]["digest"],
+            "configDigest": PREPARED_IMAGES["prepared/demo"]["config_desc"]["digest"],
+            "layerDigests": [item["digest"] for item in PREPARED_IMAGES["prepared/demo"]["layer_descs"]],
+            "diffIDs": PREPARED_IMAGES["prepared/demo"]["diffids"],
+        },
     }
     Path(args.ready).write_text(json.dumps(metadata, sort_keys=True) + "\n")
     threading.Event().wait()

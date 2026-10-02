@@ -36,6 +36,59 @@ private func digest(_ data: Data) -> String {
     "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
+private struct TarFixtureEntry {
+    let name: String
+    let body: Data
+    let type: UInt8
+    let link: String
+
+    init(_ name: String, body: Data = Data(), type: UInt8 = 0x30, link: String = "") {
+        self.name = name; self.body = body; self.type = type; self.link = link
+    }
+}
+
+private func tarFixture(_ entries: [TarFixtureEntry]) -> Data {
+    func field(_ value: String, width: Int, in header: inout [UInt8], at offset: Int) {
+        let bytes = Array(value.utf8.prefix(width))
+        header.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+    }
+    func octal(_ value: Int, width: Int) -> String {
+        let digits = String(value, radix: 8)
+        return String(repeating: "0", count: max(0, width - digits.count - 1)) + digits + "\0"
+    }
+    var archive = Data()
+    for entry in entries {
+        var header = [UInt8](repeating: 0, count: 512)
+        field(entry.name, width: 100, in: &header, at: 0)
+        field(octal(0o644, width: 8), width: 8, in: &header, at: 100)
+        field(octal(0, width: 8), width: 8, in: &header, at: 108)
+        field(octal(0, width: 8), width: 8, in: &header, at: 116)
+        field(octal(entry.body.count, width: 12), width: 12, in: &header, at: 124)
+        field(octal(1_700_000_000, width: 12), width: 12, in: &header, at: 136)
+        for index in 148..<156 { header[index] = 0x20 }
+        header[156] = entry.type
+        field(entry.link, width: 100, in: &header, at: 157)
+        field("ustar\0", width: 6, in: &header, at: 257)
+        field("00", width: 2, in: &header, at: 263)
+        let checksum = header.reduce(0) { $0 + Int($1) }
+        field(String(format: "%06o\0 ", checksum), width: 8, in: &header, at: 148)
+        archive.append(contentsOf: header); archive.append(entry.body)
+        archive.append(Data(repeating: 0, count: (512 - entry.body.count % 512) % 512))
+    }
+    archive.append(Data(repeating: 0, count: 1024))
+    return archive
+}
+
+private func validateTar(
+    _ entries: [TarFixtureEntry], limits: ExtractionLimits = ExtractionLimits()
+) throws -> ExtractionReport {
+    let root = try temporaryRoot("archive")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("layer.tar")
+    try tarFixture(entries).write(to: url)
+    return try LayerExtractor.validateArchiveForTesting(url: url, limits: limits)
+}
+
 @Test func referencesNormalizeAndRejectAmbiguity() throws {
     #expect(try OCIReference.parse("ubuntu").normalized
             == "registry-1.docker.io/library/ubuntu:latest")
@@ -188,4 +241,68 @@ private func digest(_ data: Data) -> String {
         headers: ["content-type": "application/octet-stream"],
         body: Data("secret".utf8), peerUID: 502))
     #expect(wrongOwner.status == 403)
+}
+
+@Test func archiveValidationEnforcesConfinementAndBudgets() throws {
+    let valid = try validateTar([
+        TarFixtureEntry("safe/", type: 0x35),
+        TarFixtureEntry("safe/file", body: Data("abc".utf8)),
+        TarFixtureEntry("safe/hard", type: 0x31, link: "safe/file"),
+    ])
+    #expect(valid.entries == 3 && valid.expandedBytes == 3)
+    #expect(throws: ImageError.self) {
+        try validateTar([TarFixtureEntry("../../host-escape", body: Data("bad".utf8))])
+    }
+    #expect(throws: ImageError.self) {
+        try validateTar([
+            TarFixtureEntry("same", body: Data("one".utf8)),
+            TarFixtureEntry("same", body: Data("two".utf8)),
+        ])
+    }
+    #expect(throws: ImageError.self) {
+        try validateTar([TarFixtureEntry("device", type: 0x33)])
+    }
+    #expect(throws: ImageError.self) {
+        try validateTar([TarFixtureEntry("link", type: 0x31, link: "../../host")])
+    }
+    #expect(throws: ImageError.self) {
+        try validateTar([TarFixtureEntry("dir/.wh.item", body: Data("x".utf8))])
+    }
+    #expect(throws: ImageError.expansionLimit) {
+        try validateTar(
+            [TarFixtureEntry("large", body: Data("abc".utf8))],
+            limits: ExtractionLimits(maximumExpandedBytes: 2))
+    }
+    #expect(throws: ImageError.expansionLimit) {
+        try validateTar(
+            [TarFixtureEntry("entry")], limits: ExtractionLimits(maximumEntries: 0))
+    }
+    #expect(throws: ImageError.preparationTimeout) {
+        try validateTar(
+            [TarFixtureEntry("late")], limits: ExtractionLimits(timeoutSeconds: 0))
+    }
+    #expect(throws: ImageError.self) {
+        _ = try LayerCompression.mediaType("application/vnd.oci.image.layer.v1.tar+zstd")
+    }
+}
+
+@Test func extractorClientEnforcesManagerDeadlineAndCancellation() async throws {
+    let root = try temporaryRoot("extractor-timeout")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = root.appendingPathComponent("blocking-helper")
+    try Data("#!/bin/sh\nexec /bin/sleep 5\n".utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    let client = ExtractorClient(executable: executable, workingDirectory: root)
+    let immediate = ExtractionPlan(
+        layers: [], outputBytes: 128 * 1024 * 1024,
+        limits: ExtractionLimits(timeoutSeconds: 0))
+    await #expect(throws: ImageError.preparationTimeout) {
+        try await client.run(plan: immediate, descriptors: [], inspectOnly: true)
+    }
+    let delayed = ExtractionPlan(
+        layers: [], outputBytes: 128 * 1024 * 1024,
+        limits: ExtractionLimits(timeoutSeconds: 60))
+    let task = Task { try await client.run(plan: delayed, descriptors: [], inspectOnly: true) }
+    try await Task.sleep(for: .milliseconds(50)); task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
 }

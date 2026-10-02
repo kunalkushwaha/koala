@@ -446,6 +446,59 @@ public actor StateStore {
         return try rows.map(artifactRecord)
     }
 
+    public func addArtifactReference(
+        digest: String, ownerKind: ArtifactOwnerKind, ownerID: String
+    ) throws {
+        try requireNonempty([digest, ownerID])
+        do {
+            try database.execute(
+                """
+                INSERT OR IGNORE INTO artifact_refs(digest,owner_kind,owner_id)
+                VALUES (?,?,?);
+                """, [.text(digest), .text(ownerKind.rawValue), .text(ownerID)])
+        } catch StateStoreError.constraint {
+            throw StateStoreError.notFound("artifact \(digest)")
+        }
+    }
+
+    @discardableResult
+    public func removeArtifactReference(
+        digest: String, ownerKind: ArtifactOwnerKind, ownerID: String
+    ) throws -> Int32 {
+        try database.execute(
+            "DELETE FROM artifact_refs WHERE digest=? AND owner_kind=? AND owner_id=?;",
+            [.text(digest), .text(ownerKind.rawValue), .text(ownerID)])
+    }
+
+    public func protectedArtifactDigests() throws -> Set<String> {
+        let rows = try database.rows(
+            """
+            SELECT digest FROM artifact_refs
+            UNION
+            SELECT s.image_digest FROM vm_specs s
+            JOIN vms v ON v.id=s.vm_id WHERE v.deleted_at IS NULL
+            UNION
+            SELECT s.runtime_digest FROM vm_specs s
+            JOIN vms v ON v.id=s.vm_id WHERE v.deleted_at IS NULL;
+            """)
+        return Set(rows.compactMap { $0.text("digest") })
+    }
+
+    @discardableResult
+    public func deleteArtifactIfUnreferenced(digest: String) throws -> Bool {
+        try database.transaction {
+            let referenced = try database.scalarInt(
+                "SELECT count(*) FROM artifact_refs WHERE digest=?;", [.text(digest)])
+            let specified = try database.scalarInt(
+                """
+                SELECT count(*) FROM vm_specs s JOIN vms v ON v.id=s.vm_id
+                WHERE v.deleted_at IS NULL AND (s.image_digest=? OR s.runtime_digest=?);
+                """, [.text(digest), .text(digest)])
+            guard referenced == 0, specified == 0 else { return false }
+            return try database.execute("DELETE FROM artifacts WHERE digest=?;", [.text(digest)]) > 0
+        }
+    }
+
     public func updateCleanupIntent(
         vmID: String, state: String, checkpoint: String,
         retryAfter: String? = nil, lastError: String? = nil

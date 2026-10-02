@@ -1,0 +1,157 @@
+import Darwin
+import Foundation
+
+public struct ExtractorClient: Sendable {
+    public let executable: URL
+    public let workingDirectory: URL
+
+    public init(executable: URL, workingDirectory: URL) {
+        self.executable = executable; self.workingDirectory = workingDirectory
+    }
+
+    public func run(
+        plan: ExtractionPlan, descriptors: [Int32],
+        inspectOnly: Bool = false
+    ) async throws -> ExtractionReport {
+        let executable = executable, workingDirectory = workingDirectory
+        let worker = Task.detached(priority: .utility) {
+            try FileManager.default.createDirectory(
+                at: workingDirectory, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+            let planFile = try Self.temporaryFile(in: workingDirectory, prefix: "plan")
+            let resultFile = try Self.temporaryFile(in: workingDirectory, prefix: "result")
+            defer { close(planFile); close(resultFile) }
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            try Self.writeAll(try encoder.encode(plan), to: planFile)
+            guard lseek(planFile, 0, SEEK_SET) >= 0 else {
+                throw ImageError.filesystem("rewind extraction plan")
+            }
+            let null = open("/dev/null", O_RDWR)
+            guard null >= 0 else { throw ImageError.filesystem("open /dev/null") }
+            defer { close(null) }
+            let status = try Self.spawn(
+                executable: executable,
+                arguments: [inspectOnly ? "inspect" : "run", String(planFile), String(resultFile)],
+                descriptors: descriptors + [planFile, resultFile],
+                stdout: null, stderr: null, timeoutSeconds: plan.limits.timeoutSeconds)
+            guard lseek(resultFile, 0, SEEK_SET) >= 0 else {
+                throw ImageError.filesystem("rewind extraction result")
+            }
+            let data = try Self.readAll(resultFile, maximum: 1024 * 1024)
+            let envelope = try JSONDecoder().decode(ExtractorEnvelope.self, from: data)
+            if (status & 0x7f) == 0, ((status >> 8) & 0xff) == 0,
+               let report = envelope.report {
+                return report
+            }
+            let failure = envelope.failure
+            switch failure?.errorCode {
+            case "RESOURCE_EXHAUSTED": throw ImageError.expansionLimit
+            case "PREPARATION_TIMEOUT": throw ImageError.preparationTimeout
+            default: throw ImageError.extractionRejected(failure?.message ?? "extractor failed")
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private struct ExtractorEnvelope: Decodable {
+        struct Failure: Decodable { let errorCode: String; let message: String }
+        let report: ExtractionReport?
+        let failure: Failure?
+    }
+
+    private static func spawn(
+        executable: URL, arguments: [String],
+        descriptors: [Int32], stdout: Int32, stderr: Int32, timeoutSeconds: Int
+    ) throws -> Int32 {
+        var actions: posix_spawn_file_actions_t? = nil
+        var attributes: posix_spawnattr_t? = nil
+        guard posix_spawn_file_actions_init(&actions) == 0 else {
+            throw ImageError.filesystem("initialize spawn actions")
+        }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        guard posix_spawnattr_init(&attributes) == 0 else {
+            throw ImageError.filesystem("initialize spawn attributes")
+        }
+        defer { posix_spawnattr_destroy(&attributes) }
+        guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else {
+            throw ImageError.filesystem("set close-on-exec spawn policy")
+        }
+        for descriptor in Set(descriptors) {
+            guard posix_spawn_file_actions_addinherit_np(&actions, descriptor) == 0 else {
+                throw ImageError.filesystem("inherit extractor descriptor")
+            }
+        }
+        guard posix_spawn_file_actions_adddup2(&actions, stdout, 1) == 0,
+              posix_spawn_file_actions_adddup2(&actions, stderr, 2) == 0 else {
+            throw ImageError.filesystem("map extractor diagnostics")
+        }
+        var argv = ([executable.path] + arguments).map { strdup($0) }
+        argv.append(nil)
+        defer { for value in argv where value != nil { free(value) } }
+        var environment = [strdup("PATH=/usr/bin:/bin"), strdup("LC_ALL=en_US.UTF-8"), nil]
+        defer { for value in environment where value != nil { free(value) } }
+        var pid: pid_t = 0
+        let spawned = posix_spawn(
+            &pid, executable.path, &actions, &attributes, &argv, &environment)
+        guard spawned == 0 else { throw ImageError.filesystem("spawn extractor") }
+        var status: Int32 = 0
+        let deadline = ContinuousClock.now.advanced(by: .seconds(max(0, timeoutSeconds)))
+        while true {
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid { return status }
+            if result < 0, errno != EINTR {
+                throw ImageError.filesystem("wait for extractor")
+            }
+            if Task.isCancelled {
+                terminateAndReap(pid)
+                throw CancellationError()
+            }
+            if ContinuousClock.now >= deadline {
+                terminateAndReap(pid)
+                throw ImageError.preparationTimeout
+            }
+            usleep(10_000)
+        }
+    }
+
+    private static func terminateAndReap(_ pid: pid_t) {
+        _ = kill(pid, SIGKILL)
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+    }
+
+    private static func temporaryFile(in directory: URL, prefix: String) throws -> Int32 {
+        let url = directory.appendingPathComponent("\(prefix)-\(UUID().uuidString.lowercased())")
+        let descriptor = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { throw ImageError.filesystem("create helper channel") }
+        guard unlink(url.path) == 0 else { close(descriptor); throw ImageError.filesystem("unlink helper channel") }
+        return descriptor
+    }
+
+    private static func writeAll(_ data: Data, to descriptor: Int32) throws {
+        try data.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let count = write(descriptor, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                guard count > 0 else { throw ImageError.filesystem("write helper channel") }
+                offset += count
+            }
+        }
+    }
+
+    private static func readAll(_ descriptor: Int32, maximum: Int) throws -> Data {
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count == 0 { return data }
+            guard count > 0, data.count + count <= maximum else {
+                throw ImageError.responseTooLarge
+            }
+            data.append(contentsOf: buffer[0..<count])
+        }
+    }
+}

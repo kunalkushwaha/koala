@@ -13,6 +13,11 @@ let package = Package(
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
+        .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
+        .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
     ],
     targets: [
         .target(
@@ -25,8 +30,13 @@ let package = Package(
         ),
         .target(
             name: "KoalaImage",
-            dependencies: ["KoalaAPI", "KoalaCore"],
-            linkerSettings: [.linkedFramework("Security")]
+            dependencies: [
+                "KoalaAPI", "KoalaCore",
+                .product(name: "ContainerizationArchive", package: "containerization"),
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ],
+            linkerSettings: [.linkedFramework("Security"), .linkedLibrary("z")]
         ),
         .executableTarget(
             name: "KoalaHarness",
@@ -44,6 +54,10 @@ let package = Package(
             name: "KoalaImageFixture",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage"],
             linkerSettings: [.linkedFramework("Security")]
+        ),
+        .executableTarget(
+            name: "KoalaImageExtractor",
+            dependencies: ["KoalaImage"]
         ),
         .testTarget(
             name: "KoalaHarnessTests",

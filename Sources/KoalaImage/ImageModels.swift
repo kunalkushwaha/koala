@@ -21,6 +21,10 @@ public enum ImageError: Error, Equatable, Sendable, CustomStringConvertible {
     case credentialTooLarge
     case contentUnavailable(String)
     case filesystem(String)
+    case extractionRejected(String)
+    case expansionLimit
+    case diffIDMismatch(expected: String, actual: String)
+    case preparationTimeout
 
     public var description: String {
         switch self {
@@ -44,6 +48,10 @@ public enum ImageError: Error, Equatable, Sendable, CustomStringConvertible {
         case .credentialTooLarge: "credential payload must contain 1 to 65536 bytes"
         case .contentUnavailable(let digest): "verified content is unavailable: \(digest)"
         case .filesystem(let operation): "image content-store failure: \(operation)"
+        case .extractionRejected(let reason): "OCI extraction rejected: \(reason)"
+        case .expansionLimit: "OCI expanded content exceeds its preparation limit"
+        case .diffIDMismatch: "OCI layer DiffID mismatch"
+        case .preparationTimeout: "OCI image preparation exceeded its time limit"
         }
     }
 }
@@ -182,11 +190,12 @@ public struct ResolvedImage: Codable, Equatable, Sendable {
     public let layerDigests: [String]
     public let platform: String
     public let compressedBytes: Int64
+    public let prepared: PreparedImageInfo?
 
     public init(
         reference: String, manifestDigest: String, configDigest: String,
         layerDigests: [String], platform: String = "linux/arm64",
-        compressedBytes: Int64
+        compressedBytes: Int64, prepared: PreparedImageInfo? = nil
     ) {
         self.reference = reference
         self.manifestDigest = manifestDigest
@@ -194,6 +203,25 @@ public struct ResolvedImage: Codable, Equatable, Sendable {
         self.layerDigests = layerDigests
         self.platform = platform
         self.compressedBytes = compressedBytes
+        self.prepared = prepared
+    }
+}
+
+public struct PreparedImageInfo: Codable, Equatable, Sendable {
+    public let cacheKey: String
+    public let artifactDigest: String
+    public let logicalBytes: Int64
+    public let allocatedBytes: Int64
+    public let builderVersion: String
+    public let formatVersion: String
+
+    public init(
+        cacheKey: String, artifactDigest: String, logicalBytes: Int64,
+        allocatedBytes: Int64, builderVersion: String, formatVersion: String
+    ) {
+        self.cacheKey = cacheKey; self.artifactDigest = artifactDigest
+        self.logicalBytes = logicalBytes; self.allocatedBytes = allocatedBytes
+        self.builderVersion = builderVersion; self.formatVersion = formatVersion
     }
 }
 

@@ -130,3 +130,22 @@ private func request(
     catch StateStoreError.invalidInput { rejected = true }
     #expect(rejected)
 }
+
+@Test func artifactReferencesPreventConditionalDeletion() async throws {
+    let root = try temporaryRoot("artifact-refs")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    let artifact = ArtifactRecord(
+        digest: "sha256:" + String(repeating: "a", count: 64),
+        kind: "prepared-ext4", relativePath: "prepared/blobs/sha256/a",
+        logicalBytes: 4096, verifiedAt: fixedTime)
+    try await store.recordArtifact(artifact)
+    try await store.addArtifactReference(
+        digest: artifact.digest, ownerKind: .rollback, ownerID: "rollback-1")
+    #expect(try await store.protectedArtifactDigests() == [artifact.digest])
+    #expect(try await store.deleteArtifactIfUnreferenced(digest: artifact.digest) == false)
+    #expect(try await store.removeArtifactReference(
+        digest: artifact.digest, ownerKind: .rollback, ownerID: "rollback-1") == 1)
+    #expect(try await store.deleteArtifactIfUnreferenced(digest: artifact.digest))
+    await #expect(throws: StateStoreError.self) { try await store.artifact(digest: artifact.digest) }
+}

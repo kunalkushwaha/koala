@@ -76,6 +76,9 @@ let package = Package(
         .executable(
             name: "koala-job-backend-fixture",
             targets: ["KoalaJobBackendFixture"]),
+        .executable(
+            name: "koala-job-root-fixture",
+            targets: ["KoalaJobRootFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -300,6 +303,16 @@ let package = Package(
         .executableTarget(
             name: "KoalaJobBackendFixture",
             dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaJobs"]
+        ),
+        .executableTarget(
+            name: "KoalaJobRootFixture",
+            dependencies: [
+                "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaManager",
+                "KoalaResources", "KoalaRuntime", "KoalaRuntimeBundle", "KoalaStorage",
+                "KoalaWorker",
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
         ),
         .testTarget(
             name: "KoalaHarnessTests",

@@ -125,6 +125,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     private var container: LinuxContainer?
     private var virtualMachine: (any VirtualMachineInstance)?
     private var profile: WorkerProfile?
+    private var controlFilesystemMounted = false
     private var guestProcesses: [String: GuestProcessRecord] = [:]
     private var streamHub: ExecutionStreamHub?
 
@@ -153,6 +154,11 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             format: "ext4", source: plan.rootFilesystemPath, destination: "/", options: ["ro"])
         let writable = Containerization.Mount.block(
             format: "ext4", source: plan.writableFilesystemPath, destination: "/")
+        let control = plan.controlFilesystemPath.map {
+            Containerization.Mount.block(
+                format: "ext4", source: $0, destination: "/run/koala-control",
+                options: ["ro"])
+        }
         let vmm = WorkerVMM(
             kernel: URL(fileURLWithPath: plan.kernelPath), initialFilesystem: initial,
             full: plan.profile == .full)
@@ -168,8 +174,14 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 config.interfaces = [try WorkerInterface(handle: network.fileHandle)]
                 config.dns = DNS(nameservers: ["192.168.127.1"], options: ["timeout:1", "attempts:2"])
             }
+            if let control { config.mounts.append(control) }
+            let isolated = plan.controlFilesystemPath != nil
+            let shell = isolated ? "/run/koala-control/bin/sh" : "/bin/sh"
+            let idle = isolated
+                ? "trap 'exit 0' TERM INT; while :; do /run/koala-control/bin/busybox sleep 1; done"
+                : "trap 'exit 0' TERM INT; while :; do sleep 1; done"
             config.process.arguments = [
-                "/bin/sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 1; done",
+                shell, "-c", idle,
             ]
             config.process.capabilities = .allCapabilities
             config.bootLog = .fileHandle(serialOutput)
@@ -182,11 +194,13 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         }
         container = value
         profile = plan.profile
+        controlFilesystemMounted = plan.controlFilesystemPath != nil
         do {
             try await value.create(); try await value.start()
             virtualMachine = try await value.withVirtualMachineInstance { $0 }
         } catch {
             try? await value.stop(); container = nil; virtualMachine = nil; profile = nil
+            controlFilesystemMounted = false
             throw WorkerError.backend("boot: \(error)")
         }
     }
@@ -212,6 +226,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         do {
             configuration = try Self.executionConfiguration(
                 executionID: executionID, profile: profile, spec: spec,
+                controlFilesystemMounted: controlFilesystemMounted,
                 stdin: input, stdout: stdout, stderr: stderr)
         } catch {
             throw GuestExecutionDispatchError.definitelyNotStarted
@@ -330,10 +345,13 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             throw WorkerError.invalidPlan("guest evidence path or bound")
         }
         let output = BoundedExecutionResultWriter(limit: limit)
+        let isolated = controlFilesystemMounted
         let process = try await container.exec("read-\(UUID().uuidString.lowercased())") { config in
             switch profile {
             case .lean:
-                config.arguments = ["/bin/cat", path]
+                config.arguments = isolated
+                    ? ["/run/koala-control/bin/busybox", "cat", path]
+                    : ["/bin/cat", path]
             case .full:
                 config.arguments = [
                     "/bin/busybox", "chroot", "/host", "/bin/cat", path,
@@ -360,14 +378,21 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         let arguments: [String]
         switch profile {
         case .lean:
+            let shell = controlFilesystemMounted
+                ? "/run/koala-control/bin/sh" : "/bin/sh"
+            let command = controlFilesystemMounted
+                ? "set -e; B=/run/koala-control/bin/busybox; $B mkdir -p /var/lib/koala; " +
+                    "test -f /var/lib/koala/runtime-persistence-v1 || " +
+                    "$B printf koala-runtime-persistence-v1 >/var/lib/koala/runtime-persistence-v1; " +
+                    "$B grep -qx koala-runtime-persistence-v1 /var/lib/koala/runtime-persistence-v1; $B sync"
+                : "set -e; mkdir -p /var/lib/koala; " +
+                    "test -f /var/lib/koala/runtime-persistence-v1 || " +
+                    "printf koala-runtime-persistence-v1 >/var/lib/koala/runtime-persistence-v1; " +
+                    "grep -qx koala-runtime-persistence-v1 " +
+                    "/var/lib/koala/runtime-persistence-v1; sync"
             arguments = [
-                "/bin/sh", "-c",
-                "set -e; mkdir -p /var/lib/koala; " +
-                "test -f /var/lib/koala/runtime-persistence-v1 || " +
-                "printf koala-runtime-persistence-v1 >" +
-                "/var/lib/koala/runtime-persistence-v1; " +
-                "grep -qx koala-runtime-persistence-v1 " +
-                "/var/lib/koala/runtime-persistence-v1; sync",
+                shell, "-c",
+                command,
             ]
         case .full:
             arguments = [
@@ -436,17 +461,26 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     }
 
     private static func validatePlanFiles(_ plan: WorkerLaunchPlan) throws {
-        guard plan.schemaVersion == 1, (1...32).contains(plan.cpuCount),
+        guard plan.schemaVersion == 2, (1...32).contains(plan.cpuCount),
               (256...262_144).contains(plan.memoryMiB),
               (1...300).contains(plan.bootTimeoutSeconds) else {
             throw WorkerError.invalidPlan("resource limits")
         }
-        let files = [
+        guard (plan.controlFilesystemPath == nil)
+                == (plan.controlFilesystemIdentity == nil),
+              plan.controlFilesystemPath == nil || plan.profile == .lean else {
+            throw WorkerError.invalidPlan("control filesystem")
+        }
+        var files = [
             (plan.kernelPath, plan.kernelIdentity),
             (plan.initialFilesystemPath, plan.initialFilesystemIdentity),
             (plan.rootFilesystemPath, plan.rootFilesystemIdentity),
             (plan.writableFilesystemPath, plan.writableFilesystemIdentity),
         ]
+        if let path = plan.controlFilesystemPath,
+           let identity = plan.controlFilesystemIdentity {
+            files.append((path, identity))
+        }
         let paths = files.map(\.0)
         guard Set(paths).count == paths.count else { throw WorkerError.invalidPlan("duplicate disk role") }
         for (path, identity) in files {
@@ -462,10 +496,12 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 throw WorkerError.invalidPlan("unsafe artifact")
             }
         }
-        for (path, readOnly) in [
+        var disks = [
             (plan.initialFilesystemPath, plan.profile == .lean),
             (plan.rootFilesystemPath, true), (plan.writableFilesystemPath, false),
-        ] {
+        ]
+        if let path = plan.controlFilesystemPath { disks.append((path, true)) }
+        for (path, readOnly) in disks {
             do {
                 _ = try VZDiskImageStorageDeviceAttachment(
                     url: URL(fileURLWithPath: path), readOnly: readOnly)
@@ -475,6 +511,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
 
     static func executionConfiguration(
         executionID: String, profile: WorkerProfile, spec: WorkerExecutionSpec,
+        controlFilesystemMounted: Bool = false,
         stdin: (any ReaderStream)? = nil, stdout: (any Writer)? = nil,
         stderr: (any Writer)? = nil
     ) throws -> LinuxProcessConfiguration {
@@ -493,7 +530,10 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         let arguments: [String]
         switch profile {
         case .lean:
-            arguments = ["/usr/local/sbin/koala-exec-status", "run"] + payload
+            let helper = controlFilesystemMounted
+                ? "/run/koala-control/usr/local/sbin/koala-exec-status"
+                : "/usr/local/sbin/koala-exec-status"
+            arguments = [helper, "run"] + payload
         case .full:
             arguments = [
                 "/bin/busybox", "chroot", "/host",

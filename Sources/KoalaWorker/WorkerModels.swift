@@ -118,6 +118,8 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let initialFilesystemIdentity: WorkerFileIdentity
     public let rootFilesystemPath: String
     public let rootFilesystemIdentity: WorkerFileIdentity
+    public let controlFilesystemPath: String?
+    public let controlFilesystemIdentity: WorkerFileIdentity?
     public let writableFilesystemPath: String
     public let writableFilesystemIdentity: WorkerFileIdentity
     public let cpuCount: Int
@@ -131,6 +133,8 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         initialFilesystemIdentity: WorkerFileIdentity,
         rootFilesystemPath: String,
         rootFilesystemIdentity: WorkerFileIdentity,
+        controlFilesystemPath: String? = nil,
+        controlFilesystemIdentity: WorkerFileIdentity? = nil,
         writableFilesystemPath: String,
         writableFilesystemIdentity: WorkerFileIdentity,
         cpuCount: Int = 1, memoryMiB: Int = 384,
@@ -141,7 +145,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         adapterCommit: String = "bc994b88df46207fad7775b0eabc51947e315881",
         runtimeProfile: WorkerProfile? = nil, platform: String = "linux/arm64"
     ) {
-        self.schemaVersion = 1; self.profile = profile; self.runtimeDigest = runtimeDigest
+        self.schemaVersion = 2; self.profile = profile; self.runtimeDigest = runtimeDigest
         self.runtimeProfile = runtimeProfile ?? profile; self.platform = platform
         self.guestProtocolMinimum = guestProtocolMinimum
         self.guestProtocolMaximum = guestProtocolMaximum
@@ -151,6 +155,8 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         self.initialFilesystemIdentity = initialFilesystemIdentity
         self.rootFilesystemPath = rootFilesystemPath
         self.rootFilesystemIdentity = rootFilesystemIdentity
+        self.controlFilesystemPath = controlFilesystemPath
+        self.controlFilesystemIdentity = controlFilesystemIdentity
         self.writableFilesystemPath = writableFilesystemPath
         self.writableFilesystemIdentity = writableFilesystemIdentity
         self.cpuCount = cpuCount; self.memoryMiB = memoryMiB

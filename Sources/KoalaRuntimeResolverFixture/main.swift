@@ -273,7 +273,7 @@ private final class Runner {
                 "full-v1": policies["full-v1"]!.capabilities,
             ]))
         resolver = try RuntimeBundleLaunchPlanResolver(
-            bundles: bundles, storage: storage, policies: policies,
+            state: state, bundles: bundles, storage: storage, policies: policies,
             scratchRoot: root.appendingPathComponent("scratch"))
     }
 

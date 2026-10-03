@@ -2,10 +2,10 @@
 
 Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: design and implement **W03C2C — real production job adapters and failure
-matrix** under **[W03C2 — production job composition and real failure
-matrix](W03C2.md)**. W03C1, W03C2A and W03C2B are Complete; W03C2 and the W03C
-parent remain open. Every task follows
+Next: design and implement **W03C2C2 — full-profile catalog materialization and
+core real outcome matrix** under **[W03C2C — real production job adapters and
+failure matrix](W03C2C.md)**. W03C1, W03C2A, W03C2B and W03C2C1 are Complete;
+W03C2 and the W03C parent remain open. Every task follows
 **design → implement → test → verify → review**.
 
 ## How to use this backlog
@@ -101,6 +101,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W03C2](W03C2.md) | Production job composition and real failure matrix | [W03C1](W03C1.md), [W01C](W01C.md), [C10C](C10C.md) |
 | [W03C2A](W03C2A.md) | Durable job identity handoff to primary execution | [W03C1](W03C1.md), [W01C](W01C.md) |
 | [W03C2B](W03C2B.md) | Production job backend composition | [W03C2A](W03C2A.md), [W03B](W03B.md), [C10C](C10C.md) |
+| [W03C2C](W03C2C.md) | Real production job adapters and failure matrix | [W03C2B](W03C2B.md), [W01C](W01C.md), [C10C](C10C.md) |
+| [W03C2C1](W03C2C1.md) | Lean OCI workload-root launch binding | [W03C2B](W03C2B.md), [C10C](C10C.md), [W01C](W01C.md) |
 | [W04](W04.md) | Bounded guest file transfers | [W02](W02.md) |
 | [W04A](W04A.md) | Durable bounded file-transfer protocol | [W02](W02.md), [W01](W01.md) |
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |

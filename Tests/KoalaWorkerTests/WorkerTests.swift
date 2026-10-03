@@ -327,6 +327,11 @@ private actor AbsentBackend: VirtualMachineBackend {
         "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v3", "0",
     ])
     #expect(full.arguments.suffix(2) == ["/usr/bin/printf", "$(id)"])
+    let isolated = try ContainerizationVZBackend.executionConfiguration(
+        executionID: id, profile: .lean, spec: spec,
+        controlFilesystemMounted: true)
+    #expect(isolated.arguments.first ==
+        "/run/koala-control/usr/local/sbin/koala-exec-status")
     #expect(try ContainerizationVZBackend.parseGuestResult(
         Data("v1 exit 137\n".utf8), observedAt: observed) ==
         .exited(code: 137, observedAt: observed))
@@ -354,6 +359,46 @@ private actor AbsentBackend: VirtualMachineBackend {
         spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
     #expect(terminal.terminal && terminal.stderr == nil)
     #expect(terminal.arguments[5] == "1")
+}
+
+@Test func backendRejectsAliasedOrIncompleteControlFilesystemBeforeVZ() async throws {
+    let root = try temporary("control-root")
+    let directory = root.deletingLastPathComponent()
+    let kernel = directory.appendingPathComponent("control-kernel")
+    let initial = directory.appendingPathComponent("control-init")
+    let writable = directory.appendingPathComponent("control-writable")
+    for url in [root, kernel, initial, writable] {
+        try privateFile(url, data: Data("identity".utf8))
+    }
+    let rootIdentity = try WorkerFileIdentity.capture(path: root.path)
+    let alias = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        kernelPath: kernel.path, kernelIdentity: try .capture(path: kernel.path),
+        initialFilesystemPath: initial.path,
+        initialFilesystemIdentity: try .capture(path: initial.path),
+        rootFilesystemPath: root.path, rootFilesystemIdentity: rootIdentity,
+        controlFilesystemPath: root.path, controlFilesystemIdentity: rootIdentity,
+        writableFilesystemPath: writable.path,
+        writableFilesystemIdentity: try .capture(path: writable.path))
+    let pipe = Pipe()
+    await #expect(throws: WorkerError.self) {
+        try await ContainerizationVZBackend().boot(
+            plan: alias, serialOutput: pipe.fileHandleForWriting, network: nil)
+    }
+
+    let incomplete = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: alias.runtimeDigest,
+        kernelPath: kernel.path, kernelIdentity: try .capture(path: kernel.path),
+        initialFilesystemPath: initial.path,
+        initialFilesystemIdentity: try .capture(path: initial.path),
+        rootFilesystemPath: root.path, rootFilesystemIdentity: rootIdentity,
+        controlFilesystemPath: root.path,
+        writableFilesystemPath: writable.path,
+        writableFilesystemIdentity: try .capture(path: writable.path))
+    await #expect(throws: WorkerError.self) {
+        try await ContainerizationVZBackend().boot(
+            plan: incomplete, serialOutput: pipe.fileHandleForWriting, network: nil)
+    }
 }
 
 @Test func backendRejectsFileIdentityReplacementBeforeVZConstruction() async throws {

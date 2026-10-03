@@ -1,7 +1,7 @@
 ARG UBUNTU_IMAGE=docker.io/library/ubuntu@sha256:a853f94d226358a79c740cfc7bce0c289748f3fe3488d921d038ccd752c61b60
 FROM ${UBUNTU_IMAGE} AS subreaper-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
+RUN apt-get update && apt-get install -y --no-install-recommends busybox-static gcc libc6-dev
 COPY koala-subreaper.c /tmp/koala-subreaper.c
 RUN cc -O2 -Wall -Wextra -Werror -o /koala-subreaper /tmp/koala-subreaper.c
 COPY koala-host-exec.c /tmp/koala-host-exec.c

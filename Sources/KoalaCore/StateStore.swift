@@ -1711,6 +1711,18 @@ public actor StateStore {
         return try rows.map(artifactRecord)
     }
 
+    public func artifactReferences(
+        ownerKind: ArtifactOwnerKind, ownerID: String
+    ) throws -> [ArtifactRecord] {
+        try requireNonempty([ownerID])
+        return try database.rows(
+            """
+            SELECT a.digest,a.kind,a.relative_path,a.logical_bytes,a.verified_at
+            FROM artifact_refs r JOIN artifacts a ON a.digest=r.digest
+            WHERE r.owner_kind=? AND r.owner_id=? ORDER BY a.digest;
+            """, [.text(ownerKind.rawValue), .text(ownerID)]).map(artifactRecord)
+    }
+
     public func addArtifactReference(
         digest: String, ownerKind: ArtifactOwnerKind, ownerID: String
     ) throws {

@@ -20,6 +20,7 @@ private struct ResolverSignatureEnvelope: Encodable {
 private final class ResolverFixture: @unchecked Sendable {
     let root: URL
     let bundleRoot: URL
+    let imageRoot: URL
     let state: StateStore
     let storage: DiskStorageService
     let key = Curve25519.Signing.PrivateKey()
@@ -29,8 +30,13 @@ private final class ResolverFixture: @unchecked Sendable {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "koala-c10c-\(UUID().uuidString.lowercased())")
         bundleRoot = root.appendingPathComponent("runtime")
+        imageRoot = root.appendingPathComponent("images")
         try Self.directory(root)
         try Self.directory(bundleRoot)
+        try Self.directory(imageRoot)
+        try Self.directory(imageRoot.appendingPathComponent("prepared"))
+        try Self.directory(imageRoot.appendingPathComponent("prepared/blobs"))
+        try Self.directory(imageRoot.appendingPathComponent("prepared/blobs/sha256"))
         try Self.directory(bundleRoot.appendingPathComponent("bundles"))
         try Self.directory(bundleRoot.appendingPathComponent("bundles/sha256"))
         state = try StateStore(root: root.appendingPathComponent("state"))
@@ -92,14 +98,17 @@ private final class ResolverFixture: @unchecked Sendable {
     func makeRequest(
         profile: WorkerProfile, digest: String,
         retainedSpec: Bool = false, withLease: Bool = true,
-        normalizedDigest: String? = nil
+        normalizedDigest: String? = nil, mode: VMMode = .environment,
+        prepared: Data? = nil
     ) async throws -> WorkerLaunchRequest {
         let vmID = "vm-\(profile.rawValue)"
         let diskID = UUID().uuidString.lowercased()
         let operationID = "create-\(profile.rawValue)"
-        let normalized = Self.spec(profile: profile, digest: normalizedDigest ?? digest)
+        let normalized = Self.spec(
+            profile: profile, digest: normalizedDigest ?? digest, mode: mode)
         _ = try await state.createVM(VMCreation(
-            id: vmID, name: vmID, mode: .environment, cleanupPolicy: .retain,
+            id: vmID, name: vmID, mode: mode,
+            cleanupPolicy: mode == .job ? .remove : .retain,
             normalizedSpec: normalized,
             imageDigest: "sha256:" + String(repeating: "e", count: 64),
             runtimeDigest: digest, profileID: "\(profile.rawValue)-v1",
@@ -108,6 +117,10 @@ private final class ResolverFixture: @unchecked Sendable {
             vmID: vmID, operationID: operationID,
             completedAt: "2027-01-01T00:00:01.000Z")
         let firstSpec = try await state.currentSpec(vmID: vmID)
+        if let prepared {
+            _ = try await addPrepared(
+                prepared, vmID: vmID, generation: firstSpec.generation)
+        }
         let diskOperationID = "disk-\(profile.rawValue)"
         _ = try await state.acceptOperation(OperationAcceptance(
             id: diskOperationID, vmID: vmID, kind: "disk.create",
@@ -139,6 +152,7 @@ private final class ResolverFixture: @unchecked Sendable {
         let extras: Set<String> = profile == .full
             ? ["control-base-filesystem", "control-writable-template"] : []
         return try RuntimeBundleLaunchPlanResolver(
+            state: state,
             bundles: RuntimeBundleStore(
                 root: bundleRoot,
                 trustStore: RuntimeTrustStore(keys: [
@@ -150,15 +164,37 @@ private final class ResolverFixture: @unchecked Sendable {
                 capabilities: RuntimeHostCapabilities(
                     profileFamily: family, additionalArtifactRoles: extras),
                 bootTimeoutSeconds: profile == .lean ? 30 : 90)],
-            scratchRoot: root.appendingPathComponent("scratch"))
+            scratchRoot: root.appendingPathComponent("scratch"),
+            preparedImageRoot: imageRoot)
     }
 
-    private static func spec(profile: WorkerProfile, digest: String) -> Data {
+    @discardableResult
+    func addPrepared(
+        _ data: Data, vmID: String, generation: Int64,
+        kind: String = "prepared-ext4"
+    ) async throws -> URL {
+        let digest = "sha256:" + Self.sha256(data)
+        let relative = "prepared/blobs/sha256/\(digest.dropFirst(7))"
+        let url = imageRoot.appendingPathComponent(relative)
+        try Self.file(url, data)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o400], ofItemAtPath: url.path)
+        try await state.recordArtifact(ArtifactRecord(
+            digest: digest, kind: kind, relativePath: relative,
+            logicalBytes: Int64(data.count), verifiedAt: "2027-01-01T00:00:00.000Z"))
+        try await state.addArtifactReference(
+            digest: digest, ownerKind: .vmSpec, ownerID: "\(vmID):\(generation)")
+        return url
+    }
+
+    private static func spec(
+        profile: WorkerProfile, digest: String, mode: VMMode
+    ) -> Data {
         let cpu = profile == .lean ? 1 : 2
         let memory = profile == .lean ? 384 : 1024
         return Data((
             "{\"image\":{\"kind\":\"oci\",\"platform\":\"linux/arm64\"," +
-            "\"reference\":\"test\"},\"mode\":\"environment\"," +
+            "\"reference\":\"test\"},\"mode\":\"\(mode.rawValue)\"," +
             "\"name\":\"resolver\",\"profile\":\"\(profile.rawValue)\"," +
             "\"resources\":{\"diskMiB\":1024,\"memoryMiB\":\(memory)," +
             "\"vcpus\":\(cpu)},\"runtime\":{\"bundleDigest\":\"\(digest)\"}}"
@@ -201,6 +237,79 @@ private final class ResolverFixture: @unchecked Sendable {
     #expect(try WorkerFileIdentity.capture(path: plan.kernelPath) == plan.kernelIdentity)
     #expect(try WorkerFileIdentity.capture(path: plan.writableFilesystemPath)
         == plan.writableFilesystemIdentity)
+}
+
+@Test func leanJobResolverBindsPinnedPreparedRootAndSeparateControlRoot() async throws {
+    let fixture = try ResolverFixture()
+    let digest = try fixture.bundle(profile: .lean, character: "8")
+    let workload = Data("immutable-oci-workload".utf8)
+    let request = try await fixture.makeRequest(
+        profile: .lean, digest: digest, mode: .job, prepared: workload)
+    let plan = try await fixture.resolver(profile: .lean).resolve(request)
+
+    #expect(plan.schemaVersion == 2)
+    #expect(plan.rootFilesystemPath.hasSuffix("/\(request.run.id)/workload-root.ext4"))
+    #expect(plan.controlFilesystemPath?.contains("/runtime/bundles/sha256/") == true)
+    #expect(plan.controlFilesystemPath != plan.rootFilesystemPath)
+    #expect(plan.controlFilesystemIdentity != nil)
+    #expect(try WorkerFileIdentity.capture(path: plan.rootFilesystemPath)
+        == plan.rootFilesystemIdentity)
+    let staged = try FileManager.default.attributesOfItem(
+        atPath: plan.rootFilesystemPath)[.posixPermissions] as? NSNumber
+    #expect(staged?.intValue == 0o600)
+    #expect(try Data(contentsOf: URL(fileURLWithPath: plan.rootFilesystemPath)) == workload)
+}
+
+@Test func leanJobResolverRejectsMissingMultipleWrongKindAndChangedPreparedRoots() async throws {
+    let missing = try ResolverFixture()
+    let missingDigest = try missing.bundle(profile: .lean, character: "9")
+    let missingRequest = try await missing.makeRequest(
+        profile: .lean, digest: missingDigest, mode: .job)
+    await #expect(throws: RuntimeProcessError.self) {
+        try await missing.resolver(profile: .lean).resolve(missingRequest)
+    }
+
+    let multiple = try ResolverFixture()
+    let multipleDigest = try multiple.bundle(profile: .lean, character: "a")
+    let multipleRequest = try await multiple.makeRequest(
+        profile: .lean, digest: multipleDigest, mode: .job,
+        prepared: Data("first".utf8))
+    _ = try await multiple.addPrepared(
+        Data("second".utf8), vmID: multipleRequest.vm.id,
+        generation: multipleRequest.spec.generation)
+    await #expect(throws: RuntimeProcessError.self) {
+        try await multiple.resolver(profile: .lean).resolve(multipleRequest)
+    }
+
+    let wrong = try ResolverFixture()
+    let wrongDigest = try wrong.bundle(profile: .lean, character: "b")
+    let wrongRequest = try await wrong.makeRequest(
+        profile: .lean, digest: wrongDigest, mode: .job)
+    _ = try await wrong.addPrepared(
+        Data("wrong-kind".utf8), vmID: wrongRequest.vm.id,
+        generation: wrongRequest.spec.generation, kind: "oci-layer")
+    await #expect(throws: RuntimeProcessError.self) {
+        try await wrong.resolver(profile: .lean).resolve(wrongRequest)
+    }
+
+    let changed = try ResolverFixture()
+    let changedDigest = try changed.bundle(profile: .lean, character: "c")
+    let changedRequest = try await changed.makeRequest(
+        profile: .lean, digest: changedDigest, mode: .job,
+        prepared: Data("original".utf8))
+    let records = try await changed.state.artifactReferences(
+        ownerKind: .vmSpec,
+        ownerID: "\(changedRequest.vm.id):\(changedRequest.spec.generation)")
+    let prepared = try #require(records.first { $0.kind == "prepared-ext4" })
+    let path = changed.imageRoot.appendingPathComponent(prepared.relativePath)
+    try FileManager.default.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: path.path)
+    try Data("modified".utf8).write(to: path)
+    try FileManager.default.setAttributes(
+        [.posixPermissions: 0o400], ofItemAtPath: path.path)
+    await #expect(throws: RuntimeProcessError.self) {
+        try await changed.resolver(profile: .lean).resolve(changedRequest)
+    }
 }
 
 @Test func fullResolverKeepsPersistentRootAndClonesVerifiedControlOverlay() async throws {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import KoalaCore
@@ -22,14 +23,19 @@ public struct RuntimeResolverProfilePolicy: Sendable {
 }
 
 public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
+    private let state: StateStore
     private let bundles: RuntimeBundleStore
     private let storage: DiskStorageService
     private let policies: [String: RuntimeResolverProfilePolicy]
     private let scratchRoot: URL
+    private let preparedImageRoot: URL?
+    private let preparedImageDevice: UInt64?
 
     public init(
-        bundles: RuntimeBundleStore, storage: DiskStorageService,
-        policies: [String: RuntimeResolverProfilePolicy], scratchRoot: URL
+        state: StateStore, bundles: RuntimeBundleStore,
+        storage: DiskStorageService,
+        policies: [String: RuntimeResolverProfilePolicy], scratchRoot: URL,
+        preparedImageRoot: URL? = nil
     ) throws {
         guard !policies.isEmpty else {
             throw RuntimeProcessError.invalidConfiguration("runtime profile catalog")
@@ -39,10 +45,23 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             throw RuntimeProcessError.invalidConfiguration("runtime scratch root")
         }
         try Self.prepareDirectory(root)
-        self.bundles = bundles
+        let prepared: (URL, UInt64)?
+        if let preparedImageRoot {
+            let value = preparedImageRoot.standardizedFileURL
+            var status = stat()
+            guard value.path.hasPrefix("/"), lstat(value.path, &status) == 0,
+                  (status.st_mode & S_IFMT) == S_IFDIR,
+                  status.st_uid == geteuid(), status.st_mode & 0o077 == 0 else {
+                throw RuntimeProcessError.unsafeRuntimePath("prepared image root")
+            }
+            prepared = (value, UInt64(status.st_dev))
+        } else { prepared = nil }
+        self.state = state; self.bundles = bundles
         self.storage = storage
         self.policies = policies
         self.scratchRoot = root
+        self.preparedImageRoot = prepared?.0
+        self.preparedImageDevice = prepared?.1
     }
 
     public func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan {
@@ -92,17 +111,41 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         }
         let disk = try await storage.acquireWritableLaunchBinding(
             vmID: request.vm.id, runID: request.run.id)
-        let paths: (
-            initial: VerifiedRuntimeArtifact?, initialDisk: WritableDiskLaunchBinding?,
-            root: VerifiedRuntimeArtifact, writable: VerifiedRuntimeArtifact?
-        )
+        let initialPath: String
+        let initialIdentity: WorkerFileIdentity
+        let rootPath: String
+        let rootIdentity: WorkerFileIdentity
+        let controlPath: String?
+        let controlIdentity: WorkerFileIdentity?
+        let writablePath: String
+        let writableIdentity: WorkerFileIdentity
         switch policy.profile {
         case .lean:
             guard let initial = roles["init-filesystem"],
-                  let root = roles["base-filesystem"] else {
+                  let runtimeRoot = roles["base-filesystem"] else {
                 throw RuntimeProcessError.invalidConfiguration("lean runtime roles")
             }
-            paths = (initial, nil, root, nil)
+            try bundles.revalidate(artifact: initial, in: bundle)
+            try bundles.revalidate(artifact: runtimeRoot, in: bundle)
+            initialPath = initial.url.standardizedFileURL.path
+            initialIdentity = Self.identity(initial)
+            writablePath = disk.url.path
+            writableIdentity = Self.identity(disk.identity)
+            if request.vm.mode == .job {
+                let workload = try await preparedImage(request)
+                let staged = try Self.clonePreparedWorkload(
+                    source: workload.path, digest: workload.digest,
+                    size: workload.identity.sizeBytes,
+                    directory: scratchLayout.directory)
+                rootPath = staged.path
+                rootIdentity = staged.identity
+                controlPath = runtimeRoot.url.standardizedFileURL.path
+                controlIdentity = Self.identity(runtimeRoot)
+            } else {
+                rootPath = runtimeRoot.url.standardizedFileURL.path
+                rootIdentity = Self.identity(runtimeRoot)
+                controlPath = nil; controlIdentity = nil
+            }
         case .full:
             guard roles["root-filesystem"] != nil,
                   roles["package-lock"] != nil,
@@ -110,43 +153,30 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
                   let writable = roles["control-writable-template"] else {
                 throw RuntimeProcessError.invalidConfiguration("full runtime roles")
             }
-            paths = (nil, disk, root, writable)
-        }
-
-        try bundles.revalidate(artifact: kernel, in: bundle)
-        if let initial = paths.initial { try bundles.revalidate(artifact: initial, in: bundle) }
-        try bundles.revalidate(artifact: paths.root, in: bundle)
-        if let writable = paths.writable {
+            try bundles.revalidate(artifact: root, in: bundle)
             try bundles.revalidate(artifact: writable, in: bundle)
-        }
-
-        let initialPath: String
-        let initialIdentity: WorkerFileIdentity
-        let writablePath: String
-        let writableIdentity: WorkerFileIdentity
-        switch policy.profile {
-        case .lean:
-            let initial = paths.initial!
-            initialPath = initial.url.standardizedFileURL.path
-            initialIdentity = Self.identity(initial)
-            writablePath = disk.url.path
-            writableIdentity = Self.identity(disk.identity)
-        case .full:
             initialPath = disk.url.path
             initialIdentity = Self.identity(disk.identity)
+            rootPath = root.url.standardizedFileURL.path
+            rootIdentity = Self.identity(root)
+            controlPath = nil; controlIdentity = nil
             let scratch = try Self.cloneControlWritable(
-                paths.writable!, directory: scratchLayout.directory)
+                writable, directory: scratchLayout.directory)
             writablePath = scratch.path
             writableIdentity = try WorkerFileIdentity.capture(path: scratch.path)
         }
+
+        try bundles.revalidate(artifact: kernel, in: bundle)
         return WorkerLaunchPlan(
             profile: policy.profile, runtimeDigest: bundle.manifest.runtimeDigest,
             kernelPath: kernel.url.standardizedFileURL.path,
             kernelIdentity: Self.identity(kernel),
             initialFilesystemPath: initialPath,
             initialFilesystemIdentity: initialIdentity,
-            rootFilesystemPath: paths.root.url.standardizedFileURL.path,
-            rootFilesystemIdentity: Self.identity(paths.root),
+            rootFilesystemPath: rootPath,
+            rootFilesystemIdentity: rootIdentity,
+            controlFilesystemPath: controlPath,
+            controlFilesystemIdentity: controlIdentity,
             writableFilesystemPath: writablePath,
             writableFilesystemIdentity: writableIdentity,
             cpuCount: resources.cpuCount, memoryMiB: resources.memoryMiB,
@@ -159,6 +189,67 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             adapterCommit: bundle.manifest.upstreamAdapter.commit,
             runtimeProfile: policy.profile,
             platform: bundle.manifest.platform)
+    }
+
+    private func preparedImage(
+        _ request: WorkerLaunchRequest
+    ) async throws -> (path: String, identity: WorkerFileIdentity, digest: String) {
+        guard let preparedImageRoot, let preparedImageDevice else {
+            throw RuntimeProcessError.invalidConfiguration("prepared image root unavailable")
+        }
+        let owner = "\(request.vm.id):\(request.spec.generation)"
+        let matches = try await state.artifactReferences(
+            ownerKind: .vmSpec, ownerID: owner).filter { $0.kind == "prepared-ext4" }
+        guard matches.count == 1, let artifact = matches.first,
+              artifact.digest.hasPrefix("sha256:"), artifact.digest.count == 71 else {
+            throw RuntimeProcessError.invalidConfiguration("prepared image reference")
+        }
+        let hex = String(artifact.digest.dropFirst(7))
+        guard hex.count == 64,
+              hex.utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }),
+              artifact.relativePath == "prepared/blobs/sha256/\(hex)" else {
+            throw RuntimeProcessError.invalidConfiguration("prepared image record")
+        }
+        let url = preparedImageRoot.appendingPathComponent(artifact.relativePath)
+            .standardizedFileURL
+        guard url.path.hasPrefix(preparedImageRoot.path + "/") else {
+            throw RuntimeProcessError.unsafeRuntimePath("prepared image path")
+        }
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else {
+            throw RuntimeProcessError.invalidConfiguration("prepared image unavailable")
+        }
+        defer { close(descriptor) }
+        var before = stat(), after = stat()
+        guard fstat(descriptor, &before) == 0,
+              (before.st_mode & S_IFMT) == S_IFREG,
+              before.st_uid == geteuid(), before.st_mode & 0o222 == 0,
+              UInt64(before.st_dev) == preparedImageDevice,
+              Int64(before.st_size) == artifact.logicalBytes else {
+            throw RuntimeProcessError.unsafeRuntimePath("prepared image identity")
+        }
+        var hash = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            guard count >= 0 else {
+                throw RuntimeProcessError.invalidConfiguration("prepared image read")
+            }
+            if count == 0 { break }
+            hash.update(data: Data(buffer[0..<count]))
+        }
+        guard fstat(descriptor, &after) == 0,
+              before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              before.st_size == after.st_size,
+              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              "sha256:" + hash.finalize().map({ String(format: "%02x", $0) }).joined()
+                == artifact.digest else {
+            throw RuntimeProcessError.invalidConfiguration("prepared image changed")
+        }
+        return (url.path, WorkerFileIdentity(
+            device: UInt64(before.st_dev), inode: UInt64(before.st_ino),
+            sizeBytes: Int64(before.st_size)), artifact.digest)
     }
 
     private static func resources(
@@ -213,6 +304,60 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             throw RuntimeProcessError.process("control scratch clone errno \(saved)")
         }
         return destination.standardizedFileURL
+    }
+
+    private static func clonePreparedWorkload(
+        source: String, digest: String, size: Int64, directory: URL
+    ) throws -> (path: String, identity: WorkerFileIdentity) {
+        guard mkdir(directory.path, 0o700) == 0 else {
+            throw RuntimeProcessError.unsafeRuntimePath("workload scratch directory")
+        }
+        let destination = directory.appendingPathComponent("workload-root.ext4")
+        guard clonefile(source, destination.path, 0) == 0,
+              chmod(destination.path, 0o600) == 0 else {
+            let saved = errno
+            _ = unlink(destination.path)
+            _ = rmdir(directory.path)
+            throw RuntimeProcessError.process("workload scratch clone errno \(saved)")
+        }
+        do {
+            var value = stat()
+            guard lstat(destination.path, &value) == 0,
+                  (value.st_mode & S_IFMT) == S_IFREG,
+                  value.st_uid == geteuid(), (value.st_mode & 0o777) == 0o600,
+                  Int64(value.st_size) == size,
+                  try fileSHA256(destination) == digest else {
+                throw RuntimeProcessError.unsafeRuntimePath("workload scratch identity")
+            }
+            return (destination.standardizedFileURL.path, WorkerFileIdentity(
+                device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
+                sizeBytes: Int64(value.st_size)))
+        } catch {
+            _ = unlink(destination.path)
+            _ = rmdir(directory.path)
+            throw error
+        }
+    }
+
+    private static func fileSHA256(_ url: URL) throws -> String {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else {
+            throw RuntimeProcessError.invalidConfiguration("workload scratch read")
+        }
+        defer { close(descriptor) }
+        var hash = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while true {
+            let count = buffer.withUnsafeMutableBytes {
+                read(descriptor, $0.baseAddress, $0.count)
+            }
+            guard count >= 0 else {
+                throw RuntimeProcessError.invalidConfiguration("workload scratch read")
+            }
+            if count == 0 { break }
+            hash.update(data: Data(buffer.prefix(count)))
+        }
+        return "sha256:" + hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private static func prepareDirectory(_ url: URL) throws {

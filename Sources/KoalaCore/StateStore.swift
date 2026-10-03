@@ -2527,10 +2527,6 @@ public actor StateStore {
         if disposition == .stopped, failureCode != nil {
             throw StateStoreError.invalidInput("stopped termination cannot have error code")
         }
-        if markNonterminalExecutionsLost, disposition != .failed {
-            throw StateStoreError.invalidInput(
-                "execution loss requires failed termination")
-        }
         let canonicalEvidence = try CanonicalJSON.objectString(evidence)
         let vmID = try database.transaction {
             let identity = try requireLiveRun(
@@ -2543,6 +2539,14 @@ public actor StateStore {
                     "execution-enforcement", "reconcile",
                 ],
                 states: [.pending, .running])
+            let operationKind = try database.rows(
+                "SELECT kind FROM operations WHERE id=?;", [.text(operationID)])
+                .first?.text("kind")
+            if markNonterminalExecutionsLost,
+               disposition != .failed && operationKind != "pressure-stop" {
+                throw StateStoreError.invalidInput(
+                    "execution loss requires failed or pressure termination")
+            }
             guard let modeRaw = try database.rows(
                 "SELECT mode FROM vms WHERE id=?;", [.text(identity.vmID)])
                 .first?.text("mode"), let mode = VMMode(rawValue: modeRaw) else {

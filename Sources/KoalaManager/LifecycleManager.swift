@@ -179,12 +179,15 @@ public actor LifecycleManager {
         guard let item = try await store.recoveryInventory().first(where: {
             $0.run.id == request.runID && $0.vm.id == request.vmID
         }) else { throw ManagerError.invalidIdentity("run is not recoverable") }
-        return try await resolveStop(item: item, operationID: request.operationID)
+        return try await resolveStop(
+            item: item, operationID: request.operationID,
+            markNonterminalExecutionsLost: request.kind == "pressure-stop")
     }
 
     private func resolveStop(
         item: RecoveryRunSnapshot, operationID: String,
-        knownHandle: ManagedWorkerHandle? = nil
+        knownHandle: ManagedWorkerHandle? = nil,
+        markNonterminalExecutionsLost: Bool = false
     ) async throws -> VMSnapshot {
         let lookup: WorkerLookupResult
         if let knownHandle { lookup = .found(knownHandle) }
@@ -209,11 +212,13 @@ public actor LifecycleManager {
             return try await confirm(
                 run: item.run, operationID: operationID,
                 evidence: Self.evidence(source: "worker-control", response: response),
-                disposition: .stopped, failureCode: nil)
+                disposition: .stopped, failureCode: nil,
+                markNonterminalExecutionsLost: markNonterminalExecutionsLost)
         case .confirmedAbsent(let evidence):
             return try await confirm(
                 run: item.run, operationID: operationID, evidence: evidence,
-                disposition: .stopped, failureCode: nil)
+                disposition: .stopped, failureCode: nil,
+                markNonterminalExecutionsLost: markNonterminalExecutionsLost)
         case .uncertain(let reason):
             return try await makeUnknown(
                 run: item.run, operationID: operationID,
@@ -257,7 +262,8 @@ public actor LifecycleManager {
             return try await confirm(
                 run: item.run, operationID: operation.id, evidence: evidence,
                 disposition: stopped ? .stopped : .failed,
-                failureCode: stopped ? nil : "WORKER_LOST")
+                failureCode: stopped ? nil : "WORKER_LOST",
+                markNonterminalExecutionsLost: operation.kind == "pressure-stop")
         case .uncertain(let reason):
             return try await reconcileUncertain(item, detail: reason)
         }
@@ -311,7 +317,8 @@ public actor LifecycleManager {
                 run: item.run, operationID: operation.id,
                 evidence: Self.evidence(source: "recovery-control", response: response),
                 disposition: stopped ? .stopped : .failed,
-                failureCode: stopped ? nil : "WORKER_STOPPED_UNEXPECTEDLY")
+                failureCode: stopped ? nil : "WORKER_STOPPED_UNEXPECTEDLY",
+                markNonterminalExecutionsLost: operation.kind == "pressure-stop")
         default:
             return try await reconcileUncertain(
                 item, detail: "incompatible observed phases")
@@ -530,7 +537,8 @@ public actor LifecycleManager {
 
     private func confirm(
         run: RunSnapshot, operationID: String, evidence: Data,
-        disposition: TerminationDisposition, failureCode: String?
+        disposition: TerminationDisposition, failureCode: String?,
+        markNonterminalExecutionsLost: Bool = false
     ) async throws -> VMSnapshot {
         let confirmedLoss = disposition == .failed
             && failureCode.map {
@@ -540,7 +548,8 @@ public actor LifecycleManager {
             runID: run.id, ownerInstanceID: run.ownerInstanceID,
             at: Self.timestamp(), evidence: evidence, operationID: operationID,
             disposition: disposition, failureCode: failureCode,
-            markNonterminalExecutionsLost: confirmedLoss)
+            markNonterminalExecutionsLost:
+                confirmedLoss || markNonterminalExecutionsLost)
         if vm.mode == .job { await cleanup?.notifyCleanup(vmID: vm.id) }
         return vm
     }

@@ -162,6 +162,23 @@ private struct ExecutionStateFixture {
         runID: fixture.runID, observedAt: "2027-01-01T00:00:09.000Z",
         idempotencyExpiresAt: "2027-01-02T00:00:09.000Z")
     #expect(lost.count == 1 && lost[0].reason == .lost && lost[0].exitCode == nil)
+
+    let pressure = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: pressure.root) }
+    let pressureRequest = pressure.acceptance(idempotencyKey: "pressure-lost")
+    _ = try await pressure.store.beginExecution(pressureRequest)
+    _ = try await pressure.store.beginStop(LifecycleOperationRequest(
+        id: "pressure-stop-execution-vm", vmID: pressure.vmID,
+        runID: pressure.runID, kind: "pressure-stop",
+        createdAt: "2027-01-01T00:00:08.000Z"))
+    _ = try await pressure.store.confirmLifecycleTermination(
+        runID: pressure.runID, ownerInstanceID: pressure.workerID,
+        at: "2027-01-01T00:00:09.000Z", evidence: Data("{\"confirmed\":true}".utf8),
+        operationID: "pressure-stop-execution-vm", disposition: .stopped,
+        markNonterminalExecutionsLost: true)
+    let pressureLost = try await pressure.store.execution(id: pressureRequest.id)
+    #expect(pressureLost.state == .failed && pressureLost.reason == .lost)
+    #expect(pressureLost.exitCode == nil && pressureLost.signal == nil)
 }
 
 @Test func executionAcceptanceRejectsUnreadyStaleAndDigestMismatch() async throws {

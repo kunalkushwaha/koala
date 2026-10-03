@@ -272,6 +272,59 @@ private struct ReplacementManagerReport: Codable {
     let terminal: Bool
 }
 
+private struct PressureReadyEvidence: Codable {
+    let schemaVersion: Int
+    let identity: JobIdentity
+    let workerPID: Int32
+    let workerStartIdentity: String
+    let stateDatabasePath: String
+    let privateDiskID: String
+    let privateDiskPath: String
+    let writableVolumeID: String
+    let writableVolumePath: String
+    let readOnlyVolumeID: String
+    let readOnlyVolumePath: String
+    let runtimeDirectory: String
+    let marker: String
+}
+
+private struct PressureENOSPCBoundaryEvidence: Codable {
+    let schemaVersion: Int
+    let vmState: String
+    let cleanupState: String
+    let cleanupCheckpoint: String
+    let cleanupAttempts: Int64
+    let cleanupError: String?
+    let privateDiskState: String
+    let privateDiskExists: Bool
+    let namedVolumeStates: [String]
+    let namedVolumeAttachments: Int
+    let namedVolumeLiveLeases: Int64
+    let executionState: String
+    let executionReason: String?
+    let terminationConfirmed: Bool
+    let liveReservationBytes: Int64
+}
+
+private struct PressureFinalEvidence: Codable {
+    let schemaVersion: Int
+    let identity: JobIdentity
+    let operationState: String
+    let operationErrorCode: String?
+    let checkpoint: String
+    let vmState: String
+    let cleanupState: String
+    let executionState: String
+    let executionReason: String?
+    let terminationConfirmed: Bool
+    let privateDiskState: String
+    let privateDiskExists: Bool
+    let namedVolumeStates: [String]
+    let namedVolumeAttachments: Int
+    let namedVolumeLiveLeases: Int64
+    let liveReservationBytes: Int64
+}
+
 private final class DisruptionCapture {
     var workerPID: Int32?
     var workerStartIdentity: String?
@@ -639,6 +692,136 @@ private struct GatedProductionJobComponents: ProductionJobComponents {
     }
 }
 
+private actor PressureCleanupGate {
+    let controlRoot: URL
+    let state: StateStore
+    let storage: DiskStorageService
+    let cleanup: JobCleanupCoordinator
+    let privateDiskID: String
+    let volumeIDs: [String]
+    private var completed = false
+
+    init(
+        controlRoot: URL, state: StateStore, storage: DiskStorageService,
+        cleanup: JobCleanupCoordinator, privateDiskID: String, volumeIDs: [String]
+    ) {
+        self.controlRoot = controlRoot
+        self.state = state
+        self.storage = storage
+        self.cleanup = cleanup
+        self.privateDiskID = privateDiskID
+        self.volumeIDs = volumeIDs
+    }
+
+    func cross(_ intent: JobIntentSnapshot) async throws {
+        if completed { return }
+        try Self.signal(controlRoot.appendingPathComponent("cleanup-gate-reached"))
+        try await Self.wait(for: controlRoot.appendingPathComponent("enospc-ready"))
+        await cleanup.processNow(vmID: intent.identity.vmID)
+
+        let vm = try await state.vm(id: intent.identity.vmID)
+        guard let cleanupIntent = try await state.cleanupIntent(vmID: intent.identity.vmID) else {
+            throw FixtureError.invalid("cleanup intent missing after ENOSPC attempt")
+        }
+        let privateDisk = try await state.disk(id: privateDiskID)
+        let root = await storage.root
+        let privatePath = root.appendingPathComponent(privateDisk.relativePath)
+        var volumes: [DiskSnapshot] = []
+        for id in volumeIDs { volumes.append(try await state.disk(id: id)) }
+        let execution = try await state.execution(id: intent.identity.executionID)
+        let run = try await state.run(id: intent.identity.runID)
+        let reservations = try await state.resourceReservations()
+        try Self.write(PressureENOSPCBoundaryEvidence(
+            schemaVersion: 1, vmState: vm.observedState.rawValue,
+            cleanupState: cleanupIntent.state,
+            cleanupCheckpoint: cleanupIntent.checkpoint,
+            cleanupAttempts: cleanupIntent.attemptCount,
+            cleanupError: cleanupIntent.lastError,
+            privateDiskState: privateDisk.state.rawValue,
+            privateDiskExists: FileManager.default.fileExists(atPath: privatePath.path),
+            namedVolumeStates: volumes.map { $0.state.rawValue },
+            namedVolumeAttachments: volumes.reduce(0) { $0 + $1.attachments.count },
+            namedVolumeLiveLeases: volumes.reduce(Int64(0)) {
+                $0 + Int64($1.liveLeaseCount)
+            },
+            executionState: execution.state.rawValue,
+            executionReason: execution.reason?.rawValue,
+            terminationConfirmed: run.terminationConfirmedAt != nil,
+            liveReservationBytes: reservations.guestMemoryBytes
+                + reservations.hostOverheadBytes + reservations.preparationBytes
+                + reservations.diskGrowthBytes),
+            to: controlRoot.appendingPathComponent("enospc-boundary.json"))
+
+        try await Self.wait(for: controlRoot.appendingPathComponent("pressure-released"))
+        try await cleanup.start()
+        completed = true
+    }
+
+    private static func wait(for url: URL) async throws {
+        for _ in 0..<4_800 {
+            if FileManager.default.fileExists(atPath: url.path) { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw FixtureError.timeout(url.lastPathComponent)
+    }
+
+    private static func signal(_ url: URL) throws {
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try Data("ready\n".utf8).write(to: url, options: .atomic)
+            guard chmod(url.path, 0o600) == 0 else { throw POSIXError(.EACCES) }
+        }
+    }
+
+    private static func write<T: Encodable>(_ value: T, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(value); data.append(0x0a)
+        try data.write(to: url, options: .atomic)
+        guard chmod(url.path, 0o600) == 0 else { throw POSIXError(.EACCES) }
+    }
+}
+
+private struct PressureProductionJobComponents: ProductionJobComponents {
+    let base: LocalProductionJobComponents
+    let gate: PressureCleanupGate
+
+    func resolveArtifacts(_ intent: JobIntentSnapshot) async throws -> JobResolvedArtifacts {
+        try await base.resolveArtifacts(intent)
+    }
+    func admitPreparation(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts
+    ) async throws { try await base.admitPreparation(intent, artifacts: artifacts) }
+    func ensureVM(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts
+    ) async throws -> VMSnapshot { try await base.ensureVM(intent, artifacts: artifacts) }
+    func ensureStorage(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts, vm: VMSnapshot
+    ) async throws -> DiskSnapshot {
+        try await base.ensureStorage(intent, artifacts: artifacts, vm: vm)
+    }
+    func startOrObserve(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts,
+        vm: VMSnapshot, writableDisk: DiskSnapshot
+    ) async throws -> JobExecutionObservation {
+        try await base.startOrObserve(
+            intent, artifacts: artifacts, vm: vm, writableDisk: writableDisk)
+    }
+    func requestCancellation(_ intent: JobIntentSnapshot) async throws {
+        try await base.requestCancellation(intent)
+    }
+    func ensureTermination(
+        _ intent: JobIntentSnapshot, cause: JobTerminationCause
+    ) async throws -> JobTerminationObservation {
+        try await base.ensureTermination(intent, cause: cause)
+    }
+    func ensureCleanup(
+        _ intent: JobIntentSnapshot, termination: JobTerminationObservation
+    ) async throws -> JobCleanupObservation {
+        try await gate.cross(intent)
+        return try await base.ensureCleanup(intent, termination: termination)
+    }
+}
+
 private struct Runner {
     let output: URL
     let f02: URL
@@ -852,6 +1035,191 @@ private struct Runner {
             }
             try await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    func runPressure(controlRoot: URL) async throws -> PressureFinalEvidence {
+        guard FileManager.default.fileExists(atPath: controlRoot.path),
+              chmod(controlRoot.path, 0o700) == 0 else { throw POSIXError(.EACCES) }
+        let environment = try await environment(
+            deferLifecycleCleanup: true, primaryPollNanoseconds: 60_000_000_000)
+        try await environment.cleanup.start()
+        let token = UUID().uuidString.lowercased()
+        let writable = try await createVolume(
+            name: "pressure-rw-\(token.prefix(8))",
+            state: environment.state, storage: environment.storage)
+        let readOnly = try await createVolume(
+            name: "pressure-ro-\(token.prefix(8))",
+            state: environment.state, storage: environment.storage)
+        let marker = "koala-pressure-\(token.prefix(8))"
+        let command = "echo \(marker) > /rw/result || exit 11; "
+            + "sh -c 'echo denied > /ro/result'; status=$?; "
+            + "echo $status > /rw/ro-write-status; test $status -ne 0 || exit 12; "
+            + "/bin/busybox sync; exec /bin/busybox sleep 300"
+        let object: [String: Any] = [
+            "name": "pressure-\(token.prefix(8))", "mode": "job", "profile": "lean",
+            "image": [
+                "kind": "oci", "reference": "fixture/lean", "platform": "linux/arm64",
+            ],
+            "runtime": ["bundleDigest": environment.leanRuntimeDigest],
+            "resources": ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256],
+            "process": ["entrypoint": ["/bin/sh", "-c"], "arguments": [command]],
+            "volumes": [
+                ["name": writable.disk.name!, "destination": "/rw", "readOnly": false],
+                ["name": readOnly.disk.name!, "destination": "/ro", "readOnly": true],
+            ],
+        ]
+        let parsed = try ConfigurationParser.validateVMSpec(JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
+        let identity = JobIdentity(
+            operationID: UUID().uuidString.lowercased(),
+            vmID: UUID().uuidString.lowercased(), runID: UUID().uuidString.lowercased(),
+            createOperationID: UUID().uuidString.lowercased(),
+            startOperationID: UUID().uuidString.lowercased(),
+            executionID: UUID().uuidString.lowercased(),
+            executionOperationID: UUID().uuidString.lowercased(),
+            writableDiskID: UUID().uuidString.lowercased())
+        _ = try await environment.state.acceptJob(JobAcceptance(
+            identity: identity, canonicalSpec: parsed.canonicalData,
+            requestDigest: "sha256:" + Self.hash(parsed.canonicalData),
+            resultJSON: Data("{\"state\":\"accepted\"}".utf8), createdAt: observedAt))
+        let base = LocalProductionJobComponents(
+            state: environment.state, artifacts: environment.leanResolver,
+            admission: environment.admission, storage: environment.storage,
+            lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+            cleanup: environment.cleanup, budget: environment.budget)
+        let gate = PressureCleanupGate(
+            controlRoot: controlRoot, state: environment.state,
+            storage: environment.storage, cleanup: environment.cleanup,
+            privateDiskID: identity.writableDiskID,
+            volumeIDs: [writable.disk.id, readOnly.disk.id])
+        let retryClock = GatedRetryClock()
+        let backend = ProductionJobBackend(
+            store: environment.state,
+            components: PressureProductionJobComponents(base: base, gate: gate),
+            clock: retryClock)
+        let coordinator = JobOrchestrationCoordinator(
+            store: environment.state, backend: backend, clock: retryClock)
+        await coordinator.schedule(operationID: identity.operationID)
+
+        var running = false
+        for _ in 0..<2_400 {
+            let intent = try await environment.state.jobIntent(
+                operationID: identity.operationID)
+            if intent.checkpoint == "execution-active",
+               let execution = try? await environment.state.execution(id: identity.executionID),
+               execution.state == .running {
+                running = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard running else { throw FixtureError.timeout("pressure job running") }
+        await retryClock.waitUntilBlocked()
+        let process = try await environment.productionRuntime.inspect(runID: identity.runID)
+        let run = try await environment.state.run(id: identity.runID)
+        guard process.pid == run.ownerPID,
+              process.processStartIdentity == run.ownerStartIdentity else {
+            throw FixtureError.invalid("pressure worker identity")
+        }
+        let storageRoot = await environment.storage.root
+        let privateDisk = try await environment.state.disk(id: identity.writableDiskID)
+        let writableCurrent = try await environment.state.disk(id: writable.disk.id)
+        let readOnlyCurrent = try await environment.state.disk(id: readOnly.disk.id)
+        let layout = try RuntimeLayout(root: runtimeRoot, runID: identity.runID)
+        try Self.write(PressureReadyEvidence(
+            schemaVersion: 1, identity: identity,
+            workerPID: process.pid, workerStartIdentity: process.processStartIdentity,
+            stateDatabasePath: environment.stateRoot.appendingPathComponent("state.sqlite3").path,
+            privateDiskID: privateDisk.id,
+            privateDiskPath: storageRoot.appendingPathComponent(privateDisk.relativePath).path,
+            writableVolumeID: writableCurrent.id,
+            writableVolumePath: storageRoot.appendingPathComponent(
+                writableCurrent.relativePath).path,
+            readOnlyVolumeID: readOnlyCurrent.id,
+            readOnlyVolumePath: storageRoot.appendingPathComponent(
+                readOnlyCurrent.relativePath).path,
+            runtimeDirectory: layout.directory.path, marker: marker),
+            to: controlRoot.appendingPathComponent("pressure-ready.json"))
+        try await Self.waitForFile(controlRoot.appendingPathComponent("pressure-trigger"))
+
+        var rootStatus = stat()
+        guard lstat(storageRoot.path, &rootStatus) == 0 else { throw POSIXError(.ENOENT) }
+        let responder = LifecyclePressureResponder()
+        responder.install(environment.lifecycle)
+        let pressureBudget = ResourceBudget(
+            minimumHostMemoryReserveBytes: 0, hostMemoryReservePercent: 0,
+            minimumDiskReserveBytes: 96 * mib, diskReservePercent: 0,
+            leanOverheadBytes: 64 * mib, fullOverheadBytes: 64 * mib,
+            jobGrowthBytes: 64 * mib, persistentGrowthBytes: 64 * mib,
+            maximumConcurrentStarts: 1, maximumConcurrentPreparations: 1,
+            sampleMaximumAgeSeconds: 10, pressureStopConcurrency: 1,
+            pressureStopDeadlineSeconds: 20)
+        let pressure = try ResourceAdmissionController(
+            store: environment.state, root: storageRoot,
+            sampler: DarwinResourceSampler(), responder: responder, budget: pressureBudget)
+        let pressureReport = try await pressure.inspectPressure(
+            expectedFilesystemDevice: UInt64(rootStatus.st_dev))
+        try Self.write(
+            pressureReport, to: controlRoot.appendingPathComponent("pressure-report.json"))
+        await retryClock.open()
+        guard pressureReport.disk == .critical,
+              pressureReport.overall == .critical,
+              pressureReport.actions.count == 1,
+              pressureReport.actions[0].runID == identity.runID,
+              pressureReport.actions[0].result == .confirmed else {
+            throw FixtureError.invalid("real disk pressure did not confirm exact run")
+        }
+        try await Self.waitForFile(
+            controlRoot.appendingPathComponent("enospc-boundary.json"))
+
+        var terminal: JobIntentSnapshot?
+        for _ in 0..<4_800 {
+            let intent = try await environment.state.jobIntent(
+                operationID: identity.operationID)
+            if intent.state == "done" { terminal = intent; break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard let terminal else { throw FixtureError.timeout("pressure cleanup recovery") }
+        await coordinator.waitUntilIdle()
+        let operation = try await environment.state.operation(id: identity.operationID)
+        let vm = try await environment.state.vm(id: identity.vmID)
+        let execution = try await environment.state.execution(id: identity.executionID)
+        let finalRun = try await environment.state.run(id: identity.runID)
+        let finalPrivate = try await environment.state.disk(id: identity.writableDiskID)
+        var finalVolumes: [DiskSnapshot] = []
+        for id in [writable.disk.id, readOnly.disk.id] {
+            finalVolumes.append(try await environment.state.disk(id: id))
+        }
+        let reservations = try await environment.state.resourceReservations()
+        let final = PressureFinalEvidence(
+            schemaVersion: 1, identity: identity,
+            operationState: operation.state.rawValue,
+            operationErrorCode: operation.errorCode, checkpoint: terminal.checkpoint,
+            vmState: vm.observedState.rawValue, cleanupState: vm.cleanupState ?? "missing",
+            executionState: execution.state.rawValue,
+            executionReason: execution.reason?.rawValue,
+            terminationConfirmed: finalRun.terminationConfirmedAt != nil,
+            privateDiskState: finalPrivate.state.rawValue,
+            privateDiskExists: FileManager.default.fileExists(
+                atPath: storageRoot.appendingPathComponent(finalPrivate.relativePath).path),
+            namedVolumeStates: finalVolumes.map { $0.state.rawValue },
+            namedVolumeAttachments: finalVolumes.reduce(0) { $0 + $1.attachments.count },
+            namedVolumeLiveLeases: finalVolumes.reduce(Int64(0)) {
+                $0 + Int64($1.liveLeaseCount)
+            },
+            liveReservationBytes: reservations.guestMemoryBytes
+                + reservations.hostOverheadBytes + reservations.preparationBytes
+                + reservations.diskGrowthBytes)
+        try Self.write(final, to: controlRoot.appendingPathComponent("pressure-final.json"))
+        return final
+    }
+
+    private static func waitForFile(_ url: URL) async throws {
+        for _ in 0..<4_800 {
+            if FileManager.default.fileExists(atPath: url.path) { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw FixtureError.timeout(url.lastPathComponent)
     }
 
     private func publishManagerReport(
@@ -1547,6 +1915,27 @@ private struct KoalaJobVolumeSuccessFixture {
                     runtimeRoot: URL(
                         fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
                     .runReplacementManager()
+            case "pressure":
+                guard arguments.count == 9 else {
+                    throw FixtureError.invalid(
+                        "pressure OUTPUT CONTROL_ROOT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let output = URL(fileURLWithPath: arguments[1], isDirectory: true)
+                let report = try await Runner(
+                    output: output,
+                    f02: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[4], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[5]),
+                    helper: URL(fileURLWithPath: arguments[6]),
+                    executable: URL(fileURLWithPath: arguments[7]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[8], isDirectory: true).standardizedFileURL)
+                    .runPressure(controlRoot: URL(
+                        fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                var data = try encoder.encode(report); data.append(0x0a)
+                FileHandle.standardOutput.write(data)
             case "inspect-volume":
                 guard arguments.count == 2 else {
                     throw FixtureError.invalid("inspect-volume PATH")

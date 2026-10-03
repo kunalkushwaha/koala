@@ -357,6 +357,18 @@ private func context(
     defer { try? FileManager.default.removeItem(at: pressure.root) }
     _ = try await pressure.manager.start(ManagerStartRequest(
         run: runRequest("pressure"), expectedFilesystemDevice: 7))
+    let pressureExecutionID = UUID().uuidString.lowercased()
+    let pressureExecutionOperationID = UUID().uuidString.lowercased()
+    let pressureRequest = Data("{\"argv\":[\"/bin/sleep\",\"300\"]}".utf8)
+    let pressureDigest = SHA256.hash(data: pressureRequest)
+        .map { String(format: "%02x", $0) }.joined()
+    _ = try await pressure.store.beginExecution(ExecutionAcceptance(
+        id: pressureExecutionID, vmID: "pressure", runID: "run-pressure",
+        operationID: pressureExecutionOperationID, kind: .primary,
+        canonicalRequest: pressureRequest, requestDigest: pressureDigest,
+        createdAt: fixedTime, readyGuestChannel: true))
+    _ = try await pressure.store.markExecutionRunning(
+        id: pressureExecutionID, requestDigest: pressureDigest, observedAt: fixedTime)
     let responder = LifecyclePressureResponder()
     responder.install(pressure.manager)
     let live = try #require(await pressure.store.resourceReservations().runs.first)
@@ -366,6 +378,84 @@ private func context(
     #expect(answer == .confirmed)
     #expect(try await pressure.store.vm(id: "pressure").observedState == .stopped)
     #expect(try await pressure.store.run(id: "run-pressure").liveReservationBytes == 0)
+    let pressureExecution = try await pressure.store.execution(id: pressureExecutionID)
+    #expect(pressureExecution.state == .failed && pressureExecution.reason == .lost)
+    #expect(pressureExecution.exitCode == nil && pressureExecution.signal == nil)
+}
+
+private func recoverInterruptedJobStop(
+    kind: String, workerStopped: Bool
+) async throws -> ExecutionSnapshot {
+    let name = "interrupted-\(kind)-\(workerStopped ? "stopped" : "absent")"
+    let root = try temporaryRoot(name)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    try await createVM(store: store, id: name, mode: .job)
+    let handle = ManagedWorkerHandle(
+        runID: "run-\(name)", workerInstanceID: "worker-\(name)",
+        pid: 4321, processStartIdentity: "4321:1",
+        controlSocket: root.appendingPathComponent("worker.sock"),
+        journal: root.appendingPathComponent("journal.jsonl"),
+        reconnectSecret: Data(repeating: 7, count: 32))
+    let runtime = FakeRuntime(handle: handle)
+    _ = try await store.beginAdmittedRun(RunCreation(
+        id: handle.runID, vmID: name, operationID: "start-\(name)",
+        ownerInstanceID: handle.workerInstanceID,
+        ownerPID: handle.pid, ownerStartIdentity: handle.processStartIdentity,
+        createdAt: fixedTime, leases: [], reservations: runRequest(name).reservations),
+        capacity: AdmissionCapacity(
+            physicalMemoryBytes: 10_000, memoryReserveBytes: 0,
+            filesystemCapacityBytes: 10_000, filesystemAvailableBytes: 9_000,
+            diskReserveBytes: 0))
+    _ = try await store.markRunReady(
+        runID: handle.runID, ownerInstanceID: handle.workerInstanceID,
+        completedAt: fixedTime)
+    let executionID = UUID().uuidString.lowercased()
+    let request = Data("{\"argv\":[\"/bin/sleep\",\"300\"]}".utf8)
+    let digest = SHA256.hash(data: request)
+        .map { String(format: "%02x", $0) }.joined()
+    _ = try await store.beginExecution(ExecutionAcceptance(
+        id: executionID, vmID: name, runID: handle.runID,
+        operationID: UUID().uuidString.lowercased(), kind: .primary,
+        canonicalRequest: request, requestDigest: digest, createdAt: fixedTime,
+        readyGuestChannel: true))
+    _ = try await store.markExecutionRunning(
+        id: executionID, requestDigest: digest, observedAt: fixedTime)
+    // The previous manager persisted the stop and exited before confirmation.
+    _ = try await store.beginStop(LifecycleOperationRequest(
+        id: "\(kind)-\(name)", vmID: name, runID: handle.runID, kind: kind,
+        createdAt: fixedTime))
+    if !workerStopped {
+        await runtime.setLookup(.confirmedAbsent(
+            evidence: Data("{\"lease\":\"released\",\"process\":\"absent\"}".utf8)))
+    }
+    let stopped = response(
+        run: handle.runID, worker: handle.workerInstanceID, phase: .stopped, highWater: 0)
+    let manager = LifecycleManager(
+        store: store,
+        admission: try ResourceAdmissionController(
+            store: store, root: root, sampler: FixedSampler(), budget: testBudget()),
+        runtime: runtime, control: FakeControl(status: stopped, stop: stopped),
+        journal: FakeJournal(records: []))
+
+    let recovered = await manager.recover()
+    #expect(recovered.count == 1 && recovered[0].error == nil)
+    #expect(try await store.run(id: handle.runID).terminationConfirmedAt != nil)
+    #expect(try await store.operation(id: "\(kind)-\(name)").state == .succeeded)
+    return try await store.execution(id: executionID)
+}
+
+@Test func recoveredPressureStopRecordsExecutionLossOnlyForPressure() async throws {
+    for workerStopped in [false, true] {
+        let pressure = try await recoverInterruptedJobStop(
+            kind: "pressure-stop", workerStopped: workerStopped)
+        #expect(pressure.state == .failed && pressure.reason == .lost)
+        #expect(pressure.exitCode == nil && pressure.signal == nil)
+
+        let ordinary = try await recoverInterruptedJobStop(
+            kind: "stop", workerStopped: workerStopped)
+        #expect(ordinary.state == .running && ordinary.reason == nil)
+    }
 }
 
 @Test func confirmedUnexpectedJobLossAtomicallyRecordsLostBeforeCleanup() async throws {

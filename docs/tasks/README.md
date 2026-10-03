@@ -1,6 +1,6 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08, C09A–C09B and W07A are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08, C09A–C09B, C10A and W07A are Complete**; phase 1 is closed and phase 2 is underway.
 
 Next: design and complete **C09C — production launchd and worker-process
 recovery**, the final bounded child of [C09 — manager lifecycle and crash
@@ -74,8 +74,9 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C09A](C09A.md) | Atomic lifecycle state transitions | [C02](C02.md), [C07](C07.md), [C08](C08.md) |
 | [C09B](C09B.md) | Manager and worker-process composition | [C09A](C09A.md), [C07](C07.md), [C08](C08.md) |
 | [C10](C10.md) | Stopped-VM runtime updates and rollback | [C09](C09.md) |
-| [C10A](C10A.md) | Signed runtime selection and rollback transaction | [C09](C09.md), [C04](C04.md), [F10](F10.md) |
-| [C10B](C10B.md) | Production runtime resolver and real update/rollback boot | [C10A](C10A.md), [C07](C07.md), [C09](C09.md) |
+| [C10A](C10A.md) | Signed runtime bundle verification and compatibility | [C04](C04.md), [F10](F10.md) |
+| [C10B](C10B.md) | Runtime selection and rollback transaction | [C10A](C10A.md), [C09](C09.md), [C04](C04.md), [F10](F10.md) |
+| [C10C](C10C.md) | Production runtime resolver and real update/rollback boot | [C10B](C10B.md), [C07](C07.md), [C09](C09.md) |
 
 ## 3 — Developer workflows
 
@@ -106,7 +107,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md), [W02B](W02B.md) |
 | [W07A](W07A.md) | Strict configuration parsing and normalization | [F10](F10.md), [C01](C01.md) |
 | [W07B](W07B.md) | Unix API client and basic lifecycle CLI | [W07A](W07A.md), [W02B](W02B.md), [C09](C09.md), [C10](C10.md) |
-| [W07C](W07C.md) | Production configuration and lifecycle CLI proof | [W07B](W07B.md), [C10B](C10B.md), [W01C](W01C.md) |
+| [W07C](W07C.md) | Production configuration and lifecycle CLI proof | [W07B](W07B.md), [C10C](C10C.md), [W01C](W01C.md) |
 | [W08](W08.md) | Logs, audit events and bounded retention | [W01](W01.md), [C02](C02.md) |
 | [W08A](W08A.md) | Durable bounded log, event and audit store | [W01](W01.md), [C02](C02.md), [C09](C09.md) |
 | [W08B](W08B.md) | Resumable log and event streaming API | [W08A](W08A.md), [W02B](W02B.md), [C02](C02.md) |
@@ -131,7 +132,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S03B](S03B.md) | Production secret-free agent communication proof | [S03A](S03A.md), [W09B](W09B.md), [S01C](S01C.md), [W06C](W06C.md) |
 | [S04](S04.md) | Crash, pressure and endurance qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md) |
 | [S04A](S04A.md) | Deterministic crash and pressure qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md), [C09](C09.md), [C08](C08.md) |
-| [S04B](S04B.md) | Multi-VM endurance and final reconciliation | [S04A](S04A.md), [W09B](W09B.md), [C10B](C10B.md), [S01C](S01C.md), [W08C](W08C.md), [C09](C09.md) |
+| [S04B](S04B.md) | Multi-VM endurance and final reconciliation | [S04A](S04A.md), [W09B](W09B.md), [C10C](C10C.md), [S01C](S01C.md), [W08C](W08C.md), [C09](C09.md) |
 
 ## 5 — Distribution and acceptance
 

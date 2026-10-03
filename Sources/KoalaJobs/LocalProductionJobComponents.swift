@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import KoalaConfiguration
 import KoalaCore
+import KoalaExecution
 import KoalaImage
 import KoalaManager
 import KoalaResources
@@ -369,18 +370,21 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
     private let admission: ResourceAdmissionController
     private let storage: DiskStorageService
     private let lifecycle: LifecycleManager
+    private let executionEnforcer: ExecutionEnforcer
     private let cleanup: JobCleanupCoordinator
     private let budget: ResourceBudget
 
     public init(
         state: StateStore, artifacts: any ProductionJobArtifactResolving,
         admission: ResourceAdmissionController, storage: DiskStorageService,
-        lifecycle: LifecycleManager, cleanup: JobCleanupCoordinator,
+        lifecycle: LifecycleManager, executionEnforcer: ExecutionEnforcer,
+        cleanup: JobCleanupCoordinator,
         budget: ResourceBudget = .production
     ) {
         self.state = state; self.artifacts = artifacts
         self.admission = admission; self.storage = storage
-        self.lifecycle = lifecycle; self.cleanup = cleanup; self.budget = budget
+        self.lifecycle = lifecycle; self.executionEnforcer = executionEnforcer
+        self.cleanup = cleanup; self.budget = budget
     }
 
     public func resolveArtifacts(
@@ -575,8 +579,17 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
     }
 
     public func requestCancellation(_ intent: JobIntentSnapshot) async throws {
-        guard let run = try await existingRun(id: intent.identity.runID),
-              run.terminationConfirmedAt == nil else { return }
+        guard let run = try await existingRun(id: intent.identity.runID) else { return }
+        if let execution = try await existingExecution(
+            id: intent.identity.executionID),
+           [.pending, .running].contains(execution.state) {
+            _ = try await executionEnforcer.cancel(
+                executionID: execution.id, idempotencyKey: nil,
+                operationID: Self.stableUUID(
+                    "job-execution-cancel:\(intent.identity.operationID)"))
+            throw ProductionJobComponentError.uncertain("CANCEL_IN_PROGRESS")
+        }
+        guard run.terminationConfirmedAt == nil else { return }
         _ = try await lifecycle.stop(ManagerStopRequest(
             vmID: intent.identity.vmID, runID: run.id,
             operationID: Self.stableUUID("job-cancel:\(intent.identity.operationID)"),

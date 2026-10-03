@@ -187,7 +187,7 @@ let package = Package(
             name: "KoalaJobs",
             dependencies: [
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
-                "KoalaManager", "KoalaResources", "KoalaRuntime",
+                "KoalaExecution", "KoalaManager", "KoalaResources", "KoalaRuntime",
                 "KoalaRuntimeBundle", "KoalaStorage",
             ]
         ),

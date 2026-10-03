@@ -132,11 +132,13 @@ private struct VolumeReport: Codable {
 
 private struct CaseReport: Codable {
     let profile: String
+    let scenario: String
     let operationID: String
     let vmID: String
     let runID: String
     let executionID: String
     let operationState: String
+    let operationErrorCode: String?
     let checkpoint: String
     let resultJSON: String
     let vmState: String
@@ -144,6 +146,7 @@ private struct CaseReport: Codable {
     let executionState: String
     let executionReason: String?
     let executionExitCode: Int32?
+    let executionSignal: Int32?
     let terminationConfirmed: Bool
     let privateDiskID: String
     let privateDiskState: String
@@ -165,6 +168,25 @@ private struct FixtureReport: Codable {
     let stateDatabasePath: String
     let lean: CaseReport
     let full: CaseReport
+}
+
+private struct MatrixReport: Codable {
+    let schemaVersion: Int
+    let stateDatabasePath: String
+    let cases: [CaseReport]
+}
+
+private enum JobScenario: String, CaseIterable {
+    case success
+    case nonzero
+    case signal
+    case startFailure = "start-failure"
+    case deadline
+    case cancellation
+
+    static let terminalMatrix: [JobScenario] = [
+        .nonzero, .signal, .startFailure, .deadline, .cancellation,
+    ]
 }
 
 private struct VolumeInspection: Codable {
@@ -408,6 +430,20 @@ private final class ArtifactFactory {
     }
 }
 
+private struct FixtureEnvironment {
+    let stateRoot: URL
+    let state: StateStore
+    let storage: DiskStorageService
+    let admission: ResourceAdmissionController
+    let lifecycle: LifecycleManager
+    let cleanup: JobCleanupCoordinator
+    let enforcer: ExecutionEnforcer
+    let budget: ResourceBudget
+    let leanResolver: OCIProductionJobArtifactResolver
+    let fullResolver: CatalogProductionJobArtifactResolver
+    let leanRuntimeDigest: String
+}
+
 private struct Runner {
     let output: URL
     let f02: URL
@@ -417,7 +453,7 @@ private struct Runner {
     let executable: URL
     let runtimeRoot: URL
 
-    func run() async throws -> FixtureReport {
+    private func environment() async throws -> FixtureEnvironment {
         try FileManager.default.createDirectory(
             at: output, withIntermediateDirectories: false,
             attributes: [.posixPermissions: 0o700])
@@ -497,33 +533,82 @@ private struct Runner {
             bundles: bundles, catalogDigests: ["fixture-full": factory.catalogDigest],
             runtimeDigestsByFamily: [factory.fullFamily: factory.fullRuntimeDigest],
             storageRoot: storageRoot)
-        let lean = try await runCase(
-            profile: .lean, artifacts: leanResolver, state: state, storage: storage,
+        return FixtureEnvironment(
+            stateRoot: stateRoot, state: state, storage: storage,
             admission: admission, lifecycle: lifecycle, cleanup: cleanup,
-            budget: budget, runtimeRoot: runtimeRoot,
+            enforcer: ExecutionEnforcer(store: state, lifecycle: lifecycle),
+            budget: budget, leanResolver: leanResolver, fullResolver: fullResolver,
+            leanRuntimeDigest: factory.leanRuntimeDigest)
+    }
+
+    func run() async throws -> FixtureReport {
+        let environment = try await environment()
+        let lean = try await runCase(
+            profile: .lean, scenario: .success,
+            artifacts: environment.leanResolver, environment: environment,
             image: ["kind": "oci", "reference": "fixture/lean", "platform": "linux/arm64"],
-            runtimeDigest: factory.leanRuntimeDigest,
+            runtimeDigest: environment.leanRuntimeDigest,
             resources: ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256])
         let full = try await runCase(
-            profile: .full, artifacts: fullResolver, state: state, storage: storage,
-            admission: admission, lifecycle: lifecycle, cleanup: cleanup,
-            budget: budget, runtimeRoot: runtimeRoot,
+            profile: .full, scenario: .success,
+            artifacts: environment.fullResolver, environment: environment,
             image: ["kind": "catalog", "reference": "fixture-full", "platform": "linux/arm64"],
             runtimeDigest: nil, resources: nil)
         return FixtureReport(
-            schemaVersion: try await state.inspect().schemaVersion,
-            stateDatabasePath: stateRoot.appendingPathComponent("state.sqlite3").path,
+            schemaVersion: try await environment.state.inspect().schemaVersion,
+            stateDatabasePath: environment.stateRoot.appendingPathComponent("state.sqlite3").path,
             lean: lean, full: full)
     }
 
+    func runMatrix() async throws -> MatrixReport {
+        let environment = try await environment()
+        var reports: [CaseReport] = []
+        for profile in [WorkerProfile.lean, .full] {
+            for scenario in JobScenario.terminalMatrix {
+                let report: CaseReport
+                switch profile {
+                case .lean:
+                    report = try await runCase(
+                        profile: profile, scenario: scenario,
+                        artifacts: environment.leanResolver, environment: environment,
+                        image: [
+                            "kind": "oci", "reference": "fixture/lean",
+                            "platform": "linux/arm64",
+                        ],
+                        runtimeDigest: environment.leanRuntimeDigest,
+                        resources: ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256])
+                case .full:
+                    report = try await runCase(
+                        profile: profile, scenario: scenario,
+                        artifacts: environment.fullResolver, environment: environment,
+                        image: [
+                            "kind": "catalog", "reference": "fixture-full",
+                            "platform": "linux/arm64",
+                        ], runtimeDigest: nil, resources: nil)
+                }
+                reports.append(report)
+            }
+        }
+        return MatrixReport(
+            schemaVersion: try await environment.state.inspect().schemaVersion,
+            stateDatabasePath: environment.stateRoot
+                .appendingPathComponent("state.sqlite3").path,
+            cases: reports)
+    }
+
     private func runCase(
-        profile: WorkerProfile, artifacts: any ProductionJobArtifactResolving,
-        state: StateStore, storage: DiskStorageService,
-        admission: ResourceAdmissionController, lifecycle: LifecycleManager,
-        cleanup: JobCleanupCoordinator, budget: ResourceBudget,
-        runtimeRoot: URL, image: [String: Any], runtimeDigest: String?,
+        profile: WorkerProfile, scenario: JobScenario,
+        artifacts: any ProductionJobArtifactResolving,
+        environment: FixtureEnvironment,
+        image: [String: Any], runtimeDigest: String?,
         resources: [String: Any]?
     ) async throws -> CaseReport {
+        let state = environment.state
+        let storage = environment.storage
+        let lifecycle = environment.lifecycle
+        let admission = environment.admission
+        let cleanup = environment.cleanup
+        let budget = environment.budget
         let token = UUID().uuidString.lowercased()
         let names = (writable: "\(profile.rawValue)-rw-\(token.prefix(8))",
                      readOnly: "\(profile.rawValue)-ro-\(token.prefix(8))")
@@ -531,18 +616,51 @@ private struct Runner {
             name: names.writable, state: state, storage: storage)
         let readOnlyVolume = try await createVolume(
             name: names.readOnly, state: state, storage: storage)
-        let marker = "koala-\(profile.rawValue)-volume-success"
-        let command = "echo \(marker) > /rw/result || exit 11; "
+        let marker = scenario == .success
+            ? "koala-\(profile.rawValue)-volume-success"
+            : "koala-\(profile.rawValue)-\(scenario.rawValue)-outcome"
+        let syncCommand = profile == .lean ? "/bin/busybox sync" : "/bin/sync"
+        let sleepCommand = profile == .lean
+            ? "/bin/busybox sleep 300" : "/bin/sleep 300"
+        let prelude = "echo \(marker) > /rw/result || exit 11; "
             + "test \"$(cat /rw/result)\" = \(marker) || exit 12; "
             + "test ! -e /ro/result || exit 13; "
             + "sh -c 'echo denied > /ro/result'; status=$?; "
             + "echo $status > /rw/ro-write-status; "
             + "test $status -ne 0 || exit 14; "
-            + "test ! -e /ro/result || exit 15"
+            + "test ! -e /ro/result || exit 15; \(syncCommand)"
+        var process: [String: Any]
+        switch scenario {
+        case .success:
+            process = ["entrypoint": ["/bin/sh", "-c"], "arguments": [prelude]]
+        case .nonzero:
+            process = [
+                "entrypoint": ["/bin/sh", "-c"],
+                "arguments": [prelude + "; exit 23"],
+            ]
+        case .signal:
+            process = [
+                "entrypoint": ["/bin/sh", "-c"],
+                "arguments": [prelude + "; kill -TERM $$; exit 16"],
+            ]
+        case .startFailure:
+            process = ["entrypoint": ["/definitely-missing"]]
+        case .deadline:
+            process = [
+                "entrypoint": ["/bin/sh", "-c"],
+                "arguments": [prelude + "; exec \(sleepCommand)"],
+                "timeoutSeconds": 2,
+            ]
+        case .cancellation:
+            process = [
+                "entrypoint": ["/bin/sh", "-c"],
+                "arguments": [prelude + "; exec \(sleepCommand)"],
+            ]
+        }
         var object: [String: Any] = [
-            "name": "job-volume-\(profile.rawValue)-\(token.prefix(8))",
+            "name": "job-\(scenario.rawValue)-\(profile.rawValue)-\(token.prefix(8))",
             "mode": "job", "profile": profile.rawValue, "image": image,
-            "process": ["entrypoint": ["/bin/sh", "-c"], "arguments": [command]],
+            "process": process,
             "volumes": [
                 ["name": names.writable, "destination": "/rw", "readOnly": false],
                 ["name": names.readOnly, "destination": "/ro", "readOnly": true],
@@ -567,16 +685,35 @@ private struct Runner {
             resultJSON: Data("{\"state\":\"accepted\"}".utf8), createdAt: observedAt))
         let components = LocalProductionJobComponents(
             state: state, artifacts: artifacts, admission: admission,
-            storage: storage, lifecycle: lifecycle, cleanup: cleanup, budget: budget)
+            storage: storage, lifecycle: lifecycle,
+            executionEnforcer: environment.enforcer,
+            cleanup: cleanup, budget: budget)
         let backend = ProductionJobBackend(
             store: state, components: components, clock: FixtureClock())
         let coordinator = JobOrchestrationCoordinator(
             store: state, backend: backend, clock: FixtureClock())
         await coordinator.schedule(operationID: identity.operationID)
         var terminal: JobIntentSnapshot?
+        var cancellationRunningSince: Date?
+        var cancellationRequested = false
         for _ in 0..<2_400 {
             let intent = try await state.jobIntent(operationID: identity.operationID)
             if intent.state == "done" { terminal = intent; break }
+            if scenario == .deadline { try await environment.enforcer.rescan() }
+            if scenario == .cancellation, !cancellationRequested,
+               let execution = try? await state.execution(id: identity.executionID),
+               execution.state == .running {
+                if let since = cancellationRunningSince,
+                   Date().timeIntervalSince(since) >= 0.75 {
+                    _ = try await state.requestOperationCancellation(
+                        id: identity.operationID)
+                    await coordinator.operationCancellationRequested(
+                        id: identity.operationID)
+                    cancellationRequested = true
+                } else if cancellationRunningSince == nil {
+                    cancellationRunningSince = Date()
+                }
+            }
             if let vm = try? await state.vm(id: identity.vmID),
                vm.observedState == .terminationUnknown { _ = await lifecycle.recover() }
             try await Task.sleep(for: .milliseconds(50))
@@ -584,16 +721,27 @@ private struct Runner {
         guard let terminal else { throw FixtureError.timeout("\(profile.rawValue) job") }
         await coordinator.waitUntilIdle()
         let operation = try await state.operation(id: identity.operationID)
-        guard operation.state == .succeeded else {
+        let expectedOperation: (OperationState, String?)
+        switch scenario {
+        case .success, .nonzero, .signal: expectedOperation = (.succeeded, nil)
+        case .startFailure: expectedOperation = (.failed, "EXEC_START_FAILED")
+        case .deadline: expectedOperation = (.failed, "EXECUTION_TIMED_OUT")
+        case .cancellation: expectedOperation = (.cancelled, nil)
+        }
+        guard operation.state == expectedOperation.0,
+              operation.errorCode == expectedOperation.1 else {
             throw FixtureError.invalid(
-                "\(profile.rawValue) job \(operation.state.rawValue) \(operation.errorCode ?? "unknown")")
+                "\(profile.rawValue) \(scenario.rawValue) job "
+                + "\(operation.state.rawValue) \(operation.errorCode ?? "none")")
         }
         let vm = try await state.vm(id: identity.vmID)
         let run = try await state.run(id: identity.runID)
         let execution = try await state.execution(id: identity.executionID)
         let privateDisk = try await state.disk(id: identity.writableDiskID)
         let layout = try RuntimeLayout(root: runtimeRoot, runID: identity.runID)
-        let caseEvidence = output.appendingPathComponent(profile.rawValue)
+        let caseName = scenario == .success
+            ? profile.rawValue : "\(profile.rawValue)-\(scenario.rawValue)"
+        let caseEvidence = output.appendingPathComponent(caseName)
         try Self.directory(caseEvidence)
         let planURL = caseEvidence.appendingPathComponent("plan.json")
         let bootstrapURL = caseEvidence.appendingPathComponent("bootstrap.json")
@@ -636,26 +784,52 @@ private struct Runner {
                 exists: FileManager.default.fileExists(atPath: path.path),
                 result: result, resultAbsent: absent))
         }
-        guard reports.first(where: { !$0.readOnly })?.result == marker,
-              reports.first(where: { $0.readOnly })?.resultAbsent == true else {
-            throw FixtureError.invalid("guest volume semantics")
+        let writableResult = reports.first(where: { !$0.readOnly })?.result
+        let readOnlyAbsent = reports.first(where: { $0.readOnly })?.resultAbsent == true
+        guard readOnlyAbsent,
+              scenario == .startFailure ? writableResult == nil : writableResult == marker else {
+            throw FixtureError.invalid("\(scenario.rawValue) guest volume semantics")
         }
-        guard execution.state == .completed, execution.reason == .exited,
-              execution.exitCode == 0 else {
-            throw FixtureError.invalid(
-                "\(profile.rawValue) execution exit \(execution.exitCode.map(String.init) ?? "missing")")
+        let executionMatches: Bool
+        switch scenario {
+        case .success:
+            executionMatches = execution.state == .completed
+                && execution.reason == .exited && execution.exitCode == 0
+        case .nonzero:
+            executionMatches = execution.state == .completed
+                && execution.reason == .exited && execution.exitCode == 23
+        case .signal:
+            executionMatches = execution.state == .completed
+                && execution.reason == .signaled && execution.signal == 15
+        case .startFailure:
+            executionMatches = execution.state == .failed
+                && execution.reason == .startFailed
+                && execution.exitCode == nil && execution.signal == nil
+        case .deadline:
+            executionMatches = execution.state == .failed
+                && execution.reason == .timedOut && execution.exitCode == nil
+        case .cancellation:
+            executionMatches = [.completed, .failed].contains(execution.state)
+                && execution.reason != nil
+        }
+        guard executionMatches else {
+            throw FixtureError.invalid("\(profile.rawValue) \(scenario.rawValue) execution")
         }
         let privatePath = storageRoot.appendingPathComponent(privateDisk.relativePath)
         return CaseReport(
-            profile: profile.rawValue, operationID: identity.operationID,
+            profile: profile.rawValue, scenario: scenario.rawValue,
+            operationID: identity.operationID,
             vmID: identity.vmID, runID: identity.runID,
             executionID: identity.executionID,
-            operationState: operation.state.rawValue, checkpoint: terminal.checkpoint,
+            operationState: operation.state.rawValue,
+            operationErrorCode: operation.errorCode,
+            checkpoint: terminal.checkpoint,
             resultJSON: operation.resultJSON ?? "missing", vmState: vm.observedState.rawValue,
             cleanupState: vm.cleanupState ?? "missing",
             executionState: execution.state.rawValue,
             executionReason: execution.reason?.rawValue,
             executionExitCode: execution.exitCode,
+            executionSignal: execution.signal,
             terminationConfirmed: run.terminationConfirmedAt != nil,
             privateDiskID: privateDisk.id, privateDiskState: privateDisk.state.rawValue,
             privateDiskAbsent: !FileManager.default.fileExists(atPath: privatePath.path),
@@ -728,6 +902,27 @@ private struct KoalaJobVolumeSuccessFixture {
                     runtimeRoot: URL(
                         fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
                     .run()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                var data = try encoder.encode(report); data.append(0x0a)
+                try data.write(to: output.appendingPathComponent("report.json"), options: .atomic)
+                FileHandle.standardOutput.write(data)
+            case "matrix":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "matrix OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let output = URL(fileURLWithPath: arguments[1], isDirectory: true)
+                let report = try await Runner(
+                    output: output,
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runMatrix()
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)

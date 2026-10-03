@@ -1,7 +1,8 @@
+import CryptoKit
 import Foundation
 import KoalaAPI
 import KoalaConfiguration
-import KoalaCore
+@_spi(Testing) import KoalaCore
 @testable import KoalaExecution
 import KoalaManager
 import KoalaResources
@@ -155,28 +156,36 @@ private struct ExecutionFixture {
         mode: VMMode, executions: TestExecutions,
         installPrimary: Bool = false, imageUser: String? = "1000",
         primaryTimeoutSeconds: Int? = nil,
+        jobIdentity: JobIdentity? = nil,
         id: String = UUID().uuidString.lowercased()
     ) async throws -> ExecutionFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-w01b-\(id)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let store = try StateStore(root: root.appendingPathComponent("state"))
-        let vmID = "vm-\(id.prefix(8))"
+        let vmID = jobIdentity?.vmID ?? "vm-\(id.prefix(8))"
+        let vmName = "vm-\(id.prefix(8))"
         let timeoutJSON = primaryTimeoutSeconds.map { ",\"timeoutSeconds\":\($0)" } ?? ""
         let normalized = try ConfigurationParser.validateVMSpec(Data("""
-        {"name":"\(vmID)","mode":"\(mode.rawValue)","profile":"lean",
+        {"name":"\(vmName)","mode":"\(mode.rawValue)","profile":"lean",
         "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
         "process":{"entrypoint":["/bin/app"],"arguments":["serve"]\(timeoutJSON)}}
         """.utf8)).canonicalData
-        let createID = "create-\(id)"
+        if let jobIdentity {
+            _ = try await store.acceptJob(JobAcceptance(
+                identity: jobIdentity, canonicalSpec: normalized,
+                requestDigest: "job-digest-\(id)", resultJSON: Data("{}".utf8),
+                createdAt: observed))
+        }
+        let createID = jobIdentity?.createOperationID ?? "create-\(id)"
         _ = try await store.createVM(VMCreation(
-            id: vmID, name: vmID, mode: mode,
+            id: vmID, name: vmName, mode: mode,
             cleanupPolicy: mode == .job ? .remove : .retain,
             normalizedSpec: normalized, imageDigest: "sha256:image",
             runtimeDigest: "sha256:runtime", profileID: "lean-v1",
             operationID: createID, createdAt: observed))
         _ = try await store.completeCreation(
             vmID: vmID, operationID: createID, completedAt: observed)
-        let runID = "run-\(id)"
+        let runID = jobIdentity?.runID ?? "run-\(id)"
         let workerID = "worker-\(id)"
         let handle = ManagedWorkerHandle(
             runID: runID, workerInstanceID: workerID, pid: 101,
@@ -208,7 +217,8 @@ private struct ExecutionFixture {
                 primaryPollNanoseconds: 1_000_000))
         _ = try await manager.start(ManagerStartRequest(
             run: RunCreation(
-                id: runID, vmID: vmID, operationID: "start-\(id)",
+                id: runID, vmID: vmID,
+                operationID: jobIdentity?.startOperationID ?? "start-\(id)",
                 ownerInstanceID: workerID, createdAt: observed,
                 leases: [], reservations: [
                     RunReservation(id: "guest-\(id)", kind: .guestMemory, bytes: 100),
@@ -239,6 +249,22 @@ private func status(
         executionId: id, requestDigest: digest, kind: kind, state: state,
         reason: reason, exitCode: exit, signal: signal,
         observedAt: state == .pending ? nil : observed, lastJournalSequence: 2)
+}
+
+private func acceptedJobIdentity() -> JobIdentity {
+    func id() -> String { UUID().uuidString.lowercased() }
+    return JobIdentity(
+        operationID: id(), vmID: id(), runID: id(), createOperationID: id(),
+        startOperationID: id(), executionID: id(), executionOperationID: id(),
+        writableDiskID: id())
+}
+
+private func stableUUID(_ input: String) -> String {
+    var bytes = Array(SHA256.hash(data: Data(input.utf8)).prefix(16))
+    bytes[6] = (bytes[6] & 0x0f) | 0x50
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    let hex = bytes.map { String(format: "%02x", $0) }.joined()
+    return "\(hex.prefix(8))-\(hex.dropFirst(8).prefix(4))-\(hex.dropFirst(12).prefix(4))-\(hex.dropFirst(16).prefix(4))-\(hex.dropFirst(20))"
 }
 
 @Test func servicePersistsNonzeroExitAndReplaysWithoutSecondStart() async throws {
@@ -659,6 +685,10 @@ private func status(
     #expect(try await jobPrimary.startPrimary(
         vm: jobVM, run: jobRun, spec: jobSpec, handle: job.handle) == .terminal)
     #expect(await fast.counts().0 == 1)
+    let legacyPrimary = try #require(
+        try await job.store.primaryExecution(runID: jobRun.id))
+    #expect(legacyPrimary.id == stableUUID("primary-execution:\(jobRun.id)"))
+    #expect(legacyPrimary.operationID == stableUUID("primary-operation:\(jobRun.id)"))
 
     let failedWorker = TestExecutions(initial: .failed, reason: .startFailed, exit: nil)
     let failed = try await ExecutionFixture.make(
@@ -689,6 +719,91 @@ private func status(
         id: (try await environment.store.run(id: environment.handle.runID)).vmID)
     #expect(environmentVM.observedState == .running)
     #expect(await environmentWorker.counts().0 == 0)
+}
+
+@Test func jobPrimaryUsesAcceptedIdentityAndReplaysAfterOuterCompletion() async throws {
+    let identity = acceptedJobIdentity()
+    let worker = TestExecutions()
+    let fixture = try await ExecutionFixture.make(
+        mode: .job, executions: worker, installPrimary: true,
+        jobIdentity: identity)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+    let execution = try #require(
+        try await fixture.store.primaryExecution(runID: identity.runID))
+    #expect(execution.id == identity.executionID)
+    #expect(execution.operationID == identity.executionOperationID)
+    #expect(await worker.counts() == (1, 0))
+
+    _ = try await fixture.store.completeJob(
+        operationID: identity.operationID, state: .succeeded,
+        checkpoint: "cleanup-complete", resultJSON: Data("{}".utf8),
+        errorCode: nil, completedAt: observed,
+        idempotencyExpiresAt: "2026-10-04T07:00:00.000Z")
+    let replacement = PrimaryExecutionCoordinator(
+        store: fixture.store,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker)
+    let vm = try await fixture.store.vm(id: identity.vmID)
+    let run = try await fixture.store.run(id: identity.runID)
+    #expect(try await replacement.queryPrimary(
+        vm: vm, run: run, handle: fixture.handle) == .terminal)
+    #expect(await worker.counts() == (1, 0))
+    #expect(try await fixture.store.jobIntent(runID: identity.runID)?.state == "done")
+}
+
+@Test func conflictingJobPrimaryIdentityFailsBeforeWorkerDispatch() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-w03c2a-conflict-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root.appendingPathComponent("state"))
+    let identity = acceptedJobIdentity()
+    let normalized = try ConfigurationParser.validateVMSpec(Data("""
+    {"name":"conflict","mode":"job","profile":"lean",
+    "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    "process":{"entrypoint":["/bin/true"]}}
+    """.utf8)).canonicalData
+    _ = try await store.acceptJob(JobAcceptance(
+        identity: identity, canonicalSpec: normalized, requestDigest: "conflict-digest",
+        resultJSON: Data("{}".utf8), createdAt: observed))
+    _ = try await store.createVM(VMCreation(
+        id: identity.vmID, name: "conflict", mode: .job, cleanupPolicy: .remove,
+        normalizedSpec: normalized, imageDigest: "sha256:image",
+        runtimeDigest: "sha256:runtime", profileID: "lean-v1",
+        operationID: identity.createOperationID, createdAt: observed))
+    _ = try await store.completeCreation(
+        vmID: identity.vmID, operationID: identity.createOperationID,
+        completedAt: observed)
+    let workerID = UUID().uuidString.lowercased()
+    let run = try await store.beginRun(RunCreation(
+        id: identity.runID, vmID: identity.vmID,
+        operationID: identity.startOperationID, ownerInstanceID: workerID,
+        createdAt: observed, leases: [], reservations: []))
+    let conflicting = WorkerExecutionSpec(argv: ["/bin/false"])
+    _ = try await store.beginExecution(ExecutionAcceptance(
+        id: UUID().uuidString.lowercased(), vmID: identity.vmID,
+        runID: identity.runID, operationID: UUID().uuidString.lowercased(),
+        kind: .primary, canonicalRequest: try conflicting.canonicalData(),
+        requestDigest: try conflicting.digest(), createdAt: observed,
+        readyGuestChannel: true))
+
+    let worker = TestExecutions()
+    let coordinator = PrimaryExecutionCoordinator(
+        store: store,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker)
+    let handle = ManagedWorkerHandle(
+        runID: identity.runID, workerInstanceID: workerID, pid: 101,
+        processStartIdentity: "101:1", controlSocket: root.appendingPathComponent("control.sock"),
+        journal: root.appendingPathComponent("journal.jsonl"),
+        reconnectSecret: Data(repeating: 7, count: 32))
+    await #expect(throws: StateStoreError.self) {
+        try await coordinator.startPrimary(
+            vm: store.vm(id: identity.vmID), run: run,
+            spec: store.currentSpec(vmID: identity.vmID), handle: handle)
+    }
+    #expect(await worker.counts() == (0, 0))
 }
 
 @Test func primaryProcessTimeoutIsPersistedAsHostDeadline() async throws {

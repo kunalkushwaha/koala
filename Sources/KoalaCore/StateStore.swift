@@ -1496,6 +1496,14 @@ public actor StateStore {
         return try jobIntentSnapshot(operationID: operationID)
     }
 
+    public func jobIntent(runID: String) throws -> JobIntentSnapshot? {
+        try requireNonempty([runID])
+        guard let operationID = try database.rows(
+            "SELECT operation_id FROM job_intents WHERE run_id=?;",
+            [.text(runID)]).first?.text("operation_id") else { return nil }
+        return try jobIntentSnapshot(operationID: operationID)
+    }
+
     public func pendingJobIntents() throws -> [JobIntentSnapshot] {
         try database.rows(
             """

@@ -312,7 +312,9 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
         handle: ManagedWorkerHandle
     ) async throws -> PrimaryExecutionOutcome {
-        if try await store.primaryExecution(runID: run.id) != nil {
+        let identity = try await primaryIdentity(runID: run.id)
+        if let execution = try await store.primaryExecution(runID: run.id) {
+            try Self.require(execution, matches: identity)
             return try await queryPrimary(vm: vm, run: run, handle: handle)
         }
         let resolved: WorkerExecutionSpec
@@ -333,12 +335,10 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         } catch {
             return .definitelyNotStarted
         }
-        let executionID = Self.stableUUID("primary-execution:\(run.id)")
-        let operationID = Self.stableUUID("primary-operation:\(run.id)")
         let digest = try resolved.digest()
         let accepted = try await store.beginExecution(ExecutionAcceptance(
-            id: executionID, vmID: vm.id, runID: run.id,
-            operationID: operationID, kind: .primary,
+            id: identity.executionID, vmID: vm.id, runID: run.id,
+            operationID: identity.operationID, kind: .primary,
             canonicalRequest: try resolved.canonicalData(), requestDigest: digest,
             createdAt: ExecutionService.timestamp(Date()), deadlineAt: deadlineAt,
             readyGuestChannel: true))
@@ -346,10 +346,11 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         do {
             status = accepted.replayed
                 ? try await worker.query(
-                    handle, executionID: executionID, kind: .primary,
+                    handle, executionID: identity.executionID, kind: .primary,
                     requestDigest: digest)
                 : try await worker.start(
-                    handle, executionID: executionID, kind: .primary, spec: resolved)
+                    handle, executionID: identity.executionID,
+                    kind: .primary, spec: resolved)
         } catch { return .uncertain }
         _ = try await ExecutionService.persist(
             status, store: store, now: Date(), keyed: false)
@@ -359,9 +360,11 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
     public func queryPrimary(
         vm: VMSnapshot, run: RunSnapshot, handle: ManagedWorkerHandle
     ) async throws -> PrimaryExecutionOutcome {
+        let identity = try await primaryIdentity(runID: run.id)
         guard let execution = try await store.primaryExecution(runID: run.id) else {
             return .definitelyNotStarted
         }
+        try Self.require(execution, matches: identity)
         if execution.state == .completed { return .terminal }
         if execution.state == .failed {
             return execution.reason == .startFailed ? .definitelyNotStarted : .terminal
@@ -384,6 +387,27 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         case .running: .running
         case .completed: .terminal
         case .failed: status.reason == .startFailed ? .definitelyNotStarted : .terminal
+        }
+    }
+
+    private func primaryIdentity(runID: String) async throws
+        -> (executionID: String, operationID: String) {
+        if let job = try await store.jobIntent(runID: runID) {
+            return (job.identity.executionID, job.identity.executionOperationID)
+        }
+        return (
+            Self.stableUUID("primary-execution:\(runID)"),
+            Self.stableUUID("primary-operation:\(runID)"))
+    }
+
+    private static func require(
+        _ execution: ExecutionSnapshot,
+        matches identity: (executionID: String, operationID: String)
+    ) throws {
+        guard execution.id == identity.executionID,
+              execution.operationID == identity.operationID else {
+            throw StateStoreError.invalidState(
+                "primary execution conflicts with accepted job identity")
         }
     }
 

@@ -27,8 +27,9 @@ def main() -> int:
             "worker-tests.txt", "release-build.txt", "full-swift-test.txt",
         )
     }
-    require("F10 validation passed: 89 checks" in logs["f10.txt"],
-            "corrected F10 contract suite passed 89 checks")
+    f10_count = re.search(r"F10 validation passed: (\d+) checks", logs["f10.txt"])
+    require(f10_count is not None and int(f10_count.group(1)) >= 89,
+            "current F10 contract suite passed at least the W01B baseline")
     execution_count = re.search(
         r"Test run with (\d+) tests .* passed", logs["execution-tests.txt"])
     require(execution_count is not None and int(execution_count.group(1)) >= 12 and

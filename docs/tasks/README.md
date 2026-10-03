@@ -74,30 +74,64 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C09A](C09A.md) | Atomic lifecycle state transitions | [C02](C02.md), [C07](C07.md), [C08](C08.md) |
 | [C09B](C09B.md) | Manager and worker-process composition | [C09A](C09A.md), [C07](C07.md), [C08](C08.md) |
 | [C10](C10.md) | Stopped-VM runtime updates and rollback | [C09](C09.md) |
+| [C10A](C10A.md) | Signed runtime selection and rollback transaction | [C09](C09.md), [C04](C04.md), [F10](F10.md) |
+| [C10B](C10B.md) | Production runtime resolver and real update/rollback boot | [C10A](C10A.md), [C07](C07.md), [C09](C09.md) |
 
 ## 3 — Developer workflows
 
 | Task | Outcome | Depends on |
 | --- | --- | --- |
 | [W01](W01.md) | Guest executions and durable results | [C09](C09.md) |
+| [W01A](W01A.md) | Durable execution ledger and worker engine | [C09](C09.md), [C01](C01.md), [F10](F10.md) |
+| [W01B](W01B.md) | Process resolution, execution API and mode lifecycle | [W01A](W01A.md), [C04](C04.md), [C09](C09.md) |
+| [W01C](W01C.md) | Real lean/full guest execution and recovery proof | [W01B](W01B.md), [C07](C07.md), [F02](F02.md), [F08](F08.md) |
 | [W02](W02.md) | Interactive attach and stream backpressure | [W01](W01.md) |
+| [W02A](W02A.md) | Bounded execution stream hub and worker data channel | [W01](W01.md) |
+| [W02B](W02B.md) | Private Unix WebSocket attach transport | [W02A](W02A.md), [C02](C02.md) |
+| [W02C](W02C.md) | Real guest pipes and PTY attach proof | [W02B](W02B.md), [W01C](W01C.md), [C07](C07.md) |
 | [W03](W03.md) | Disposable jobs, deadlines and automatic cleanup | [W01](W01.md), [C08](C08.md) |
+| [W03A](W03A.md) | Durable deadlines and execution cancellation | [W01](W01.md), [C09](C09.md) |
+| [W03B](W03B.md) | Restart-safe disposable cleanup coordinator | [W03A](W03A.md), [C05](C05.md), [C09](C09.md) |
+| [W03C](W03C.md) | Disposable job API and real failure matrix | [W03B](W03B.md), [W01C](W01C.md), [C08](C08.md) |
 | [W04](W04.md) | Bounded guest file transfers | [W02](W02.md) |
+| [W04A](W04A.md) | Durable bounded file-transfer protocol | [W02](W02.md), [W01](W01.md) |
+| [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |
 | [W05](W05.md) | Explicit VirtioFS directory grants | [C09](C09.md), [W01](W01.md) |
+| [W05A](W05A.md) | Share grant authorization and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |
+| [W05B](W05B.md) | Production VirtioFS shares and hostile-link proof | [W05A](W05A.md), [C07](C07.md) |
 | [W06](W06.md) | Explicit guest secrets and host credential isolation | [C03](C03.md), [W01](W01.md) |
-| [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md) |
+| [W06A](W06A.md) | Named-secret Keychain store and metadata API | [C03](C03.md), [C02](C02.md), [W01](W01.md) |
+| [W06B](W06B.md) | Memory-only secret resolution and guest delivery | [W06A](W06A.md), [C09](C09.md), [W01](W01.md) |
+| [W06C](W06C.md) | Real secret isolation and zero-secret guest proof | [W06B](W06B.md), [W01C](W01C.md), [F09](F09.md) |
+| [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md), [W02B](W02B.md) |
 | [W07A](W07A.md) | Strict configuration parsing and normalization | [F10](F10.md), [C01](C01.md) |
+| [W07B](W07B.md) | Unix API client and basic lifecycle CLI | [W07A](W07A.md), [W02B](W02B.md), [C09](C09.md), [C10](C10.md) |
+| [W07C](W07C.md) | Production configuration and lifecycle CLI proof | [W07B](W07B.md), [C10B](C10B.md), [W01C](W01C.md) |
 | [W08](W08.md) | Logs, audit events and bounded retention | [W01](W01.md), [C02](C02.md) |
+| [W08A](W08A.md) | Durable bounded log, event and audit store | [W01](W01.md), [C02](C02.md), [C09](C09.md) |
+| [W08B](W08B.md) | Resumable log and event streaming API | [W08A](W08A.md), [W02B](W02B.md), [C02](C02.md) |
+| [W08C](W08C.md) | Real noisy-workload retention and recovery proof | [W08B](W08B.md), [W01C](W01C.md), [W03C](W03C.md), [C09](C09.md) |
 | [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
+| [W09A](W09A.md) | Complete developer CLI command composition | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
+| [W09B](W09B.md) | Production developer workflows end to end | [W09A](W09A.md), [W02C](W02C.md), [W03C](W03C.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W07C](W07C.md), [W08C](W08C.md), [S01C](S01C.md) |
 
 ## 4 — Security and resilience
 
 | Task | Outcome | Depends on |
 | --- | --- | --- |
 | [S01](S01.md) | DNS, explicit grants, publication and route changes | [C06](C06.md), [C09](C09.md) |
+| [S01A](S01A.md) | Immutable network policy, aliases and bounded DNS | [C06](C06.md), [C09](C09.md) |
+| [S01B](S01B.md) | Explicit inbound port publication | [S01A](S01A.md), [C06](C06.md), [C09](C09.md) |
+| [S01C](S01C.md) | Route/VPN reclassification and adversarial network proof | [S01B](S01B.md), [C06](C06.md), [C09](C09.md) |
 | [S02](S02.md) | Integrated guest-root adversarial and parser suite | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md) |
+| [S02A](S02A.md) | Trust-boundary parser fuzz and regression suite | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md), [C03](C03.md), [C04](C04.md) |
+| [S02B](S02B.md) | Production malicious-guest isolation matrix | [S02A](S02A.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W08C](W08C.md), [S01C](S01C.md), [W09B](W09B.md) |
 | [S03](S03.md) | Secret-free host-broker integration example | [W09](W09.md), [S01](S01.md) |
+| [S03A](S03A.md) | Fixed-authority reference host broker | [S01](S01.md), [C02](C02.md) |
+| [S03B](S03B.md) | Production secret-free agent communication proof | [S03A](S03A.md), [W09B](W09B.md), [S01C](S01C.md), [W06C](W06C.md) |
 | [S04](S04.md) | Crash, pressure and endurance qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md) |
+| [S04A](S04A.md) | Deterministic crash and pressure qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md), [C09](C09.md), [C08](C08.md) |
+| [S04B](S04B.md) | Multi-VM endurance and final reconciliation | [S04A](S04A.md), [W09B](W09B.md), [C10B](C10B.md), [S01C](S01C.md), [W08C](W08C.md), [C09](C09.md) |
 
 ## 5 — Distribution and acceptance
 

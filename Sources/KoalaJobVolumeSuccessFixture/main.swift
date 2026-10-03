@@ -44,6 +44,46 @@ private struct FixtureClock: JobOrchestrationClock {
     func sleep(until deadline: Date) async throws {}
 }
 
+private actor GatedRetryClock: JobOrchestrationClock {
+    private var isOpen = false
+    private var permits = 0
+    private var sleepers: [CheckedContinuation<Void, Never>] = []
+
+    nonisolated func now() -> Date { Date(timeIntervalSince1970: 2_000_000_000) }
+
+    func sleep(until deadline: Date) async throws {
+        if isOpen { return }
+        if permits > 0 {
+            permits -= 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            sleepers.append(continuation)
+        }
+    }
+
+    func waitUntilBlocked() async {
+        while sleepers.isEmpty {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    func advance() {
+        if sleepers.isEmpty {
+            permits += 1
+        } else {
+            sleepers.removeFirst().resume()
+        }
+    }
+
+    func open() {
+        isOpen = true
+        let blocked = sleepers
+        sleepers.removeAll()
+        for sleeper in blocked { sleeper.resume() }
+    }
+}
+
 private struct FixtureSample: HostResourceSampling {
     let device: UInt64
     func sample(root: URL, pressure: MemoryPressureSignal) throws -> HostResourceSample {
@@ -207,6 +247,31 @@ private struct DisruptionReport: Codable {
     let final: CaseReport
 }
 
+private enum ReplacementBoundary: String, Codable {
+    case accepted
+    case executionActive = "execution-active"
+    case terminationConfirmed = "termination-confirmed"
+}
+
+private struct ReplacementConfiguration: Codable {
+    let schemaVersion: Int
+    let boundary: ReplacementBoundary
+    let identity: JobIdentity
+    let writableVolumeID: String
+    let readOnlyVolumeID: String
+    let marker: String
+}
+
+private struct ReplacementManagerReport: Codable {
+    let schemaVersion: Int
+    let managerInstanceID: String
+    let pid: Int32
+    let boundary: ReplacementBoundary
+    let recoveredRunIDs: [String]
+    let checkpoint: String
+    let terminal: Bool
+}
+
 private final class DisruptionCapture {
     var workerPID: Int32?
     var workerStartIdentity: String?
@@ -232,13 +297,22 @@ private struct VolumeInspection: Codable {
     let readOnlyWriteStatus: Int?
 }
 
+private struct PersistedArtifactFactoryState: Codable {
+    let schemaVersion: Int
+    let signingKey: Data
+    let catalogDigest: String
+    let fullRootDigest: String
+    let preparedImage: ResolvedImage
+}
+
 private final class ArtifactFactory {
     let root: URL
     let f02: URL
     let f08: URL
     let busybox: URL
     let helper: URL
-    let key = Curve25519.Signing.PrivateKey()
+    let key: Curve25519.Signing.PrivateKey
+    let reopened: Bool
     let keyID = "w03c2c2b2a-evidence-key"
     let leanRuntimeDigest = "sha256:" + String(repeating: "8", count: 64)
     let fullRuntimeDigest = "sha256:" + String(repeating: "9", count: 64)
@@ -251,6 +325,22 @@ private final class ArtifactFactory {
     init(root: URL, f02: URL, f08: URL, busybox: URL, helper: URL) throws {
         self.root = root; self.f02 = f02; self.f08 = f08
         self.busybox = busybox; self.helper = helper
+        let stateURL = root.appendingPathComponent("fixture-artifacts.json")
+        if FileManager.default.fileExists(atPath: stateURL.path) {
+            let saved = try JSONDecoder().decode(
+                PersistedArtifactFactoryState.self, from: Data(contentsOf: stateURL))
+            guard saved.schemaVersion == 1 else {
+                throw FixtureError.invalid("artifact fixture state version")
+            }
+            key = try Curve25519.Signing.PrivateKey(rawRepresentation: saved.signingKey)
+            catalogDigest = saved.catalogDigest
+            fullRootDigest = saved.fullRootDigest
+            preparedImage = saved.preparedImage
+            reopened = true
+            return
+        }
+        key = Curve25519.Signing.PrivateKey()
+        reopened = false
         try Self.directory(root)
         try Self.directory(root.appendingPathComponent("bundles"))
         try Self.directory(root.appendingPathComponent("bundles/sha256"))
@@ -264,6 +354,12 @@ private final class ArtifactFactory {
         let full = try publishRuntime(profile: .full, digest: fullRuntimeDigest)
         fullRootDigest = full.rootDigest!
         try publishCatalog(packageLockSHA256: full.packageLockSHA256!)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        try Self.file(stateURL, try encoder.encode(PersistedArtifactFactoryState(
+            schemaVersion: 1, signingKey: key.rawRepresentation,
+            catalogDigest: catalogDigest, fullRootDigest: fullRootDigest,
+            preparedImage: preparedImage)))
     }
 
     var trust: RuntimeTrustStore {
@@ -483,6 +579,66 @@ private struct FixtureEnvironment {
     let leanRuntimeDigest: String
 }
 
+private struct GatedProductionJobComponents: ProductionJobComponents {
+    let base: LocalProductionJobComponents
+    let output: URL
+    let boundary: ReplacementBoundary
+
+    func resolveArtifacts(_ intent: JobIntentSnapshot) async throws -> JobResolvedArtifacts {
+        try await base.resolveArtifacts(intent)
+    }
+    func admitPreparation(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts
+    ) async throws { try await base.admitPreparation(intent, artifacts: artifacts) }
+    func ensureVM(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts
+    ) async throws -> VMSnapshot { try await base.ensureVM(intent, artifacts: artifacts) }
+    func ensureStorage(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts, vm: VMSnapshot
+    ) async throws -> DiskSnapshot {
+        try await base.ensureStorage(intent, artifacts: artifacts, vm: vm)
+    }
+    func startOrObserve(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts,
+        vm: VMSnapshot, writableDisk: DiskSnapshot
+    ) async throws -> JobExecutionObservation {
+        let observation = try await base.startOrObserve(
+            intent, artifacts: artifacts, vm: vm, writableDisk: writableDisk)
+        if boundary == .executionActive, observation.phase == .active {
+            try await waitAtGate("execution-active")
+        }
+        return observation
+    }
+    func requestCancellation(_ intent: JobIntentSnapshot) async throws {
+        try await base.requestCancellation(intent)
+    }
+    func ensureTermination(
+        _ intent: JobIntentSnapshot, cause: JobTerminationCause
+    ) async throws -> JobTerminationObservation {
+        try await base.ensureTermination(intent, cause: cause)
+    }
+    func ensureCleanup(
+        _ intent: JobIntentSnapshot, termination: JobTerminationObservation
+    ) async throws -> JobCleanupObservation {
+        if boundary == .terminationConfirmed {
+            try await waitAtGate("termination-confirmed")
+        }
+        return try await base.ensureCleanup(intent, termination: termination)
+    }
+
+    private func waitAtGate(_ value: String) async throws {
+        let reached = output.appendingPathComponent("manager-gate-reached")
+        let release = output.appendingPathComponent("manager-gate-release")
+        if !FileManager.default.fileExists(atPath: reached.path) {
+            try Data("\(value)\n".utf8).write(to: reached, options: .atomic)
+            guard chmod(reached.path, 0o600) == 0 else { throw POSIXError(.EACCES) }
+        }
+        while !FileManager.default.fileExists(atPath: release.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+}
+
 private struct Runner {
     let output: URL
     let f02: URL
@@ -492,10 +648,16 @@ private struct Runner {
     let executable: URL
     let runtimeRoot: URL
 
-    private func environment() async throws -> FixtureEnvironment {
-        try FileManager.default.createDirectory(
-            at: output, withIntermediateDirectories: false,
-            attributes: [.posixPermissions: 0o700])
+    private func environment(
+        deferLifecycleCleanup: Bool = false,
+        primaryPollNanoseconds: UInt64 = 1_000_000_000
+    ) async throws -> FixtureEnvironment {
+        if !FileManager.default.fileExists(atPath: output.path) {
+            try FileManager.default.createDirectory(
+                at: output, withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700])
+        }
+        guard chmod(output.path, 0o700) == 0 else { throw POSIXError(.EACCES) }
         let stateRoot = output.appendingPathComponent("state")
         let storageRoot = output.appendingPathComponent("storage")
         let artifactRoot = output.appendingPathComponent("artifacts")
@@ -504,7 +666,7 @@ private struct Runner {
             busybox: busybox, helper: helper)
         let state = try StateStore(root: stateRoot, managerID: "w03c2c2b2a-fixture")
         let storage = try DiskStorageService(root: storageRoot, state: state)
-        try await factory.register(in: state)
+        if !factory.reopened { try await factory.register(in: state) }
         let bundles = try RuntimeBundleStore(root: artifactRoot, trustStore: factory.trust)
         let runtimeResolver = try RuntimeBundleLaunchPlanResolver(
             state: state, bundles: bundles, storage: storage,
@@ -554,10 +716,10 @@ private struct Runner {
                 ImageProcessMetadata(process: OCIProcessConfiguration())))
         let lifecycle = LifecycleManager(
             store: state, admission: admission, runtime: runtime, primary: primary,
-            cleanup: cleanup,
+            cleanup: deferLifecycleCleanup ? nil : cleanup,
             configuration: ManagerConfiguration(
                 readinessAttempts: 800, readinessPollNanoseconds: 50_000_000,
-                primaryPollNanoseconds: 1_000_000_000))
+                primaryPollNanoseconds: primaryPollNanoseconds))
 
         let leanResolver = try OCIProductionJobArtifactResolver(
             state: state,
@@ -579,6 +741,137 @@ private struct Runner {
             enforcer: ExecutionEnforcer(store: state, lifecycle: lifecycle),
             budget: budget, leanResolver: leanResolver, fullResolver: fullResolver,
             leanRuntimeDigest: factory.leanRuntimeDigest)
+    }
+
+    func prepareReplacement(boundary: ReplacementBoundary) async throws
+        -> ReplacementConfiguration
+    {
+        let environment = try await environment(deferLifecycleCleanup: true)
+        let token = UUID().uuidString.lowercased()
+        let writable = try await createVolume(
+            name: "replacement-rw-\(token.prefix(8))",
+            state: environment.state, storage: environment.storage)
+        let readOnly = try await createVolume(
+            name: "replacement-ro-\(token.prefix(8))",
+            state: environment.state, storage: environment.storage)
+        let marker = "koala-manager-replacement-\(boundary.rawValue)"
+        let object: [String: Any] = [
+            "name": "replacement-\(boundary.rawValue)-\(token.prefix(8))",
+            "mode": "job", "profile": "lean",
+            "image": [
+                "kind": "oci", "reference": "fixture/lean", "platform": "linux/arm64",
+            ],
+            "runtime": ["bundleDigest": environment.leanRuntimeDigest],
+            "resources": ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256],
+            "process": [
+                "entrypoint": ["/bin/sh", "-c"],
+                "arguments": [
+                    "echo \(marker) > /rw/result || exit 11; "
+                        + "sh -c 'echo denied > /ro/result'; status=$?; "
+                        + "echo $status > /rw/ro-write-status; test $status -ne 0 || exit 12; "
+                        + "/bin/busybox sync",
+                ],
+            ],
+            "volumes": [
+                ["name": writable.disk.name!, "destination": "/rw", "readOnly": false],
+                ["name": readOnly.disk.name!, "destination": "/ro", "readOnly": true],
+            ],
+        ]
+        let parsed = try ConfigurationParser.validateVMSpec(JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
+        let identity = JobIdentity(
+            operationID: UUID().uuidString.lowercased(),
+            vmID: UUID().uuidString.lowercased(), runID: UUID().uuidString.lowercased(),
+            createOperationID: UUID().uuidString.lowercased(),
+            startOperationID: UUID().uuidString.lowercased(),
+            executionID: UUID().uuidString.lowercased(),
+            executionOperationID: UUID().uuidString.lowercased(),
+            writableDiskID: UUID().uuidString.lowercased())
+        _ = try await environment.state.acceptJob(JobAcceptance(
+            identity: identity, canonicalSpec: parsed.canonicalData,
+            requestDigest: "sha256:" + Self.hash(parsed.canonicalData),
+            resultJSON: Data("{\"state\":\"accepted\"}".utf8), createdAt: observedAt))
+        let configuration = ReplacementConfiguration(
+            schemaVersion: 1, boundary: boundary, identity: identity,
+            writableVolumeID: writable.disk.id, readOnlyVolumeID: readOnly.disk.id,
+            marker: marker)
+        try Self.write(configuration, to: output.appendingPathComponent("replacement.json"))
+        return configuration
+    }
+
+    func runReplacementManager() async throws {
+        let configuration = try JSONDecoder().decode(
+            ReplacementConfiguration.self,
+            from: Data(contentsOf: output.appendingPathComponent("replacement.json")))
+        guard configuration.schemaVersion == 1 else {
+            throw FixtureError.invalid("replacement configuration version")
+        }
+        let environment = try await environment(deferLifecycleCleanup: true)
+        let recovered = await environment.lifecycle.recover()
+        try await environment.enforcer.rescan()
+        try await environment.cleanup.start()
+        let components = LocalProductionJobComponents(
+            state: environment.state, artifacts: environment.leanResolver,
+            admission: environment.admission, storage: environment.storage,
+            lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+            cleanup: environment.cleanup, budget: environment.budget)
+        let backend = ProductionJobBackend(
+            store: environment.state,
+            components: GatedProductionJobComponents(
+                base: components, output: output, boundary: configuration.boundary),
+            clock: FixtureClock())
+        let coordinator = JobOrchestrationCoordinator(
+            store: environment.state, backend: backend, clock: FixtureClock())
+        let instance = UUID().uuidString.lowercased()
+        try await publishManagerReport(
+            instance: instance, configuration: configuration,
+            recovered: recovered.map(\.runID), terminal: false,
+            state: environment.state)
+        if configuration.boundary == .accepted {
+            let reached = output.appendingPathComponent("manager-gate-reached")
+            let release = output.appendingPathComponent("manager-gate-release")
+            if !FileManager.default.fileExists(atPath: reached.path) {
+                try Data("accepted\n".utf8).write(to: reached, options: .atomic)
+                guard chmod(reached.path, 0o600) == 0 else { throw POSIXError(.EACCES) }
+            }
+            while !FileManager.default.fileExists(atPath: release.path) {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        try await coordinator.start()
+        while true {
+            let intent = try await environment.state.jobIntent(
+                operationID: configuration.identity.operationID)
+            if intent.state == "done" {
+                await coordinator.waitUntilIdle()
+                try await publishManagerReport(
+                    instance: instance, configuration: configuration,
+                    recovered: recovered.map(\.runID), terminal: true,
+                    state: environment.state)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    private func publishManagerReport(
+        instance: String, configuration: ReplacementConfiguration,
+        recovered: [String], terminal: Bool, state: StateStore
+    ) async throws {
+        let intent = try await state.jobIntent(operationID: configuration.identity.operationID)
+        let report = ReplacementManagerReport(
+            schemaVersion: 1, managerInstanceID: instance, pid: getpid(),
+            boundary: configuration.boundary, recoveredRunIDs: recovered,
+            checkpoint: intent.checkpoint, terminal: terminal)
+        try Self.write(report, to: output.appendingPathComponent("manager-report.json"))
+    }
+
+    private static func write<T: Encodable>(_ value: T, to destination: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(value); data.append(0x0a)
+        try data.write(to: destination, options: .atomic)
+        guard chmod(destination.path, 0o600) == 0 else { throw POSIXError(.EACCES) }
     }
 
     func run() async throws -> FixtureReport {
@@ -637,7 +930,7 @@ private struct Runner {
     }
 
     func runDisruption() async throws -> DisruptionReport {
-        let environment = try await environment()
+        let environment = try await environment(primaryPollNanoseconds: 60_000_000_000)
         let capture = DisruptionCapture()
         let report = try await runCase(
             profile: .lean, scenario: .workerDisruption,
@@ -759,8 +1052,10 @@ private struct Runner {
             cleanup: cleanup, budget: budget)
         let backend = ProductionJobBackend(
             store: state, components: components, clock: FixtureClock())
+        let disruptionClock = scenario == .workerDisruption ? GatedRetryClock() : nil
+        let coordinatorClock: any JobOrchestrationClock = disruptionClock ?? FixtureClock()
         let coordinator = JobOrchestrationCoordinator(
-            store: state, backend: backend, clock: FixtureClock())
+            store: state, backend: backend, clock: coordinatorClock)
         await coordinator.schedule(operationID: identity.operationID)
         var terminal: JobIntentSnapshot?
         var cancellationRunningSince: Date?
@@ -794,7 +1089,8 @@ private struct Runner {
                 try await runWorkerDisruption(
                     identity: identity, privateDiskID: identity.writableDiskID,
                     volumeIDs: [writableVolume.disk.id, readOnlyVolume.disk.id],
-                    environment: environment, capture: disruption)
+                    environment: environment, capture: disruption,
+                    retryClock: disruptionClock!)
                 disruptionCompleted = true
             }
             if let vm = try? await state.vm(id: identity.vmID),
@@ -945,7 +1241,8 @@ private struct Runner {
 
     private func runWorkerDisruption(
         identity: JobIdentity, privateDiskID: String, volumeIDs: [String],
-        environment: FixtureEnvironment, capture: DisruptionCapture
+        environment: FixtureEnvironment, capture: DisruptionCapture,
+        retryClock: GatedRetryClock
     ) async throws {
         let state = environment.state
         let record = try await environment.productionRuntime.inspect(runID: identity.runID)
@@ -957,6 +1254,7 @@ private struct Runner {
         }
         capture.workerPID = record.pid
         capture.workerStartIdentity = record.processStartIdentity
+        await retryClock.waitUntilBlocked()
         try await appendDisruptionSnapshot(
             phase: "running", identity: identity, privateDiskID: privateDiskID,
             volumeIDs: volumeIDs, environment: environment, capture: capture)
@@ -973,6 +1271,7 @@ private struct Runner {
               uncertain[0].state == .terminationUnknown else {
             throw FixtureError.invalid("hung worker did not become uncertain")
         }
+        await retryClock.advance()
         for _ in 0..<200 {
             let intent = try await state.jobIntent(operationID: identity.operationID)
             if intent.checkpoint == "termination-uncertain" { break }
@@ -982,6 +1281,7 @@ private struct Runner {
             operationID: identity.operationID).checkpoint == "termination-uncertain" else {
             throw FixtureError.invalid("outer job did not expose uncertainty")
         }
+        await retryClock.waitUntilBlocked()
         try await appendDisruptionSnapshot(
             phase: "termination-unknown", identity: identity,
             privateDiskID: privateDiskID, volumeIDs: volumeIDs,
@@ -1038,6 +1338,7 @@ private struct Runner {
             phase: "confirmed-loss", identity: identity,
             privateDiskID: privateDiskID, volumeIDs: volumeIDs,
             environment: environment, capture: capture)
+        await retryClock.open()
     }
 
     private func appendDisruptionSnapshot(
@@ -1210,6 +1511,42 @@ private struct KoalaJobVolumeSuccessFixture {
                 var data = try encoder.encode(report); data.append(0x0a)
                 try data.write(to: output.appendingPathComponent("report.json"), options: .atomic)
                 FileHandle.standardOutput.write(data)
+            case "replacement-prepare":
+                guard arguments.count == 9,
+                      let boundary = ReplacementBoundary(rawValue: arguments[2]) else {
+                    throw FixtureError.invalid(
+                        "replacement-prepare OUTPUT BOUNDARY F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let output = URL(fileURLWithPath: arguments[1], isDirectory: true)
+                let configuration = try await Runner(
+                    output: output,
+                    f02: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[4], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[5]),
+                    helper: URL(fileURLWithPath: arguments[6]),
+                    executable: URL(fileURLWithPath: arguments[7]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[8], isDirectory: true).standardizedFileURL)
+                    .prepareReplacement(boundary: boundary)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                var data = try encoder.encode(configuration); data.append(0x0a)
+                FileHandle.standardOutput.write(data)
+            case "replacement-manager":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "replacement-manager OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runReplacementManager()
             case "inspect-volume":
                 guard arguments.count == 2 else {
                     throw FixtureError.invalid("inspect-volume PATH")

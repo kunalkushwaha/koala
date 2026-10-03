@@ -71,7 +71,7 @@ def main():
                        and phase["volumeLiveLeases"] == 2,
                        f"{label} volume ownership")
         checks.require(phase["vmSpecArtifactReferences"] == 2
-                       and phase["operationArtifactReferences"] == 1,
+                       and phase["operationArtifactReferences"] == 0,
                        f"{label} artifact ownership")
         checks.require(not phase["runtimeLeaseAvailable"], f"{label} runtime lease")
     checks.require(running["vmState"] == "Running", "initial running state")

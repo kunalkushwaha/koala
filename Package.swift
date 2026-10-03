@@ -57,6 +57,9 @@ let package = Package(
         .executable(
             name: "koala-guest-execution-fixture",
             targets: ["KoalaGuestExecutionFixture"]),
+        .executable(
+            name: "koala-stream-fixture",
+            targets: ["KoalaStreamFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -232,6 +235,10 @@ let package = Package(
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]
+        ),
+        .executableTarget(
+            name: "KoalaStreamFixture",
+            dependencies: ["KoalaWorker"]
         ),
         .testTarget(
             name: "KoalaHarnessTests",

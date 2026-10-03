@@ -375,7 +375,7 @@ private final class Runner {
             descriptors: [
                 "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
                 "event-output": 6, "control-listener": 7,
-                "execution-listener": 9,
+                "execution-listener": 9, "stream-listener": 10,
             ])
         try write(plan, directory.appendingPathComponent("plan.json"))
         try write(bootstrap, directory.appendingPathComponent("bootstrap.json"))
@@ -438,7 +438,7 @@ private final class Runner {
             descriptors: [
                 "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
                 "event-output": 6, "control-listener": 7,
-                "execution-listener": 9,
+                "execution-listener": 9, "stream-listener": 10,
             ])
         try write(plan, directory.appendingPathComponent("plan.json"))
         try write(bootstrap, directory.appendingPathComponent("bootstrap.json"))

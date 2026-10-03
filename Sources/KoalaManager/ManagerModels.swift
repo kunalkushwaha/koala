@@ -30,19 +30,23 @@ public struct ManagedWorkerHandle: Sendable, Equatable {
     public let processStartIdentity: String
     public let controlSocket: URL
     public let executionSocket: URL
+    public let streamSocket: URL
     public let journal: URL
     public let reconnectSecret: Data
 
     public init(
         runID: String, workerInstanceID: String, pid: Int32,
         processStartIdentity: String, controlSocket: URL, journal: URL,
-        reconnectSecret: Data, executionSocket: URL? = nil
+        reconnectSecret: Data, executionSocket: URL? = nil,
+        streamSocket: URL? = nil
     ) {
         self.runID = runID; self.workerInstanceID = workerInstanceID
         self.pid = pid; self.processStartIdentity = processStartIdentity
         self.controlSocket = controlSocket; self.journal = journal
         self.executionSocket = executionSocket ?? controlSocket.deletingLastPathComponent()
             .appendingPathComponent("execution.sock")
+        self.streamSocket = streamSocket ?? controlSocket.deletingLastPathComponent()
+            .appendingPathComponent("stream.sock")
         self.reconnectSecret = reconnectSecret
     }
 }

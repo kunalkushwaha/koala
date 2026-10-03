@@ -145,7 +145,7 @@ public struct WorkerExecutionResponse: Codable, Equatable, Sendable {
         self.schemaVersion = 1; self.type = "execution-response"
         self.runId = runId; self.workerInstanceId = workerInstanceId
         self.nonce = nonce; self.proof = proof
-        self.protocolVersion = .init(major: 1, minor: 1); self.status = status
+        self.protocolVersion = .init(major: 1, minor: 2); self.status = status
     }
 }
 

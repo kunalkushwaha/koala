@@ -27,6 +27,7 @@ private func bootstrap(runtime: String = "sha256:" + String(repeating: "1", coun
         descriptors: [
             "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
             "event-output": 6, "control-listener": 7, "execution-listener": 9,
+            "stream-listener": 10,
         ])
 }
 

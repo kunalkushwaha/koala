@@ -1,9 +1,9 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02A, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: implement and complete **[W02A — bounded execution stream hub and worker
-data channel](W02A.md)**. Every task follows
+Next: implement and complete **[W02B — private Unix WebSocket attach
+transport](W02B.md)**. Every task follows
 **design → implement → test → verify → review**.
 
 ## How to use this backlog

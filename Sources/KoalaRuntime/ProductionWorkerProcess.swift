@@ -21,6 +21,7 @@ public enum ProductionWorkerProcess {
               bootstrap.descriptors["control-listener"] == 7,
               bootstrap.descriptors["disk-lease"] == 8,
               bootstrap.descriptors["execution-listener"] == 9,
+              bootstrap.descriptors["stream-listener"] == 10,
               secret.count == 32 else {
             throw RuntimeProcessError.invalidConfiguration("inherited worker identity")
         }
@@ -39,6 +40,11 @@ public enum ProductionWorkerProcess {
             engine: worker.executionEngine, authenticator: authenticator)
         let executionServer = try WorkerExecutionServer(
             inheritedListener: 9, endpoint: executionEndpoint)
+        let streamEndpoint = WorkerStreamEndpoint(
+            runID: bootstrap.runId, workerInstanceID: bootstrap.workerInstanceId,
+            authenticator: authenticator, hub: worker.streamHub)
+        let streamServer = try WorkerStreamServer(
+            inheritedListener: 10, endpoint: streamEndpoint, hub: worker.streamHub)
         let completion = WorkerProcessCompletion()
         let activity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep,
@@ -87,6 +93,14 @@ public enum ProductionWorkerProcess {
                 catch { return }
             }
         }
+        Task {
+            while true {
+                do { try await streamServer.serveOne() }
+                catch is WorkerError { continue }
+                catch is ExecutionStreamFailure { continue }
+                catch { return }
+            }
+        }
         do { _ = try await worker.start() }
         catch {
             await completion.resolve(.bootFailure)
@@ -129,7 +143,7 @@ public enum ProductionWorkerProcess {
                     "unsafe inherited descriptor \(descriptor)")
             }
         }
-        for descriptor: Int32 in [7, 9] {
+        for descriptor: Int32 in [7, 9, 10] {
             var socketType: Int32 = 0
             var length = socklen_t(MemoryLayout.size(ofValue: socketType))
             guard getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,

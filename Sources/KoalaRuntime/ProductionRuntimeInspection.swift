@@ -69,6 +69,7 @@ public struct ProductionRuntimeInspector: Sendable {
             runID: record.runID, workerInstanceID: record.workerInstanceID,
             pid: record.pid, processStartIdentity: record.processStartIdentity,
             controlSocket: layout.socket, journal: layout.journal,
-            reconnectSecret: secret, executionSocket: layout.executionSocket)
+            reconnectSecret: secret, executionSocket: layout.executionSocket,
+            streamSocket: layout.streamSocket)
     }
 }

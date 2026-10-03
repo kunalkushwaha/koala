@@ -243,6 +243,7 @@ private struct Runner {
             descriptors: [
                 "bootstrap-manifest": 3, "auth-secret": 4, "control-listener": 5,
                 "serial-output": 6, "event-output": 7, "execution-listener": 8,
+                "stream-listener": 9,
             ])
         let journal = root.appendingPathComponent("\(stem)-events.jsonl")
         let backend = ContainerizationVZBackend()

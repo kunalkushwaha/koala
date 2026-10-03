@@ -102,6 +102,65 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
         }
     }
 
+    public func streamAttachProof(
+        executionID: String, afterSequence: UInt64?, wantsWrite: Bool, nonce: String
+    ) -> String {
+        let value = Self.streamAttachValue(
+            runID: runID, executionID: executionID, afterSequence: afterSequence,
+            wantsWrite: wantsWrite, nonce: nonce)
+        return Self.hex(HMAC<SHA256>.authenticationCode(
+            for: Data(value.utf8), using: secret))
+    }
+
+    public func authenticateStreamAttach(_ request: WorkerStreamAttachRequest) throws {
+        let value = Self.streamAttachValue(
+            runID: runID, executionID: request.executionId,
+            afterSequence: request.afterSequence, wantsWrite: request.wantsWrite,
+            nonce: request.nonce)
+        guard let proofBytes = Self.decodeHex(request.proof),
+              request.schemaVersion == 1, request.type == "stream-attach",
+              request.runId == runID,
+              UUID(uuidString: request.executionId)?.uuidString.lowercased()
+                == request.executionId,
+              (32...128).contains(request.nonce.utf8.count),
+              request.nonce.utf8.allSatisfy({
+                  (48...57).contains($0) || (97...102).contains($0)
+              }),
+              HMAC<SHA256>.isValidAuthenticationCode(
+                proofBytes, authenticating: Data(value.utf8), using: secret) else {
+            throw WorkerError.authenticationFailed
+        }
+        try reserveNonce(request.nonce)
+    }
+
+    public func streamAttachResponseProof(
+        nonce: String, workerInstanceID: String, attachment: ExecutionStreamAttachment
+    ) -> String {
+        let value = Self.streamAttachResponseValue(
+            runID: runID, nonce: nonce, workerInstanceID: workerInstanceID,
+            attachment: attachment)
+        return Self.hex(HMAC<SHA256>.authenticationCode(
+            for: Data(value.utf8), using: secret))
+    }
+
+    public func verifyStreamAttachResponse(
+        _ response: WorkerStreamAttachResponse, nonce: String
+    ) -> Bool {
+        guard response.schemaVersion == 1, response.type == "stream-attached",
+              response.runId == runID, response.nonce == nonce,
+              response.protocolVersion == WorkerProtocolVersion(major: 1, minor: 2),
+              let proof = Self.decodeHex(response.proof) else { return false }
+        let attachment = ExecutionStreamAttachment(
+            subscriberID: response.subscriberId,
+            executionID: response.executionId,
+            mode: response.mode, writer: response.writer)
+        let value = Self.streamAttachResponseValue(
+            runID: runID, nonce: nonce,
+            workerInstanceID: response.workerInstanceId, attachment: attachment)
+        return HMAC<SHA256>.isValidAuthenticationCode(
+            proof, authenticating: Data(value.utf8), using: secret)
+    }
+
     public func executionResponseProof(
         nonce: String, workerInstanceID: String, status: WorkerExecutionStatus
     ) -> String {
@@ -117,7 +176,7 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
     ) -> Bool {
         guard response.schemaVersion == 1, response.type == "execution-response",
               response.runId == runID, response.nonce == nonce,
-              response.protocolVersion == WorkerProtocolVersion(major: 1, minor: 1),
+              response.protocolVersion == WorkerProtocolVersion(major: 1, minor: 2),
               let proof = Self.decodeHex(response.proof) else { return false }
         let value = Self.executionResponseValue(
             runID: runID, nonce: nonce,
@@ -136,6 +195,32 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
             "\(status.exitCode.map(String.init) ?? "null")\n" +
             "\(status.signal.map(String.init) ?? "null")\n" +
             "\(status.observedAt ?? "null")\n\(status.lastJournalSequence)"
+    }
+
+    private static func streamAttachValue(
+        runID: String, executionID: String, afterSequence: UInt64?,
+        wantsWrite: Bool, nonce: String
+    ) -> String {
+        let cursor = afterSequence.map(String.init) ?? "null"
+        return "stream-v1\nattach\n\(runID)\n\(executionID)\n" +
+            "\(cursor)\n\(wantsWrite ? 1 : 0)\n\(nonce)"
+    }
+
+    private static func streamAttachResponseValue(
+        runID: String, nonce: String, workerInstanceID: String,
+        attachment: ExecutionStreamAttachment
+    ) -> String {
+        "stream-v1\nresponse\n\(runID)\n\(nonce)\n\(workerInstanceID)\n" +
+            "\(attachment.subscriberID)\n\(attachment.executionID)\n" +
+            "\(attachment.mode.rawValue)\n\(attachment.writer ? 1 : 0)"
+    }
+
+    private func reserveNonce(_ nonce: String) throws {
+        try lock.withLock {
+            guard !used.contains(nonce) else { throw WorkerError.replayedNonce }
+            guard used.count < 4096 else { throw WorkerError.authenticationFailed }
+            used.insert(nonce)
+        }
     }
 
     private static func decodeHex(_ value: String) -> Data? {

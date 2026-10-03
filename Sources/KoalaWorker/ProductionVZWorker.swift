@@ -505,6 +505,7 @@ public actor ProductionVZWorker {
     private let backend: any VirtualMachineBackend
     private let journal: WorkerJournal
     public nonisolated let executionEngine: WorkerExecutionEngine
+    public nonisolated let streamHub: ExecutionStreamHub
     private let serial = BoundedSerialRing()
     private let serialMirror: BoundedSerialFileMirror?
     private var serialPipe: Pipe?
@@ -519,7 +520,9 @@ public actor ProductionVZWorker {
         inheritedJournalDescriptor: Int32? = nil,
         inheritedSerialDescriptor: Int32? = nil,
         backend: any VirtualMachineBackend = ContainerizationVZBackend(),
-        executionBackend: (any GuestExecutionBackend)? = nil
+        executionBackend: (any GuestExecutionBackend)? = nil,
+        streamController: any ExecutionStreamControlling =
+            UnavailableExecutionStreamController()
     ) throws {
         try Self.validate(bootstrap: bootstrap, plan: plan)
         self.bootstrap = bootstrap; self.plan = plan; self.backend = backend
@@ -542,6 +545,8 @@ public actor ProductionVZWorker {
             ?? UnavailableGuestExecutionBackend()
         executionEngine = try WorkerExecutionEngine(
             journal: workerJournal, backend: selectedExecutionBackend)
+        streamHub = try ExecutionStreamHub(
+            runID: bootstrap.runId, controller: streamController)
     }
 
     public func start(network: WorkerNetworkAttachment? = nil) async throws -> WorkerObservation {
@@ -683,19 +688,20 @@ public actor ProductionVZWorker {
         guard bootstrap.schemaVersion == 1, bootstrap.type == "bootstrap",
               validID(bootstrap.vmId), validID(bootstrap.runId),
               validID(bootstrap.workerInstanceId), bootstrap.specGeneration > 0,
-              bootstrap.protocolVersion.major == 1, bootstrap.protocolVersion.minor >= 1,
+              bootstrap.protocolVersion.major == 1, bootstrap.protocolVersion.minor >= 2,
               bootstrap.deviceProfileMajor == 1,
               bootstrap.sandbox.mechanism == "seatbelt-per-run",
               Self.isLowerHex(bootstrap.sandbox.profileSHA256, count: 64) else {
             throw WorkerError.invalidBootstrap("identity or protocol")
         }
         guard Set(bootstrap.requiredFeatures).isSuperset(
-                of: ["exec", "recovery", "execution-v1"]),
+                of: ["exec", "recovery", "execution-v1", "stream-v1"]),
               bootstrap.requiredFeatures.count == Set(bootstrap.requiredFeatures).count else {
             throw WorkerError.incompatible("required features")
         }
         let requiredRoles = ["bootstrap-manifest", "auth-secret", "control-listener",
-                             "serial-output", "event-output", "execution-listener"]
+                             "serial-output", "event-output", "execution-listener",
+                             "stream-listener"]
         guard requiredRoles.allSatisfy({ bootstrap.descriptors[$0] != nil }),
               Set(bootstrap.descriptors.values).count == bootstrap.descriptors.count,
               bootstrap.descriptors.values.allSatisfy({ (3...1023).contains($0) }) else {

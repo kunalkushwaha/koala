@@ -74,6 +74,7 @@ private func recoveryFixture(
     #expect(layout.secret.lastPathComponent == "reconnect.secret")
     #expect(layout.socket.lastPathComponent == "control.sock")
     #expect(layout.executionSocket.lastPathComponent == "execution.sock")
+    #expect(layout.streamSocket.lastPathComponent == "stream.sock")
 }
 
 @Test func inheritedJournalRecoversContiguousPrefix() throws {

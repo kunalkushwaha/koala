@@ -37,7 +37,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 executable: configuration.executable,
                 identifier: configuration.codeIdentifier)
             layout = try RuntimeLayout(root: configuration.runtimeRoot, runID: request.run.id)
-            plan = try resolver.resolve(request)
+            plan = try await resolver.resolve(request)
             try RuntimeFiles.prepareNewRun(layout)
         } catch {
             throw WorkerLaunchFailure.definitelyNotStarted(Self.stableReason(error))

@@ -31,7 +31,7 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
 }
 
 public protocol WorkerLaunchPlanResolving: Sendable {
-    func resolve(_ request: WorkerLaunchRequest) throws -> WorkerLaunchPlan
+    func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan
 }
 
 public protocol WorkerExecutableVerifying: Sendable {

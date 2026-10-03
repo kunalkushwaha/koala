@@ -174,11 +174,26 @@ public actor ContainerizationVZBackend: VirtualMachineBackend {
         guard let container else { throw WorkerError.invalidPhase("backend absent") }
         let arguments: [String]
         switch profile {
-        case .lean: arguments = ["/bin/echo", "koala-ready-lean"]
+        case .lean:
+            arguments = [
+                "/bin/sh", "-c",
+                "set -e; mkdir -p /var/lib/koala; " +
+                "test -f /var/lib/koala/runtime-persistence-v1 || " +
+                "printf koala-runtime-persistence-v1 >" +
+                "/var/lib/koala/runtime-persistence-v1; " +
+                "grep -qx koala-runtime-persistence-v1 " +
+                "/var/lib/koala/runtime-persistence-v1; sync",
+            ]
         case .full:
             arguments = [
                 "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec",
-                "client", "systemctl is-system-running --wait >/dev/null; test -S /run/docker.sock",
+                "client", "set -e; systemctl is-system-running --wait >/dev/null; " +
+                "test -S /run/docker.sock; mkdir -p /var/lib/koala; " +
+                "test -f /var/lib/koala/runtime-persistence-v1 || " +
+                "printf koala-runtime-persistence-v1 >" +
+                "/var/lib/koala/runtime-persistence-v1; " +
+                "grep -qx koala-runtime-persistence-v1 " +
+                "/var/lib/koala/runtime-persistence-v1; sync",
             ]
         }
         let process = try await container.exec("ready-\(UUID().uuidString)") { config in
@@ -241,16 +256,24 @@ public actor ContainerizationVZBackend: VirtualMachineBackend {
               (1...300).contains(plan.bootTimeoutSeconds) else {
             throw WorkerError.invalidPlan("resource limits")
         }
-        let paths = [plan.kernelPath, plan.initialFilesystemPath,
-                     plan.rootFilesystemPath, plan.writableFilesystemPath]
+        let files = [
+            (plan.kernelPath, plan.kernelIdentity),
+            (plan.initialFilesystemPath, plan.initialFilesystemIdentity),
+            (plan.rootFilesystemPath, plan.rootFilesystemIdentity),
+            (plan.writableFilesystemPath, plan.writableFilesystemIdentity),
+        ]
+        let paths = files.map(\.0)
         guard Set(paths).count == paths.count else { throw WorkerError.invalidPlan("duplicate disk role") }
-        for path in paths {
+        for (path, identity) in files {
             guard path.hasPrefix("/"), URL(fileURLWithPath: path).standardizedFileURL.path == path else {
                 throw WorkerError.invalidPlan("noncanonical path")
             }
             var value = stat()
             guard lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
-                  value.st_uid == geteuid(), value.st_mode & 0o022 == 0 else {
+                  value.st_uid == geteuid(), value.st_mode & 0o022 == 0,
+                  UInt64(value.st_dev) == identity.device,
+                  UInt64(value.st_ino) == identity.inode,
+                  Int64(value.st_size) == identity.sizeBytes else {
                 throw WorkerError.invalidPlan("unsafe artifact")
             }
         }
@@ -333,6 +356,9 @@ public actor ProductionVZWorker {
             }
             try await backend.verifyReadiness(
                 profile: plan.profile, timeoutSeconds: plan.bootTimeoutSeconds)
+            try journal.append(
+                kind: "persistence-probe-ok",
+                payload: ["profile": plan.profile.rawValue], durable: true)
             await waitForPendingSerialData()
             phase = .ready
             try journal.append(kind: "ready", payload: ["profile": plan.profile.rawValue], durable: true)

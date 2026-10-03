@@ -103,6 +103,8 @@ public actor StateStore {
                 VALUES (?,1,?,?,?,?,?);
                 """, [.text(request.id), .text(spec), .text(request.imageDigest),
                        .text(request.runtimeDigest), .text(request.profileID), .text(request.createdAt)])
+            try pinRuntimeSpecIfRegistered(
+                digest: request.runtimeDigest, vmID: request.id, generation: 1)
             try database.execute(
                 """
                 INSERT INTO operations
@@ -156,6 +158,9 @@ public actor StateStore {
                 """, [.text(request.vmID), .integer(generation), .text(spec),
                        .text(request.imageDigest), .text(request.runtimeDigest),
                        .text(request.profileID), .text(request.createdAt)])
+            try pinRuntimeSpecIfRegistered(
+                digest: request.runtimeDigest, vmID: request.vmID,
+                generation: generation)
             let changed = try database.execute(
                 "UPDATE vms SET current_spec_generation=? WHERE id=? AND current_spec_generation=?;",
                 [.integer(generation), .text(request.vmID), .integer(actual)])
@@ -206,6 +211,9 @@ public actor StateStore {
                 """, [.text(request.vmID), .integer(generation), .text(spec),
                        .text(request.imageDigest), .text(request.runtimeDigest),
                        .text(request.profileID), .text(request.createdAt)])
+            try pinRuntimeSpecIfRegistered(
+                digest: request.runtimeDigest, vmID: request.vmID,
+                generation: generation)
             guard try database.execute(
                 "UPDATE vms SET current_spec_generation=? WHERE id=? AND current_spec_generation=?;",
                 [.integer(generation), .text(request.vmID), .integer(actual)]) == 1 else {
@@ -708,6 +716,15 @@ public actor StateStore {
             FROM disks d WHERE d.id=?;
             """, [.text(id)]).first else { throw StateStoreError.notFound("disk \(id)") }
         return try diskSnapshot(row)
+    }
+
+    public func hasLiveDiskLease(runID: String, diskID: String) throws -> Bool {
+        try requireNonempty([runID, diskID])
+        return try database.scalarInt(
+            """
+            SELECT count(*) FROM leases
+            WHERE run_id=? AND disk_id=? AND released_at IS NULL;
+            """, [.text(runID), .text(diskID)]) == 1
     }
 
     public func disks(includeDeleted: Bool = false) throws -> [DiskSnapshot] {
@@ -2318,6 +2335,17 @@ public actor StateStore {
         try database.scalarInt(
             "SELECT count(*) FROM artifacts WHERE digest=? AND kind='runtime-bundle';",
             [.text(digest)]) == 1
+    }
+
+    private func pinRuntimeSpecIfRegistered(
+        digest: String, vmID: String, generation: Int64
+    ) throws {
+        try database.execute(
+            """
+            INSERT OR IGNORE INTO artifact_refs(digest,owner_kind,owner_id)
+            SELECT digest,'vm_spec',? FROM artifacts
+            WHERE digest=? AND kind='runtime-bundle';
+            """, [.text("\(vmID):\(generation)"), .text(digest)])
     }
 
     private func canonicalObjectData<T: Encodable>(_ value: T) throws -> Data {

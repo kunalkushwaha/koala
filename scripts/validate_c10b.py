@@ -98,6 +98,7 @@ def main() -> None:
         require(not [row for row in references if row[1] == "operation"],
                 "terminal operations retain no temporary artifact pin")
         expected = {
+            (report["currentDigest"], "vm_spec", f"{report['vmID']}:1"),
             (report["currentDigest"], "rollback", f"{report['vmID']}:1"),
             (report["currentDigest"], "vm_spec", f"{report['vmID']}:3"),
             (report["targetDigest"], "rollback", f"{report['vmID']}:2"),

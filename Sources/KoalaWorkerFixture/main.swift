@@ -62,7 +62,7 @@ private struct Report: Codable {
         do {
             _ = try ProductionVZWorker(
                 bootstrap: bootstrap(profile: .lean, runtime: "sha256:" + String(repeating: "b", count: 64)),
-                plan: plan(profile: .lean, runtime: runtime, f02: f02, f08: f08,
+                plan: try plan(profile: .lean, runtime: runtime, f02: f02, f08: f08,
                            writable: f02.appendingPathComponent("writable.ext4")),
                 journalURL: work.appendingPathComponent("invalid.jsonl"))
         } catch WorkerError.incompatible { invalidRuntimeRejected = true }
@@ -110,7 +110,7 @@ private struct Report: Codable {
         let journalURL = directory.appendingPathComponent("events.jsonl")
         let worker = try ProductionVZWorker(
             bootstrap: identity,
-            plan: plan(
+            plan: try plan(
                 profile: profile, runtime: runtime, f02: f02, f08: f08,
                 writable: profile == .lean ? writable : controlWritable,
                 fullRoot: profile == .full ? writable : nil),
@@ -223,14 +223,21 @@ private struct Report: Codable {
     private static func plan(
         profile: WorkerProfile, runtime: String, f02: URL, f08: URL, writable: URL,
         fullRoot: URL? = nil
-    ) -> WorkerLaunchPlan {
-        WorkerLaunchPlan(
+    ) throws -> WorkerLaunchPlan {
+        let kernel = (profile == .lean ? f02 : f08)
+            .appendingPathComponent("vmlinux.container").path
+        let initial = profile == .lean
+            ? f02.appendingPathComponent("init.ext4").path : fullRoot!.path
+        let root = f02.appendingPathComponent("base.ext4").path
+        return WorkerLaunchPlan(
             profile: profile, runtimeDigest: runtime,
-            kernelPath: (profile == .lean ? f02 : f08).appendingPathComponent("vmlinux.container").path,
-            initialFilesystemPath: profile == .lean
-                ? f02.appendingPathComponent("init.ext4").path : fullRoot!.path,
-            rootFilesystemPath: f02.appendingPathComponent("base.ext4").path,
+            kernelPath: kernel, kernelIdentity: try .capture(path: kernel),
+            initialFilesystemPath: initial,
+            initialFilesystemIdentity: try .capture(path: initial),
+            rootFilesystemPath: root,
+            rootFilesystemIdentity: try .capture(path: root),
             writableFilesystemPath: writable.path,
+            writableFilesystemIdentity: try .capture(path: writable.path),
             cpuCount: profile == .lean ? 1 : 2,
             memoryMiB: profile == .lean ? 384 : 1024,
             bootTimeoutSeconds: profile == .lean ? 30 : 90)

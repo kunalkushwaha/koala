@@ -47,6 +47,9 @@ let package = Package(
         .executable(
             name: "koala-runtime-update-fixture",
             targets: ["KoalaRuntimeUpdateFixture"]),
+        .executable(
+            name: "koala-runtime-resolver-fixture",
+            targets: ["KoalaRuntimeResolverFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -112,7 +115,10 @@ let package = Package(
         ),
         .target(
             name: "KoalaRuntime",
-            dependencies: ["KoalaCore", "KoalaManager", "KoalaResources", "KoalaWorker"],
+            dependencies: [
+                "KoalaCore", "KoalaManager", "KoalaResources", "KoalaRuntimeBundle",
+                "KoalaStorage", "KoalaWorker",
+            ],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .target(
@@ -189,6 +195,15 @@ let package = Package(
                 "KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaRuntimeUpdate",
             ]
         ),
+        .executableTarget(
+            name: "KoalaRuntimeResolverFixture",
+            dependencies: [
+                "KoalaCore", "KoalaManager", "KoalaRuntime", "KoalaRuntimeBundle",
+                "KoalaRuntimeUpdate", "KoalaStorage", "KoalaWorker",
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -246,7 +261,10 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaRuntimeTests",
-            dependencies: ["KoalaCore", "KoalaManager", "KoalaRuntime", "KoalaWorker"]
+            dependencies: [
+                "KoalaCore", "KoalaManager", "KoalaRuntime", "KoalaRuntimeBundle",
+                "KoalaStorage", "KoalaWorker",
+            ]
         ),
         .testTarget(
             name: "KoalaRuntimeUpdateTests",

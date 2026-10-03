@@ -52,7 +52,7 @@ private struct ManagerReport: Codable {
 private struct FixedPlanResolver: WorkerLaunchPlanResolving {
     let configuration: FixtureConfiguration
 
-    func resolve(_ request: WorkerLaunchRequest) throws -> WorkerLaunchPlan {
+    func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan {
         guard request.run.id == configuration.runID,
               request.run.ownerInstanceID == configuration.workerID,
               request.spec.runtimeDigest == runtimeDigest else {
@@ -61,12 +61,18 @@ private struct FixedPlanResolver: WorkerLaunchPlanResolving {
         let f02 = URL(fileURLWithPath: configuration.f02, isDirectory: true)
         let persistent = URL(fileURLWithPath: configuration.root, isDirectory: true)
             .appendingPathComponent("persistent/writable.ext4")
+        let kernel = f02.appendingPathComponent("vmlinux.container").path
+        let initial = f02.appendingPathComponent("init.ext4").path
+        let base = f02.appendingPathComponent("base.ext4").path
         return WorkerLaunchPlan(
             profile: .lean, runtimeDigest: runtimeDigest,
-            kernelPath: f02.appendingPathComponent("vmlinux.container").path,
-            initialFilesystemPath: f02.appendingPathComponent("init.ext4").path,
-            rootFilesystemPath: f02.appendingPathComponent("base.ext4").path,
+            kernelPath: kernel, kernelIdentity: try .capture(path: kernel),
+            initialFilesystemPath: initial,
+            initialFilesystemIdentity: try .capture(path: initial),
+            rootFilesystemPath: base,
+            rootFilesystemIdentity: try .capture(path: base),
             writableFilesystemPath: persistent.path,
+            writableFilesystemIdentity: try .capture(path: persistent.path),
             cpuCount: 1, memoryMiB: 384, bootTimeoutSeconds: 30)
     }
 }

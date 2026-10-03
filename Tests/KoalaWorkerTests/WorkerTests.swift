@@ -10,6 +10,16 @@ private func temporary(_ name: String) throws -> URL {
     return root.appendingPathComponent(name)
 }
 
+private func privateFile(_ url: URL, data: Data) throws {
+    guard FileManager.default.createFile(
+        atPath: url.path, contents: data,
+        attributes: [.posixPermissions: 0o600]) else {
+        throw CocoaError(.fileWriteUnknown)
+    }
+    try FileManager.default.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: url.path)
+}
+
 private func bootstrap(runtime: String = "sha256:" + String(repeating: "1", count: 64)) -> WorkerBootstrap {
     WorkerBootstrap(
         vmId: "vm-1", runId: "run-1", workerInstanceId: "worker-1",
@@ -21,10 +31,13 @@ private func bootstrap(runtime: String = "sha256:" + String(repeating: "1", coun
 }
 
 private func plan(runtime: String = "sha256:" + String(repeating: "1", count: 64)) -> WorkerLaunchPlan {
-    WorkerLaunchPlan(
+    let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
+    return WorkerLaunchPlan(
         profile: .lean, runtimeDigest: runtime, kernelPath: "/tmp/kernel",
-        initialFilesystemPath: "/tmp/init", rootFilesystemPath: "/tmp/root",
-        writableFilesystemPath: "/tmp/writable")
+        kernelIdentity: identity,
+        initialFilesystemPath: "/tmp/init", initialFilesystemIdentity: identity,
+        rootFilesystemPath: "/tmp/root", rootFilesystemIdentity: identity,
+        writableFilesystemPath: "/tmp/writable", writableFilesystemIdentity: identity)
 }
 
 private actor FakeBackend: VirtualMachineBackend {
@@ -210,10 +223,13 @@ private actor AbsentBackend: VirtualMachineBackend {
 }
 
 @Test func launchPlanRejectsUnapprovedAdapterIdentity() throws {
+    let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
     let invalid = WorkerLaunchPlan(
         profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
-        kernelPath: "/tmp/kernel", initialFilesystemPath: "/tmp/init",
-        rootFilesystemPath: "/tmp/root", writableFilesystemPath: "/tmp/writable",
+        kernelPath: "/tmp/kernel", kernelIdentity: identity,
+        initialFilesystemPath: "/tmp/init", initialFilesystemIdentity: identity,
+        rootFilesystemPath: "/tmp/root", rootFilesystemIdentity: identity,
+        writableFilesystemPath: "/tmp/writable", writableFilesystemIdentity: identity,
         adapterCommit: String(repeating: "0", count: 40))
     #expect(throws: WorkerError.self) {
         _ = try ProductionVZWorker(
@@ -223,10 +239,13 @@ private actor AbsentBackend: VirtualMachineBackend {
 }
 
 @Test func launchPlanRejectsMismatchedRuntimeProfile() throws {
+    let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
     let invalid = WorkerLaunchPlan(
         profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
-        kernelPath: "/tmp/kernel", initialFilesystemPath: "/tmp/init",
-        rootFilesystemPath: "/tmp/root", writableFilesystemPath: "/tmp/writable",
+        kernelPath: "/tmp/kernel", kernelIdentity: identity,
+        initialFilesystemPath: "/tmp/init", initialFilesystemIdentity: identity,
+        rootFilesystemPath: "/tmp/root", rootFilesystemIdentity: identity,
+        writableFilesystemPath: "/tmp/writable", writableFilesystemIdentity: identity,
         runtimeProfile: .full)
     #expect(throws: WorkerError.self) {
         _ = try ProductionVZWorker(
@@ -259,14 +278,49 @@ private actor AbsentBackend: VirtualMachineBackend {
 }
 
 @Test func backendRejectsDuplicateDiskRolesBeforeVZConstruction() async throws {
+    let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
     let duplicate = WorkerLaunchPlan(
         profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
-        kernelPath: "/tmp/same", initialFilesystemPath: "/tmp/same",
-        rootFilesystemPath: "/tmp/root", writableFilesystemPath: "/tmp/writable")
+        kernelPath: "/tmp/same", kernelIdentity: identity,
+        initialFilesystemPath: "/tmp/same", initialFilesystemIdentity: identity,
+        rootFilesystemPath: "/tmp/root", rootFilesystemIdentity: identity,
+        writableFilesystemPath: "/tmp/writable", writableFilesystemIdentity: identity)
     let backend = ContainerizationVZBackend()
     let pipe = Pipe()
     await #expect(throws: WorkerError.self) {
         try await backend.boot(
             plan: duplicate, serialOutput: pipe.fileHandleForWriting, network: nil)
+    }
+}
+
+@Test func backendRejectsFileIdentityReplacementBeforeVZConstruction() async throws {
+    let kernel = try temporary("identity-kernel")
+    let initial = kernel.deletingLastPathComponent().appendingPathComponent("identity-init")
+    let root = kernel.deletingLastPathComponent().appendingPathComponent("identity-root")
+    let writable = kernel.deletingLastPathComponent().appendingPathComponent("identity-writable")
+    for url in [kernel, initial, root, writable] {
+        try privateFile(url, data: Data("identity".utf8))
+    }
+    let plan = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        kernelPath: kernel.path, kernelIdentity: try .capture(path: kernel.path),
+        initialFilesystemPath: initial.path,
+        initialFilesystemIdentity: try .capture(path: initial.path),
+        rootFilesystemPath: root.path,
+        rootFilesystemIdentity: try .capture(path: root.path),
+        writableFilesystemPath: writable.path,
+        writableFilesystemIdentity: try .capture(path: writable.path))
+    try FileManager.default.removeItem(at: writable)
+    try privateFile(writable, data: Data("identity".utf8))
+    let backend = ContainerizationVZBackend()
+    let pipe = Pipe()
+    do {
+        try await backend.boot(
+            plan: plan, serialOutput: pipe.fileHandleForWriting, network: nil)
+        Issue.record("identity-replaced file reached VZ construction")
+    } catch WorkerError.invalidPlan(let reason) {
+        #expect(reason == "unsafe artifact")
+    } catch {
+        Issue.record("identity replacement returned the wrong error: \(error)")
     }
 }

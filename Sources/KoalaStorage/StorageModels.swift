@@ -93,3 +93,32 @@ public final class DiskFileLease: @unchecked Sendable {
         close(descriptor)
     }
 }
+
+public struct DiskDescriptorIdentity: Codable, Equatable, Sendable {
+    public let device: UInt64
+    public let inode: UInt64
+    public let sizeBytes: Int64
+
+    public init(device: UInt64, inode: UInt64, sizeBytes: Int64) {
+        self.device = device
+        self.inode = inode
+        self.sizeBytes = sizeBytes
+    }
+}
+
+public final class WritableDiskLaunchBinding: @unchecked Sendable {
+    public let disk: DiskSnapshot
+    public let url: URL
+    public let identity: DiskDescriptorIdentity
+    public let lease: DiskFileLease
+
+    init(
+        disk: DiskSnapshot, url: URL, identity: DiskDescriptorIdentity,
+        lease: DiskFileLease
+    ) {
+        self.disk = disk
+        self.url = url
+        self.identity = identity
+        self.lease = lease
+    }
+}

@@ -152,6 +152,38 @@ public actor DiskStorageService {
             root.appendingPathComponent(disk.relativePath), disk: disk)
     }
 
+    public func acquireWritableLaunchBinding(
+        vmID: String, runID: String
+    ) async throws -> WritableDiskLaunchBinding {
+        let candidates = try await state.disks().filter {
+            $0.kind == .writable && $0.vmID == vmID && $0.state != .deleted
+        }
+        guard candidates.count == 1, let disk = candidates.first,
+              disk.state == .ready, disk.fileIdentity != nil else {
+            throw StorageError.diskBusy(vmID)
+        }
+        guard try await state.hasLiveDiskLease(runID: runID, diskID: disk.id) else {
+            throw StorageError.diskBusy(disk.id)
+        }
+        let url = root.appendingPathComponent(disk.relativePath).standardizedFileURL
+        guard url.path.hasPrefix(root.path + "/") else {
+            throw StorageError.unsafePath("writable disk escaped storage root")
+        }
+        let lease = try DiskFilesystem.acquireLease(url, disk: disk)
+        var value = stat()
+        guard fstat(lease.descriptor, &value) == 0,
+              (value.st_mode & S_IFMT) == S_IFREG,
+              Int64(value.st_size) == disk.capacityBytes else {
+            throw StorageError.identityMismatch(disk.id)
+        }
+        return WritableDiskLaunchBinding(
+            disk: disk, url: url,
+            identity: DiskDescriptorIdentity(
+                device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
+                sizeBytes: Int64(value.st_size)),
+            lease: lease)
+    }
+
     private func resumePreparation(id: String) async throws -> ManagedDiskResult {
         let disk = try await state.disk(id: id)
         guard disk.state == .preparing, let operationID = disk.operationID else {

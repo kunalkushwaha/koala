@@ -7,7 +7,7 @@ import Testing
 @_spi(Testing) import KoalaCore
 
 private struct TestPlanResolver: WorkerLaunchPlanResolving {
-    func resolve(_ request: WorkerLaunchRequest) throws -> WorkerLaunchPlan {
+    func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan {
         throw RuntimeProcessError.invalidConfiguration("test resolver not called")
     }
 }
@@ -266,5 +266,32 @@ private func recoveryFixture(
             atPath: runtimeRoot.appendingPathComponent("run-verifier").path))
     } catch {
         Issue.record("code identity failure had wrong classification: \(error)")
+    }
+}
+
+@Test func resolverFailureIsDefinitelyNotStartedWithoutRunArtifacts() async throws {
+    let root = try privateDirectory("resolver")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let values = try await recoveryFixture(
+        root: root, runID: "run-resolver", pid: 7373, start: "71:81")
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    try FileManager.default.createDirectory(
+        at: runtimeRoot, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"),
+            codeIdentifier: "test"), resolver: TestPlanResolver(),
+        verifier: TestVerifier(failure: nil),
+        identityReader: TestIdentityReader(value: nil))
+    do {
+        _ = try await runtime.launch(WorkerLaunchRequest(
+            vm: values.2, run: values.3, spec: values.4))
+        Issue.record("resolver failure unexpectedly launched")
+    } catch WorkerLaunchFailure.definitelyNotStarted {
+        #expect(!FileManager.default.fileExists(
+            atPath: runtimeRoot.appendingPathComponent("run-resolver").path))
+    } catch {
+        Issue.record("resolver failure had wrong classification: \(error)")
     }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum WorkerError: Error, Equatable, Sendable, CustomStringConvertible {
@@ -77,6 +78,29 @@ public struct WorkerBootstrap: Codable, Equatable, Sendable {
 
 public enum WorkerProfile: String, Codable, Sendable { case lean, full }
 
+public struct WorkerFileIdentity: Codable, Equatable, Sendable {
+    public let device: UInt64
+    public let inode: UInt64
+    public let sizeBytes: Int64
+
+    public init(device: UInt64, inode: UInt64, sizeBytes: Int64) {
+        self.device = device
+        self.inode = inode
+        self.sizeBytes = sizeBytes
+    }
+
+    public static func capture(path: String) throws -> WorkerFileIdentity {
+        var value = stat()
+        guard lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
+              value.st_size >= 0 else {
+            throw WorkerError.invalidPlan("artifact identity")
+        }
+        return WorkerFileIdentity(
+            device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
+            sizeBytes: Int64(value.st_size))
+    }
+}
+
 public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let profile: WorkerProfile
@@ -88,17 +112,27 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let deviceProfileMajor: Int
     public let adapterCommit: String
     public let kernelPath: String
+    public let kernelIdentity: WorkerFileIdentity
     public let initialFilesystemPath: String
+    public let initialFilesystemIdentity: WorkerFileIdentity
     public let rootFilesystemPath: String
+    public let rootFilesystemIdentity: WorkerFileIdentity
     public let writableFilesystemPath: String
+    public let writableFilesystemIdentity: WorkerFileIdentity
     public let cpuCount: Int
     public let memoryMiB: Int
     public let bootTimeoutSeconds: Int
 
     public init(
         profile: WorkerProfile, runtimeDigest: String, kernelPath: String,
-        initialFilesystemPath: String, rootFilesystemPath: String,
-        writableFilesystemPath: String, cpuCount: Int = 1, memoryMiB: Int = 384,
+        kernelIdentity: WorkerFileIdentity,
+        initialFilesystemPath: String,
+        initialFilesystemIdentity: WorkerFileIdentity,
+        rootFilesystemPath: String,
+        rootFilesystemIdentity: WorkerFileIdentity,
+        writableFilesystemPath: String,
+        writableFilesystemIdentity: WorkerFileIdentity,
+        cpuCount: Int = 1, memoryMiB: Int = 384,
         bootTimeoutSeconds: Int = 30,
         guestProtocolMinimum: WorkerProtocolVersion = .init(),
         guestProtocolMaximum: WorkerProtocolVersion = .init(),
@@ -111,9 +145,13 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         self.guestProtocolMinimum = guestProtocolMinimum
         self.guestProtocolMaximum = guestProtocolMaximum
         self.deviceProfileMajor = deviceProfileMajor; self.adapterCommit = adapterCommit
-        self.kernelPath = kernelPath; self.initialFilesystemPath = initialFilesystemPath
+        self.kernelPath = kernelPath; self.kernelIdentity = kernelIdentity
+        self.initialFilesystemPath = initialFilesystemPath
+        self.initialFilesystemIdentity = initialFilesystemIdentity
         self.rootFilesystemPath = rootFilesystemPath
+        self.rootFilesystemIdentity = rootFilesystemIdentity
         self.writableFilesystemPath = writableFilesystemPath
+        self.writableFilesystemIdentity = writableFilesystemIdentity
         self.cpuCount = cpuCount; self.memoryMiB = memoryMiB
         self.bootTimeoutSeconds = bootTimeoutSeconds
     }

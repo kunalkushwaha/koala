@@ -42,4 +42,6 @@ complete; their task records contain the measured evidence and the Phase 1 go
 decision. Phase 2 has completed durable lifecycle and recovery through
 [C09](docs/tasks/C09.md), signed runtime verification in
 [C10A](docs/tasks/C10A.md), and atomic runtime selection/rollback in
-[C10B](docs/tasks/C10B.md). C10C is the next production boot milestone.
+[C10B](docs/tasks/C10B.md). Phase 3 now includes durable execution, attach,
+deadlines and restart-safe disposable cleanup through
+[W03B](docs/tasks/W03B.md); W03C is the next implementation task.

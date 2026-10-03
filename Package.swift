@@ -63,6 +63,9 @@ let package = Package(
         .executable(
             name: "koala-stream-fixture",
             targets: ["KoalaStreamFixture"]),
+        .executable(
+            name: "koala-cleanup-fixture",
+            targets: ["KoalaCleanupFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -76,6 +79,7 @@ let package = Package(
                 .copy("Resources/state-v1.sql"),
                 .copy("Resources/state-v2.sql"),
                 .copy("Resources/state-v3.sql"),
+                .copy("Resources/state-v4.sql"),
             ]
         ),
         .target(
@@ -258,6 +262,10 @@ let package = Package(
         .executableTarget(
             name: "KoalaStreamFixture",
             dependencies: ["KoalaWorker"]
+        ),
+        .executableTarget(
+            name: "KoalaCleanupFixture",
+            dependencies: ["KoalaCore", "KoalaRuntime", "KoalaStorage"]
         ),
         .testTarget(
             name: "KoalaHarnessTests",

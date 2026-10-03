@@ -76,6 +76,65 @@ public actor DiskStorageService {
         try await deleteDisk(id: id, operationID: operationID, kind: .writable)
     }
 
+    public func cleanupWritableDisk(id: String, operationID: String) async throws {
+        try validateOperationID(operationID)
+        var disk = try await state.disk(id: id)
+        guard disk.kind == .writable, let vmID = disk.vmID,
+              disk.relativePath == "vms/\(vmID)/writable.ext4" else {
+            throw StorageError.unsafePath("writable disk identity")
+        }
+        if disk.state == .preparing {
+            guard let preparationOperationID = disk.operationID else {
+                throw StorageError.identityMismatch("preparation operation")
+            }
+            let final = root.appendingPathComponent(disk.relativePath)
+            let stageDirectory = staging.appendingPathComponent(
+                preparationOperationID, isDirectory: true)
+            let stage = stageDirectory.appendingPathComponent("\(disk.id).ext4")
+            let finalExists = try DiskFilesystem.ownedRegularFileExists(final)
+            let stageExists = try DiskFilesystem.ownedRegularFileExists(stage)
+            guard !(finalExists && stageExists) else {
+                throw StorageError.identityMismatch("ambiguous writable preparation")
+            }
+            if !finalExists && !stageExists {
+                let preparation = try await state.operation(id: preparationOperationID)
+                guard ![
+                    StorageCheckpoint.staged.rawValue,
+                    StorageCheckpoint.published.rawValue,
+                    StorageCheckpoint.ready.rawValue,
+                ].contains(preparation.checkpoint) else {
+                    throw StorageError.identityMismatch(
+                        "materialized writable disk disappeared")
+                }
+                _ = try await state.discardUnmaterializedWritableDisk(
+                    id: id, preparationOperationID: preparationOperationID,
+                    completedAt: Self.timestamp())
+                return
+            }
+            if stageExists {
+                _ = try DiskFilesystem.metrics(
+                    stage, expectedCapacity: disk.capacityBytes)
+                try DiskFilesystem.createDirectory(final.deletingLastPathComponent())
+                guard renamex_np(stage.path, final.path, UInt32(RENAME_EXCL)) == 0 else {
+                    throw DiskFilesystem.mappedPOSIX(
+                        "adopt staged writable disk for cleanup")
+                }
+                try DiskFilesystem.syncDirectory(final.deletingLastPathComponent())
+                try DiskFilesystem.syncDirectory(stageDirectory)
+            }
+            let metrics = try DiskFilesystem.metrics(
+                final, expectedCapacity: disk.capacityBytes)
+            disk = try await state.finishDiskPreparation(
+                id: disk.id, fileIdentity: metrics.fileIdentity,
+                completedAt: Self.timestamp())
+            try? FileManager.default.removeItem(at: stageDirectory)
+        }
+        guard disk.state == .ready || disk.state == .deleting || disk.state == .deleted else {
+            throw StorageError.filesystem("writable disk is not cleanup-ready")
+        }
+        try await deleteWritableDisk(id: id, operationID: operationID)
+    }
+
     private func deleteDisk(
         id: String, operationID: String, kind: DiskKind
     ) async throws {

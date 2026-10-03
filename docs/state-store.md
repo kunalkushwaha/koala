@@ -53,8 +53,9 @@ bundled as `state-v1.sql`, and tests require it to remain byte-identical to the
 frozen contract in this directory. Additive `state-v2.sql` stores durable
 execution intents. Additive `state-v3.sql` separates guest-observed terminal
 evidence from a winning host cancellation/timeout reason and stores enforcement
-operations and checkpoints. The generated contract manifest covers all three
-files.
+operations and checkpoints. Additive `state-v4.sql` adds the durable bounded
+retry counter for disposable cleanup. The generated contract manifest covers
+all four migration files.
 
 The store root is an owned directory with mode `0700`. The database, manager
 lock, emergency reserve and migration backups use mode `0600`; symbolic links in

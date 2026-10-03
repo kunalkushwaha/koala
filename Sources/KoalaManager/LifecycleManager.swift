@@ -10,6 +10,7 @@ public actor LifecycleManager {
     private let control: any WorkerControlCommunicating
     private let journal: any WorkerJournalReading
     private let primary: (any PrimaryExecutionLaunching)?
+    private let cleanup: (any JobCleanupScheduling)?
     private let configuration: ManagerConfiguration
     private var busyVMs: Set<String> = []
     private var monitoredPrimaryRuns: Set<String> = []
@@ -20,10 +21,12 @@ public actor LifecycleManager {
         control: any WorkerControlCommunicating = UnixWorkerControlClient(),
         journal: any WorkerJournalReading = StrictWorkerJournalReader(),
         primary: (any PrimaryExecutionLaunching)? = nil,
+        cleanup: (any JobCleanupScheduling)? = nil,
         configuration: ManagerConfiguration = ManagerConfiguration()
     ) {
         self.store = store; self.admission = admission; self.runtime = runtime
         self.control = control; self.journal = journal; self.primary = primary
+        self.cleanup = cleanup
         self.configuration = configuration
     }
 
@@ -529,10 +532,12 @@ public actor LifecycleManager {
         run: RunSnapshot, operationID: String, evidence: Data,
         disposition: TerminationDisposition, failureCode: String?
     ) async throws -> VMSnapshot {
-        try await store.confirmLifecycleTermination(
+        let vm = try await store.confirmLifecycleTermination(
             runID: run.id, ownerInstanceID: run.ownerInstanceID,
             at: Self.timestamp(), evidence: evidence, operationID: operationID,
             disposition: disposition, failureCode: failureCode)
+        if vm.mode == .job { await cleanup?.notifyCleanup(vmID: vm.id) }
+        return vm
     }
 
     private func makeUnknown(

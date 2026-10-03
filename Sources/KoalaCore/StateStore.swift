@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 3
+    public static let supportedSchemaVersion = 4
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
@@ -13,7 +13,7 @@ public actor StateStore {
     }
 
     @_spi(Testing) public static func bundledMigrationData(version: Int) throws -> Data {
-        guard (2...3).contains(version),
+        guard (2...4).contains(version),
               let url = Bundle.module.url(
                 forResource: "state-v\(version)", withExtension: "sql") else {
             throw StateStoreError.migrationFailed("bundled migration missing")
@@ -750,6 +750,24 @@ public actor StateStore {
         return try rows.map(diskSnapshot)
     }
 
+    public func writableDisks(
+        vmID: String, includeDeleted: Bool = false
+    ) throws -> [DiskSnapshot] {
+        try requireNonempty([vmID])
+        let stateClause = includeDeleted ? "" : " AND d.state<>'deleted'"
+        let rows = try database.rows(
+            """
+            SELECT d.*,
+              (SELECT count(*) FROM leases l WHERE l.disk_id=d.id AND l.released_at IS NULL)
+                live_leases,
+              (SELECT l.operation_id FROM leases l WHERE l.disk_id=d.id
+               AND l.released_at IS NULL AND l.operation_id IS NOT NULL LIMIT 1) operation_id
+            FROM disks d WHERE d.kind='writable' AND d.vm_id=?\(stateClause)
+            ORDER BY d.id;
+            """, [.text(vmID)])
+        return try rows.map(diskSnapshot)
+    }
+
     public func markVMStopped(_ vmID: String) throws {
         let changed = try database.execute(
             "UPDATE vms SET observed_state='Stopped' WHERE id=? AND observed_state='Creating';",
@@ -801,7 +819,8 @@ public actor StateStore {
                 guard try database.execute(
                     """
                     UPDATE cleanup_intents
-                    SET state='removing',checkpoint='creation-failed',last_error=?
+                    SET state='removing',checkpoint='creation-failed',last_error=?,
+                        retry_after=NULL,attempt_count=0
                     WHERE vm_id=? AND state='armed';
                     """, [.text(errorCode), .text(vmID)]) == 1 else {
                     throw StateStoreError.constraint("job cleanup intent missing")
@@ -843,7 +862,8 @@ public actor StateStore {
                 guard try database.execute(
                     """
                     UPDATE cleanup_intents SET operation_id=?,state='removing',
-                        checkpoint='creation-cancelled',retry_after=NULL,last_error=NULL
+                        checkpoint='creation-cancelled',retry_after=NULL,last_error=NULL,
+                        attempt_count=0
                     WHERE vm_id=? AND state='armed';
                     """, [.text(operationID), .text(vmID)]) == 1 else {
                     throw StateStoreError.constraint("cleanup intent cannot be cancelled")
@@ -1028,7 +1048,8 @@ public actor StateStore {
             try database.execute(
                 """
                 UPDATE cleanup_intents SET state='waiting_termination',
-                    checkpoint='stop-requested'
+                    checkpoint='stop-requested',retry_after=NULL,last_error=NULL,
+                    attempt_count=0
                 WHERE vm_id=? AND state='armed';
                 """, [.text(request.vmID)])
             return try operationSnapshot(id: request.id)
@@ -1059,7 +1080,8 @@ public actor StateStore {
             try database.execute(
                 """
                 UPDATE cleanup_intents SET state='waiting_termination',
-                    checkpoint='termination-unknown',last_error=?
+                    checkpoint='termination-unknown',last_error=?,retry_after=NULL,
+                    attempt_count=0
                 WHERE vm_id=? AND state IN ('armed','waiting_termination');
                 """, [.text(errorCode), .text(identity.vmID)])
             try finishOperation(
@@ -1553,6 +1575,176 @@ public actor StateStore {
                 """, [.text(state), .text(checkpoint), optional(retryAfter),
                        optional(lastError), .text(vmID)])
         }
+    }
+
+    public func pendingCleanupIntents() throws -> [CleanupIntentSnapshot] {
+        try database.rows(
+            """
+            SELECT vm_id FROM cleanup_intents
+            WHERE state IN ('waiting_termination','removing')
+            ORDER BY COALESCE(retry_after,''),vm_id;
+            """).map { row in
+                guard let vmID = row.text("vm_id"),
+                      let intent = try cleanupIntent(vmID: vmID) else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid cleanup row")
+                }
+                return intent
+            }
+    }
+
+    public func markCleanupRemovingIfTerminated(
+        vmID: String, checkpoint: String
+    ) throws -> CleanupIntentSnapshot {
+        try requireNonempty([vmID, checkpoint])
+        try database.transaction {
+            guard try database.scalarInt(
+                "SELECT count(*) FROM runs WHERE vm_id=? AND termination_confirmed_at IS NULL;",
+                [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("unterminated run blocks cleanup")
+            }
+            guard let intent = try cleanupIntent(vmID: vmID),
+                  ["waiting_termination", "removing"].contains(intent.state) else {
+                throw StateStoreError.invalidState("cleanup is not termination-ready")
+            }
+            if intent.state == "waiting_termination" {
+                try database.execute(
+                    """
+                    UPDATE cleanup_intents SET state='removing',checkpoint=?,
+                        retry_after=NULL,last_error=NULL,attempt_count=0 WHERE vm_id=?;
+                    """, [.text(checkpoint), .text(vmID)])
+            }
+            try database.execute(
+                """
+                UPDATE vms SET observed_state='Deleting'
+                WHERE id=? AND observed_state<>'Deleted';
+                """, [.text(vmID)])
+        }
+        guard let result = try cleanupIntent(vmID: vmID) else {
+            throw StateStoreError.notFound("cleanup \(vmID)")
+        }
+        return result
+    }
+
+    @discardableResult
+    public func releaseOperationReservationsForCleanup(
+        vmID: String, releasedAt: String
+    ) throws -> Int32 {
+        try requireNonempty([vmID, releasedAt])
+        return try database.transaction {
+            guard try database.scalarInt(
+                "SELECT count(*) FROM cleanup_intents WHERE vm_id=? AND state='removing';",
+                [.text(vmID)]) == 1,
+                  try database.scalarInt(
+                    "SELECT count(*) FROM runs WHERE vm_id=? AND termination_confirmed_at IS NULL;",
+                    [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("cleanup resources remain termination-gated")
+            }
+            return try database.execute(
+                """
+                UPDATE reservations SET released_at=?
+                WHERE vm_id=? AND operation_id IS NOT NULL AND released_at IS NULL;
+                """, [.text(releasedAt), .text(vmID)])
+        }
+    }
+
+    @discardableResult
+    public func detachVolumeAttachmentsForCleanup(vmID: String) throws -> Int32 {
+        try requireNonempty([vmID])
+        return try database.transaction {
+            guard try database.scalarInt(
+                "SELECT count(*) FROM cleanup_intents WHERE vm_id=? AND state='removing';",
+                [.text(vmID)]) == 1,
+                  try database.scalarInt(
+                    "SELECT count(*) FROM runs WHERE vm_id=? AND termination_confirmed_at IS NULL;",
+                    [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("cleanup attachments remain termination-gated")
+            }
+            return try database.execute(
+                """
+                DELETE FROM disk_attachments WHERE vm_id=? AND disk_id IN
+                  (SELECT id FROM disks WHERE kind='volume');
+                """, [.text(vmID)])
+        }
+    }
+
+    public func recordCleanupCheckpoint(vmID: String, checkpoint: String) throws {
+        try requireNonempty([vmID, checkpoint])
+        let order = [
+            "deletion-recorded", "operation-reservations-released",
+            "attachments-detached", "writable-disks-deleted",
+        ]
+        guard let requested = order.firstIndex(of: checkpoint),
+              let row = try database.rows(
+                "SELECT state,checkpoint FROM cleanup_intents WHERE vm_id=?;",
+                [.text(vmID)]).first,
+              row.text("state") == "removing", let currentValue = row.text("checkpoint") else {
+            throw StateStoreError.invalidState("cleanup is not removing")
+        }
+        let current = order.firstIndex(of: currentValue) ?? 0
+        guard requested >= current, requested <= current + 1 else {
+            throw StateStoreError.invalidInput("cleanup checkpoint transition")
+        }
+        if requested == current, currentValue == checkpoint { return }
+        guard try database.execute(
+            """
+            UPDATE cleanup_intents SET checkpoint=?,retry_after=NULL,last_error=NULL,
+                attempt_count=0 WHERE vm_id=? AND state='removing' AND checkpoint=?;
+            """, [.text(checkpoint), .text(vmID), .text(currentValue)]) == 1 else {
+            throw StateStoreError.busy
+        }
+    }
+
+    public func recordCleanupFailure(
+        vmID: String, checkpoint: String, retryAfter: String, errorCode: String
+    ) throws -> CleanupIntentSnapshot {
+        try requireNonempty([vmID, checkpoint, retryAfter, errorCode])
+        guard errorCode.utf8.count <= 64,
+              errorCode.utf8.allSatisfy({
+                  ($0 >= 65 && $0 <= 90) || ($0 >= 48 && $0 <= 57) || $0 == 95
+              }) else {
+            throw StateStoreError.invalidInput("cleanup error code")
+        }
+        guard try database.execute(
+            """
+            UPDATE cleanup_intents SET checkpoint=?,retry_after=?,last_error=?,
+                attempt_count=attempt_count+1
+            WHERE vm_id=? AND state IN ('waiting_termination','removing');
+            """, [.text(checkpoint), .text(retryAfter), .text(errorCode),
+                   .text(vmID)]) == 1 else {
+            throw StateStoreError.invalidState("cleanup is not retryable")
+        }
+        guard let result = try cleanupIntent(vmID: vmID) else {
+            throw StateStoreError.notFound("cleanup \(vmID)")
+        }
+        return result
+    }
+
+    public func discardUnmaterializedWritableDisk(
+        id: String, preparationOperationID: String, completedAt: String
+    ) throws -> DiskSnapshot {
+        try requireNonempty([id, preparationOperationID, completedAt])
+        try database.transaction {
+            guard let row = try database.rows(
+                "SELECT kind,state,file_identity FROM disks WHERE id=?;", [.text(id)]).first,
+                  row.text("kind") == DiskKind.writable.rawValue,
+                  row.text("state") == DiskState.preparing.rawValue,
+                  row.text("file_identity") == nil,
+                  try database.scalarInt(
+                    """
+                    SELECT count(*) FROM leases WHERE disk_id=? AND operation_id=?
+                      AND released_at IS NULL;
+                    """, [.text(id), .text(preparationOperationID)]) == 1 else {
+                throw StateStoreError.invalidState("writable preparation cannot be discarded")
+            }
+            try database.execute(
+                "UPDATE disks SET state='deleted' WHERE id=?;", [.text(id)])
+            try database.execute(
+                """
+                UPDATE leases SET released_at=? WHERE disk_id=? AND operation_id=?
+                  AND released_at IS NULL;
+                """, [.text(completedAt), .text(id), .text(preparationOperationID)])
+        }
+        return try disk(id: id)
     }
 
     @discardableResult
@@ -2130,7 +2322,8 @@ public actor StateStore {
                 guard try database.execute(
                     """
                     UPDATE cleanup_intents SET state='removing',
-                        checkpoint='termination-confirmed',last_error=?
+                        checkpoint='termination-confirmed',last_error=?,retry_after=NULL,
+                        attempt_count=0
                     WHERE vm_id=? AND state IN ('armed','waiting_termination');
                     """, [optional(failureCode), .text(identity.vmID)]) == 1 else {
                     throw StateStoreError.constraint("job cleanup intent missing")
@@ -2190,7 +2383,8 @@ public actor StateStore {
                 guard try database.execute(
                     """
                     UPDATE cleanup_intents SET operation_id=?,state='removing',
-                        checkpoint='deletion-recorded' WHERE vm_id=?;
+                        checkpoint='deletion-recorded',retry_after=NULL,last_error=NULL,
+                        attempt_count=0 WHERE vm_id=?;
                     """, [.text(request.id), .text(request.vmID)]) == 1 else {
                     throw StateStoreError.constraint("cleanup intent cannot begin deletion")
                 }
@@ -2250,7 +2444,8 @@ public actor StateStore {
             guard try database.execute(
                 """
                 UPDATE cleanup_intents SET state='done',checkpoint='deleted',
-                    retry_after=NULL,last_error=NULL WHERE vm_id=? AND state='removing';
+                    retry_after=NULL,last_error=NULL,attempt_count=0
+                    WHERE vm_id=? AND state='removing';
                 """, [.text(vmID)]) == 1 else {
                 throw StateStoreError.constraint("cleanup intent is not removing")
             }
@@ -2304,17 +2499,19 @@ public actor StateStore {
     public func cleanupIntent(vmID: String) throws -> CleanupIntentSnapshot? {
         guard let row = try database.rows(
             """
-            SELECT vm_id,operation_id,state,checkpoint,retry_after,last_error
+            SELECT vm_id,operation_id,state,checkpoint,retry_after,last_error,attempt_count
             FROM cleanup_intents WHERE vm_id=?;
             """, [.text(vmID)]).first else { return nil }
         guard let identifier = row.text("vm_id"), let state = row.text("state"),
-              let checkpoint = row.text("checkpoint") else {
+              let checkpoint = row.text("checkpoint"),
+              let attemptCount = row.integer("attempt_count") else {
             throw StateStoreError.sqlite(code: 20, message: "invalid cleanup row")
         }
         return CleanupIntentSnapshot(
             vmID: identifier, operationID: row.text("operation_id"),
             state: state, checkpoint: checkpoint,
-            retryAfter: row.text("retry_after"), lastError: row.text("last_error"))
+            retryAfter: row.text("retry_after"), lastError: row.text("last_error"),
+            attemptCount: attemptCount)
     }
 
     public func recoveryInventory() throws -> [RecoveryRunSnapshot] {

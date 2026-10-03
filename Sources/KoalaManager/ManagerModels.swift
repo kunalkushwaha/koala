@@ -130,6 +130,10 @@ public protocol PrimaryExecutionLaunching: Sendable {
     ) async throws -> PrimaryExecutionOutcome
 }
 
+public protocol JobCleanupScheduling: Sendable {
+    func notifyCleanup(vmID: String) async
+}
+
 public struct ManagerStartRequest: Sendable {
     public let run: RunCreation
     public let expectedFilesystemDevice: UInt64

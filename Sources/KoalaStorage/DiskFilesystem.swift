@@ -103,7 +103,10 @@ enum DiskFilesystem {
 
     static func acquireLease(_ url: URL, disk: DiskSnapshot) throws -> DiskFileLease {
         let descriptor = open(url.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else { throw mappedPOSIX("open disk lease") }
+        guard descriptor >= 0 else {
+            if errno == ELOOP { throw StorageError.unsafePath(url.path) }
+            throw mappedPOSIX("open disk lease")
+        }
         var value = stat()
         guard fstat(descriptor, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
               value.st_uid == geteuid(), Int64(value.st_size) == disk.capacityBytes,
@@ -141,6 +144,19 @@ enum DiskFilesystem {
         }
         guard unlink(url.path) == 0 else { throw mappedPOSIX("remove staging file") }
         try syncDirectory(url.deletingLastPathComponent())
+    }
+
+    static func ownedRegularFileExists(_ url: URL) throws -> Bool {
+        var value = stat()
+        guard lstat(url.path, &value) == 0 else {
+            if errno == ENOENT { return false }
+            throw mappedPOSIX("inspect disk path")
+        }
+        guard (value.st_mode & S_IFMT) == S_IFREG, value.st_uid == geteuid(),
+              (value.st_mode & 0o777) == 0o600 else {
+            throw StorageError.unsafePath(url.path)
+        }
+        return true
     }
 
     static func identity(_ value: stat) -> String {

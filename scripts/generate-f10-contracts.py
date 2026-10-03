@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 
-GENERATOR_VERSION = 4
+GENERATOR_VERSION = 5
 
 
 class DuplicateKey(ValueError):

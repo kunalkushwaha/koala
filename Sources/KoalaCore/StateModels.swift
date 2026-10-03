@@ -200,6 +200,7 @@ public struct CleanupIntentSnapshot: Codable, Equatable, Sendable {
     public let checkpoint: String
     public let retryAfter: String?
     public let lastError: String?
+    public let attemptCount: Int64
 }
 
 public struct DiskCreation: Sendable {

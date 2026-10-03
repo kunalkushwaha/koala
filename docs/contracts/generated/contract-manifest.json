@@ -21,6 +21,11 @@
       "sizeBytes": 626
     },
     {
+      "path": "state-v4.sql",
+      "sha256": "46e41a4c8da3e378905fe171434062426f60b15e81cf6361bf3c2c151b5c0d1d",
+      "sizeBytes": 203
+    },
+    {
       "path": "state.sql",
       "sha256": "bc915142532ae32b2199f44a5f4fc321ee34fb0b987520b2c69671e9d56b0192",
       "sizeBytes": 8121
@@ -201,6 +206,6 @@
       "sizeBytes": 832
     }
   ],
-  "generatorVersion": 4,
+  "generatorVersion": 5,
   "schemaVersion": 1
 }

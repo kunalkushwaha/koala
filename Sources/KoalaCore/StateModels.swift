@@ -103,6 +103,59 @@ public struct VMCurrentSpecSnapshot: Codable, Equatable, Sendable {
     public let createdAt: String
 }
 
+public struct RuntimeUpdateRequest: Sendable {
+    public let operationID: String
+    public let vmID: String
+    public let expectedGeneration: Int64
+    public let targetRuntimeDigest: String
+    public let rollback: Bool
+    public let createdAt: String
+    public let idempotencyScope: String?
+    public let idempotencyKey: String?
+    public let requestDigest: String?
+
+    public init(
+        operationID: String, vmID: String, expectedGeneration: Int64,
+        targetRuntimeDigest: String, rollback: Bool, createdAt: String,
+        idempotencyScope: String? = nil, idempotencyKey: String? = nil,
+        requestDigest: String? = nil
+    ) {
+        self.operationID = operationID
+        self.vmID = vmID
+        self.expectedGeneration = expectedGeneration
+        self.targetRuntimeDigest = targetRuntimeDigest
+        self.rollback = rollback
+        self.createdAt = createdAt
+        self.idempotencyScope = idempotencyScope
+        self.idempotencyKey = idempotencyKey
+        self.requestDigest = requestDigest
+    }
+}
+
+public struct RuntimeUpdateIntentSnapshot: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let operationID: String
+    public let vmID: String
+    public let expectedGeneration: Int64
+    public let currentRuntimeDigest: String
+    public let targetRuntimeDigest: String
+    public let rollback: Bool
+    public let createdAt: String
+}
+
+public struct RuntimeUpdateAcceptanceResult: Sendable {
+    public let operation: OperationSnapshot
+    public let vmID: String
+    public let intent: RuntimeUpdateIntentSnapshot?
+    public let replayed: Bool
+}
+
+public struct RuntimeUpdateCommitResult: Codable, Equatable, Sendable {
+    public let vmId: String
+    public let generation: Int64
+    public let runtimeDigest: String
+}
+
 public struct LifecycleOperationRequest: Sendable {
     public let id: String
     public let vmID: String
@@ -444,6 +497,9 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
     case journalGap(expected: Int64, found: Int64)
     case journalConflict(sequence: Int64)
     case idempotencyConflict
+    case invalidState(String)
+    case artifactUnavailable
+    case rollbackNotRetained
     case insufficientMemory(requested: Int64, available: Int64)
     case insufficientDisk(requested: Int64, available: Int64)
     case arithmeticOverflow
@@ -466,6 +522,9 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
             "worker journal gap: expected \(expected), found \(found)"
         case .journalConflict(let sequence): "worker journal conflict at \(sequence)"
         case .idempotencyConflict: "idempotency key was used for a different request"
+        case .invalidState(let state): "operation is invalid while VM is \(state)"
+        case .artifactUnavailable: "required artifact is unavailable"
+        case .rollbackNotRetained: "runtime rollback target is not retained"
         case .insufficientMemory(let requested, let available):
             "insufficient memory: requested \(requested), available \(available)"
         case .insufficientDisk(let requested, let available):
@@ -481,6 +540,10 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
     case afterCreateRowsBeforeCommit
     case afterCreateCommit
     case afterMigrationDDLBeforeCommit
+    case afterRuntimeUpdateAcceptanceRowsBeforeCommit
+    case afterRuntimeUpdateAcceptanceCommit
+    case afterRuntimeUpdateCommitRowsBeforeCommit
+    case afterRuntimeUpdateCommitCommit
 }
 
 @_spi(Testing) public struct StateStoreTestingOptions: Sendable {

@@ -215,6 +215,338 @@ public actor StateStore {
         }
     }
 
+    public func beginRuntimeUpdate(
+        _ request: RuntimeUpdateRequest
+    ) throws -> RuntimeUpdateAcceptanceResult {
+        try requireNonempty([
+            request.operationID, request.vmID, request.targetRuntimeDigest,
+            request.createdAt,
+        ])
+        guard request.expectedGeneration > 0,
+              Self.validSHA256Digest(request.targetRuntimeDigest) else {
+            throw StateStoreError.invalidInput("runtime update identity")
+        }
+        let hasAnyIdempotency = request.idempotencyScope != nil
+            || request.idempotencyKey != nil || request.requestDigest != nil
+        let hasAllIdempotency = request.idempotencyScope != nil
+            && request.idempotencyKey != nil && request.requestDigest != nil
+        guard !hasAnyIdempotency || hasAllIdempotency else {
+            throw StateStoreError.invalidInput("incomplete idempotency identity")
+        }
+        if let key = request.idempotencyKey {
+            guard !key.isEmpty, key.utf8.count <= 255 else {
+                throw StateStoreError.invalidInput("idempotency key length")
+            }
+        }
+        let result = try database.transaction {
+            try database.execute(
+                "DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at<=?;",
+                [.text(request.createdAt)])
+            if let scope = request.idempotencyScope,
+               let key = request.idempotencyKey,
+               let digest = request.requestDigest,
+               let existing = try database.rows(
+                    """
+                    SELECT request_digest,operation_id FROM idempotency_keys
+                    WHERE scope=? AND key=?;
+                    """, [.text(scope), .text(key)]).first {
+                guard existing.text("request_digest") == digest else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                guard let operationID = existing.text("operation_id") else {
+                    throw StateStoreError.sqlite(code: 20, message: "idempotency operation missing")
+                }
+                let operation = try operationSnapshot(id: operationID)
+                guard operation.kind == "runtime.update" else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                guard let vmID = operation.vmID else {
+                    throw StateStoreError.sqlite(code: 20, message: "runtime update VM missing")
+                }
+                return RuntimeUpdateAcceptanceResult(
+                    operation: operation, vmID: vmID,
+                    intent: try? decodeRuntimeUpdateIntent(operationID: operationID),
+                    replayed: true)
+            }
+
+            guard let row = try database.rows(
+                """
+                SELECT v.current_spec_generation,v.observed_state,s.runtime_digest
+                FROM vms v JOIN vm_specs s
+                  ON s.vm_id=v.id AND s.generation=v.current_spec_generation
+                WHERE v.id=? AND v.deleted_at IS NULL;
+                """, [.text(request.vmID)]).first,
+                  let actual = row.integer("current_spec_generation"),
+                  let state = row.text("observed_state"),
+                  let currentDigest = row.text("runtime_digest") else {
+                throw StateStoreError.notFound("vm \(request.vmID)")
+            }
+            guard actual == request.expectedGeneration else {
+                throw StateStoreError.generationConflict(
+                    expected: request.expectedGeneration, actual: actual)
+            }
+            try requireRuntimeUpdateState(vmID: request.vmID, state: state)
+            guard try database.scalarInt(
+                """
+                SELECT count(*) FROM operations
+                WHERE vm_id=? AND kind='runtime.update' AND state IN ('pending','running');
+                """, [.text(request.vmID)]) == 0 else {
+                throw StateStoreError.invalidState(state)
+            }
+            guard currentDigest != request.targetRuntimeDigest else {
+                throw StateStoreError.invalidInput("runtime target is already selected")
+            }
+            guard try runtimeArtifactExists(request.targetRuntimeDigest) else {
+                throw StateStoreError.artifactUnavailable
+            }
+            if request.rollback {
+                let retained = try database.scalarInt(
+                    """
+                    SELECT count(*) FROM vm_specs
+                    WHERE vm_id=? AND generation<? AND runtime_digest=?;
+                    """, [.text(request.vmID), .integer(actual),
+                           .text(request.targetRuntimeDigest)])
+                guard retained > 0 else { throw StateStoreError.rollbackNotRetained }
+            }
+            let intent = RuntimeUpdateIntentSnapshot(
+                schemaVersion: 1, operationID: request.operationID,
+                vmID: request.vmID, expectedGeneration: actual,
+                currentRuntimeDigest: currentDigest,
+                targetRuntimeDigest: request.targetRuntimeDigest,
+                rollback: request.rollback, createdAt: request.createdAt)
+            let intentJSON = try canonicalObjectData(intent)
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,kind,state,checkpoint,result_json,created_at)
+                VALUES (?,?,'runtime.update','pending','accepted',?,?);
+                """, [.text(request.operationID), .text(request.vmID),
+                       .text(String(decoding: intentJSON, as: UTF8.self)),
+                       .text(request.createdAt)])
+            if let scope = request.idempotencyScope,
+               let key = request.idempotencyKey,
+               let digest = request.requestDigest {
+                try database.execute(
+                    """
+                    INSERT INTO idempotency_keys
+                      (scope,key,request_digest,operation_id,expires_at)
+                    VALUES (?,?,?,?,NULL);
+                    """, [.text(scope), .text(key), .text(digest),
+                           .text(request.operationID)])
+            }
+            try database.execute(
+                """
+                INSERT INTO artifact_refs(digest,owner_kind,owner_id)
+                VALUES (?,'operation',?);
+                """, [.text(request.targetRuntimeDigest), .text(request.operationID)])
+            crashIfRequested(.afterRuntimeUpdateAcceptanceRowsBeforeCommit)
+            return RuntimeUpdateAcceptanceResult(
+                operation: try operationSnapshot(id: request.operationID),
+                vmID: request.vmID, intent: intent, replayed: false)
+        }
+        crashIfRequested(.afterRuntimeUpdateAcceptanceCommit)
+        return result
+    }
+
+    public func replayRuntimeUpdate(
+        scope: String, key: String, requestDigest: String, at timestamp: String
+    ) throws -> RuntimeUpdateAcceptanceResult? {
+        try requireNonempty([scope, key, requestDigest, timestamp])
+        guard key.utf8.count <= 255 else {
+            throw StateStoreError.invalidInput("idempotency key length")
+        }
+        return try database.transaction {
+            try database.execute(
+                "DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at<=?;",
+                [.text(timestamp)])
+            guard let existing = try database.rows(
+                """
+                SELECT request_digest,operation_id FROM idempotency_keys
+                WHERE scope=? AND key=?;
+                """, [.text(scope), .text(key)]).first else { return nil }
+            guard existing.text("request_digest") == requestDigest else {
+                throw StateStoreError.idempotencyConflict
+            }
+            guard let operationID = existing.text("operation_id") else {
+                throw StateStoreError.sqlite(code: 20, message: "idempotency operation missing")
+            }
+            let operation = try operationSnapshot(id: operationID)
+            guard operation.kind == "runtime.update" else {
+                throw StateStoreError.idempotencyConflict
+            }
+            guard let vmID = operation.vmID else {
+                throw StateStoreError.sqlite(code: 20, message: "runtime update VM missing")
+            }
+            return RuntimeUpdateAcceptanceResult(
+                operation: operation, vmID: vmID,
+                intent: try? decodeRuntimeUpdateIntent(operationID: operationID),
+                replayed: true)
+        }
+    }
+
+    public func runtimeUpdatesForRecovery() throws -> [RuntimeUpdateIntentSnapshot] {
+        let rows = try database.rows(
+            """
+            SELECT id FROM operations
+            WHERE kind='runtime.update' AND state IN ('pending','running')
+            ORDER BY created_at,id;
+            """)
+        return try rows.map { row in
+            guard let operationID = row.text("id") else {
+                throw StateStoreError.sqlite(code: 20, message: "runtime update ID missing")
+            }
+            return try decodeRuntimeUpdateIntent(operationID: operationID)
+        }
+    }
+
+    public func runtimeUpdateIntent(
+        operationID: String
+    ) throws -> RuntimeUpdateIntentSnapshot {
+        try decodeRuntimeUpdateIntent(operationID: operationID)
+    }
+
+    public func commitRuntimeUpdate(
+        operationID: String, completedAt: String, idempotencyExpiresAt: String
+    ) throws -> RuntimeUpdateCommitResult {
+        try requireNonempty([operationID, completedAt, idempotencyExpiresAt])
+        let result = try database.transaction {
+            let operation = try operationSnapshot(id: operationID)
+            guard operation.kind == "runtime.update",
+                  [.pending, .running].contains(operation.state) else {
+                throw StateStoreError.invalidInput("runtime update is not active")
+            }
+            let intent = try decodeRuntimeUpdateIntent(operationID: operationID)
+            guard let row = try database.rows(
+                """
+                SELECT v.current_spec_generation,v.observed_state,
+                       s.normalized_json,s.image_digest,s.runtime_digest,s.profile_id
+                FROM vms v JOIN vm_specs s
+                  ON s.vm_id=v.id AND s.generation=v.current_spec_generation
+                WHERE v.id=? AND v.deleted_at IS NULL;
+                """, [.text(intent.vmID)]).first,
+                  let generation = row.integer("current_spec_generation"),
+                  let state = row.text("observed_state"),
+                  let normalized = row.text("normalized_json"),
+                  let imageDigest = row.text("image_digest"),
+                  let runtimeDigest = row.text("runtime_digest"),
+                  let profileID = row.text("profile_id") else {
+                throw StateStoreError.notFound("vm \(intent.vmID)")
+            }
+            guard generation == intent.expectedGeneration,
+                  runtimeDigest == intent.currentRuntimeDigest else {
+                throw StateStoreError.generationConflict(
+                    expected: intent.expectedGeneration, actual: generation)
+            }
+            try requireRuntimeUpdateState(vmID: intent.vmID, state: state)
+            guard try database.scalarInt(
+                """
+                SELECT count(*) FROM operations
+                WHERE vm_id=? AND kind='runtime.update'
+                  AND state IN ('pending','running') AND id<>?;
+                """, [.text(intent.vmID), .text(operationID)]) == 0 else {
+                throw StateStoreError.invalidState(state)
+            }
+            guard try runtimeArtifactExists(intent.targetRuntimeDigest) else {
+                throw StateStoreError.artifactUnavailable
+            }
+            if intent.rollback {
+                let retained = try database.scalarInt(
+                    """
+                    SELECT count(*) FROM vm_specs
+                    WHERE vm_id=? AND generation<? AND runtime_digest=?;
+                    """, [.text(intent.vmID), .integer(generation),
+                           .text(intent.targetRuntimeDigest)])
+                guard retained > 0 else { throw StateStoreError.rollbackNotRetained }
+            }
+            guard generation < Int64.max else { throw StateStoreError.arithmeticOverflow }
+            let next = generation + 1
+            let updatedSpec = try Self.replacingRuntimeDigest(
+                in: normalized, with: intent.targetRuntimeDigest)
+            try database.execute(
+                """
+                INSERT INTO vm_specs
+                  (vm_id,generation,normalized_json,image_digest,runtime_digest,profile_id,created_at)
+                VALUES (?,?,?,?,?,?,?);
+                """, [.text(intent.vmID), .integer(next), .text(updatedSpec),
+                       .text(imageDigest), .text(intent.targetRuntimeDigest),
+                       .text(profileID), .text(completedAt)])
+            guard try database.execute(
+                """
+                UPDATE vms
+                SET current_spec_generation=?,
+                    observed_state=CASE WHEN observed_state='Failed' THEN 'Stopped'
+                                        ELSE observed_state END
+                WHERE id=? AND current_spec_generation=?;
+                """, [.integer(next), .text(intent.vmID), .integer(generation)]) == 1 else {
+                throw StateStoreError.generationConflict(
+                    expected: generation, actual: generation + 1)
+            }
+            try database.execute(
+                """
+                INSERT OR IGNORE INTO artifact_refs(digest,owner_kind,owner_id)
+                VALUES (?,'vm_spec',?);
+                """, [.text(intent.targetRuntimeDigest), .text("\(intent.vmID):\(next)")])
+            try database.execute(
+                """
+                INSERT OR IGNORE INTO artifact_refs(digest,owner_kind,owner_id)
+                VALUES (?,'rollback',?);
+                """, [.text(runtimeDigest), .text("\(intent.vmID):\(generation)")])
+            try database.execute(
+                "DELETE FROM artifact_refs WHERE digest=? AND owner_kind='operation' AND owner_id=?;",
+                [.text(intent.targetRuntimeDigest), .text(operationID)])
+            let result = RuntimeUpdateCommitResult(
+                vmId: intent.vmID, generation: next,
+                runtimeDigest: intent.targetRuntimeDigest)
+            let resultJSON = try canonicalObjectData(result)
+            try database.execute(
+                """
+                UPDATE operations
+                SET state='succeeded',checkpoint='committed',result_json=?,
+                    error_code=NULL,completed_at=?
+                WHERE id=?;
+                """, [.text(String(decoding: resultJSON, as: UTF8.self)),
+                       .text(completedAt), .text(operationID)])
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                [.text(idempotencyExpiresAt), .text(operationID)])
+            crashIfRequested(.afterRuntimeUpdateCommitRowsBeforeCommit)
+            return result
+        }
+        crashIfRequested(.afterRuntimeUpdateCommitCommit)
+        return result
+    }
+
+    @discardableResult
+    public func failRuntimeUpdate(
+        operationID: String, errorCode: String, completedAt: String,
+        idempotencyExpiresAt: String
+    ) throws -> OperationSnapshot {
+        try requireNonempty([operationID, errorCode, completedAt, idempotencyExpiresAt])
+        return try database.transaction {
+            let operation = try operationSnapshot(id: operationID)
+            if [.succeeded, .failed, .cancelled].contains(operation.state) {
+                return operation
+            }
+            guard operation.kind == "runtime.update" else {
+                throw StateStoreError.invalidInput("operation is not a runtime update")
+            }
+            let intent = try decodeRuntimeUpdateIntent(operationID: operationID)
+            try database.execute(
+                "DELETE FROM artifact_refs WHERE digest=? AND owner_kind='operation' AND owner_id=?;",
+                [.text(intent.targetRuntimeDigest), .text(operationID)])
+            try database.execute(
+                """
+                UPDATE operations
+                SET state='failed',checkpoint='verification-failed',error_code=?,completed_at=?
+                WHERE id=?;
+                """, [.text(errorCode), .text(completedAt), .text(operationID)])
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                [.text(idempotencyExpiresAt), .text(operationID)])
+            return try operationSnapshot(id: operationID)
+        }
+    }
+
     public func createDisk(_ request: DiskCreation) throws {
         guard request.capacityBytes > 0 else {
             throw StateStoreError.invalidInput("disk capacity must be positive")
@@ -1943,6 +2275,81 @@ public actor StateStore {
               (information.st_mode & S_IFMT) == S_IFREG,
               information.st_uid == geteuid() else {
             throw StateStoreError.invalidInput("state file must be an owned regular file")
+        }
+    }
+
+    private func decodeRuntimeUpdateIntent(
+        operationID: String
+    ) throws -> RuntimeUpdateIntentSnapshot {
+        guard let row = try database.rows(
+            "SELECT kind,result_json FROM operations WHERE id=?;",
+            [.text(operationID)]).first,
+              row.text("kind") == "runtime.update",
+              let result = row.text("result_json"),
+              let data = result.data(using: .utf8),
+              let intent = try? JSONDecoder().decode(
+                RuntimeUpdateIntentSnapshot.self, from: data),
+              intent.schemaVersion == 1,
+              intent.operationID == operationID else {
+            throw StateStoreError.invalidInput("runtime update intent")
+        }
+        return intent
+    }
+
+    private func requireRuntimeUpdateState(vmID: String, state: String) throws {
+        guard state == VMObservedState.stopped.rawValue
+                || state == VMObservedState.failed.rawValue else {
+            throw StateStoreError.invalidState(state)
+        }
+        let live = try database.scalarInt(
+            """
+            SELECT count(*) FROM runs r
+            WHERE r.vm_id=? AND (
+              r.termination_confirmed_at IS NULL OR
+              EXISTS (SELECT 1 FROM leases l WHERE l.run_id=r.id AND l.released_at IS NULL) OR
+              EXISTS (SELECT 1 FROM reservations q
+                      WHERE q.run_id=r.id AND q.released_at IS NULL)
+            );
+            """, [.text(vmID)])
+        guard live == 0 else { throw StateStoreError.invalidState(state) }
+    }
+
+    private func runtimeArtifactExists(_ digest: String) throws -> Bool {
+        try database.scalarInt(
+            "SELECT count(*) FROM artifacts WHERE digest=? AND kind='runtime-bundle';",
+            [.text(digest)]) == 1
+    }
+
+    private func canonicalObjectData<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(value)
+        _ = try CanonicalJSON.objectString(data)
+        return data
+    }
+
+    private static func replacingRuntimeDigest(
+        in normalizedJSON: String, with digest: String
+    ) throws -> String {
+        let document: StrictJSONDocument
+        do {
+            document = try StrictJSONDocument.parse(Data(normalizedJSON.utf8))
+        } catch {
+            throw StateStoreError.invalidInput("stored VM spec is invalid")
+        }
+        guard case .object(var root) = document.root else {
+            throw StateStoreError.invalidInput("stored VM spec is not an object")
+        }
+        root["runtime"] = .object(["bundleDigest": .string(digest)])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(JSONNode.object(root)), as: UTF8.self)
+    }
+
+    private static func validSHA256Digest(_ value: String) -> Bool {
+        guard value.utf8.count == 71, value.hasPrefix("sha256:") else { return false }
+        return value.dropFirst(7).utf8.allSatisfy {
+            ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102)
         }
     }
 

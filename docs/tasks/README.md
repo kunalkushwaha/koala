@@ -1,9 +1,9 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C09, C10A, W06A and W07A are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C09, C10A–C10B, W06A and W07A are Complete**; phase 1 is closed and phase 2 is underway.
 
-Next: implement and complete **[C10B — runtime selection and rollback
-transaction](C10B.md)**, then close Phase 2 with C10C. Every task follows
+Next: implement and complete **[C10C — production runtime resolver and real
+update/rollback boot](C10C.md)** to close Phase 2. Every task follows
 **design → implement → test → verify → review**.
 
 ## How to use this backlog

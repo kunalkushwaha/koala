@@ -19,6 +19,17 @@ public struct OperationReceipt: Codable, Equatable, Sendable {
     public let kind: String
     public let resourceId: String?
     public let replayed: Bool
+
+    public init(
+        operationId: String, state: String, kind: String,
+        resourceId: String?, replayed: Bool
+    ) {
+        self.operationId = operationId
+        self.state = state
+        self.kind = kind
+        self.resourceId = resourceId
+        self.replayed = replayed
+    }
 }
 
 public struct CancellationReceipt: Codable, Equatable, Sendable {

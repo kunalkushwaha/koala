@@ -19,6 +19,7 @@ let package = Package(
         .library(name: "KoalaResources", targets: ["KoalaResources"]),
         .library(name: "KoalaManager", targets: ["KoalaManager"]),
         .library(name: "KoalaRuntime", targets: ["KoalaRuntime"]),
+        .library(name: "KoalaRuntimeUpdate", targets: ["KoalaRuntimeUpdate"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -43,6 +44,9 @@ let package = Package(
         .executable(
             name: "koala-lifecycle-fixture",
             targets: ["KoalaLifecycleFixture"]),
+        .executable(
+            name: "koala-runtime-update-fixture",
+            targets: ["KoalaRuntimeUpdateFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -111,6 +115,10 @@ let package = Package(
             dependencies: ["KoalaCore", "KoalaManager", "KoalaResources", "KoalaWorker"],
             linkerSettings: [.linkedFramework("Security")]
         ),
+        .target(
+            name: "KoalaRuntimeUpdate",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle"]
+        ),
         .executableTarget(
             name: "KoalaHarness",
             path: "Sources/KoalaHarness"
@@ -175,6 +183,12 @@ let package = Package(
                 "KoalaCore", "KoalaManager", "KoalaResources", "KoalaRuntime", "KoalaWorker",
             ]
         ),
+        .executableTarget(
+            name: "KoalaRuntimeUpdateFixture",
+            dependencies: [
+                "KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaRuntimeUpdate",
+            ]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -233,6 +247,10 @@ let package = Package(
         .testTarget(
             name: "KoalaRuntimeTests",
             dependencies: ["KoalaCore", "KoalaManager", "KoalaRuntime", "KoalaWorker"]
+        ),
+        .testTarget(
+            name: "KoalaRuntimeUpdateTests",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaRuntimeUpdate"]
         ),
     ]
 )

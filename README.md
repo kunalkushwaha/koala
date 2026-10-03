@@ -39,6 +39,7 @@ scripts/run-experiment.sh example .artifacts/f01/bin/koala-harness self-test
 Ad-hoc signing verifies the local feasibility path only. Developer ID signing,
 notarization and distribution packaging remain in task R02. F01 through F11 are
 complete; their task records contain the measured evidence and the Phase 1 go
-decision. Phase 2 has completed the durable store in [C01](docs/tasks/C01.md)
-and local API foundation in [C02](docs/tasks/C02.md). Image ingestion begins in
-C03.
+decision. Phase 2 has completed durable lifecycle and recovery through
+[C09](docs/tasks/C09.md), signed runtime verification in
+[C10A](docs/tasks/C10A.md), and atomic runtime selection/rollback in
+[C10B](docs/tasks/C10B.md). C10C is the next production boot milestone.

@@ -9,6 +9,7 @@ let package = Package(
         .executable(name: "koala-harness", targets: ["KoalaHarness"]),
         .library(name: "KoalaCore", targets: ["KoalaCore"]),
         .library(name: "KoalaAPI", targets: ["KoalaAPI"]),
+        .library(name: "KoalaConfiguration", targets: ["KoalaConfiguration"]),
         .library(name: "KoalaImage", targets: ["KoalaImage"]),
         .library(name: "KoalaStorage", targets: ["KoalaStorage"]),
         .library(name: "KoalaNetwork", targets: ["KoalaNetwork"]),
@@ -17,6 +18,9 @@ let package = Package(
         .library(name: "KoalaManager", targets: ["KoalaManager"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
+        .executable(
+            name: "koala-configuration-fixture",
+            targets: ["KoalaConfigurationFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
         .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
@@ -41,6 +45,10 @@ let package = Package(
         ),
         .target(
             name: "KoalaAPI",
+            dependencies: ["KoalaCore"]
+        ),
+        .target(
+            name: "KoalaConfiguration",
             dependencies: ["KoalaCore"]
         ),
         .target(
@@ -92,6 +100,10 @@ let package = Package(
             dependencies: ["KoalaAPI", "KoalaCore"]
         ),
         .executableTarget(
+            name: "KoalaConfigurationFixture",
+            dependencies: ["KoalaConfiguration"]
+        ),
+        .executableTarget(
             name: "KoalaImageFixture",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage"],
             linkerSettings: [.linkedFramework("Security")]
@@ -136,6 +148,10 @@ let package = Package(
         .testTarget(
             name: "KoalaAPITests",
             dependencies: ["KoalaAPI", "KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaConfigurationTests",
+            dependencies: ["KoalaConfiguration", "KoalaCore"]
         ),
         .testTarget(
             name: "KoalaImageTests",

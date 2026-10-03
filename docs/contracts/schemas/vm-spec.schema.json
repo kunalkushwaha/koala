@@ -7,7 +7,7 @@
           "additionalProperties": false,
           "properties": {
             "digest": {
-              "pattern": "^sha256:[0-9a-f]{64}$",
+              "pattern": "^sha256:[0-9a-f]{64}$(?![\\s\\S])",
               "type": "string"
             },
             "kind": {
@@ -37,9 +37,10 @@
             "maxLength": 256,
             "type": "string"
           },
+          "default": {},
           "maxProperties": 64,
           "propertyNames": {
-            "pattern": "^[a-zA-Z0-9./_-]{1,128}$"
+            "pattern": "^[a-zA-Z0-9./_-]{1,128}$(?![\\s\\S])"
           },
           "type": "object"
         },
@@ -51,13 +52,19 @@
           ]
         },
         "name": {
-          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$(?![\\s\\S])",
           "type": "string"
         },
         "network": {
           "additionalProperties": false,
+          "default": {
+            "allow": [],
+            "internet": true,
+            "publish": []
+          },
           "properties": {
             "allow": {
+              "default": [],
               "items": {
                 "oneOf": [
                   {
@@ -140,9 +147,11 @@
               "type": "array"
             },
             "internet": {
+              "default": true,
               "type": "boolean"
             },
             "publish": {
+              "default": [],
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -182,15 +191,12 @@
               "type": "array"
             }
           },
-          "required": [
-            "internet",
-            "allow",
-            "publish"
-          ],
+          "required": [],
           "type": "object"
         },
         "process": {
           "additionalProperties": false,
+          "default": {},
           "properties": {
             "arguments": {
               "items": {
@@ -276,7 +282,7 @@
           "additionalProperties": false,
           "properties": {
             "bundleDigest": {
-              "pattern": "^sha256:[0-9a-f]{64}$",
+              "pattern": "^sha256:[0-9a-f]{64}$(?![\\s\\S])",
               "type": "string"
             }
           },
@@ -286,6 +292,7 @@
           "type": "object"
         },
         "secrets": {
+          "default": [],
           "items": {
             "oneOf": [
               {
@@ -299,7 +306,7 @@
                     "const": "file"
                   },
                   "name": {
-                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$(?![\\s\\S])",
                     "type": "string"
                   }
                 },
@@ -317,11 +324,11 @@
                     "const": "environment"
                   },
                   "name": {
-                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$(?![\\s\\S])",
                     "type": "string"
                   },
                   "variable": {
-                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])",
                     "type": "string"
                   }
                 },
@@ -338,6 +345,7 @@
           "type": "array"
         },
         "shares": {
+          "default": [],
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -364,6 +372,7 @@
           "type": "array"
         },
         "volumes": {
+          "default": [],
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -372,7 +381,7 @@
                 "type": "string"
               },
               "name": {
-                "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                "pattern": "^[a-z][a-z0-9-]{0,62}$(?![\\s\\S])",
                 "type": "string"
               },
               "readOnly": {
@@ -393,15 +402,7 @@
       "required": [
         "name",
         "mode",
-        "profile",
-        "image",
-        "resources",
-        "process",
-        "network",
-        "shares",
-        "volumes",
-        "secrets",
-        "labels"
+        "image"
       ],
       "type": "object"
     }

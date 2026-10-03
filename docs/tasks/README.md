@@ -1,6 +1,6 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08 and C09A–C09B are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08, C09A–C09B and W07A are Complete**; phase 1 is closed and phase 2 is underway.
 
 Next: design and complete **C09C — production launchd and worker-process
 recovery**, the final bounded child of [C09 — manager lifecycle and crash
@@ -86,6 +86,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W05](W05.md) | Explicit VirtioFS directory grants | [C09](C09.md), [W01](W01.md) |
 | [W06](W06.md) | Explicit guest secrets and host credential isolation | [C03](C03.md), [W01](W01.md) |
 | [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md) |
+| [W07A](W07A.md) | Strict configuration parsing and normalization | [F10](F10.md), [C01](C01.md) |
 | [W08](W08.md) | Logs, audit events and bounded retention | [W01](W01.md), [C02](C02.md) |
 | [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 

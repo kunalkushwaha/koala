@@ -27,8 +27,8 @@
     },
     {
       "path": "schemas/configuration.schema.json",
-      "sha256": "c23cd1db3e6a5593a024194fcc63b2fe770c75a61a448fd4fa5520aceaf765d4",
-      "sizeBytes": 2963
+      "sha256": "72a6efb9cf51e8e5afed9760d372d846bfa908d36848437fb44b7c9e79fc41d2",
+      "sizeBytes": 3263
     },
     {
       "path": "schemas/guest-control.schema.json",
@@ -52,8 +52,8 @@
     },
     {
       "path": "schemas/vm-spec.schema.json",
-      "sha256": "cfc5918fcf948e796e061baf48344684fce51f218fd05e373bc8a2aa4c375de5",
-      "sizeBytes": 11104
+      "sha256": "972b148af998a5abb8f025f15a0435670fa3b1db2b7284e1ab6b4d7687dbf4a3",
+      "sizeBytes": 11301
     },
     {
       "path": "schemas/worker-ipc.schema.json",
@@ -99,6 +99,11 @@
       "path": "fixtures/configuration/valid/daemon.json",
       "sha256": "637eb54a7816f8015d4eabab4cc50fe3a6dba6759e9c4c366d79152ba6d65058",
       "sizeBytes": 521
+    },
+    {
+      "path": "fixtures/configuration/valid/vm-defaults.json",
+      "sha256": "fcebf1192393686e4424625d97e08f400b07e5e6b91e0cf4a15f48d44af68816",
+      "sizeBytes": 383
     },
     {
       "path": "fixtures/configuration/valid/vm.json",
@@ -171,6 +176,6 @@
       "sizeBytes": 832
     }
   ],
-  "generatorVersion": 2,
+  "generatorVersion": 3,
   "schemaVersion": 1
 }

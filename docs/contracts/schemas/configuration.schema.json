@@ -31,14 +31,17 @@
                   "type": "number"
                 },
                 "jobGrowthHeadroomMiB": {
+                  "maximum": 9223372036854775807,
                   "minimum": 0,
                   "type": "integer"
                 },
                 "minimumHostReserveMiB": {
+                  "maximum": 9223372036854775807,
                   "minimum": 256,
                   "type": "integer"
                 },
                 "persistentGrowthHeadroomMiB": {
+                  "maximum": 9223372036854775807,
                   "minimum": 0,
                   "type": "integer"
                 }
@@ -55,14 +58,17 @@
               "additionalProperties": false,
               "properties": {
                 "completedRetentionHours": {
+                  "maximum": 9223372036854775807,
                   "minimum": 1,
                   "type": "integer"
                 },
                 "perRunMiB": {
+                  "maximum": 9223372036854775807,
                   "minimum": 1,
                   "type": "integer"
                 },
                 "totalMiB": {
+                  "maximum": 9223372036854775807,
                   "minimum": 1,
                   "type": "integer"
                 }

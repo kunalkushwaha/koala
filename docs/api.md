@@ -74,11 +74,17 @@ Example of a proposed persistent OCI service. Values are examples, not tuned rec
 
 `mode` is one of `job`, `service`, or `environment` in both API and CLI. Service and environment modes are persistent. The image kind is `oci` or `catalog`; a catalog reference resolves to a signed, versioned Koala profile and its immutable artifacts. Only `linux/arm64` is accepted initially. `process` fields omitted by the request use image defaults. An environment accepts later executions without automatically launching the OCI entrypoint.
 
-`profile` is `lean` or `full`, independently of mode. Raw OCI images default to lean; the curated Ubuntu catalog environment defaults to full. An explicit profile must be supported by the selected artifact, otherwise return `IMAGE_INCOMPATIBLE`. Full provides systemd and a tested Docker Engine; lean provides direct workload supervision without those capabilities. Inspect/export always includes the resolved profile. Profile is immutable for an existing VM in v0.1; runtime updates must remain compatible with it. See [guest profiles](design.md#guest-profiles).
+`profile` is `lean` or `full`, independently of mode. Raw OCI images default to lean; a catalog entry supplies its profile when omitted. An explicit profile must be supported by the selected artifact, otherwise return `IMAGE_INCOMPATIBLE`. Omitted resources use the selected defaults for the resolved profile: lean is 1 vCPU, 256 MiB RAM and 1024 MiB disk; full is 2 vCPU, 1024 MiB RAM and 8192 MiB disk. A supplied resource object must contain all three values. Full provides systemd and a tested Docker Engine; lean provides direct workload supervision without those capabilities. Inspect/export always includes the resolved profile and resources. Profile is immutable for an existing VM in v0.1; runtime updates must remain compatible with it. See [guest profiles](design.md#guest-profiles).
 
 An optional `runtime` object on creation selects `bundleDigest`; omission selects a compatible signed bundle from the chosen catalog/runtime profile. Inspect/export includes the resolved bundle digest and profile identity. `PUT /spec` must retain that runtime identity and the creation-time mode/cleanup policy; `POST /runtime-updates` accepts `{"bundleDigest":"sha256:<digest>"}` and performs compatibility checks before committing a new spec generation. The same operation can select the retained previous bundle for rollback. Base-image replacement remains unsupported on an existing writable layer.
 
 Optional process fields are `entrypoint`, `arguments`, `environment`, `workingDirectory`, `user`, `terminal`, and `timeoutSeconds`. Missing `entrypoint`/`arguments` inherits image values; an explicitly empty entrypoint clears it, and a resulting empty command is invalid for job/service mode. Merge environment overrides by exact key. Never interpolate environment values or expand a shell command on the host. `timeoutSeconds: null` means no execution deadline; positive values establish a host-managed deadline.
+
+An omitted `process` object means no process overrides. An omitted `network`
+object, or omitted members within it, enables outbound internet with no local
+grants or published ports. Omitted shares, volumes, secrets and labels normalize
+to empty collections. Explicit empty values remain explicit where process
+inheritance distinguishes them.
 
 `readOnly` is required on share and volume attachments. Host shares require canonical absolute paths and explicit grants. Guest destinations must be absolute and may not shadow reserved init/control mounts. Reject duplicate or overlapping mount destinations where semantics would be ambiguous. A VM's `diskMiB` covers its private writable disk; named volumes and host shares are accounted separately.
 

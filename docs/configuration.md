@@ -50,7 +50,18 @@ koala inspect build --export > build.json
 
 `validate` performs schema and semantic checks without fetching images or starting a VM; unresolved host/catalog capabilities are reported as checks still needed at creation. `create` resolves mutable image references, validates local grants and submits an ordinary API operation. It does not watch or continuously reconcile the file. Editing a file never changes an existing VM until an explicit replacement operation. `inspect --export` emits portable input fields plus pinned image/runtime selectors, excluding observations, credentials and host authentication state; host paths remain explicit and may need editing on another Mac.
 
-Omitted fields take documented defaults, followed by image process defaults where applicable. Omission and explicit empty values remain distinct as described in the API. Display the normalized effective spec before boot in `inspect`; persist it once in SQLite. Files and `vms/<id>/spec.json` are inputs/diagnostic exports, not second sources of truth. Runtime/image digests are the resolved authority after creation. Runtime selector changes on an existing VM use the dedicated runtime-update operation.
+Omitted fields take the defaults documented in the API, followed by image
+process defaults where applicable. In particular, a minimal raw-OCI spec needs
+only `name`, `mode`, and `image`; it normalizes to lean profile resources,
+outbound internet enabled, an empty process override, and empty grant/attachment
+collections. A catalog may supply its profile and resources during creation, so
+offline validation reports that resolution as still needed. Omission and
+explicit empty values remain distinct as described in the API. Display the
+fully resolved normalized spec before boot in `inspect`; persist it once in
+SQLite. Files and `vms/<id>/spec.json` are inputs/diagnostic exports, not second
+sources of truth. Runtime/image digests are the resolved authority after
+creation. Runtime selector changes on an existing VM use the dedicated
+runtime-update operation.
 
 Do not interpolate environment variables, shell expressions or `~` in file contents. Host paths must be absolute. Secret entries contain only named references; reject inline credential fields. Use CLI flags or separate files to deliberately select a different configuration. With `--file`, reject duplicate spec-setting CLI flags rather than silently merging grants; transport, output and wait flags may coexist.
 

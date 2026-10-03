@@ -1,0 +1,16 @@
+{
+  "instance": {
+    "apiVersion": "koala.dev/v1alpha1",
+    "kind": "VirtualMachine",
+    "spec": {
+      "image": {
+        "kind": "oci",
+        "platform": "linux/arm64",
+        "reference": "docker.io/library/alpine:3"
+      },
+      "mode": "job",
+      "name": "minimal-job"
+    }
+  },
+  "schema": "https://koala.dev/contracts/v1/configuration.schema.json#/$defs/VMFile"
+}

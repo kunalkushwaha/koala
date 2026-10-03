@@ -63,12 +63,22 @@ v1 start_failed <positive errno>
 
 Records live at `/var/lib/koala/executions/<execution-uuid>.result` on the
 writable guest filesystem. The lean adapter invokes the wrapper through the
-vminitd-managed container. The full adapter sends the same fields over the F08
-root-only Unix broker using 32-bit big-endian field counts and lengths; the
-systemd-side broker invokes the wrapper without a shell. Each field is at most
-64 KiB, the request is at most 1 MiB and at most 1,024 fields are accepted. The
-legacy F08 shell request remains a feasibility-only path and is not used by
-Koala execution APIs.
+vminitd-managed container. The full adapter sends the same fields over F08
+root-only Unix broker protocol v3 using 32-bit big-endian magic, field count,
+terminal flag and field lengths. It then passes exactly three live standard-I/O
+descriptors with `SCM_RIGHTS`. The broker rejects regular-file/directory
+descriptors, requires terminal input and output for PTY mode, invokes the wrapper
+without a shell, and forwards only HUP, INT, QUIT and TERM control bytes to the
+wrapper. Each field is at most 64 KiB, the request is at most 1 MiB and at most
+1,024 fields are accepted. Broker v2 remains available for the pinned
+feasibility transcript; the legacy F08 shell request remains a feasibility-only
+path. Neither older path is used by Koala execution APIs.
+
+The host adapter attaches a bounded stdin source and bounded asynchronous output
+pump to the outer Containerization process. Pipe mode keeps stdout and stderr
+separate. PTY mode uses one merged output channel and the terminal flag. The
+status wrapper places the target in its own process group and forwards the four
+allowed signals to that group before persisting the target's exact result.
 
 File-entry metadata permits relative names, regular files, directories and bounded safe relative symlinks. Reject absolute paths, `..`, unsupported special files, conflicting entries, oversized totals and checksum mismatch. For guest-to-host copies, the host CLI owns destination traversal and no-follow checks; guest validation is insufficient. Secrets, when explicitly granted, use bounded memory-only setup streams and guest tmpfs destinations, excluded from replay journals and protocol logs. Broker-only guests receive no such streams.
 

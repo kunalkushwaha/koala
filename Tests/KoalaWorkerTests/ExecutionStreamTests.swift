@@ -38,6 +38,72 @@ private actor StreamControllerProbe: ExecutionStreamControlling {
     func inputBytes() -> Data { inputs.reduce(into: Data()) { $0.append($1.1) } }
 }
 
+private actor OutputFailureProbe {
+    private(set) var reasons: [String] = []
+    func record(_ reason: String) { reasons.append(reason) }
+}
+
+@Test func guestExecutionInputAndOutputAdaptersEnforceBoundsAndPreserveChannels() async throws {
+    let input = GuestExecutionInput(elementLimit: 2)
+    let inputStream = input.stream()
+    try input.write(Data("one".utf8))
+    try input.write(Data("two".utf8))
+    #expect(throws: GuestExecutionIOError.inputBackpressure) {
+        try input.write(Data("three".utf8))
+    }
+    input.finish()
+    var inputValues: [Data] = []
+    for await value in inputStream { inputValues.append(value) }
+    #expect(inputValues == [Data("one".utf8), Data("two".utf8)])
+    #expect(throws: GuestExecutionIOError.inputClosed) {
+        try input.write(Data("late".utf8))
+    }
+
+    let hub = try ExecutionStreamHub(runID: "run-stream")
+    let id = UUID().uuidString.lowercased()
+    try await hub.register(executionID: id, mode: .pipes)
+    let failure = OutputFailureProbe()
+    let pump = GuestExecutionOutputPump(executionID: id, hub: hub) {
+        await failure.record($0)
+    }
+    try pump.writer(channel: .stdout).write(Data("out".utf8))
+    try pump.writer(channel: .stderr).write(Data("err".utf8))
+    try await pump.flush()
+    let attachment = try await hub.attach(
+        executionID: id, expectedRunID: "run-stream",
+        afterSequence: nil, wantsWrite: false)
+    #expect(try await hub.pull(subscriberID: attachment.subscriberID) == [
+        .output(.init(sequence: 1, channel: .stdout, bytes: Data("out".utf8))),
+        .output(.init(sequence: 2, channel: .stderr, bytes: Data("err".utf8))),
+    ])
+
+    let overflowID = UUID().uuidString.lowercased()
+    try await hub.register(executionID: overflowID, mode: .pipes)
+    let overflow = GuestExecutionOutputPump(
+        executionID: overflowID, hub: hub, byteLimit: 2
+    ) { await failure.record($0) }
+    #expect(throws: GuestExecutionIOError.outputBackpressure) {
+        try overflow.writer(channel: .stdout).write(Data("too-large".utf8))
+    }
+    await withTaskGroup(of: Void.self) { group in
+        for _ in 0..<32 {
+            group.addTask {
+                _ = try? overflow.writer(channel: .stderr).write(Data("again".utf8))
+            }
+        }
+    }
+    for _ in 0..<50 {
+        if (try await hub.snapshot(executionID: overflowID)).failed,
+            await failure.reasons == ["bounded output queue overflow"]
+        {
+            break
+        }
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(try await hub.snapshot(executionID: overflowID).failed)
+    #expect(await failure.reasons == ["bounded output queue overflow"])
+}
+
 @Test func streamDisconnectDuringInputCannotOverlapReplacementWriter() async throws {
     let controller = StreamControllerProbe(inputDelayNanoseconds: 30_000_000)
     let hub = try ExecutionStreamHub(runID: "run-stream", controller: controller)

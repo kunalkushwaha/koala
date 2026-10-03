@@ -2,6 +2,7 @@
 import hashlib
 import json
 import pathlib
+import re
 import sys
 
 
@@ -49,7 +50,9 @@ def main() -> None:
         require("failed after" not in content, f"{name} test failure")
         require("Test run with" in content and "passed after" in content,
                 f"{name} completion")
-    require("Test run with 8 tests" in focused, "eight focused stream tests")
+    focused_count = re.search(r"Test run with (\d+) tests .* passed", focused)
+    require(focused_count is not None and int(focused_count.group(1)) >= 8,
+            "at least eight focused stream tests")
 
     source = (root / "Sources/KoalaWorker/ExecutionStream.swift").read_text()
     server = (root / "Sources/KoalaWorker/WorkerStreamServer.swift").read_text()

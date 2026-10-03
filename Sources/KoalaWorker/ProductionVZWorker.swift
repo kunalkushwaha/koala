@@ -112,9 +112,13 @@ private final class WorkerInterface: Interface, VZInterface, @unchecked Sendable
     }
 }
 
-public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBackend {
+public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBackend,
+    GuestExecutionStreamBinding, ExecutionStreamControlling {
     private struct GuestProcessRecord: Sendable {
         var process: LinuxProcess?
+        let input: GuestExecutionInput
+        let output: GuestExecutionOutputPump
+        let mode: ExecutionStreamMode
         var observation: GuestExecutionObservation
     }
 
@@ -122,8 +126,16 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     private var virtualMachine: (any VirtualMachineInstance)?
     private var profile: WorkerProfile?
     private var guestProcesses: [String: GuestProcessRecord] = [:]
+    private var streamHub: ExecutionStreamHub?
 
     public init() {}
+
+    public func bind(streamHub: ExecutionStreamHub) throws {
+        guard self.streamHub == nil, container == nil else {
+            throw WorkerError.invalidPhase("execution stream binding")
+        }
+        self.streamHub = streamHub
+    }
 
     public func boot(
         plan: WorkerLaunchPlan, serialOutput: FileHandle,
@@ -182,16 +194,25 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     public func start(
         executionID: String, kind: WorkerExecutionKind, spec: WorkerExecutionSpec
     ) async throws -> GuestExecutionObservation {
-        guard let container, let profile else {
+        guard let container, let profile, let streamHub else {
             throw GuestExecutionDispatchError.definitelyNotStarted
         }
         guard guestProcesses[executionID] == nil else {
             return try await query(executionID: executionID)
         }
+        let input = GuestExecutionInput()
+        let output = GuestExecutionOutputPump(
+            executionID: executionID, hub: streamHub
+        ) { [weak self] reason in
+            await self?.failStream(executionID: executionID, reason: reason)
+        }
+        let stdout = output.writer(channel: spec.terminal ? .pty : .stdout)
+        let stderr = spec.terminal ? nil : output.writer(channel: .stderr)
         let configuration: LinuxProcessConfiguration
         do {
             configuration = try Self.executionConfiguration(
-                executionID: executionID, profile: profile, spec: spec)
+                executionID: executionID, profile: profile, spec: spec,
+                stdin: input, stdout: stdout, stderr: stderr)
         } catch {
             throw GuestExecutionDispatchError.definitelyNotStarted
         }
@@ -201,28 +222,74 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         } catch {
             throw GuestExecutionDispatchError.definitelyNotStarted
         }
+        guestProcesses[executionID] = GuestProcessRecord(
+            process: process, input: input, output: output,
+            mode: spec.terminal ? .pty : .pipes, observation: .unknown)
         do {
             try await process.start()
         } catch let error as ContainerizationError
             where error.code == .invalidArgument || error.code == .notFound {
             try? await process.delete()
+            guestProcesses.removeValue(forKey: executionID)
             throw GuestExecutionDispatchError.definitelyNotStarted
         } catch {
-            guestProcesses[executionID] = GuestProcessRecord(
-                process: process, observation: .unknown)
             Task { await self.observeExit(executionID: executionID, process: process) }
             Self.writeDiagnostic("execution start outcome unknown: \(error)")
             throw GuestExecutionDispatchError.outcomeUnknown
         }
         let running = GuestExecutionObservation.running(observedAt: Self.timestamp(Date()))
-        guestProcesses[executionID] = GuestProcessRecord(
-            process: process, observation: running)
+        guestProcesses[executionID]?.observation = running
         Task { await self.observeExit(executionID: executionID, process: process) }
         return running
     }
 
     public func query(executionID: String) async throws -> GuestExecutionObservation {
         guestProcesses[executionID]?.observation ?? .unknown
+    }
+
+    public func writeInput(executionID: String, bytes: Data) async throws {
+        guard let record = guestProcesses[executionID], record.process != nil else {
+            throw ExecutionStreamFailure.invalidExecution
+        }
+        try record.input.write(bytes)
+    }
+
+    public func closeStdin(executionID: String) async throws {
+        guard let record = guestProcesses[executionID], record.process != nil else {
+            throw ExecutionStreamFailure.invalidExecution
+        }
+        _ = record.input.finish()
+    }
+
+    public func resize(
+        executionID: String, columns: UInt16, rows: UInt16
+    ) async throws {
+        guard let record = guestProcesses[executionID], let process = record.process,
+              record.mode == .pty else {
+            throw ExecutionStreamFailure.invalidResize
+        }
+        try await process.resize(to: .init(width: columns, height: rows))
+    }
+
+    public func signal(
+        executionID: String, signal: ExecutionStreamSignal
+    ) async throws {
+        guard let process = guestProcesses[executionID]?.process else {
+            throw ExecutionStreamFailure.invalidExecution
+        }
+        let upstream: Containerization.Signal = switch signal {
+        case .interrupt: .int
+        case .terminate: .term
+        case .hangup: .hup
+        case .quit: .quit
+        }
+        try await process.kill(upstream)
+    }
+
+    public func failStream(executionID: String, reason: String) async {
+        guard let process = guestProcesses[executionID]?.process else { return }
+        Self.writeDiagnostic("execution stream failed \(executionID): \(reason)")
+        try? await process.kill(.kill)
     }
 
     @_spi(Testing) public func readGuestFile(
@@ -378,11 +445,13 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     }
 
     static func executionConfiguration(
-        executionID: String, profile: WorkerProfile, spec: WorkerExecutionSpec
+        executionID: String, profile: WorkerProfile, spec: WorkerExecutionSpec,
+        stdin: (any ReaderStream)? = nil, stdout: (any Writer)? = nil,
+        stderr: (any Writer)? = nil
     ) throws -> LinuxProcessConfiguration {
         guard UUID(uuidString: executionID)?.uuidString.lowercased() == executionID,
-              !spec.terminal else {
-            throw WorkerError.invalidPlan("execution wrapper identity or terminal")
+              !spec.terminal || stderr == nil else {
+            throw WorkerError.invalidPlan("execution wrapper identity or terminal IO")
         }
         let user = try numericUser(spec.user)
         let environment = spec.environment.keys.sorted().map {
@@ -399,14 +468,16 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         case .full:
             arguments = [
                 "/bin/busybox", "chroot", "/host",
-                "/usr/local/sbin/koala-host-exec", "client-v2",
+                "/usr/local/sbin/koala-host-exec", "client-v3",
+                spec.terminal ? "1" : "0",
             ] + payload
         }
         return LinuxProcessConfiguration(
             arguments: arguments,
             environmentVariables: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
             workingDirectory: "/", user: .init(),
-            capabilities: .defaultOCICapabilities, terminal: false)
+            capabilities: .defaultOCICapabilities, terminal: spec.terminal,
+            stdin: stdin, stdout: stdout, stderr: stderr)
     }
 
     static func parseGuestResult(
@@ -435,6 +506,9 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     private func observeExit(executionID: String, process: LinuxProcess) async {
         do {
             let exit = try await process.wait()
+            if let output = guestProcesses[executionID]?.output {
+                try? await output.flush()
+            }
             let result = try await readGuestFile(
                 "/var/lib/koala/executions/\(executionID).result")
             let observation = try Self.parseGuestResult(
@@ -503,6 +577,7 @@ public actor ProductionVZWorker {
     private let bootstrap: WorkerBootstrap
     private let plan: WorkerLaunchPlan
     private let backend: any VirtualMachineBackend
+    private let streamBinding: (any GuestExecutionStreamBinding)?
     private let journal: WorkerJournal
     public nonisolated let executionEngine: WorkerExecutionEngine
     public nonisolated let streamHub: ExecutionStreamHub
@@ -521,8 +596,7 @@ public actor ProductionVZWorker {
         inheritedSerialDescriptor: Int32? = nil,
         backend: any VirtualMachineBackend = ContainerizationVZBackend(),
         executionBackend: (any GuestExecutionBackend)? = nil,
-        streamController: any ExecutionStreamControlling =
-            UnavailableExecutionStreamController()
+        streamController: (any ExecutionStreamControlling)? = nil
     ) throws {
         try Self.validate(bootstrap: bootstrap, plan: plan)
         self.bootstrap = bootstrap; self.plan = plan; self.backend = backend
@@ -543,10 +617,16 @@ public actor ProductionVZWorker {
         let selectedExecutionBackend = executionBackend
             ?? (backend as? any GuestExecutionBackend)
             ?? UnavailableGuestExecutionBackend()
+        streamBinding = selectedExecutionBackend as? any GuestExecutionStreamBinding
+        let selectedStreamController = streamController
+            ?? (selectedExecutionBackend as? any ExecutionStreamControlling)
+            ?? UnavailableExecutionStreamController()
+        let workerStreamHub = try ExecutionStreamHub(
+            runID: bootstrap.runId, controller: selectedStreamController)
+        streamHub = workerStreamHub
         executionEngine = try WorkerExecutionEngine(
-            journal: workerJournal, backend: selectedExecutionBackend)
-        streamHub = try ExecutionStreamHub(
-            runID: bootstrap.runId, controller: streamController)
+            journal: workerJournal, backend: selectedExecutionBackend,
+            streamHub: workerStreamHub)
     }
 
     public func start(network: WorkerNetworkAttachment? = nil) async throws -> WorkerObservation {
@@ -558,6 +638,9 @@ public actor ProductionVZWorker {
         }
         networkAttachment = network
         if network != nil { helperStatus = .ready }
+        if let binding = streamBinding {
+            try await binding.bind(streamHub: streamHub)
+        }
         try journal.append(kind: "starting", payload: ["profile": plan.profile.rawValue], durable: true)
         let pipe = Pipe(); serialPipe = pipe
         let ring = serial

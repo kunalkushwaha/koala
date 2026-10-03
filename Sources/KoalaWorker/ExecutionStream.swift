@@ -250,6 +250,16 @@ public actor ExecutionStreamHub {
         stream.terminal = result; streams[executionID] = stream
     }
 
+    public func markFailed(executionID: String) throws {
+        guard var stream = streams[executionID] else {
+            throw ExecutionStreamFailure.invalidExecution
+        }
+        stream.failed = true
+        stream.writerSubscriberID = nil
+        stream.controlBusy = false
+        streams[executionID] = stream
+    }
+
     public func attach(
         executionID: String, expectedRunID: String, afterSequence: UInt64?,
         wantsWrite: Bool

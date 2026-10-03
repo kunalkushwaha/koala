@@ -2,8 +2,8 @@
   "files": [
     {
       "path": "openapi.json",
-      "sha256": "acf6cc8a8009a92c2b51f6d8f9a55e766585cee2e3284bc6a6aec99fc42674d8",
-      "sizeBytes": 29137
+      "sha256": "ff05dcebc551d270c220ce6c2c8f7542fdd1af5e685f0ff8326ef4053d776c34",
+      "sizeBytes": 29921
     },
     {
       "path": "performance-budgets.json",

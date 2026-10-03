@@ -9,15 +9,18 @@ private actor ExecutionBackendProbe: GuestExecutionBackend {
     var startObservation: GuestExecutionObservation
     var queryObservation: GuestExecutionObservation
     let startDelayNanoseconds: UInt64
+    let queryDelayNanoseconds: UInt64
 
     init(
         start: GuestExecutionObservation = .running(
             observedAt: "2027-01-01T00:00:01.000Z"),
         query: GuestExecutionObservation = .unknown,
-        startDelayNanoseconds: UInt64 = 0
+        startDelayNanoseconds: UInt64 = 0,
+        queryDelayNanoseconds: UInt64 = 0
     ) {
         startObservation = start; queryObservation = query
         self.startDelayNanoseconds = startDelayNanoseconds
+        self.queryDelayNanoseconds = queryDelayNanoseconds
     }
 
     func start(
@@ -31,10 +34,114 @@ private actor ExecutionBackendProbe: GuestExecutionBackend {
     }
 
     func query(executionID: String) async throws -> GuestExecutionObservation {
+        if queryDelayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: queryDelayNanoseconds)
+        }
         queries += 1; return queryObservation
     }
 
     func counts() -> (Int, Int) { (starts, queries) }
+}
+
+private actor ImmediateStreamingBackend: GuestExecutionBackend {
+    let hub: ExecutionStreamHub
+    private(set) var registeredBeforeDispatch = false
+
+    init(hub: ExecutionStreamHub) { self.hub = hub }
+
+    func start(
+        executionID: String, kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> GuestExecutionObservation {
+        registeredBeforeDispatch = (try? await hub.snapshot(executionID: executionID)) != nil
+        _ = try await hub.append(
+            executionID: executionID, channel: spec.terminal ? .pty : .stdout,
+            bytes: Data("before-result".utf8))
+        return .exited(code: 7, observedAt: "2027-01-01T00:00:03.000Z")
+    }
+
+    func query(executionID: String) async throws -> GuestExecutionObservation { .unknown }
+}
+
+@Test func executionEngineRegistersStreamAndPublishesResultAfterDurableRecord() async throws {
+    let (root, journal) = try executionJournal("stream-order")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let hub = try ExecutionStreamHub(runID: "run-execution")
+    let backend = ImmediateStreamingBackend(hub: hub)
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend, streamHub: hub)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/echo", "stream"])
+    let result = try await engine.start(
+        executionID: id, kind: .exec, requestDigest: spec.digest(), spec: spec)
+    #expect(await backend.registeredBeforeDispatch)
+    #expect(result.state == .completed && result.exitCode == 7)
+    let attachment = try await hub.attach(
+        executionID: id, expectedRunID: "run-execution",
+        afterSequence: nil, wantsWrite: false)
+    let events = try await hub.pull(subscriberID: attachment.subscriberID)
+    #expect(events == [
+        .output(.init(sequence: 1, channel: .stdout, bytes: Data("before-result".utf8))),
+        .result(result),
+    ])
+    #expect(journal.records.last?.kind == "execution-result")
+    let repeated = try await engine.query(executionID: id, requestDigest: spec.digest())
+    #expect(repeated == result)
+}
+
+@Test func executionEngineObservesTerminalResultWithoutAPIQuery() async throws {
+    let (root, journal) = try executionJournal("stream-observer")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let hub = try ExecutionStreamHub(runID: "run-execution")
+    let backend = ExecutionBackendProbe(query: .exited(
+        code: 19, observedAt: "2027-01-01T00:00:04.000Z"))
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend, streamHub: hub)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+    let started = try await engine.start(
+        executionID: id, kind: .exec, requestDigest: spec.digest(), spec: spec)
+    #expect(started.state == .running)
+    let attachment = try await hub.attach(
+        executionID: id, expectedRunID: "run-execution",
+        afterSequence: nil, wantsWrite: false)
+    var terminal: WorkerExecutionStatus?
+    for _ in 0..<100 {
+        let events = try await hub.pull(subscriberID: attachment.subscriberID)
+        if case .result(let result) = events.last { terminal = result; break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(terminal?.state == .completed)
+    #expect(terminal?.exitCode == 19)
+    #expect(journal.records.last?.kind == "execution-result")
+    #expect(await backend.counts().1 >= 1)
+}
+
+@Test func executionEngineJournalsOneResultAcrossObserverAndConcurrentQueries() async throws {
+    let (root, journal) = try executionJournal("stream-observer-race")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let hub = try ExecutionStreamHub(runID: "run-execution")
+    let backend = ExecutionBackendProbe(
+        query: .exited(code: 0, observedAt: "2027-01-01T00:00:05.000Z"),
+        queryDelayNanoseconds: 10_000_000)
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend, streamHub: hub)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+    let digest = try spec.digest()
+    _ = try await engine.start(
+        executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    try await withThrowingTaskGroup(of: WorkerExecutionStatus.self) { group in
+        for _ in 0..<16 {
+            group.addTask {
+                try await engine.query(executionID: id, requestDigest: digest)
+            }
+        }
+        for try await result in group {
+            #expect([.running, .completed].contains(result.state))
+        }
+    }
+    for _ in 0..<100 {
+        if journal.records.filter({ $0.kind == "execution-result" }).count == 1 { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(journal.records.filter { $0.kind == "execution-result" }.count == 1)
 }
 
 @Test func concurrentExecutionRetriesDispatchAtMostOnce() async throws {

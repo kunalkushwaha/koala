@@ -36,6 +36,17 @@ RUN set -eux; \
       0 0 / 0 1 /definitely-missing; \
     grep -qx 'v1 start_failed 2' \
       /var/lib/koala/executions/33333333-3333-4333-8333-333333333333.result; \
+    printf 'stream-input\n' | \
+      /koala-host-exec client-v3 0 44444444-4444-4444-8444-444444444444 \
+        0 0 / 0 3 /bin/bash -c 'read value; printf "out:%s" "$value"; printf err >&2' | \
+      grep -qx 'out:stream-input'; \
+    grep -qx 'v1 exit 0' \
+      /var/lib/koala/executions/44444444-4444-4444-8444-444444444444.result; \
+    /koala-host-exec client-v3 0 55555555-5555-4555-8555-555555555555 \
+      0 0 / 0 2 /bin/sleep 30 & streamed=$!; \
+    sleep 0.1; kill -TERM "$streamed"; wait "$streamed"; \
+    grep -qx 'v1 signal 15' \
+      /var/lib/koala/executions/55555555-5555-4555-8555-555555555555.result; \
     kill "$server"; \
     wait "$server" 2>/dev/null || true
 

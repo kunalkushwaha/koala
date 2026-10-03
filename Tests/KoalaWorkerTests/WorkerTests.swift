@@ -323,8 +323,8 @@ private actor AbsentBackend: VirtualMachineBackend {
     ])
     let full = try ContainerizationVZBackend.executionConfiguration(
         executionID: id, profile: .full, spec: spec)
-    #expect(full.arguments.prefix(5) == [
-        "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v2",
+    #expect(full.arguments.prefix(6) == [
+        "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v3", "0",
     ])
     #expect(full.arguments.suffix(2) == ["/usr/bin/printf", "$(id)"])
     #expect(try ContainerizationVZBackend.parseGuestResult(
@@ -349,11 +349,11 @@ private actor AbsentBackend: VirtualMachineBackend {
             executionID: id, profile: .lean,
             spec: WorkerExecutionSpec(argv: ["/bin/true"], user: "root"))
     }
-    #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.executionConfiguration(
-            executionID: id, profile: .lean,
-            spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
-    }
+    let terminal = try ContainerizationVZBackend.executionConfiguration(
+        executionID: id, profile: .full,
+        spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
+    #expect(terminal.terminal && terminal.stderr == nil)
+    #expect(terminal.arguments[5] == "1")
 }
 
 @Test func backendRejectsFileIdentityReplacementBeforeVZConstruction() async throws {

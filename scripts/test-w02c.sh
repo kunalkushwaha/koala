@@ -1,0 +1,74 @@
+#!/bin/bash
+set -euo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+F02="${KOALA_F02_ARTIFACTS:-$ROOT/.artifacts/f02/runtime}"
+F08="${KOALA_F08_ARTIFACTS:-$ROOT/.artifacts/f08/runtime}"
+TOKEN="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$TOKEN"
+EVIDENCE="$ROOT/.artifacts/w02c/evidence/$STAMP"
+BUILD="$ROOT/.artifacts/w02c/build"
+STAGING="$ROOT/.artifacts/w02c/r/${TOKEN:0:8}"
+BIN="$STAGING/koala-guest-stream-fixture"
+WRAPPER="$STAGING/koala-exec-status"
+CONTAINER="koala-w02c-extract-${TOKEN:0:8}"
+
+mkdir -p "$EVIDENCE" "$STAGING"
+chmod 700 "$EVIDENCE" "$STAGING"
+export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/w02c/clang-module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/w02c/swiftpm-module-cache"
+
+cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
+trap cleanup EXIT INT TERM
+
+test -f "$F02/vmlinux.container"
+"$SCRIPT_DIR/prepare-f08.sh" 2>&1 | tee "$EVIDENCE/prepare-f08.txt"
+docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
+  --tag koala-w02c-guest-builder "$ROOT/Experiments/F08/Guest" \
+  2>&1 | tee "$EVIDENCE/guest-helper-build.txt"
+docker create --name "$CONTAINER" koala-w02c-guest-builder >/dev/null
+docker cp "$CONTAINER:/koala-exec-status" "$WRAPPER"
+cleanup
+file "$WRAPPER" | tee "$EVIDENCE/guest-wrapper-file.txt"
+shasum -a 256 "$WRAPPER" >"$EVIDENCE/guest-wrapper-sha256.txt"
+
+swift test --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  --filter KoalaWorkerTests --no-parallel 2>&1 | tee "$EVIDENCE/worker-tests.txt"
+swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  -c release --product koala-guest-stream-fixture 2>&1 | tee "$EVIDENCE/release-build.txt"
+cp "$BUILD/arm64-apple-macosx/release/koala-guest-stream-fixture" "$BIN"
+chmod 700 "$BIN"
+codesign --force --sign - --identifier dev.koala.guest-stream-fixture \
+  --entitlements "$ROOT/config/koala-worker.entitlements" "$BIN"
+codesign --verify --deep --strict --verbose=4 "$BIN" \
+  2>"$EVIDENCE/codesign-verify.txt"
+codesign -d --entitlements :- "$BIN" >"$EVIDENCE/entitlements.plist" \
+  2>"$EVIDENCE/codesign-display.txt"
+
+"$BIN" suite "$EVIDENCE/hardware" "$F02" "$F08" "$WRAPPER" \
+  2>&1 | tee "$EVIDENCE/hardware.stdout"
+python3 "$SCRIPT_DIR/validate_w02c.py" "$EVIDENCE" "$ROOT" | \
+  tee "$EVIDENCE/validator.stdout"
+
+KOALA_TEST_SERIAL=1 "$SCRIPT_DIR/test-c07.sh" >"$EVIDENCE/c07-regression.txt" 2>&1
+"$SCRIPT_DIR/test-c09c.sh" >"$EVIDENCE/c09c-regression.txt" 2>&1
+"$SCRIPT_DIR/test-w01c.sh" >"$EVIDENCE/w01c-regression.txt" 2>&1
+"$SCRIPT_DIR/test-w02a.sh" >"$EVIDENCE/w02a-regression.txt" 2>&1
+"$SCRIPT_DIR/test-w02b.sh" >"$EVIDENCE/w02b-regression.txt" 2>&1
+swift test --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  --no-parallel 2>&1 | tee "$EVIDENCE/full-swift-test.txt"
+swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  -c release 2>&1 | tee "$EVIDENCE/full-release-build.txt"
+
+bash -n "$SCRIPT_DIR/test-w02c.sh"
+PYTHONPYCACHEPREFIX="$ROOT/.artifacts/w02c/pycache" \
+  python3 -m py_compile "$SCRIPT_DIR/validate_w02c.py"
+git -C "$ROOT" diff --check
+printf 'static checks: pass\n' >"$EVIDENCE/static-checks.txt"
+sw_vers >"$EVIDENCE/sw-vers.txt"
+xcrun swift --version >"$EVIDENCE/swift-version.txt"
+find "$EVIDENCE" -type f ! -name sha256-manifest.txt -print0 | sort -z | \
+  xargs -0 shasum -a 256 >"$EVIDENCE/sha256-manifest.txt"
+trap - EXIT INT TERM
+printf '%s\n' "$EVIDENCE"

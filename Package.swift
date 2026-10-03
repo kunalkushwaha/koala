@@ -58,6 +58,9 @@ let package = Package(
             name: "koala-guest-execution-fixture",
             targets: ["KoalaGuestExecutionFixture"]),
         .executable(
+            name: "koala-guest-stream-fixture",
+            targets: ["KoalaGuestStreamFixture"]),
+        .executable(
             name: "koala-stream-fixture",
             targets: ["KoalaStreamFixture"]),
     ],
@@ -239,6 +242,14 @@ let package = Package(
             name: "KoalaGuestExecutionFixture",
             dependencies: [
                 "KoalaWorker",
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
+        .executableTarget(
+            name: "KoalaGuestStreamFixture",
+            dependencies: [
+                "KoalaAPI", "KoalaManager", "KoalaWorker",
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]

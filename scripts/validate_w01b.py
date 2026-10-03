@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -28,10 +29,12 @@ def main() -> int:
     }
     require("F10 validation passed: 89 checks" in logs["f10.txt"],
             "corrected F10 contract suite passed 89 checks")
-    require("12 tests" in logs["execution-tests.txt"] and
+    execution_count = re.search(
+        r"Test run with (\d+) tests .* passed", logs["execution-tests.txt"])
+    require(execution_count is not None and int(execution_count.group(1)) >= 12 and
             "passed after" in logs["execution-tests.txt"] and
             "recorded an issue" not in logs["execution-tests.txt"],
-            "twelve W01B behavioral tests passed")
+            "at least twelve W01B behavioral tests passed")
     for name in ("configuration-tests.txt", "core-tests.txt", "image-tests.txt",
                  "manager-tests.txt", "worker-tests.txt", "full-swift-test.txt"):
         require("Test run with" in logs[name] and "passed after" in logs[name]

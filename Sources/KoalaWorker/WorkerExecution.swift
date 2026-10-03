@@ -169,6 +169,10 @@ public protocol GuestExecutionBackend: Sendable {
     func query(executionID: String) async throws -> GuestExecutionObservation
 }
 
+public protocol GuestExecutionStreamBinding: Sendable {
+    func bind(streamHub: ExecutionStreamHub) async throws
+}
+
 public struct UnavailableGuestExecutionBackend: GuestExecutionBackend {
     public init() {}
     public func start(
@@ -191,12 +195,16 @@ public actor WorkerExecutionEngine {
 
     private let journal: WorkerJournal
     private let backend: any GuestExecutionBackend
+    private let streamHub: ExecutionStreamHub?
     private var entries: [String: Entry]
+    private var finishedStreams: Set<String> = []
+    private var observationTasks: [String: Task<Void, Never>] = [:]
 
     public init(
-        journal: WorkerJournal, backend: any GuestExecutionBackend
+        journal: WorkerJournal, backend: any GuestExecutionBackend,
+        streamHub: ExecutionStreamHub? = nil
     ) throws {
-        self.journal = journal; self.backend = backend
+        self.journal = journal; self.backend = backend; self.streamHub = streamHub
         self.entries = try Self.recover(journal.records)
     }
 
@@ -215,6 +223,8 @@ public actor WorkerExecutionEngine {
             }
             return try await reconcile(existing)
         }
+        try await streamHub?.register(
+            executionID: executionID, mode: spec.terminal ? .pty : .pipes)
         try journal.append(
             kind: "execution-intent",
             payload: [
@@ -226,11 +236,15 @@ public actor WorkerExecutionEngine {
             reason: nil, exitCode: nil, signal: nil, observedAt: nil)
         entries[executionID] = entry
         do {
-            return try apply(
+            let result = try await apply(
                 try await backend.start(
                     executionID: executionID, kind: kind, spec: spec), to: entry)
+            if result.state == .running {
+                startObservation(executionID: executionID, requestDigest: requestDigest)
+            }
+            return result
         } catch GuestExecutionDispatchError.definitelyNotStarted {
-            return try recordResult(
+            return try await recordResult(
                 entry, state: .failed, reason: .startFailed,
                 exitCode: nil, signal: nil, observedAt: Self.timestamp())
         } catch {
@@ -244,18 +258,58 @@ public actor WorkerExecutionEngine {
         guard let entry = entries[executionID], entry.digest == requestDigest else {
             throw WorkerError.invalidPlan("unknown execution identity")
         }
-        return try await reconcile(entry)
+        let result = try await reconcile(entry)
+        if result.state == .running {
+            startObservation(executionID: executionID, requestDigest: requestDigest)
+        }
+        return result
+    }
+
+    private func startObservation(executionID: String, requestDigest: String) {
+        guard observationTasks[executionID] == nil else { return }
+        observationTasks[executionID] = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled, let self else { return }
+                if await self.observeTerminal(
+                    executionID: executionID, requestDigest: requestDigest) { return }
+            }
+        }
+    }
+
+    private func observeTerminal(
+        executionID: String, requestDigest: String
+    ) async -> Bool {
+        guard let entry = entries[executionID], entry.digest == requestDigest else {
+            observationTasks.removeValue(forKey: executionID)
+            return true
+        }
+        if [.completed, .failed].contains(entry.state) {
+            observationTasks.removeValue(forKey: executionID)
+            return true
+        }
+        do {
+            let result = try await apply(
+                try await backend.query(executionID: executionID), to: entry)
+            if [.completed, .failed].contains(result.state) {
+                observationTasks.removeValue(forKey: executionID)
+                return true
+            }
+        } catch {
+            // A transient query failure cannot establish a terminal result.
+        }
+        return false
     }
 
     private func reconcile(_ entry: Entry) async throws -> WorkerExecutionStatus {
         if [.completed, .failed].contains(entry.state) { return status(entry) }
-        do { return try apply(try await backend.query(executionID: entry.id), to: entry) }
+        do { return try await apply(try await backend.query(executionID: entry.id), to: entry) }
         catch { return status(entry) }
     }
 
     private func apply(
         _ observation: GuestExecutionObservation, to entry: Entry
-    ) throws -> WorkerExecutionStatus {
+    ) async throws -> WorkerExecutionStatus {
         switch observation {
         case .unknown: return status(entry)
         case .running(let observedAt):
@@ -271,15 +325,15 @@ public actor WorkerExecutionEngine {
             entries[entry.id] = updated
             return status(updated)
         case .exited(let code, let observedAt):
-            return try recordResult(
+            return try await recordResult(
                 entry, state: .completed, reason: .exited,
                 exitCode: code, signal: nil, observedAt: observedAt)
         case .signaled(let signal, let observedAt):
-            return try recordResult(
+            return try await recordResult(
                 entry, state: .completed, reason: .signaled,
                 exitCode: nil, signal: signal, observedAt: observedAt)
         case .startFailed(let observedAt):
-            return try recordResult(
+            return try await recordResult(
                 entry, state: .failed, reason: .startFailed,
                 exitCode: nil, signal: nil, observedAt: observedAt)
         }
@@ -288,21 +342,34 @@ public actor WorkerExecutionEngine {
     private func recordResult(
         _ entry: Entry, state: WorkerExecutionState, reason: WorkerExecutionReason,
         exitCode: Int32?, signal: Int32?, observedAt: String
-    ) throws -> WorkerExecutionStatus {
-        if [.completed, .failed].contains(entry.state) { return status(entry) }
+    ) async throws -> WorkerExecutionStatus {
+        guard let current = entries[entry.id], current.digest == entry.digest,
+              current.kind == entry.kind else {
+            throw WorkerError.invalidPlan("execution result identity")
+        }
+        if [.completed, .failed].contains(current.state) { return status(current) }
         try journal.append(
             kind: "execution-result",
             payload: [
-                "executionId": entry.id, "requestDigest": entry.digest,
+                "executionId": current.id, "requestDigest": current.digest,
                 "state": state.rawValue, "reason": reason.rawValue,
                 "exitCode": exitCode.map(String.init) ?? "null",
                 "signal": signal.map(String.init) ?? "null",
                 "observedAt": observedAt,
             ], durable: true)
-        var updated = entry; updated.state = state; updated.reason = reason
+        var updated = current; updated.state = state; updated.reason = reason
         updated.exitCode = exitCode; updated.signal = signal; updated.observedAt = observedAt
         entries[entry.id] = updated
-        return status(updated)
+        let result = status(updated)
+        if let streamHub, !finishedStreams.contains(entry.id) {
+            do {
+                try await streamHub.finish(executionID: entry.id, result: result)
+                finishedStreams.insert(entry.id)
+            } catch {
+                // The journaled result remains authoritative if the live stream was lost.
+            }
+        }
+        return result
     }
 
     private func status(_ entry: Entry) -> WorkerExecutionStatus {

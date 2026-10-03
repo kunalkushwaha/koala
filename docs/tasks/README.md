@@ -1,9 +1,9 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02A–W02B, W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: implement and complete **[W02C — real guest pipes and PTY attach
-proof](W02C.md)**. Every task follows
+Next: implement and complete **[W03A — durable deadlines and execution
+cancellation](W03A.md)**. Every task follows
 **design → implement → test → verify → review**.
 
 ## How to use this backlog

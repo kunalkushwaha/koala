@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,31 @@
 #define MAX_PAYLOAD_BYTES (1024U * 1024U)
 
 extern char **environ;
+static volatile sig_atomic_t execution_group = -1;
+
+static void forward_signal(int signal_number) {
+  pid_t group = (pid_t)execution_group;
+  if (group > 0) (void)kill(-group, signal_number);
+}
+
+static int install_forwarders(void) {
+  int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+  struct sigaction action = {.sa_handler = forward_signal};
+  sigemptyset(&action.sa_mask);
+  for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+    if (sigaction(signals[i], &action, NULL) != 0) return -1;
+  }
+  return 0;
+}
+
+static void restore_forwarded_signals(void) {
+  int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+  struct sigaction action = {.sa_handler = SIG_DFL};
+  sigemptyset(&action.sa_mask);
+  for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+    (void)sigaction(signals[i], &action, NULL);
+  }
+}
 
 static int parse_u32(const char *value, uint32_t *result) {
   char *end = NULL;
@@ -126,8 +152,15 @@ static int run(int argc, char **argv) {
 
   int errors[2];
   if (pipe2(errors, O_CLOEXEC) != 0) return 70;
+  if (install_forwarders() != 0) {
+    close(errors[0]);
+    close(errors[1]);
+    return 70;
+  }
   pid_t child = fork();
   if (child == 0) {
+    restore_forwarded_signals();
+    (void)setpgid(0, 0);
     close(errors[0]);
     int failure = 0;
     if (setgroups(0, NULL) != 0 || setgid((gid_t)gid_value) != 0 ||
@@ -154,6 +187,11 @@ static int run(int argc, char **argv) {
     close(errors[0]);
     return persist_result(argv[2], "start_failed", failure) == 0 ? 0 : 70;
   }
+  (void)setpgid(child, child);
+  if (isatty(STDIN_FILENO) && tcsetpgrp(STDIN_FILENO, child) == 0) {
+    (void)kill(-child, SIGCONT);
+  }
+  execution_group = (sig_atomic_t)child;
 
   int execution_error = 0;
   ssize_t error_size;
@@ -164,6 +202,7 @@ static int run(int argc, char **argv) {
   while (waitpid(child, &status, 0) < 0) {
     if (errno != EINTR) return 70;
   }
+  execution_group = -1;
   if (error_size == (ssize_t)sizeof(execution_error)) {
     return persist_result(argv[2], "start_failed", execution_error) == 0 ? 0 : 70;
   }

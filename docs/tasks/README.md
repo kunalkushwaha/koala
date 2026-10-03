@@ -1,8 +1,10 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 tasks** across five phases. **F01 through F11 and C01–C08 are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08 and C09A are Complete**; phase 1 is closed and phase 2 is underway.
 
-Next: complete **[C09 — manager lifecycle and crash reconciliation](C09.md)**. Every task follows **design → implement → test → verify → review**.
+Next: design and complete **C09B — manager and worker-process composition**, the
+second bounded child of [C09 — manager lifecycle and crash
+reconciliation](C09.md). Every task follows **design → implement → test → verify → review**.
 
 ## How to use this backlog
 
@@ -69,6 +71,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C07](C07.md) | Production VZ worker and serial diagnostics | [C02](C02.md), [C05](C05.md), [C06](C06.md) |
 | [C08](C08.md) | Admission reservations and resource telemetry | [C05](C05.md), [C07](C07.md) |
 | [C09](C09.md) | Manager lifecycle and crash reconciliation | [C02](C02.md), [C07](C07.md), [C08](C08.md) |
+| [C09A](C09A.md) | Atomic lifecycle state transitions | [C02](C02.md), [C07](C07.md), [C08](C08.md) |
 | [C10](C10.md) | Stopped-VM runtime updates and rollback | [C09](C09.md) |
 
 ## 3 — Developer workflows

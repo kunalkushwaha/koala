@@ -93,6 +93,49 @@ public struct SpecAppend: Sendable {
     }
 }
 
+public struct VMCurrentSpecSnapshot: Codable, Equatable, Sendable {
+    public let vmID: String
+    public let generation: Int64
+    public let normalizedJSON: String
+    public let imageDigest: String
+    public let runtimeDigest: String
+    public let profileID: String
+    public let createdAt: String
+}
+
+public struct LifecycleOperationRequest: Sendable {
+    public let id: String
+    public let vmID: String
+    public let runID: String?
+    public let kind: String
+    public let createdAt: String
+
+    public init(
+        id: String, vmID: String, runID: String? = nil,
+        kind: String, createdAt: String
+    ) {
+        self.id = id
+        self.vmID = vmID
+        self.runID = runID
+        self.kind = kind
+        self.createdAt = createdAt
+    }
+}
+
+public enum TerminationDisposition: String, Codable, Sendable {
+    case stopped
+    case failed
+}
+
+public struct CleanupIntentSnapshot: Codable, Equatable, Sendable {
+    public let vmID: String
+    public let operationID: String?
+    public let state: String
+    public let checkpoint: String
+    public let retryAfter: String?
+    public let lastError: String?
+}
+
 public struct DiskCreation: Sendable {
     public let id: String
     public let kind: DiskKind
@@ -281,10 +324,19 @@ public struct RunSnapshot: Codable, Equatable, Sendable {
     public let vmID: String
     public let bootSpecGeneration: Int64
     public let ownerInstanceID: String
+    public let ownerPID: Int32?
+    public let ownerStartIdentity: String?
+    public let appliedNetworkSpecGeneration: Int64?
     public let terminationConfirmedAt: String?
     public let lastIngestedSequence: Int64
     public let liveLeaseCount: Int64
     public let liveReservationBytes: Int64
+}
+
+public struct RecoveryRunSnapshot: Codable, Equatable, Sendable {
+    public let vm: VMSnapshot
+    public let run: RunSnapshot
+    public let cleanup: CleanupIntentSnapshot?
 }
 
 public struct OperationSnapshot: Codable, Equatable, Sendable {

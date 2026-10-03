@@ -124,7 +124,7 @@ public actor StateStore {
     }
 
     @discardableResult
-    public func appendSpec(_ request: SpecAppend) throws -> Int64 {
+    @_spi(Testing) public func appendSpec(_ request: SpecAppend) throws -> Int64 {
         let spec = try CanonicalJSON.objectString(request.normalizedSpec)
         return try database.transaction {
             guard let row = try database.rows(
@@ -160,6 +160,55 @@ public actor StateStore {
                 "UPDATE vms SET current_spec_generation=? WHERE id=? AND current_spec_generation=?;",
                 [.integer(generation), .text(request.vmID), .integer(actual)])
             guard changed == 1 else {
+                throw StateStoreError.generationConflict(expected: actual, actual: actual + 1)
+            }
+            return generation
+        }
+    }
+
+    @discardableResult
+    public func replaceStoppedSpec(_ request: SpecAppend) throws -> Int64 {
+        let spec = try CanonicalJSON.objectString(request.normalizedSpec)
+        return try database.transaction {
+            guard let row = try database.rows(
+                """
+                SELECT v.current_spec_generation,v.observed_state,
+                       s.image_digest,s.runtime_digest,s.profile_id
+                FROM vms v JOIN vm_specs s
+                  ON s.vm_id=v.id AND s.generation=v.current_spec_generation
+                WHERE v.id=? AND v.deleted_at IS NULL;
+                """, [.text(request.vmID)]).first,
+                  let actual = row.integer("current_spec_generation") else {
+                throw StateStoreError.notFound("vm \(request.vmID)")
+            }
+            guard row.text("observed_state") == VMObservedState.stopped.rawValue else {
+                throw StateStoreError.invalidInput("VM must be stopped before spec replacement")
+            }
+            guard actual == request.expectedGeneration else {
+                throw StateStoreError.generationConflict(
+                    expected: request.expectedGeneration, actual: actual)
+            }
+            guard row.text("image_digest") == request.imageDigest else {
+                throw StateStoreError.invalidInput("base image identity is immutable")
+            }
+            guard row.text("runtime_digest") == request.runtimeDigest else {
+                throw StateStoreError.invalidInput("runtime changes require runtime update")
+            }
+            guard row.text("profile_id") == request.profileID else {
+                throw StateStoreError.invalidInput("VM profile identity is immutable")
+            }
+            let generation = actual + 1
+            try database.execute(
+                """
+                INSERT INTO vm_specs
+                  (vm_id,generation,normalized_json,image_digest,runtime_digest,profile_id,created_at)
+                VALUES (?,?,?,?,?,?,?);
+                """, [.text(request.vmID), .integer(generation), .text(spec),
+                       .text(request.imageDigest), .text(request.runtimeDigest),
+                       .text(request.profileID), .text(request.createdAt)])
+            guard try database.execute(
+                "UPDATE vms SET current_spec_generation=? WHERE id=? AND current_spec_generation=?;",
+                [.integer(generation), .text(request.vmID), .integer(actual)]) == 1 else {
                 throw StateStoreError.generationConflict(expected: actual, actual: actual + 1)
             }
             return generation
@@ -347,6 +396,219 @@ public actor StateStore {
             "UPDATE vms SET observed_state='Stopped' WHERE id=? AND observed_state='Creating';",
             [.text(vmID)])
         guard changed == 1 else { throw StateStoreError.notFound("creating vm \(vmID)") }
+    }
+
+    public func completeCreation(
+        vmID: String, operationID: String, completedAt: String
+    ) throws -> VMSnapshot {
+        try requireNonempty([vmID, operationID, completedAt])
+        try database.transaction {
+            try requireOperation(
+                id: operationID, vmID: vmID, runID: nil,
+                kinds: ["create"], states: [.pending, .running])
+            guard try database.execute(
+                "UPDATE vms SET observed_state='Stopped' WHERE id=? AND observed_state='Creating';",
+                [.text(vmID)]) == 1 else {
+                throw StateStoreError.invalidInput("VM is not creating")
+            }
+            try finishOperation(
+                id: operationID, state: .succeeded,
+                checkpoint: "creation-complete", completedAt: completedAt)
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
+    public func failCreation(
+        vmID: String, operationID: String, errorCode: String,
+        completedAt: String
+    ) throws -> VMSnapshot {
+        try requireNonempty([vmID, operationID, errorCode, completedAt])
+        try database.transaction {
+            try requireOperation(
+                id: operationID, vmID: vmID, runID: nil,
+                kinds: ["create"], states: [.pending, .running])
+            guard let row = try database.rows(
+                "SELECT mode,observed_state FROM vms WHERE id=? AND deleted_at IS NULL;",
+                [.text(vmID)]).first,
+                  row.text("observed_state") == VMObservedState.creating.rawValue,
+                  let modeRaw = row.text("mode"), let mode = VMMode(rawValue: modeRaw) else {
+                throw StateStoreError.invalidInput("VM is not creating")
+            }
+            let destination: VMObservedState = mode == .job ? .deleting : .failed
+            try database.execute(
+                "UPDATE vms SET observed_state=? WHERE id=?;",
+                [.text(destination.rawValue), .text(vmID)])
+            if mode == .job {
+                guard try database.execute(
+                    """
+                    UPDATE cleanup_intents
+                    SET state='removing',checkpoint='creation-failed',last_error=?
+                    WHERE vm_id=? AND state='armed';
+                    """, [.text(errorCode), .text(vmID)]) == 1 else {
+                    throw StateStoreError.constraint("job cleanup intent missing")
+                }
+            }
+            try finishOperation(
+                id: operationID, state: .failed, checkpoint: "creation-failed",
+                errorCode: errorCode, completedAt: completedAt)
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
+    public func cancelCreation(
+        vmID: String, operationID: String, completedAt: String,
+        idempotencyExpiresAt: String? = nil
+    ) throws -> VMSnapshot {
+        try requireNonempty([vmID, operationID, completedAt])
+        try database.transaction {
+            try requireOperation(
+                id: operationID, vmID: vmID, runID: nil,
+                kinds: ["create"], states: [.pending, .running])
+            guard let row = try database.rows(
+                "SELECT observed_state FROM vms WHERE id=? AND deleted_at IS NULL;",
+                [.text(vmID)]).first,
+                  row.text("observed_state") == VMObservedState.creating.rawValue else {
+                throw StateStoreError.invalidInput("VM is not creating")
+            }
+            try database.execute(
+                "UPDATE vms SET observed_state='Deleting' WHERE id=?;", [.text(vmID)])
+            if try database.scalarInt(
+                "SELECT count(*) FROM cleanup_intents WHERE vm_id=?;", [.text(vmID)]) == 0 {
+                try database.execute(
+                    """
+                    INSERT INTO cleanup_intents
+                      (vm_id,operation_id,state,checkpoint)
+                    VALUES (?,?,'removing','creation-cancelled');
+                    """, [.text(vmID), .text(operationID)])
+            } else {
+                guard try database.execute(
+                    """
+                    UPDATE cleanup_intents SET operation_id=?,state='removing',
+                        checkpoint='creation-cancelled',retry_after=NULL,last_error=NULL
+                    WHERE vm_id=? AND state='armed';
+                    """, [.text(operationID), .text(vmID)]) == 1 else {
+                    throw StateStoreError.constraint("cleanup intent cannot be cancelled")
+                }
+            }
+            try finishOperation(
+                id: operationID, state: .cancelled,
+                checkpoint: "creation-cancelled", completedAt: completedAt,
+                idempotencyExpiresAt: idempotencyExpiresAt)
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
+    public func markRunReady(
+        runID: String, ownerInstanceID: String, completedAt: String
+    ) throws -> VMSnapshot {
+        try requireNonempty([runID, ownerInstanceID, completedAt])
+        let vmID = try database.transaction {
+            let identity = try requireLiveRun(
+                runID: runID, ownerInstanceID: ownerInstanceID,
+                states: [.starting])
+            guard let operationID = try database.rows(
+                """
+                SELECT id FROM operations
+                WHERE run_id=? AND kind='start' AND state='running';
+                """, [.text(runID)]).first?.text("id") else {
+                throw StateStoreError.notFound("running start operation")
+            }
+            try database.execute(
+                "UPDATE vms SET observed_state='Running' WHERE id=?;",
+                [.text(identity.vmID)])
+            try finishOperation(
+                id: operationID, state: .succeeded,
+                checkpoint: "guest-ready", completedAt: completedAt)
+            return identity.vmID
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
+    public func markRunDegraded(
+        runID: String, ownerInstanceID: String
+    ) throws -> VMSnapshot {
+        try transitionLiveRun(
+            runID: runID, ownerInstanceID: ownerInstanceID,
+            from: [.running], to: .degraded)
+    }
+
+    public func markRunRecovered(
+        runID: String, ownerInstanceID: String
+    ) throws -> VMSnapshot {
+        try transitionLiveRun(
+            runID: runID, ownerInstanceID: ownerInstanceID,
+            from: [.degraded], to: .running)
+    }
+
+    public func beginStop(_ request: LifecycleOperationRequest) throws -> OperationSnapshot {
+        try requireNonempty([
+            request.id, request.vmID, request.runID ?? "", request.kind, request.createdAt,
+        ])
+        guard request.kind == "stop" || request.kind == "cancel-start"
+                || request.kind == "pressure-stop" else {
+            throw StateStoreError.invalidInput("unsupported stop operation kind")
+        }
+        return try database.transaction {
+            if let existing = try existingMatchingOperation(request) {
+                return existing
+            }
+            guard let runID = request.runID else {
+                throw StateStoreError.invalidInput("stop requires run")
+            }
+            _ = try requireLiveRun(
+                runID: runID, vmID: request.vmID,
+                states: [.starting, .running, .degraded, .terminationUnknown])
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,run_id,kind,state,checkpoint,created_at)
+                VALUES (?,?,?,?,'running','stop-requested',?);
+                """, [.text(request.id), .text(request.vmID), .text(runID),
+                       .text(request.kind), .text(request.createdAt)])
+            try database.execute(
+                "UPDATE vms SET observed_state='Stopping' WHERE id=?;",
+                [.text(request.vmID)])
+            try database.execute(
+                """
+                UPDATE cleanup_intents SET state='waiting_termination',
+                    checkpoint='stop-requested'
+                WHERE vm_id=? AND state='armed';
+                """, [.text(request.vmID)])
+            return try operationSnapshot(id: request.id)
+        }
+    }
+
+    public func recordTerminationUnknown(
+        runID: String, ownerInstanceID: String, operationID: String,
+        errorCode: String, recordedAt: String
+    ) throws -> VMSnapshot {
+        try requireNonempty([
+            runID, ownerInstanceID, operationID, errorCode, recordedAt,
+        ])
+        let vmID = try database.transaction {
+            let identity = try requireLiveRun(
+                runID: runID, ownerInstanceID: ownerInstanceID,
+                states: [.starting, .running, .degraded, .stopping])
+            try requireOperation(
+                id: operationID, vmID: identity.vmID, runID: runID,
+                kinds: ["start", "stop", "cancel-start", "pressure-stop", "reconcile"],
+                states: [.pending, .running])
+            try database.execute(
+                "UPDATE vms SET observed_state='TerminationUnknown' WHERE id=?;",
+                [.text(identity.vmID)])
+            try database.execute(
+                """
+                UPDATE cleanup_intents SET state='waiting_termination',
+                    checkpoint='termination-unknown',last_error=?
+                WHERE vm_id=? AND state IN ('armed','waiting_termination');
+                """, [.text(errorCode), .text(identity.vmID)])
+            try finishOperation(
+                id: operationID, state: .failed,
+                checkpoint: "termination-unknown", errorCode: errorCode,
+                completedAt: recordedAt)
+            return identity.vmID
+        }
+        return try vmSnapshot(id: vmID)
     }
 
     @_spi(Testing) public func beginRun(_ request: RunCreation) throws -> RunSnapshot {
@@ -933,8 +1195,252 @@ public actor StateStore {
         }
     }
 
+    public func confirmLifecycleTermination(
+        runID: String, ownerInstanceID: String, at timestamp: String,
+        evidence: Data, operationID: String,
+        disposition: TerminationDisposition,
+        failureCode: String? = nil, idempotencyExpiresAt: String? = nil
+    ) throws -> VMSnapshot {
+        try requireNonempty([runID, ownerInstanceID, timestamp, operationID])
+        if disposition == .failed, failureCode?.isEmpty != false {
+            throw StateStoreError.invalidInput("failed termination requires error code")
+        }
+        if disposition == .stopped, failureCode != nil {
+            throw StateStoreError.invalidInput("stopped termination cannot have error code")
+        }
+        let canonicalEvidence = try CanonicalJSON.objectString(evidence)
+        let vmID = try database.transaction {
+            let identity = try requireLiveRun(
+                runID: runID, ownerInstanceID: ownerInstanceID,
+                states: [.starting, .running, .degraded, .stopping, .terminationUnknown])
+            try requireOperation(
+                id: operationID, vmID: identity.vmID, runID: runID,
+                kinds: ["start", "stop", "cancel-start", "pressure-stop", "reconcile"],
+                states: [.pending, .running])
+            guard let modeRaw = try database.rows(
+                "SELECT mode FROM vms WHERE id=?;", [.text(identity.vmID)])
+                .first?.text("mode"), let mode = VMMode(rawValue: modeRaw) else {
+                throw StateStoreError.notFound("vm \(identity.vmID)")
+            }
+            try database.execute(
+                "UPDATE runs SET termination_confirmed_at=?,termination_evidence=? WHERE id=?;",
+                [.text(timestamp), .text(canonicalEvidence), .text(runID)])
+            try database.execute(
+                "UPDATE leases SET released_at=? WHERE run_id=? AND released_at IS NULL;",
+                [.text(timestamp), .text(runID)])
+            try database.execute(
+                "UPDATE reservations SET released_at=? WHERE run_id=? AND released_at IS NULL;",
+                [.text(timestamp), .text(runID)])
+
+            let destination: VMObservedState
+            if mode == .job {
+                destination = .deleting
+                guard try database.execute(
+                    """
+                    UPDATE cleanup_intents SET state='removing',
+                        checkpoint='termination-confirmed',last_error=?
+                    WHERE vm_id=? AND state IN ('armed','waiting_termination');
+                    """, [optional(failureCode), .text(identity.vmID)]) == 1 else {
+                    throw StateStoreError.constraint("job cleanup intent missing")
+                }
+            } else {
+                destination = disposition == .stopped ? .stopped : .failed
+            }
+            try database.execute(
+                "UPDATE vms SET observed_state=? WHERE id=?;",
+                [.text(destination.rawValue), .text(identity.vmID)])
+            try finishOperation(
+                id: operationID,
+                state: disposition == .failed ? .failed : .succeeded,
+                checkpoint: "termination-confirmed", errorCode: failureCode,
+                completedAt: timestamp, idempotencyExpiresAt: idempotencyExpiresAt)
+            return identity.vmID
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
+    public func beginVMDeletion(
+        _ request: LifecycleOperationRequest
+    ) throws -> OperationSnapshot {
+        try requireNonempty([request.id, request.vmID, request.kind, request.createdAt])
+        guard request.runID == nil, request.kind == "remove" else {
+            throw StateStoreError.invalidInput("remove operation identity")
+        }
+        return try database.transaction {
+            if let existing = try existingMatchingOperation(request) { return existing }
+            guard let row = try database.rows(
+                "SELECT observed_state FROM vms WHERE id=? AND deleted_at IS NULL;",
+                [.text(request.vmID)]).first,
+                  let stateRaw = row.text("observed_state"),
+                  let state = VMObservedState(rawValue: stateRaw),
+                  [.stopped, .failed, .deleting].contains(state) else {
+                throw StateStoreError.invalidInput("VM cannot be removed in its current state")
+            }
+            guard try database.scalarInt(
+                """
+                SELECT count(*) FROM runs
+                WHERE vm_id=? AND termination_confirmed_at IS NULL;
+                """, [.text(request.vmID)]) == 0 else {
+                throw StateStoreError.constraint("unterminated run blocks removal")
+            }
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,kind,state,checkpoint,created_at)
+                VALUES (?,?,'remove','running','deletion-recorded',?);
+                """, [.text(request.id), .text(request.vmID), .text(request.createdAt)])
+            try database.execute(
+                "UPDATE vms SET observed_state='Deleting' WHERE id=?;",
+                [.text(request.vmID)])
+            if try database.scalarInt(
+                "SELECT count(*) FROM cleanup_intents WHERE vm_id=?;",
+                [.text(request.vmID)]) > 0 {
+                guard try database.execute(
+                    """
+                    UPDATE cleanup_intents SET operation_id=?,state='removing',
+                        checkpoint='deletion-recorded' WHERE vm_id=?;
+                    """, [.text(request.id), .text(request.vmID)]) == 1 else {
+                    throw StateStoreError.constraint("cleanup intent cannot begin deletion")
+                }
+            } else {
+                try database.execute(
+                    """
+                    INSERT INTO cleanup_intents
+                      (vm_id,operation_id,state,checkpoint)
+                    VALUES (?,?,'removing','deletion-recorded');
+                    """, [.text(request.vmID), .text(request.id)])
+            }
+            return try operationSnapshot(id: request.id)
+        }
+    }
+
+    public func finishVMDeletion(
+        vmID: String, operationID: String, completedAt: String
+    ) throws -> VMSnapshot {
+        try requireNonempty([vmID, operationID, completedAt])
+        try database.transaction {
+            try requireOperation(
+                id: operationID, vmID: vmID, runID: nil,
+                kinds: ["remove"], states: [.running])
+            guard try database.scalarInt(
+                "SELECT count(*) FROM runs WHERE vm_id=? AND termination_confirmed_at IS NULL;",
+                [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("unterminated run blocks deletion")
+            }
+            guard try database.scalarInt(
+                """
+                SELECT count(*) FROM leases l JOIN disks d ON d.id=l.disk_id
+                WHERE d.vm_id=? AND l.released_at IS NULL;
+                """, [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("live disk lease blocks deletion")
+            }
+            guard try database.scalarInt(
+                "SELECT count(*) FROM disks WHERE vm_id=? AND state<>'deleted';",
+                [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("writable disk must be deleted first")
+            }
+            guard try database.scalarInt(
+                "SELECT count(*) FROM disk_attachments WHERE vm_id=?;", [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("disk attachment must be removed first")
+            }
+            guard try database.scalarInt(
+                "SELECT count(*) FROM reservations WHERE vm_id=? AND released_at IS NULL;",
+                [.text(vmID)]) == 0 else {
+                throw StateStoreError.constraint("live reservation blocks deletion")
+            }
+            guard try database.execute(
+                """
+                UPDATE vms SET observed_state='Deleted',deleted_at=?
+                WHERE id=? AND observed_state='Deleting';
+                """, [.text(completedAt), .text(vmID)]) == 1 else {
+                throw StateStoreError.invalidInput("VM is not deleting")
+            }
+            guard try database.execute(
+                """
+                UPDATE cleanup_intents SET state='done',checkpoint='deleted',
+                    retry_after=NULL,last_error=NULL WHERE vm_id=? AND state='removing';
+                """, [.text(vmID)]) == 1 else {
+                throw StateStoreError.constraint("cleanup intent is not removing")
+            }
+            try finishOperation(
+                id: operationID, state: .succeeded,
+                checkpoint: "deleted", completedAt: completedAt)
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
     public func vm(id: String) throws -> VMSnapshot { try vmSnapshot(id: id) }
     public func run(id: String) throws -> RunSnapshot { try runSnapshot(id: id) }
+
+    public func vms(includeDeleted: Bool = false) throws -> [VMSnapshot] {
+        let clause = includeDeleted ? "" : "WHERE v.deleted_at IS NULL"
+        let rows = try database.rows(
+            """
+            SELECT v.id FROM vms v \(clause)
+            ORDER BY v.created_at,v.id;
+            """)
+        return try rows.compactMap { row in
+            guard let id = row.text("id") else { return nil }
+            return try vmSnapshot(id: id)
+        }
+    }
+
+    public func currentSpec(vmID: String) throws -> VMCurrentSpecSnapshot {
+        guard let row = try database.rows(
+            """
+            SELECT s.vm_id,s.generation,s.normalized_json,s.image_digest,
+                   s.runtime_digest,s.profile_id,s.created_at
+            FROM vm_specs s JOIN vms v
+              ON v.id=s.vm_id AND v.current_spec_generation=s.generation
+            WHERE s.vm_id=?;
+            """, [.text(vmID)]).first,
+              let identifier = row.text("vm_id"),
+              let generation = row.integer("generation"),
+              let normalized = row.text("normalized_json"),
+              let image = row.text("image_digest"),
+              let runtime = row.text("runtime_digest"),
+              let profile = row.text("profile_id"),
+              let created = row.text("created_at") else {
+            throw StateStoreError.notFound("current spec for \(vmID)")
+        }
+        return VMCurrentSpecSnapshot(
+            vmID: identifier, generation: generation, normalizedJSON: normalized,
+            imageDigest: image, runtimeDigest: runtime, profileID: profile,
+            createdAt: created)
+    }
+
+    public func cleanupIntent(vmID: String) throws -> CleanupIntentSnapshot? {
+        guard let row = try database.rows(
+            """
+            SELECT vm_id,operation_id,state,checkpoint,retry_after,last_error
+            FROM cleanup_intents WHERE vm_id=?;
+            """, [.text(vmID)]).first else { return nil }
+        guard let identifier = row.text("vm_id"), let state = row.text("state"),
+              let checkpoint = row.text("checkpoint") else {
+            throw StateStoreError.sqlite(code: 20, message: "invalid cleanup row")
+        }
+        return CleanupIntentSnapshot(
+            vmID: identifier, operationID: row.text("operation_id"),
+            state: state, checkpoint: checkpoint,
+            retryAfter: row.text("retry_after"), lastError: row.text("last_error"))
+    }
+
+    public func recoveryInventory() throws -> [RecoveryRunSnapshot] {
+        let rows = try database.rows(
+            """
+            SELECT r.id FROM runs r
+            WHERE r.termination_confirmed_at IS NULL ORDER BY r.started_at,r.id;
+            """)
+        return try rows.map { row in
+            guard let runID = row.text("id") else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid recovery row")
+            }
+            let run = try runSnapshot(id: runID)
+            return RecoveryRunSnapshot(
+                vm: try vmSnapshot(id: run.vmID), run: run,
+                cleanup: try cleanupIntent(vmID: run.vmID))
+        }
+    }
 
     public func operation(id: String) throws -> OperationSnapshot {
         try operationSnapshot(id: id)
@@ -989,6 +1495,101 @@ public actor StateStore {
         return true
     }
 
+    private func requireOperation(
+        id: String, vmID: String, runID: String?,
+        kinds: Set<String>, states: Set<OperationState>
+    ) throws {
+        guard let row = try database.rows(
+            "SELECT vm_id,run_id,kind,state FROM operations WHERE id=?;",
+            [.text(id)]).first,
+              row.text("vm_id") == vmID,
+              row.text("run_id") == runID,
+              let kind = row.text("kind"), kinds.contains(kind),
+              let rawState = row.text("state"),
+              let state = OperationState(rawValue: rawState), states.contains(state) else {
+            throw StateStoreError.invalidInput("operation identity or state mismatch")
+        }
+    }
+
+    private func finishOperation(
+        id: String, state: OperationState, checkpoint: String,
+        errorCode: String? = nil, completedAt: String,
+        idempotencyExpiresAt: String? = nil
+    ) throws {
+        guard [.succeeded, .failed, .cancelled].contains(state) else {
+            throw StateStoreError.invalidInput("lifecycle operation result must be terminal")
+        }
+        let keyCount = try database.scalarInt(
+            "SELECT count(*) FROM idempotency_keys WHERE operation_id=?;", [.text(id)])
+        if keyCount > 0 && idempotencyExpiresAt == nil {
+            throw StateStoreError.invalidInput(
+                "terminal idempotent operation requires retention expiry")
+        }
+        guard try database.execute(
+            """
+            UPDATE operations SET state=?,checkpoint=?,error_code=?,completed_at=?
+            WHERE id=? AND state IN ('pending','running');
+            """, [.text(state.rawValue), .text(checkpoint), optional(errorCode),
+                   .text(completedAt), .text(id)]) == 1 else {
+            throw StateStoreError.invalidInput("operation is already terminal")
+        }
+        if let idempotencyExpiresAt {
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                [.text(idempotencyExpiresAt), .text(id)])
+        }
+    }
+
+    private func existingMatchingOperation(
+        _ request: LifecycleOperationRequest
+    ) throws -> OperationSnapshot? {
+        guard let row = try database.rows(
+            "SELECT vm_id,run_id,kind FROM operations WHERE id=?;",
+            [.text(request.id)]).first else { return nil }
+        guard row.text("vm_id") == request.vmID,
+              row.text("run_id") == request.runID,
+              row.text("kind") == request.kind else {
+            throw StateStoreError.constraint("operation identity conflict")
+        }
+        return try operationSnapshot(id: request.id)
+    }
+
+    private func requireLiveRun(
+        runID: String, ownerInstanceID: String? = nil, vmID: String? = nil,
+        states: Set<VMObservedState>
+    ) throws -> (vmID: String, ownerInstanceID: String) {
+        guard let row = try database.rows(
+            """
+            SELECT r.vm_id,r.owner_instance_id,v.observed_state
+            FROM runs r JOIN vms v ON v.id=r.vm_id
+            WHERE r.id=? AND r.termination_confirmed_at IS NULL;
+            """, [.text(runID)]).first,
+              let actualVMID = row.text("vm_id"),
+              let actualOwner = row.text("owner_instance_id"),
+              let rawState = row.text("observed_state"),
+              let state = VMObservedState(rawValue: rawState), states.contains(state),
+              ownerInstanceID == nil || ownerInstanceID == actualOwner,
+              vmID == nil || vmID == actualVMID else {
+            throw StateStoreError.invalidInput("live run identity or state mismatch")
+        }
+        return (actualVMID, actualOwner)
+    }
+
+    private func transitionLiveRun(
+        runID: String, ownerInstanceID: String,
+        from states: Set<VMObservedState>, to destination: VMObservedState
+    ) throws -> VMSnapshot {
+        let vmID = try database.transaction {
+            let identity = try requireLiveRun(
+                runID: runID, ownerInstanceID: ownerInstanceID, states: states)
+            try database.execute(
+                "UPDATE vms SET observed_state=? WHERE id=?;",
+                [.text(destination.rawValue), .text(identity.vmID)])
+            return identity.vmID
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
     private func vmSnapshot(id: String) throws -> VMSnapshot {
         guard let row = try database.rows(
             """
@@ -1014,7 +1615,9 @@ public actor StateStore {
     private func runSnapshot(id: String) throws -> RunSnapshot {
         guard let row = try database.rows(
             """
-            SELECT r.id,r.vm_id,r.boot_spec_generation,r.owner_instance_id,
+            SELECT r.id,r.vm_id,r.boot_spec_generation,
+                   r.applied_network_spec_generation,r.owner_instance_id,
+                   r.owner_pid,r.owner_start_identity,
                    r.termination_confirmed_at,r.last_ingested_sequence,
                    (SELECT count(*) FROM leases l WHERE l.run_id=r.id AND l.released_at IS NULL) live_leases,
                    (SELECT coalesce(sum(bytes),0) FROM reservations x
@@ -1031,7 +1634,16 @@ public actor StateStore {
         }
         return RunSnapshot(
             id: identifier, vmID: vmID, bootSpecGeneration: generation,
-            ownerInstanceID: owner, terminationConfirmedAt: row.text("termination_confirmed_at"),
+            ownerInstanceID: owner,
+            ownerPID: try row.integer("owner_pid").map {
+                guard let value = Int32(exactly: $0) else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid owner PID")
+                }
+                return value
+            },
+            ownerStartIdentity: row.text("owner_start_identity"),
+            appliedNetworkSpecGeneration: row.integer("applied_network_spec_generation"),
+            terminationConfirmedAt: row.text("termination_confirmed_at"),
             lastIngestedSequence: highWater, liveLeaseCount: leases,
             liveReservationBytes: bytes)
     }

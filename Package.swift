@@ -22,6 +22,9 @@ let package = Package(
         .executable(name: "koala-network-fixture", targets: ["KoalaNetworkFixture"]),
         .executable(name: "koala-worker-fixture", targets: ["KoalaWorkerFixture"]),
         .executable(name: "koala-resources-fixture", targets: ["KoalaResourcesFixture"]),
+        .executable(
+            name: "koala-lifecycle-state-fixture",
+            targets: ["KoalaLifecycleStateFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -105,6 +108,10 @@ let package = Package(
             name: "KoalaResourcesFixture",
             dependencies: ["KoalaCore", "KoalaResources"]
         ),
+        .executableTarget(
+            name: "KoalaLifecycleStateFixture",
+            dependencies: ["KoalaCore"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -138,6 +145,10 @@ let package = Package(
         .testTarget(
             name: "KoalaResourcesTests",
             dependencies: ["KoalaCore", "KoalaResources"]
+        ),
+        .testTarget(
+            name: "KoalaLifecycleStateTests",
+            dependencies: ["KoalaCore"]
         ),
     ]
 )

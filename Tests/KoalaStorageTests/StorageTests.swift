@@ -1,4 +1,5 @@
 import Darwin
+import CryptoKit
 import Foundation
 import KoalaAPI
 import KoalaCore
@@ -26,6 +27,52 @@ private func vm(_ store: StateStore, id: String, operationID: String) async thro
         runtimeDigest: "sha256:" + String(repeating: "2", count: 64), profileID: "lean",
         operationID: operationID, createdAt: "2026-10-03T00:00:00.000Z"))
     try await store.markVMStopped(id)
+}
+
+private func catalogVM(
+    _ store: StateStore, id: String, operationID: String,
+    digest: String, relativePath: String
+) async throws {
+    let spec = Data("""
+    {"image":{"digest":"sha256:\(String(repeating: "3", count: 64))","kind":"catalog","platform":"linux/arm64","reference":"ubuntu"},"labels":{},"mode":"job","name":"catalog-job","network":{"allow":[],"internet":true,"publish":[]},"process":{},"profile":"full","resources":{"diskMiB":128,"memoryMiB":1024,"vcpus":2},"runtime":{"bundleDigest":"sha256:\(String(repeating: "2", count: 64))"},"secrets":[],"shares":[],"volumes":[]}
+    """.utf8)
+    _ = try await store.createVM(VMCreation(
+        id: id, name: "catalog-\(id.prefix(8))", mode: .job, cleanupPolicy: .remove,
+        normalizedSpec: spec,
+        imageDigest: "sha256:" + String(repeating: "3", count: 64),
+        runtimeDigest: "sha256:" + String(repeating: "2", count: 64),
+        profileID: "full", operationID: operationID,
+        createdAt: "2026-10-03T00:00:00.000Z"))
+    try await store.recordArtifact(ArtifactRecord(
+        digest: digest, kind: "catalog-root-ext4", relativePath: relativePath,
+        logicalBytes: capacity, verifiedAt: "2026-10-03T00:00:00.000Z"))
+    try await store.addArtifactReference(
+        digest: digest, ownerKind: .vmSpec, ownerID: "\(id):1")
+}
+
+private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding {
+    let url = base.appendingPathComponent("catalog-root.ext4")
+    try DiskFilesystem.format(url, capacity: capacity)
+    guard chmod(url.path, 0o600) == 0 else { throw StorageError.filesystem("chmod") }
+    var status = stat()
+    guard lstat(url.path, &status) == 0 else { throw StorageError.filesystem("lstat") }
+    var hash = SHA256()
+    let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard descriptor >= 0 else { throw StorageError.filesystem("open") }
+    defer { close(descriptor) }
+    var bytes = [UInt8](repeating: 0, count: 1 << 20)
+    while true {
+        let count = bytes.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+        if count == 0 { break }
+        guard count > 0 else { throw StorageError.filesystem("read") }
+        hash.update(data: Data(bytes.prefix(count)))
+    }
+    let digest = "sha256:" + hash.finalize().map { String(format: "%02x", $0) }.joined()
+    return WritableDiskTemplateBinding(
+        digest: digest, url: url,
+        identity: DiskDescriptorIdentity(
+            device: UInt64(status.st_dev), inode: UInt64(status.st_ino),
+            sizeBytes: Int64(status.st_size)))
 }
 
 @Test func volumeCreationIsSparseIndependentAndInspectable() async throws {
@@ -105,6 +152,84 @@ private func vm(_ store: StateStore, id: String, operationID: String) async thro
     #expect(try await store.disk(id: volumeID).state == .ready)
     #expect(FileManager.default.fileExists(
         atPath: base.appendingPathComponent("storage/volumes/\(volumeID)/data.ext4").path))
+}
+
+@Test func catalogTemplateCreatesIndependentPrivateWritableDisk() async throws {
+    let base = try root("catalog-clone"); defer { try? FileManager.default.removeItem(at: base) }
+    let store = try StateStore(root: base.appendingPathComponent("state"))
+    let storageRoot = base.appendingPathComponent("storage")
+    let service = try DiskStorageService(root: storageRoot, state: store)
+    let binding = try catalogTemplate(base)
+    let vmID = UUID().uuidString.lowercased(), diskID = UUID().uuidString.lowercased()
+    try await catalogVM(
+        store, id: vmID, operationID: "catalog-create", digest: binding.digest,
+        relativePath: "bundles/catalog-root.ext4")
+
+    let result = try await service.createWritableDisk(
+        id: diskID, vmID: vmID, capacityBytes: capacity,
+        operationID: "catalog-create", template: binding)
+    let destination = storageRoot.appendingPathComponent("vms/\(vmID)/writable.ext4")
+    var destinationStatus = stat(), sourceStatus = stat()
+    #expect(lstat(destination.path, &destinationStatus) == 0)
+    #expect(lstat(binding.url.path, &sourceStatus) == 0)
+    #expect(result.disk.state == .ready)
+    #expect(result.metrics.logicalBytes == capacity)
+    #expect(destinationStatus.st_ino != sourceStatus.st_ino)
+    #expect(destinationStatus.st_mode & 0o777 == 0o600)
+    let output = open(destination.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+    #expect(output >= 0)
+    let marker = [UInt8]("koala".utf8)
+    #expect(marker.withUnsafeBytes { pwrite(output, $0.baseAddress, $0.count, capacity - 16) }
+        == marker.count)
+    close(output)
+    let input = open(binding.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    var observed = [UInt8](repeating: 0, count: marker.count)
+    #expect(observed.withUnsafeMutableBytes {
+        pread(input, $0.baseAddress, $0.count, capacity - 16)
+    } == marker.count)
+    close(input)
+    #expect(observed != marker)
+}
+
+@Test func catalogTemplatePublishRetryUsesStagedBytesAndReconcileNeverFormatsBlank() async throws {
+    struct Injected: Error {}
+    let base = try root("catalog-retry"); defer { try? FileManager.default.removeItem(at: base) }
+    let store = try StateStore(root: base.appendingPathComponent("state"))
+    let storageRoot = base.appendingPathComponent("storage")
+    let binding = try catalogTemplate(base)
+    let vmID = UUID().uuidString.lowercased(), diskID = UUID().uuidString.lowercased()
+    try await catalogVM(
+        store, id: vmID, operationID: "catalog-retry", digest: binding.digest,
+        relativePath: "bundles/catalog-root.ext4")
+    let failing = try DiskStorageService(
+        root: storageRoot, state: store,
+        faultHandler: { if $0 == .publish { throw Injected() } })
+    await #expect(throws: Injected.self) {
+        try await failing.createWritableDisk(
+            id: diskID, vmID: vmID, capacityBytes: capacity,
+            operationID: "catalog-retry", template: binding)
+    }
+    #expect(try await store.disk(id: diskID).state == .preparing)
+    let recovered = try DiskStorageService(root: storageRoot, state: store)
+    try await recovered.reconcile()
+    #expect(try await store.disk(id: diskID).state == .ready)
+
+    let otherVM = UUID().uuidString.lowercased(), otherDisk = UUID().uuidString.lowercased()
+    try await catalogVM(
+        store, id: otherVM, operationID: "catalog-defer", digest: binding.digest,
+        relativePath: "bundles/catalog-root.ext4")
+    let preStage = try DiskStorageService(
+        root: storageRoot, state: store,
+        faultHandler: { if $0 == .clone { throw Injected() } })
+    await #expect(throws: Injected.self) {
+        try await preStage.createWritableDisk(
+            id: otherDisk, vmID: otherVM, capacityBytes: capacity,
+            operationID: "catalog-defer", template: binding)
+    }
+    try await recovered.reconcile()
+    #expect(try await store.disk(id: otherDisk).state == .preparing)
+    #expect(!FileManager.default.fileExists(
+        atPath: storageRoot.appendingPathComponent("vms/\(otherVM)/writable.ext4").path))
 }
 
 @Test func volumeRoutesExposeAsyncStrictInputFailure() async throws {

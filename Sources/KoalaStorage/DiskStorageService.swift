@@ -1,4 +1,5 @@
 import Darwin
+import CryptoKit
 import Foundation
 import KoalaCore
 
@@ -49,11 +50,29 @@ public actor DiskStorageService {
                 createdAt: Self.timestamp())
             try await checkpoint(operationID, .intentRecorded); checkpointHandler?(.intentRecorded)
         }
-        return try await resumePreparation(id: id)
+        return try await resumePreparation(id: id, template: nil)
     }
 
     public func createWritableDisk(
         id: String, vmID: String, capacityBytes: Int64, operationID: String
+    ) async throws -> ManagedDiskResult {
+        try await createWritableDiskInternal(
+            id: id, vmID: vmID, capacityBytes: capacityBytes,
+            operationID: operationID, template: nil)
+    }
+
+    public func createWritableDisk(
+        id: String, vmID: String, capacityBytes: Int64, operationID: String,
+        template: WritableDiskTemplateBinding
+    ) async throws -> ManagedDiskResult {
+        try await createWritableDiskInternal(
+            id: id, vmID: vmID, capacityBytes: capacityBytes,
+            operationID: operationID, template: template)
+    }
+
+    private func createWritableDiskInternal(
+        id: String, vmID: String, capacityBytes: Int64, operationID: String,
+        template: WritableDiskTemplateBinding?
     ) async throws -> ManagedDiskResult {
         try validate(id: id, name: nil, capacity: capacityBytes, operationID: operationID)
         let request = DiskCreation(
@@ -65,7 +84,7 @@ public actor DiskStorageService {
                 createdAt: Self.timestamp())
             try await checkpoint(operationID, .intentRecorded); checkpointHandler?(.intentRecorded)
         }
-        return try await resumePreparation(id: id)
+        return try await resumePreparation(id: id, template: template)
     }
 
     public func deleteVolume(id: String, operationID: String) async throws {
@@ -166,7 +185,15 @@ public actor DiskStorageService {
     public func reconcile() async throws {
         for disk in try await state.disks(includeDeleted: false) {
             switch disk.state {
-            case .preparing: _ = try await resumePreparation(id: disk.id)
+            case .preparing:
+                do { _ = try await resumePreparation(id: disk.id, template: nil) }
+                catch let error as StorageError {
+                    if case .diskBusy = error,
+                       try await catalogTemplateDigest(disk) != nil {
+                        continue
+                    }
+                    throw error
+                }
             case .deleting: try await resumeDeletion(disk, fileLease: nil)
             case .ready, .deleted: break
             }
@@ -243,7 +270,9 @@ public actor DiskStorageService {
             lease: lease)
     }
 
-    private func resumePreparation(id: String) async throws -> ManagedDiskResult {
+    private func resumePreparation(
+        id: String, template: WritableDiskTemplateBinding?
+    ) async throws -> ManagedDiskResult {
         let disk = try await state.disk(id: id)
         guard disk.state == .preparing, let operationID = disk.operationID else {
             throw StorageError.filesystem("disk preparation has no operation lease")
@@ -253,8 +282,18 @@ public actor DiskStorageService {
         let stageDirectory = staging.appendingPathComponent(operationID, isDirectory: true)
         try DiskFilesystem.createDirectory(stageDirectory)
         let stage = stageDirectory.appendingPathComponent("\(id).ext4")
+        let catalogDigest = try await catalogTemplateDigest(disk)
+        if let template {
+            guard catalogDigest == template.digest else {
+                throw StorageError.identityMismatch("catalog template digest")
+            }
+        }
         let strategy: DiskCreationStrategy
         if FileManager.default.fileExists(atPath: final.path) {
+            if let catalogDigest,
+               try Self.fileDigest(final) != catalogDigest {
+                throw StorageError.identityMismatch("published catalog root digest")
+            }
             strategy = .clone
         } else {
             let operation = try await state.operation(id: operationID)
@@ -263,10 +302,21 @@ public actor DiskStorageService {
                 try DiskFilesystem.removeOwnedStagingFile(stage)
             }
             if !FileManager.default.fileExists(atPath: stage.path) {
-                strategy = try prepareStage(stage, capacity: disk.capacityBytes)
+                if let template {
+                    strategy = try prepareTemplateStage(
+                        stage, capacity: disk.capacityBytes, template: template)
+                } else if catalogDigest != nil {
+                    throw StorageError.diskBusy("verified catalog template required")
+                } else {
+                    strategy = try prepareStage(stage, capacity: disk.capacityBytes)
+                }
                 try await checkpoint(operationID, .staged); checkpointHandler?(.staged)
             } else {
                 _ = try DiskFilesystem.metrics(stage, expectedCapacity: disk.capacityBytes)
+                if let catalogDigest,
+                   try Self.fileDigest(stage) != catalogDigest {
+                    throw StorageError.identityMismatch("staged catalog root digest")
+                }
                 strategy = .clone
             }
             try faultHandler?(.publish)
@@ -283,6 +333,18 @@ public actor DiskStorageService {
         try await checkpoint(operationID, .ready); checkpointHandler?(.ready)
         try? FileManager.default.removeItem(at: stageDirectory)
         return ManagedDiskResult(disk: snapshot, metrics: metrics, strategy: strategy)
+    }
+
+    private func catalogTemplateDigest(_ disk: DiskSnapshot) async throws -> String? {
+        guard disk.kind == .writable, let vmID = disk.vmID else { return nil }
+        let spec = try await state.currentSpec(vmID: vmID)
+        let matches = try await state.artifactReferences(
+            ownerKind: .vmSpec, ownerID: "\(vmID):\(spec.generation)")
+            .filter { $0.kind == "catalog-root-ext4" }
+        guard matches.count <= 1 else {
+            throw StorageError.identityMismatch("catalog root reference")
+        }
+        return matches.first?.digest
     }
 
     private func resumeDeletion(
@@ -360,6 +422,97 @@ public actor DiskStorageService {
         try DiskFilesystem.format(stage, capacity: capacity)
         guard chmod(stage.path, 0o600) == 0 else { throw DiskFilesystem.mappedPOSIX("secure format") }
         try DiskFilesystem.syncFile(stage); return .format
+    }
+
+    private func prepareTemplateStage(
+        _ stage: URL, capacity: Int64, template: WritableDiskTemplateBinding
+    ) throws -> DiskCreationStrategy {
+        guard template.url.path.hasPrefix("/"),
+              template.digest.hasPrefix("sha256:"), template.digest.count == 71,
+              template.digest.dropFirst(7).utf8.allSatisfy({
+                  (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
+              }) else {
+            throw StorageError.unsafePath("catalog template binding")
+        }
+        let descriptor = open(template.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw DiskFilesystem.mappedPOSIX("open catalog template") }
+        defer { close(descriptor) }
+        var before = stat(), after = stat()
+        guard fstat(descriptor, &before) == 0,
+              (before.st_mode & S_IFMT) == S_IFREG,
+              before.st_uid == geteuid(), before.st_mode & 0o077 == 0,
+              UInt64(before.st_dev) == template.identity.device,
+              UInt64(before.st_ino) == template.identity.inode,
+              Int64(before.st_size) == template.identity.sizeBytes,
+              Int64(before.st_size) == capacity else {
+            throw StorageError.identityMismatch("catalog template identity")
+        }
+        try faultHandler?(.clone)
+        let destinationDirectory = open(
+            stage.deletingLastPathComponent().path,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard destinationDirectory >= 0 else {
+            throw DiskFilesystem.mappedPOSIX("open catalog staging directory")
+        }
+        defer { close(destinationDirectory) }
+        let strategy: DiskCreationStrategy
+        if fclonefileat(descriptor, destinationDirectory, stage.lastPathComponent, 0) == 0 {
+            strategy = .clone
+        } else {
+            guard errno == ENOTSUP || errno == EXDEV else {
+                throw DiskFilesystem.mappedPOSIX("clone catalog template")
+            }
+            let output = openat(
+                destinationDirectory, stage.lastPathComponent,
+                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard output >= 0 else {
+                throw DiskFilesystem.mappedPOSIX("create catalog template copy")
+            }
+            defer { close(output) }
+            let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_DATA_SPARSE)
+            guard fcopyfile(descriptor, output, nil, flags) == 0 else {
+                unlinkat(destinationDirectory, stage.lastPathComponent, 0)
+                throw DiskFilesystem.mappedPOSIX("copy catalog template")
+            }
+            strategy = .sparseCopy
+        }
+        do {
+            guard chmod(stage.path, 0o600) == 0,
+                  fstat(descriptor, &after) == 0,
+                  before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+                  before.st_size == after.st_size,
+                  before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+                  before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+                  try Self.fileDigest(stage) == template.digest else {
+                throw StorageError.identityMismatch("catalog template changed")
+            }
+            _ = try DiskFilesystem.metrics(stage, expectedCapacity: capacity)
+            try DiskFilesystem.syncFile(stage)
+            return strategy
+        } catch {
+            try? DiskFilesystem.removeOwnedStagingFile(stage)
+            throw error
+        }
+    }
+
+    private static func fileDigest(_ url: URL) throws -> String {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw DiskFilesystem.mappedPOSIX("open digest source") }
+        defer { close(descriptor) }
+        var hash = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while true {
+            let count = buffer.withUnsafeMutableBytes {
+                read(descriptor, $0.baseAddress, $0.count)
+            }
+            if count == 0 { break }
+            guard count > 0 else {
+                if errno == EINTR { continue }
+                throw DiskFilesystem.mappedPOSIX("read digest source")
+            }
+            hash.update(data: Data(buffer.prefix(count)))
+        }
+        return "sha256:" + hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func ensureTemplate(_ template: URL, capacity: Int64) throws {

@@ -103,8 +103,9 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
         }
     }
 
-    private static func resolvedSpec(
-        _ data: Data, imageDigest: String, runtimeDigest: String
+    static func resolvedSpec(
+        _ data: Data, imageDigest: String, runtimeDigest: String,
+        profile: VMConfigurationProfile? = nil, resources: VMResources? = nil
     ) throws -> Data {
         guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               var image = root["image"] as? [String: Any] else {
@@ -113,9 +114,164 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
         image["digest"] = imageDigest
         root["image"] = image
         root["runtime"] = ["bundleDigest": runtimeDigest]
+        if let profile { root["profile"] = profile.rawValue }
+        if let resources {
+            root["resources"] = [
+                "vcpus": resources.vcpus,
+                "memoryMiB": resources.memoryMiB,
+                "diskMiB": resources.diskMiB,
+            ]
+        }
         let encoded = try JSONSerialization.data(
             withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
         return try ConfigurationParser.validateVMSpec(encoded).canonicalData
+    }
+}
+
+public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolving {
+    private let state: StateStore
+    private let catalogs: CatalogEntryStore
+    private let bundles: RuntimeBundleStore
+    private let catalogDigests: [String: String]
+    private let runtimeDigestsByFamily: [String: String]
+    private let expectedFilesystemDevice: UInt64
+
+    public init(
+        state: StateStore, catalogs: CatalogEntryStore, bundles: RuntimeBundleStore,
+        catalogDigests: [String: String], runtimeDigestsByFamily: [String: String],
+        storageRoot: URL
+    ) throws {
+        var status = stat()
+        guard lstat(storageRoot.standardizedFileURL.path, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFDIR,
+              status.st_uid == geteuid(), !catalogDigests.isEmpty,
+              !runtimeDigestsByFamily.isEmpty else {
+            throw ProductionJobComponentError.definite("JOB_CONFIGURATION_INVALID")
+        }
+        self.state = state; self.catalogs = catalogs; self.bundles = bundles
+        self.catalogDigests = catalogDigests
+        self.runtimeDigestsByFamily = runtimeDigestsByFamily
+        self.expectedFilesystemDevice = UInt64(status.st_dev)
+    }
+
+    public func resolve(_ intent: JobIntentSnapshot) async throws -> JobResolvedArtifacts {
+        let accepted = try ConfigurationParser.validateVMSpec(
+            Data(intent.canonicalSpecJSON.utf8))
+        let spec = accepted.spec
+        guard spec.mode == .job else { throw ProductionJobComponentError.identityConflict }
+        try OCIProductionJobArtifactResolver.validateMountSupport(spec)
+        guard spec.image.kind == .catalog,
+              spec.profile == nil || spec.profile == .full,
+              let catalogDigest = catalogDigests[spec.image.reference] else {
+            throw ProductionJobComponentError.definite("IMAGE_INCOMPATIBLE")
+        }
+
+        let catalog: VerifiedCatalogEntry
+        do { catalog = try catalogs.verify(digest: catalogDigest) }
+        catch let error as CatalogEntryError {
+            throw ProductionJobComponentError.definite(error.code)
+        } catch {
+            throw ProductionJobComponentError.definite("CATALOG_CORRUPT")
+        }
+        let manifest = catalog.manifest
+        guard manifest.profile == .full, manifest.platform == "linux/arm64",
+              spec.image.digest == nil || spec.image.digest == manifest.imageDigest else {
+            throw ProductionJobComponentError.definite("IMAGE_INCOMPATIBLE")
+        }
+        let defaults = VMResources(
+            vcpus: Int(manifest.resources.vcpus),
+            memoryMiB: Int(manifest.resources.memoryMiB),
+            diskMiB: Int(manifest.resources.diskMiB))
+        let resources = spec.resources ?? defaults
+        guard resources.diskMiB == defaults.diskMiB else {
+            throw ProductionJobComponentError.definite("IMAGE_INCOMPATIBLE")
+        }
+
+        let runtimeDigest = spec.runtime?.bundleDigest
+            ?? runtimeDigestsByFamily[manifest.runtimeFamily]
+        guard let runtimeDigest else {
+            throw ProductionJobComponentError.definite("RUNTIME_NOT_FOUND")
+        }
+        let bundle: VerifiedRuntimeBundle
+        do { bundle = try bundles.verify(digest: runtimeDigest) }
+        catch let error as RuntimeBundleError {
+            throw ProductionJobComponentError.definite(error.code)
+        } catch {
+            throw ProductionJobComponentError.definite("RUNTIME_CORRUPT")
+        }
+        guard bundle.manifest.runtimeDigest == runtimeDigest,
+              bundle.manifest.platform == "linux/arm64",
+              bundle.manifest.profileFamily == .full,
+              bundle.manifest.filesystemBuilder == manifest.runtimeFamily else {
+            throw ProductionJobComponentError.definite("RUNTIME_INCOMPATIBLE")
+        }
+        let roles = Dictionary(uniqueKeysWithValues: bundle.artifacts.map {
+            ($0.descriptor.role, $0)
+        })
+        let required = [
+            "kernel", "root-filesystem", "package-lock",
+            "control-base-filesystem", "control-writable-template",
+        ]
+        guard required.allSatisfy({ roles[$0] != nil }),
+              let root = roles["root-filesystem"],
+              let packageLock = roles["package-lock"],
+              packageLock.descriptor.sha256 == manifest.provenance.packageLockSHA256,
+              root.descriptor.sizeBytes == Int64(resources.diskMiB) * 1_048_576 else {
+            throw ProductionJobComponentError.definite("RUNTIME_INCOMPATIBLE")
+        }
+        let rootDigest = "sha256:" + root.descriptor.sha256
+        let expectedRelativePath = "bundles/sha256/\(runtimeDigest.dropFirst(7))/blobs/sha256/\(root.descriptor.sha256)"
+        do {
+            let runtimeRecord = try await state.artifact(digest: runtimeDigest)
+            let rootRecord = try await state.artifact(digest: rootDigest)
+            guard runtimeRecord.kind == "runtime-bundle",
+                  rootRecord.kind == "catalog-root-ext4",
+                  rootRecord.relativePath == expectedRelativePath,
+                  rootRecord.logicalBytes == root.descriptor.sizeBytes else {
+                throw ProductionJobComponentError.definite("RUNTIME_INCOMPATIBLE")
+            }
+        } catch let error as ProductionJobComponentError { throw error }
+        catch { throw ProductionJobComponentError.definite("RUNTIME_NOT_FOUND") }
+        do {
+            try bundles.revalidate(artifact: root, in: bundle)
+            try bundles.revalidate(artifact: packageLock, in: bundle)
+        } catch let error as RuntimeBundleError {
+            throw ProductionJobComponentError.definite(error.code)
+        } catch {
+            throw ProductionJobComponentError.definite("RUNTIME_CORRUPT")
+        }
+
+        var observed = stat()
+        guard lstat(root.url.path, &observed) == 0,
+              (observed.st_mode & S_IFMT) == S_IFREG,
+              UInt64(observed.st_dev) == root.identity.device,
+              UInt64(observed.st_ino) == root.identity.inode,
+              Int64(observed.st_size) == root.identity.sizeBytes else {
+            throw ProductionJobComponentError.definite("RUNTIME_CORRUPT")
+        }
+        let canonical = try OCIProductionJobArtifactResolver.resolvedSpec(
+            accepted.canonicalData, imageDigest: manifest.imageDigest,
+            runtimeDigest: runtimeDigest, profile: .full, resources: resources)
+        do {
+            try await state.addArtifactReference(
+                digest: rootDigest, ownerKind: .operation,
+                ownerID: intent.identity.operationID)
+        } catch {
+            throw ProductionJobComponentError.definite("RUNTIME_NOT_FOUND")
+        }
+        return JobResolvedArtifacts(
+            canonicalSpec: canonical, imageDigest: manifest.imageDigest,
+            preparedImageDigest: rootDigest, runtimeDigest: runtimeDigest,
+            profileID: VMConfigurationProfile.full.rawValue,
+            vcpus: resources.vcpus, memoryMiB: resources.memoryMiB,
+            diskMiB: resources.diskMiB,
+            preparedImageBytes: Int64(observed.st_blocks) * 512,
+            expectedFilesystemDevice: expectedFilesystemDevice,
+            writableTemplate: WritableDiskTemplateBinding(
+                digest: rootDigest, url: root.url,
+                identity: DiskDescriptorIdentity(
+                    device: root.identity.device, inode: root.identity.inode,
+                    sizeBytes: root.identity.sizeBytes)))
     }
 }
 
@@ -202,10 +358,20 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
     ) async throws -> DiskSnapshot {
         let bytes = try Self.bytes(mib: artifacts.diskMiB)
         do {
-            let disk = try await storage.createWritableDisk(
-                id: intent.identity.writableDiskID, vmID: intent.identity.vmID,
-                capacityBytes: bytes,
-                operationID: intent.identity.createOperationID).disk
+            let result: ManagedDiskResult
+            if let template = artifacts.writableTemplate {
+                result = try await storage.createWritableDisk(
+                    id: intent.identity.writableDiskID, vmID: intent.identity.vmID,
+                    capacityBytes: bytes,
+                    operationID: intent.identity.createOperationID,
+                    template: template)
+            } else {
+                result = try await storage.createWritableDisk(
+                    id: intent.identity.writableDiskID, vmID: intent.identity.vmID,
+                    capacityBytes: bytes,
+                    operationID: intent.identity.createOperationID)
+            }
+            let disk = result.disk
             let current = try await state.vm(id: vm.id)
             if current.observedState == .creating {
                 _ = try await state.completeCreation(

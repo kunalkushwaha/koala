@@ -2,6 +2,17 @@ import Darwin
 import Foundation
 import KoalaCore
 
+public struct WritableDiskTemplateBinding: Equatable, Sendable {
+    public let digest: String
+    public let url: URL
+    public let identity: DiskDescriptorIdentity
+
+    public init(digest: String, url: URL, identity: DiskDescriptorIdentity) {
+        self.digest = digest; self.url = url.standardizedFileURL
+        self.identity = identity
+    }
+}
+
 public enum StorageError: Error, Equatable, Sendable, CustomStringConvertible {
     case invalidIdentifier
     case invalidName

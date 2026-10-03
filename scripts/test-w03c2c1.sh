@@ -60,6 +60,8 @@ codesign -d --entitlements :- "$BIN" >"$EVIDENCE/entitlements.plist" \
 "$BIN" suite "$EVIDENCE/hardware" "$F02" "$BUSYBOX" "$HELPER" "$BIN" \
   "$LIVE_RUNTIME" \
   2>&1 | tee "$EVIDENCE/hardware.stdout"
+swift test --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  --no-parallel 2>&1 | tee "$EVIDENCE/full-swift-test.txt"
 python3 "$SCRIPT_DIR/validate_w03c2c1.py" "$EVIDENCE" | \
   tee "$EVIDENCE/validator.stdout"
 
@@ -72,8 +74,6 @@ KOALA_TEST_SERIAL=1 "$SCRIPT_DIR/test-c07.sh" >"$EVIDENCE/c07-regression.txt" 2>
 "$SCRIPT_DIR/test-w03b.sh" >"$EVIDENCE/w03b-regression.txt" 2>&1
 "$SCRIPT_DIR/test-w03c2b.sh" >"$EVIDENCE/w03c2b-regression.txt" 2>&1
 
-swift test --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
-  --no-parallel 2>&1 | tee "$EVIDENCE/full-swift-test.txt"
 swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
   -c release 2>&1 | tee "$EVIDENCE/full-release-build.txt"
 python3 "$SCRIPT_DIR/generate-f10-contracts.py" --check | \

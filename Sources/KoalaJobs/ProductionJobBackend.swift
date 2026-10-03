@@ -1,6 +1,7 @@
 import Foundation
 import KoalaConfiguration
 import KoalaCore
+import KoalaStorage
 
 public struct JobResolvedArtifacts: Equatable, Sendable {
     public let canonicalSpec: Data
@@ -13,12 +14,14 @@ public struct JobResolvedArtifacts: Equatable, Sendable {
     public let diskMiB: Int
     public let preparedImageBytes: Int64
     public let expectedFilesystemDevice: UInt64
+    public let writableTemplate: WritableDiskTemplateBinding?
 
     public init(
         canonicalSpec: Data, imageDigest: String, preparedImageDigest: String,
         runtimeDigest: String,
         profileID: String, vcpus: Int, memoryMiB: Int, diskMiB: Int,
-        preparedImageBytes: Int64, expectedFilesystemDevice: UInt64
+        preparedImageBytes: Int64, expectedFilesystemDevice: UInt64,
+        writableTemplate: WritableDiskTemplateBinding? = nil
     ) {
         self.canonicalSpec = canonicalSpec
         self.imageDigest = imageDigest
@@ -28,6 +31,7 @@ public struct JobResolvedArtifacts: Equatable, Sendable {
         self.memoryMiB = memoryMiB; self.diskMiB = diskMiB
         self.preparedImageBytes = preparedImageBytes
         self.expectedFilesystemDevice = expectedFilesystemDevice
+        self.writableTemplate = writableTemplate
     }
 }
 
@@ -558,6 +562,24 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
               !artifacts.preparedImageDigest.isEmpty,
               artifacts.preparedImageBytes >= 0,
               artifacts.expectedFilesystemDevice > 0 else {
+            throw ProductionJobComponentError.identityConflict
+        }
+        let (capacityBytes, overflow) = Int64(artifacts.diskMiB)
+            .multipliedReportingOverflow(by: 1_048_576)
+        guard !overflow else { throw ProductionJobComponentError.identityConflict }
+        switch artifacts.profileID {
+        case VMConfigurationProfile.lean.rawValue:
+            guard artifacts.writableTemplate == nil else {
+                throw ProductionJobComponentError.identityConflict
+            }
+        case VMConfigurationProfile.full.rawValue:
+            guard let template = artifacts.writableTemplate,
+                  template.digest == artifacts.preparedImageDigest,
+                  template.identity.device > 0,
+                  template.identity.sizeBytes == capacityBytes else {
+                throw ProductionJobComponentError.identityConflict
+            }
+        default:
             throw ProductionJobComponentError.identityConflict
         }
     }

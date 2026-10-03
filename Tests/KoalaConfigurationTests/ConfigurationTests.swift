@@ -266,6 +266,16 @@ private func error(_ body: () throws -> Void) -> ConfigurationError? {
     overlap["spec"] = overlapSpec
     #expect(error { _ = try ConfigurationParser.validate(try encode(overlap)) }?.pointer == "/spec/volumes/0/destination")
 
+    var reserved = try vmObject()
+    var reservedSpec = try #require(reserved["spec"] as? [String: Any])
+    reservedSpec["volumes"] = [[
+        "name": "data", "destination": "/var/lib/koala", "readOnly": false,
+    ]]
+    reserved["spec"] = reservedSpec
+    #expect(error {
+        _ = try ConfigurationParser.validate(try encode(reserved))
+    }?.pointer == "/spec/volumes/0/destination")
+
     var repeatedSource = try vmObject()
     var repeatedSpec = try #require(repeatedSource["spec"] as? [String: Any])
     repeatedSpec["shares"] = [

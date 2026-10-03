@@ -109,8 +109,31 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         guard let kernel = roles["kernel"] else {
             throw RuntimeProcessError.invalidConfiguration("runtime kernel role")
         }
-        let disk = try await storage.acquireWritableLaunchBinding(
-            vmID: request.vm.id, runID: request.run.id)
+        let disk: WritableDiskLaunchBinding
+        let volumeBindings: [VolumeDiskLaunchBinding]
+        do {
+            disk = try await storage.acquireWritableLaunchBinding(
+                vmID: request.vm.id, runID: request.run.id)
+            volumeBindings = try await storage.acquireVolumeLaunchBindings(
+                vmID: request.vm.id, runID: request.run.id)
+        } catch {
+            throw RuntimeProcessError.invalidConfiguration("storage launch binding")
+        }
+        let requestedVolumes = try Self.volumes(
+            normalizedJSON: request.spec.normalizedJSON)
+        guard requestedVolumes.count == volumeBindings.count,
+              zip(requestedVolumes, volumeBindings).allSatisfy({ requested, binding in
+                  binding.disk.name == requested.name
+                      && binding.destination == requested.destination
+                      && binding.readOnly == requested.readOnly
+              }) else {
+            throw RuntimeProcessError.invalidConfiguration("volume attachment identity")
+        }
+        let volumeFilesystems = volumeBindings.map {
+            WorkerVolumeFilesystem(
+                path: $0.url.path, identity: Self.identity($0.identity),
+                destination: $0.destination, readOnly: $0.readOnly)
+        }
         let initialPath: String
         let initialIdentity: WorkerFileIdentity
         let rootPath: String
@@ -179,6 +202,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             controlFilesystemIdentity: controlIdentity,
             writableFilesystemPath: writablePath,
             writableFilesystemIdentity: writableIdentity,
+            volumeFilesystems: volumeFilesystems,
             cpuCount: resources.cpuCount, memoryMiB: resources.memoryMiB,
             bootTimeoutSeconds: policy.bootTimeoutSeconds,
             guestProtocolMinimum: WorkerProtocolVersion(
@@ -189,6 +213,30 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             adapterCommit: bundle.manifest.upstreamAdapter.commit,
             runtimeProfile: policy.profile,
             platform: bundle.manifest.platform)
+    }
+
+    private static func volumes(
+        normalizedJSON: String
+    ) throws -> [(name: String, destination: String, readOnly: Bool)] {
+        guard let root = try JSONSerialization.jsonObject(
+            with: Data(normalizedJSON.utf8)) as? [String: Any] else {
+            throw RuntimeProcessError.invalidConfiguration("normalized volume spec")
+        }
+        guard let rawValues = root["volumes"] else { return [] }
+        guard let values = rawValues as? [[String: Any]], values.count <= 32 else {
+            throw RuntimeProcessError.invalidConfiguration("normalized volume spec")
+        }
+        let result = try values.map { value -> (
+            name: String, destination: String, readOnly: Bool
+        ) in
+            guard value.count == 3, let name = value["name"] as? String,
+                  let destination = value["destination"] as? String,
+                  let readOnly = value["readOnly"] as? Bool else {
+                throw RuntimeProcessError.invalidConfiguration("normalized volume fields")
+            }
+            return (name, destination, readOnly)
+        }
+        return result.sorted { $0.destination < $1.destination }
     }
 
     private func preparedImage(

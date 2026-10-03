@@ -432,3 +432,57 @@ private actor AbsentBackend: VirtualMachineBackend {
         Issue.record("identity replacement returned the wrong error: \(error)")
     }
 }
+
+@Test func volumeLaunchPlanVersionAndPreflightRejectReservedOverlapAndAliases() async throws {
+    let directory = try temporary("volume-plan").deletingLastPathComponent()
+    let kernel = directory.appendingPathComponent("volume-kernel")
+    let initial = directory.appendingPathComponent("volume-init")
+    let root = directory.appendingPathComponent("volume-root")
+    let writable = directory.appendingPathComponent("volume-writable")
+    let first = directory.appendingPathComponent("volume-first")
+    let second = directory.appendingPathComponent("volume-second")
+    let alias = directory.appendingPathComponent("volume-alias")
+    for url in [kernel, initial, root, writable, first, second] {
+        try privateFile(url, data: Data("identity".utf8))
+    }
+    try FileManager.default.linkItem(at: first, to: alias)
+    func volume(_ url: URL, _ destination: String) throws -> WorkerVolumeFilesystem {
+        WorkerVolumeFilesystem(
+            path: url.path, identity: try .capture(path: url.path),
+            destination: destination, readOnly: false)
+    }
+    func launch(_ volumes: [WorkerVolumeFilesystem]) throws -> WorkerLaunchPlan {
+        WorkerLaunchPlan(
+            profile: .lean,
+            runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+            kernelPath: kernel.path, kernelIdentity: try .capture(path: kernel.path),
+            initialFilesystemPath: initial.path,
+            initialFilesystemIdentity: try .capture(path: initial.path),
+            rootFilesystemPath: root.path,
+            rootFilesystemIdentity: try .capture(path: root.path),
+            writableFilesystemPath: writable.path,
+            writableFilesystemIdentity: try .capture(path: writable.path),
+            volumeFilesystems: volumes)
+    }
+
+    let versioned = try launch([volume(first, "/data")])
+    #expect(versioned.schemaVersion == 3)
+    #expect(try JSONDecoder().decode(
+        WorkerLaunchPlan.self, from: JSONEncoder().encode(versioned)) == versioned)
+    #expect(plan().schemaVersion == 2 && plan().volumeFilesystems == nil)
+
+    let pipe = Pipe()
+    for invalid in [
+        try launch([volume(first, "/run/koala-control/cache")]),
+        try launch([volume(first, "/data"), volume(second, "/data/cache")]),
+        try launch([WorkerVolumeFilesystem(
+            path: root.path, identity: try .capture(path: root.path),
+            destination: "/data", readOnly: false)]),
+        try launch([volume(first, "/data"), volume(alias, "/cache")]),
+    ] {
+        await #expect(throws: WorkerError.self) {
+            try await ContainerizationVZBackend().boot(
+                plan: invalid, serialOutput: pipe.fileHandleForWriting, network: nil)
+        }
+    }
+}

@@ -342,6 +342,9 @@ public enum ConfigurationParser {
         }
         for (index, volume) in spec.volumes.enumerated() {
             try normalizedAbsolutePath(volume.destination, pointer: pointer + "/volumes/\(index)/destination")
+            try availableMountDestination(
+                volume.destination,
+                pointer: pointer + "/volumes/\(index)/destination")
             mountDestinations.append((volume.destination, pointer + "/volumes/\(index)/destination"))
         }
         var secretDestinations = Set<String>()
@@ -442,6 +445,18 @@ public enum ConfigurationParser {
     private static func overlaps(_ first: String, _ second: String) -> Bool {
         first == second || first.hasPrefix(second == "/" ? "/" : second + "/")
             || second.hasPrefix(first == "/" ? "/" : first + "/")
+    }
+
+    private static func availableMountDestination(
+        _ path: String, pointer: String
+    ) throws {
+        let reserved = [
+            "/proc", "/sys", "/dev", "/run/koala-control",
+            "/var/lib/koala/executions", "/mnt/koala-host",
+        ]
+        guard path != "/", !reserved.contains(where: { overlaps(path, $0) }) else {
+            throw issue(pointer, "Guest destination shadows a reserved mount.")
+        }
     }
 
     private static func object(

@@ -102,6 +102,21 @@ public struct WorkerFileIdentity: Codable, Equatable, Sendable {
     }
 }
 
+public struct WorkerVolumeFilesystem: Codable, Equatable, Sendable {
+    public let path: String
+    public let identity: WorkerFileIdentity
+    public let destination: String
+    public let readOnly: Bool
+
+    public init(
+        path: String, identity: WorkerFileIdentity,
+        destination: String, readOnly: Bool
+    ) {
+        self.path = path; self.identity = identity
+        self.destination = destination; self.readOnly = readOnly
+    }
+}
+
 public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let profile: WorkerProfile
@@ -122,6 +137,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let controlFilesystemIdentity: WorkerFileIdentity?
     public let writableFilesystemPath: String
     public let writableFilesystemIdentity: WorkerFileIdentity
+    public let volumeFilesystems: [WorkerVolumeFilesystem]?
     public let cpuCount: Int
     public let memoryMiB: Int
     public let bootTimeoutSeconds: Int
@@ -137,6 +153,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         controlFilesystemIdentity: WorkerFileIdentity? = nil,
         writableFilesystemPath: String,
         writableFilesystemIdentity: WorkerFileIdentity,
+        volumeFilesystems: [WorkerVolumeFilesystem] = [],
         cpuCount: Int = 1, memoryMiB: Int = 384,
         bootTimeoutSeconds: Int = 30,
         guestProtocolMinimum: WorkerProtocolVersion = .init(),
@@ -145,7 +162,8 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         adapterCommit: String = "bc994b88df46207fad7775b0eabc51947e315881",
         runtimeProfile: WorkerProfile? = nil, platform: String = "linux/arm64"
     ) {
-        self.schemaVersion = 2; self.profile = profile; self.runtimeDigest = runtimeDigest
+        self.schemaVersion = volumeFilesystems.isEmpty ? 2 : 3
+        self.profile = profile; self.runtimeDigest = runtimeDigest
         self.runtimeProfile = runtimeProfile ?? profile; self.platform = platform
         self.guestProtocolMinimum = guestProtocolMinimum
         self.guestProtocolMaximum = guestProtocolMaximum
@@ -159,6 +177,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         self.controlFilesystemIdentity = controlFilesystemIdentity
         self.writableFilesystemPath = writableFilesystemPath
         self.writableFilesystemIdentity = writableFilesystemIdentity
+        self.volumeFilesystems = volumeFilesystems.isEmpty ? nil : volumeFilesystems
         self.cpuCount = cpuCount; self.memoryMiB = memoryMiB
         self.bootTimeoutSeconds = bootTimeoutSeconds
     }

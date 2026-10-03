@@ -133,3 +133,20 @@ public final class WritableDiskLaunchBinding: @unchecked Sendable {
         self.lease = lease
     }
 }
+
+public final class VolumeDiskLaunchBinding: @unchecked Sendable {
+    public let disk: DiskSnapshot
+    public let destination: String
+    public let readOnly: Bool
+    public let url: URL
+    public let identity: DiskDescriptorIdentity
+    public let lease: DiskFileLease
+
+    init(
+        disk: DiskSnapshot, destination: String, readOnly: Bool,
+        url: URL, identity: DiskDescriptorIdentity, lease: DiskFileLease
+    ) {
+        self.disk = disk; self.destination = destination; self.readOnly = readOnly
+        self.url = url; self.identity = identity; self.lease = lease
+    }
+}

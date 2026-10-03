@@ -159,6 +159,14 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 format: "ext4", source: $0, destination: "/run/koala-control",
                 options: ["ro"])
         }
+        let volumes = (plan.volumeFilesystems ?? []).map { volume in
+            let destination = plan.profile == .full
+                ? "/mnt/koala-host/root" + volume.destination
+                : volume.destination
+            return Containerization.Mount.block(
+                format: "ext4", source: volume.path, destination: destination,
+                options: volume.readOnly ? ["ro"] : [])
+        }
         let vmm = WorkerVMM(
             kernel: URL(fileURLWithPath: plan.kernelPath), initialFilesystem: initial,
             full: plan.profile == .full)
@@ -175,6 +183,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 config.dns = DNS(nameservers: ["192.168.127.1"], options: ["timeout:1", "attempts:2"])
             }
             if let control { config.mounts.append(control) }
+            config.mounts.append(contentsOf: volumes)
             let isolated = plan.controlFilesystemPath != nil
             let shell = isolated ? "/run/koala-control/bin/sh" : "/bin/sh"
             let idle = isolated
@@ -461,7 +470,10 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     }
 
     private static func validatePlanFiles(_ plan: WorkerLaunchPlan) throws {
-        guard plan.schemaVersion == 2, (1...32).contains(plan.cpuCount),
+        let volumes = plan.volumeFilesystems ?? []
+        guard [2, 3].contains(plan.schemaVersion),
+              (plan.schemaVersion == 2) == volumes.isEmpty,
+              volumes.count <= 32, (1...32).contains(plan.cpuCount),
               (256...262_144).contains(plan.memoryMiB),
               (1...300).contains(plan.bootTimeoutSeconds) else {
             throw WorkerError.invalidPlan("resource limits")
@@ -481,8 +493,13 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
            let identity = plan.controlFilesystemIdentity {
             files.append((path, identity))
         }
+        files.append(contentsOf: volumes.map { ($0.path, $0.identity) })
         let paths = files.map(\.0)
-        guard Set(paths).count == paths.count else { throw WorkerError.invalidPlan("duplicate disk role") }
+        let fileIdentities = files.map { "\($0.1.device):\($0.1.inode)" }
+        guard Set(paths).count == paths.count,
+              Set(fileIdentities).count == fileIdentities.count else {
+            throw WorkerError.invalidPlan("duplicate disk role")
+        }
         for (path, identity) in files {
             guard path.hasPrefix("/"), URL(fileURLWithPath: path).standardizedFileURL.path == path else {
                 throw WorkerError.invalidPlan("noncanonical path")
@@ -496,17 +513,49 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 throw WorkerError.invalidPlan("unsafe artifact")
             }
         }
+        let destinations = volumes.map(\.destination)
+        guard destinations == destinations.sorted(),
+              destinations.allSatisfy(Self.validVolumeDestination) else {
+            throw WorkerError.invalidPlan("volume destination")
+        }
+        for index in destinations.indices {
+            for other in destinations.indices where other < index {
+                guard !Self.pathsOverlap(destinations[index], destinations[other]) else {
+                    throw WorkerError.invalidPlan("overlapping volume destination")
+                }
+            }
+        }
         var disks = [
             (plan.initialFilesystemPath, plan.profile == .lean),
             (plan.rootFilesystemPath, true), (plan.writableFilesystemPath, false),
         ]
         if let path = plan.controlFilesystemPath { disks.append((path, true)) }
+        disks.append(contentsOf: volumes.map { ($0.path, $0.readOnly) })
         for (path, readOnly) in disks {
             do {
                 _ = try VZDiskImageStorageDeviceAttachment(
                     url: URL(fileURLWithPath: path), readOnly: readOnly)
             } catch { throw WorkerError.invalidPlan("disk attachment: \(error)") }
         }
+    }
+
+    private static func validVolumeDestination(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), path != "/", !path.hasSuffix("/"),
+              !path.contains("\0") else { return false }
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard components.first == "",
+              components.dropFirst().allSatisfy({
+                  !$0.isEmpty && $0 != "." && $0 != ".."
+              }) else { return false }
+        let reserved = [
+            "/proc", "/sys", "/dev", "/run/koala-control",
+            "/var/lib/koala/executions", "/mnt/koala-host",
+        ]
+        return !reserved.contains { pathsOverlap(path, $0) }
+    }
+
+    private static func pathsOverlap(_ first: String, _ second: String) -> Bool {
+        first == second || first.hasPrefix(second + "/") || second.hasPrefix(first + "/")
     }
 
     static func executionConfiguration(

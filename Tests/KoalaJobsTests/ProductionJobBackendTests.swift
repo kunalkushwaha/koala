@@ -465,12 +465,10 @@ private struct BackendFixture {
     #expect(result.infrastructureState == "completed")
 }
 
-@Test func ociResolverRejectsUnsupportedMountsBeforeArtifactWork() throws {
+@Test func ociResolverRejectsUnsupportedSharesAndSecretsBeforeArtifactWork() throws {
     let cases = [
         ("\"shares\":[{\"source\":\"/tmp/source\",\"destination\":\"/src\",\"readOnly\":true}]",
          "JOB_SHARES_UNAVAILABLE"),
-        ("\"volumes\":[{\"name\":\"data\",\"destination\":\"/data\",\"readOnly\":false}]",
-         "JOB_VOLUMES_UNAVAILABLE"),
         ("\"secrets\":[{\"name\":\"token\",\"destination\":\"/run/secrets/token\",\"mode\":\"file\"}]",
          "JOB_SECRETS_UNAVAILABLE"),
     ]

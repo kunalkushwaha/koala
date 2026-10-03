@@ -270,6 +270,45 @@ public actor DiskStorageService {
             lease: lease)
     }
 
+    public func acquireVolumeLaunchBindings(
+        vmID: String, runID: String
+    ) async throws -> [VolumeDiskLaunchBinding] {
+        let disks = try await state.disks(includeDeleted: false)
+        var bindings: [VolumeDiskLaunchBinding] = []
+        for disk in disks where disk.kind == .volume {
+            let attachments = disk.attachments.filter { $0.vmID == vmID }
+            guard attachments.count <= 1 else {
+                throw StorageError.identityMismatch("volume attachment")
+            }
+            guard let attachment = attachments.first else { continue }
+            guard disk.state == .ready, disk.fileIdentity != nil,
+                  disk.relativePath == "volumes/\(disk.id)/data.ext4",
+                  try await state.hasLiveDiskLease(
+                      runID: runID, diskID: disk.id) else {
+                throw StorageError.diskBusy(disk.id)
+            }
+            let url = root.appendingPathComponent(disk.relativePath).standardizedFileURL
+            guard url.path.hasPrefix(root.path + "/") else {
+                throw StorageError.unsafePath("volume escaped storage root")
+            }
+            let lease = try DiskFilesystem.acquireLease(url, disk: disk)
+            var value = stat()
+            guard fstat(lease.descriptor, &value) == 0,
+                  (value.st_mode & S_IFMT) == S_IFREG,
+                  Int64(value.st_size) == disk.capacityBytes else {
+                throw StorageError.identityMismatch(disk.id)
+            }
+            bindings.append(VolumeDiskLaunchBinding(
+                disk: disk, destination: attachment.destination,
+                readOnly: attachment.readOnly, url: url,
+                identity: DiskDescriptorIdentity(
+                    device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
+                    sizeBytes: Int64(value.st_size)),
+                lease: lease))
+        }
+        return bindings.sorted { $0.destination < $1.destination }
+    }
+
     private func resumePreparation(
         id: String, template: WritableDiskTemplateBinding?
     ) async throws -> ManagedDiskResult {

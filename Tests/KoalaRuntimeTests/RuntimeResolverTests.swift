@@ -99,13 +99,16 @@ private final class ResolverFixture: @unchecked Sendable {
         profile: WorkerProfile, digest: String,
         retainedSpec: Bool = false, withLease: Bool = true,
         normalizedDigest: String? = nil, mode: VMMode = .environment,
-        prepared: Data? = nil
+        prepared: Data? = nil,
+        volume: (destination: String, readOnly: Bool)? = nil,
+        includeVolumeLease: Bool = true, omitVolumes: Bool = false
     ) async throws -> WorkerLaunchRequest {
         let vmID = "vm-\(profile.rawValue)"
         let diskID = UUID().uuidString.lowercased()
         let operationID = "create-\(profile.rawValue)"
-        let normalized = Self.spec(
-            profile: profile, digest: normalizedDigest ?? digest, mode: mode)
+        let normalized = try Self.spec(
+            profile: profile, digest: normalizedDigest ?? digest, mode: mode,
+            volume: volume, omitVolumes: omitVolumes)
         _ = try await state.createVM(VMCreation(
             id: vmID, name: vmID, mode: mode,
             cleanupPolicy: mode == .job ? .remove : .retain,
@@ -128,6 +131,21 @@ private final class ResolverFixture: @unchecked Sendable {
         _ = try await storage.createWritableDisk(
             id: diskID, vmID: vmID, capacityBytes: 128 * 1024 * 1024,
             operationID: diskOperationID)
+        var volumeDiskID: String?
+        if let volume {
+            let volumeOperationID = "volume-\(profile.rawValue)"
+            _ = try await state.acceptOperation(OperationAcceptance(
+                id: volumeOperationID, kind: "volume.create",
+                createdAt: "2027-01-01T00:00:01.600Z"))
+            let created = try await storage.createVolume(
+                id: UUID().uuidString.lowercased(), name: "data",
+                capacityBytes: 128 * 1024 * 1024,
+                operationID: volumeOperationID).disk
+            try await storage.attachVolume(
+                id: created.id, vmID: vmID,
+                destination: volume.destination, readOnly: volume.readOnly)
+            volumeDiskID = created.id
+        }
         if retainedSpec {
             _ = try await state.replaceStoppedSpec(SpecAppend(
                 vmID: vmID, expectedGeneration: 1, normalizedSpec: normalized,
@@ -135,12 +153,18 @@ private final class ResolverFixture: @unchecked Sendable {
                 profileID: firstSpec.profileID,
                 createdAt: "2027-01-01T00:00:02.000Z"))
         }
+        var leases = withLease
+            ? [RunLease(id: "lease-\(profile.rawValue)", diskID: diskID)] : []
+        if let volumeDiskID, includeVolumeLease {
+            leases.append(RunLease(
+                id: "volume-lease-\(profile.rawValue)", diskID: volumeDiskID))
+        }
         let run = try await state.beginRun(RunCreation(
             id: "run-\(profile.rawValue)", vmID: vmID,
             operationID: "start-\(profile.rawValue)",
             ownerInstanceID: "worker-\(profile.rawValue)",
             createdAt: "2027-01-01T00:00:03.000Z",
-            leases: withLease ? [RunLease(id: "lease-\(profile.rawValue)", diskID: diskID)] : [],
+            leases: leases,
             reservations: []))
         return WorkerLaunchRequest(
             vm: try await state.vm(id: vmID), run: run,
@@ -188,17 +212,29 @@ private final class ResolverFixture: @unchecked Sendable {
     }
 
     private static func spec(
-        profile: WorkerProfile, digest: String, mode: VMMode
-    ) -> Data {
+        profile: WorkerProfile, digest: String, mode: VMMode,
+        volume: (destination: String, readOnly: Bool)?, omitVolumes: Bool
+    ) throws -> Data {
         let cpu = profile == .lean ? 1 : 2
         let memory = profile == .lean ? 384 : 1024
-        return Data((
-            "{\"image\":{\"kind\":\"oci\",\"platform\":\"linux/arm64\"," +
-            "\"reference\":\"test\"},\"mode\":\"\(mode.rawValue)\"," +
-            "\"name\":\"resolver\",\"profile\":\"\(profile.rawValue)\"," +
-            "\"resources\":{\"diskMiB\":1024,\"memoryMiB\":\(memory)," +
-            "\"vcpus\":\(cpu)},\"runtime\":{\"bundleDigest\":\"\(digest)\"}}"
-        ).utf8)
+        var object: [String: Any] = [
+            "image": [
+                "kind": "oci", "platform": "linux/arm64", "reference": "test",
+            ],
+            "mode": mode.rawValue, "name": "resolver", "profile": profile.rawValue,
+            "resources": ["diskMiB": 1024, "memoryMiB": memory, "vcpus": cpu],
+            "runtime": ["bundleDigest": digest], "volumes": [],
+        ]
+        if let volume {
+            object["volumes"] = [[
+                "name": "data", "destination": volume.destination,
+                "readOnly": volume.readOnly,
+            ]]
+        } else if omitVolumes {
+            object.removeValue(forKey: "volumes")
+        }
+        return try JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     private static func directory(_ url: URL) throws {
@@ -237,6 +273,16 @@ private final class ResolverFixture: @unchecked Sendable {
     #expect(try WorkerFileIdentity.capture(path: plan.kernelPath) == plan.kernelIdentity)
     #expect(try WorkerFileIdentity.capture(path: plan.writableFilesystemPath)
         == plan.writableFilesystemIdentity)
+}
+
+@Test func resolverAcceptsLegacyNoVolumeSpecWithoutDurableAttachments() async throws {
+    let fixture = try ResolverFixture()
+    let digest = try fixture.bundle(profile: .lean, character: "0")
+    let request = try await fixture.makeRequest(
+        profile: .lean, digest: digest, omitVolumes: true)
+    let plan = try await fixture.resolver(profile: .lean).resolve(request)
+    #expect(plan.schemaVersion == 2)
+    #expect(plan.volumeFilesystems == nil)
 }
 
 @Test func leanJobResolverBindsPinnedPreparedRootAndSeparateControlRoot() async throws {
@@ -331,6 +377,56 @@ private final class ResolverFixture: @unchecked Sendable {
         $0.descriptor.role == "root-filesystem"
     })
     #expect(plan.initialFilesystemPath != template.url.path)
+}
+
+@Test func resolverBindsExactLeaseBackedVolumesForLeanAndFullPlans() async throws {
+    for (profile, readOnly) in [(WorkerProfile.lean, false), (.full, true)] {
+        let fixture = try ResolverFixture()
+        let digest = try fixture.bundle(
+            profile: profile == .lean ? .lean : .full,
+            character: profile == .lean ? "4" : "5")
+        let request = try await fixture.makeRequest(
+            profile: profile, digest: digest,
+            volume: (destination: "/data", readOnly: readOnly))
+        let plan = try await fixture.resolver(profile: profile).resolve(request)
+        let volume = try #require(plan.volumeFilesystems?.first)
+        #expect(plan.schemaVersion == 3)
+        #expect(plan.volumeFilesystems?.count == 1)
+        #expect(volume.destination == "/data" && volume.readOnly == readOnly)
+        #expect(volume.path.contains("/storage/volumes/"))
+        #expect(try WorkerFileIdentity.capture(path: volume.path) == volume.identity)
+    }
+}
+
+@Test func resolverRejectsAttachedVolumeWithoutAcceptedRunLease() async throws {
+    let fixture = try ResolverFixture()
+    let digest = try fixture.bundle(profile: .lean, character: "3")
+    let request = try await fixture.makeRequest(
+        profile: .lean, digest: digest,
+        volume: (destination: "/data", readOnly: false),
+        includeVolumeLease: false)
+    await #expect(throws: RuntimeProcessError.self) {
+        try await fixture.resolver(profile: .lean).resolve(request)
+    }
+}
+
+@Test func resolverRejectsIdentityReplacedAttachedVolume() async throws {
+    let fixture = try ResolverFixture()
+    let digest = try fixture.bundle(profile: .lean, character: "2")
+    let request = try await fixture.makeRequest(
+        profile: .lean, digest: digest,
+        volume: (destination: "/data", readOnly: false))
+    let disk = try #require(try await fixture.state.disks().first {
+        $0.kind == .volume
+    })
+    let path = fixture.root.appendingPathComponent("storage/\(disk.relativePath)")
+    let replacement = path.deletingLastPathComponent().appendingPathComponent("replacement")
+    try FileManager.default.copyItem(at: path, to: replacement)
+    try FileManager.default.removeItem(at: path)
+    try FileManager.default.moveItem(at: replacement, to: path)
+    await #expect(throws: RuntimeProcessError.self) {
+        try await fixture.resolver(profile: .lean).resolve(request)
+    }
 }
 
 @Test func resolverRejectsUnpinnedOrStaleRunBeforeReturningPaths() async throws {

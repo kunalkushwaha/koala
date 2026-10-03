@@ -82,6 +82,9 @@ let package = Package(
         .executable(
             name: "koala-catalog-root-fixture",
             targets: ["KoalaCatalogRootFixture"]),
+        .executable(
+            name: "koala-volume-binding-fixture",
+            targets: ["KoalaVolumeBindingFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -322,6 +325,13 @@ let package = Package(
             dependencies: [
                 "KoalaConfiguration", "KoalaCore", "KoalaJobs", "KoalaRuntime",
                 "KoalaRuntimeBundle", "KoalaStorage",
+            ]
+        ),
+        .executableTarget(
+            name: "KoalaVolumeBindingFixture",
+            dependencies: [
+                "KoalaConfiguration", "KoalaCore", "KoalaJobs", "KoalaManager",
+                "KoalaRuntime", "KoalaRuntimeBundle", "KoalaStorage", "KoalaWorker",
             ]
         ),
         .testTarget(

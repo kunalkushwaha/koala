@@ -44,6 +44,9 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
             throw ProductionJobComponentError.identityConflict
         }
         try Self.validateMountSupport(spec)
+        let volumes = try await Self.resolveVolumes(
+            spec.volumes, state: state, vmID: intent.identity.vmID,
+            runID: intent.identity.runID)
         guard spec.image.kind == .oci, spec.profile == .lean,
               let resources = spec.resources else {
             throw ProductionJobComponentError.definite("IMAGE_INCOMPATIBLE")
@@ -88,19 +91,77 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
             vcpus: resources.vcpus, memoryMiB: resources.memoryMiB,
             diskMiB: resources.diskMiB,
             preparedImageBytes: prepared.allocatedBytes,
-            expectedFilesystemDevice: expectedFilesystemDevice)
+            expectedFilesystemDevice: expectedFilesystemDevice,
+            volumes: volumes)
     }
 
     static func validateMountSupport(_ spec: KoalaVMSpec) throws {
         guard spec.shares.isEmpty else {
             throw ProductionJobComponentError.definite("JOB_SHARES_UNAVAILABLE")
         }
-        guard spec.volumes.isEmpty else {
-            throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE")
-        }
         guard spec.secrets.isEmpty else {
             throw ProductionJobComponentError.definite("JOB_SECRETS_UNAVAILABLE")
         }
+    }
+
+    @_spi(Testing) public static func resolveVolumes(
+        _ requested: [VMVolume], state: StateStore, vmID: String,
+        runID: String
+    ) async throws -> [JobResolvedVolume] {
+        guard Set(requested.map(\.name)).count == requested.count else {
+            throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE")
+        }
+        let disks: [DiskSnapshot]
+        do { disks = try await state.disks(includeDeleted: false) }
+        catch { throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE") }
+        let vmExists: Bool
+        do { _ = try await state.vm(id: vmID); vmExists = true }
+        catch StateStoreError.notFound { vmExists = false }
+        catch { throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE") }
+        let candidates: [(disk: DiskSnapshot, attachment: DiskAttachmentSnapshot?)]
+        if vmExists {
+            candidates = disks.flatMap { disk in
+                disk.attachments.filter { $0.vmID == vmID }.map { (disk, $0) }
+            }
+            guard candidates.count == requested.count else {
+                throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE")
+            }
+        } else {
+            candidates = disks.map { ($0, nil) }
+        }
+        var resolved: [JobResolvedVolume] = []
+        for volume in requested {
+            let matches = candidates.filter { candidate in
+                candidate.disk.kind == .volume
+                    && candidate.disk.name == volume.name
+                    && candidate.disk.state != .deleted
+                    && (candidate.attachment == nil
+                        || (candidate.attachment?.destination == volume.destination
+                            && candidate.attachment?.readOnly == volume.readOnly))
+            }
+            guard matches.count == 1, let disk = matches.first?.disk,
+                  disk.state == .ready, let identity = disk.fileIdentity,
+                  !identity.isEmpty else {
+                throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE")
+            }
+            if disk.liveLeaseCount > 0 {
+                let owned: Bool
+                do {
+                    owned = try await state.hasLiveDiskLease(
+                        runID: runID, diskID: disk.id)
+                } catch {
+                    throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE")
+                }
+                guard owned else {
+                    throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE")
+                }
+            }
+            resolved.append(JobResolvedVolume(
+                diskID: disk.id, name: volume.name,
+                destination: volume.destination, readOnly: volume.readOnly,
+                capacityBytes: disk.capacityBytes, fileIdentity: identity))
+        }
+        return resolved
     }
 
     static func resolvedSpec(
@@ -160,6 +221,9 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
         let spec = accepted.spec
         guard spec.mode == .job else { throw ProductionJobComponentError.identityConflict }
         try OCIProductionJobArtifactResolver.validateMountSupport(spec)
+        let volumes = try await OCIProductionJobArtifactResolver.resolveVolumes(
+            spec.volumes, state: state, vmID: intent.identity.vmID,
+            runID: intent.identity.runID)
         guard spec.image.kind == .catalog,
               spec.profile == nil || spec.profile == .full,
               let catalogDigest = catalogDigests[spec.image.reference] else {
@@ -271,7 +335,8 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
                 digest: rootDigest, url: root.url,
                 identity: DiskDescriptorIdentity(
                     device: root.identity.device, inode: root.identity.inode,
-                    sizeBytes: root.identity.sizeBytes)))
+                    sizeBytes: root.identity.sizeBytes)),
+            volumes: volumes)
     }
 }
 
@@ -372,6 +437,9 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
                     operationID: intent.identity.createOperationID)
             }
             let disk = result.disk
+            try await Self.ensureVolumeAttachments(
+                state: state, storage: storage, vmID: vm.id,
+                volumes: artifacts.volumes)
             let current = try await state.vm(id: vm.id)
             if current.observedState == .creating {
                 _ = try await state.completeCreation(
@@ -387,8 +455,47 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
             throw ProductionJobComponentError.identityConflict
         } catch StorageError.hostSpaceExhausted {
             throw ProductionJobComponentError.definite("STORAGE_SPACE_EXHAUSTED")
+        } catch let error as ProductionJobComponentError {
+            throw error
         } catch {
             throw ProductionJobComponentError.definite("STORAGE_PREPARATION_FAILED")
+        }
+    }
+
+    @_spi(Testing) public static func ensureVolumeAttachments(
+        state: StateStore, storage: DiskStorageService, vmID: String,
+        volumes: [JobResolvedVolume]
+    ) async throws {
+        for volume in volumes {
+            let disk: DiskSnapshot
+            do { disk = try await state.disk(id: volume.diskID) }
+            catch {
+                throw ProductionJobComponentError.definite("JOB_VOLUMES_UNAVAILABLE")
+            }
+            guard disk.kind == .volume, disk.name == volume.name,
+                  disk.state == .ready, disk.capacityBytes == volume.capacityBytes,
+                  disk.fileIdentity == volume.fileIdentity else {
+                throw ProductionJobComponentError.identityConflict
+            }
+            let existing = disk.attachments.filter { $0.vmID == vmID }
+            guard existing.count <= 1 else {
+                throw ProductionJobComponentError.identityConflict
+            }
+            if let attachment = existing.first {
+                guard attachment.destination == volume.destination,
+                      attachment.readOnly == volume.readOnly else {
+                    throw ProductionJobComponentError.identityConflict
+                }
+            } else {
+                do {
+                    try await storage.attachVolume(
+                        id: disk.id, vmID: vmID,
+                        destination: volume.destination, readOnly: volume.readOnly)
+                } catch {
+                    throw ProductionJobComponentError.definite(
+                        "JOB_VOLUMES_UNAVAILABLE")
+                }
+            }
         }
     }
 
@@ -398,15 +505,14 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
     ) async throws -> JobExecutionObservation {
         if try await existingRun(id: intent.identity.runID) == nil {
             let profile: ResourceProfile = artifacts.profileID == "full" ? .full : .lean
+            let leases = Self.runLeases(
+                runID: intent.identity.runID, writableDiskID: writableDisk.id,
+                volumes: artifacts.volumes)
             let request = RunCreation(
                 id: intent.identity.runID, vmID: intent.identity.vmID,
                 operationID: intent.identity.startOperationID,
                 ownerInstanceID: Self.stableUUID("worker:\(intent.identity.runID)"),
-                createdAt: timestamp(), leases: [
-                    RunLease(
-                        id: "run-disk-\(intent.identity.runID)",
-                        diskID: writableDisk.id),
-                ], reservations: [
+                createdAt: timestamp(), leases: leases, reservations: [
                     RunReservation(
                         id: "run-memory-\(intent.identity.runID)",
                         kind: .guestMemory,
@@ -431,6 +537,18 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
             }
         }
         return try await executionObservation(intent)
+    }
+
+    @_spi(Testing) public static func runLeases(
+        runID: String, writableDiskID: String,
+        volumes: [JobResolvedVolume]
+    ) -> [RunLease] {
+        [RunLease(
+            id: "run-disk-\(runID)", diskID: writableDiskID,
+        )] + volumes.map {
+            RunLease(
+                id: "run-volume-\(runID)-\($0.diskID)", diskID: $0.diskID)
+        }
     }
 
     public func requestCancellation(_ intent: JobIntentSnapshot) async throws {

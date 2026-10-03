@@ -3,6 +3,24 @@ import KoalaConfiguration
 import KoalaCore
 import KoalaStorage
 
+public struct JobResolvedVolume: Equatable, Sendable {
+    public let diskID: String
+    public let name: String
+    public let destination: String
+    public let readOnly: Bool
+    public let capacityBytes: Int64
+    public let fileIdentity: String
+
+    public init(
+        diskID: String, name: String, destination: String, readOnly: Bool,
+        capacityBytes: Int64, fileIdentity: String
+    ) {
+        self.diskID = diskID; self.name = name; self.destination = destination
+        self.readOnly = readOnly; self.capacityBytes = capacityBytes
+        self.fileIdentity = fileIdentity
+    }
+}
+
 public struct JobResolvedArtifacts: Equatable, Sendable {
     public let canonicalSpec: Data
     public let imageDigest: String
@@ -15,13 +33,15 @@ public struct JobResolvedArtifacts: Equatable, Sendable {
     public let preparedImageBytes: Int64
     public let expectedFilesystemDevice: UInt64
     public let writableTemplate: WritableDiskTemplateBinding?
+    public let volumes: [JobResolvedVolume]
 
     public init(
         canonicalSpec: Data, imageDigest: String, preparedImageDigest: String,
         runtimeDigest: String,
         profileID: String, vcpus: Int, memoryMiB: Int, diskMiB: Int,
         preparedImageBytes: Int64, expectedFilesystemDevice: UInt64,
-        writableTemplate: WritableDiskTemplateBinding? = nil
+        writableTemplate: WritableDiskTemplateBinding? = nil,
+        volumes: [JobResolvedVolume] = []
     ) {
         self.canonicalSpec = canonicalSpec
         self.imageDigest = imageDigest
@@ -32,6 +52,7 @@ public struct JobResolvedArtifacts: Equatable, Sendable {
         self.preparedImageBytes = preparedImageBytes
         self.expectedFilesystemDevice = expectedFilesystemDevice
         self.writableTemplate = writableTemplate
+        self.volumes = volumes
     }
 }
 
@@ -562,6 +583,22 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
               !artifacts.preparedImageDigest.isEmpty,
               artifacts.preparedImageBytes >= 0,
               artifacts.expectedFilesystemDevice > 0 else {
+            throw ProductionJobComponentError.identityConflict
+        }
+        let requestedVolumes = original.volumes.map {
+            ($0.name, $0.destination, $0.readOnly)
+        }
+        let resolvedVolumes = artifacts.volumes.map {
+            ($0.name, $0.destination, $0.readOnly)
+        }
+        guard requestedVolumes.elementsEqual(resolvedVolumes, by: ==),
+              Set(artifacts.volumes.map(\.diskID)).count == artifacts.volumes.count,
+              Set(artifacts.volumes.map(\.destination)).count == artifacts.volumes.count,
+              artifacts.volumes.allSatisfy({
+                  !$0.diskID.isEmpty && !$0.name.isEmpty && !$0.fileIdentity.isEmpty
+                      && $0.capacityBytes >= 128 * 1_048_576
+                      && $0.capacityBytes % 4096 == 0
+              }) else {
             throw ProductionJobComponentError.identityConflict
         }
         let (capacityBytes, overflow) = Int64(artifacts.diskMiB)

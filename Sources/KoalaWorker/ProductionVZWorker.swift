@@ -160,11 +160,10 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 options: ["ro"])
         }
         let volumes = (plan.volumeFilesystems ?? []).map { volume in
-            let destination = plan.profile == .full
-                ? "/mnt/koala-host/root" + volume.destination
-                : volume.destination
             return Containerization.Mount.block(
-                format: "ext4", source: volume.path, destination: destination,
+                format: "ext4", source: volume.path,
+                destination: Self.volumeMountDestination(
+                    profile: plan.profile, destination: volume.destination),
                 options: volume.readOnly ? ["ro"] : [])
         }
         let vmm = WorkerVMM(
@@ -554,6 +553,12 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         return !reserved.contains { pathsOverlap(path, $0) }
     }
 
+    @_spi(Testing) public static func volumeMountDestination(
+        profile: WorkerProfile, destination: String
+    ) -> String {
+        profile == .full ? "/host" + destination : destination
+    }
+
     private static func pathsOverlap(_ first: String, _ second: String) -> Bool {
         first == second || first.hasPrefix(second + "/") || second.hasPrefix(first + "/")
     }
@@ -586,8 +591,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         case .full:
             arguments = [
                 "/bin/busybox", "chroot", "/host",
-                "/usr/local/sbin/koala-host-exec", "client-v3",
-                spec.terminal ? "1" : "0",
+                "/usr/local/sbin/koala-exec-status", "run",
             ] + payload
         }
         return LinuxProcessConfiguration(

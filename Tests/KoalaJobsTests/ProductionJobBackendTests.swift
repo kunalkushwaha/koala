@@ -448,6 +448,58 @@ private struct BackendFixture {
     }
 }
 
+@Test func productionBackendRecoversCleanedStartFailureWithoutExecution() async throws {
+    let fixture = try await BackendFixture.make()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let identity = fixture.identity
+    _ = try await fixture.store.createVM(VMCreation(
+        id: identity.vmID, name: "backend-job", mode: .job,
+        cleanupPolicy: .remove, normalizedSpec: fixture.artifacts.canonicalSpec,
+        imageDigest: fixture.artifacts.imageDigest,
+        runtimeDigest: fixture.artifacts.runtimeDigest,
+        profileID: fixture.artifacts.profileID,
+        operationID: identity.createOperationID, createdAt: backendObserved))
+    try await fixture.store.createDisk(DiskCreation(
+        id: identity.writableDiskID, kind: .writable, vmID: identity.vmID,
+        relativePath: "vms/\(identity.vmID)/writable.ext4",
+        fileIdentity: "fixture-file", capacityBytes: 1024 * 1_048_576))
+    _ = try await fixture.store.completeCreation(
+        vmID: identity.vmID, operationID: identity.createOperationID,
+        completedAt: backendObserved)
+    let run = try await fixture.store.beginRun(RunCreation(
+        id: identity.runID, vmID: identity.vmID,
+        operationID: identity.startOperationID,
+        ownerInstanceID: "worker-\(identity.runID)",
+        createdAt: backendObserved, leases: [], reservations: []))
+    _ = try await fixture.store.confirmLifecycleTermination(
+        runID: run.id, ownerInstanceID: run.ownerInstanceID,
+        at: backendObserved, evidence: Data("{\"source\":\"launch\"}".utf8),
+        operationID: identity.startOperationID, disposition: .failed,
+        failureCode: "WORKER_NOT_STARTED")
+    let components = ScriptedProductionComponents(
+        store: fixture.store, artifacts: fixture.artifacts)
+    _ = try await components.ensureCleanup(
+        try await fixture.intent(),
+        termination: JobTerminationObservation(
+            identity: identity, confirmed: true, vmState: .failed,
+            executionState: nil, executionReason: nil))
+
+    let outcome = await ProductionJobBackend(
+        store: fixture.store, components: components).run(try await fixture.intent())
+    guard case .terminal(let state, let checkpoint, let result, let code) = outcome else {
+        Issue.record("expected recovered start failure"); return
+    }
+    #expect(state == .failed)
+    #expect(checkpoint == "cleanup-complete")
+    #expect(code == "EXEC_START_FAILED")
+    #expect(result.infrastructureState == "failed")
+    #expect(result.cleanupState == "done")
+    #expect(try await fixture.store.vm(id: identity.vmID).observedState == .deleted)
+    await #expect(throws: StateStoreError.self) {
+        _ = try await fixture.store.execution(id: identity.executionID)
+    }
+}
+
 @Test func productionBackendKeepsSignalAsSuccessfulWorkloadOutcome() async throws {
     let fixture = try await BackendFixture.make()
     defer { try? FileManager.default.removeItem(at: fixture.root) }

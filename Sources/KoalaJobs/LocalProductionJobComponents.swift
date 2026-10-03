@@ -14,15 +14,30 @@ public protocol ProductionJobArtifactResolving: Sendable {
     func resolve(_ intent: JobIntentSnapshot) async throws -> JobResolvedArtifacts
 }
 
+public protocol ProductionJobImagePulling: Sendable {
+    func pullForProductionJob(
+        reference: String, operationID: String
+    ) async throws -> ResolvedImage
+}
+
+extension ImagePullService: ProductionJobImagePulling {
+    public func pullForProductionJob(
+        reference: String, operationID: String
+    ) async throws -> ResolvedImage {
+        try await pull(reference: reference, operationID: operationID)
+    }
+}
+
 public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
     private let state: StateStore
-    private let images: ImagePullService
+    private let images: any ProductionJobImagePulling
     private let bundles: RuntimeBundleStore
     private let defaultRuntimeDigests: [String: String]
     private let expectedFilesystemDevice: UInt64
 
     public init(
-        state: StateStore, images: ImagePullService, bundles: RuntimeBundleStore,
+        state: StateStore, images: any ProductionJobImagePulling,
+        bundles: RuntimeBundleStore,
         defaultRuntimeDigests: [String: String], storageRoot: URL
     ) throws {
         var status = stat()
@@ -53,7 +68,7 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
         }
         let image: ResolvedImage
         do {
-            image = try await images.pull(
+            image = try await images.pullForProductionJob(
                 reference: spec.image.reference,
                 operationID: intent.identity.operationID)
         } catch {
@@ -276,11 +291,18 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
             "kernel", "root-filesystem", "package-lock",
             "control-base-filesystem", "control-writable-template",
         ]
-        guard required.allSatisfy({ roles[$0] != nil }),
+        let (requestedDiskBytes, diskOverflow) = Int64(resources.diskMiB)
+            .multipliedReportingOverflow(by: 1_048_576)
+        let (maximumBackingBytes, backingOverflow) = requestedDiskBytes
+            .addingReportingOverflow(1_073_741_824)
+        guard !diskOverflow, !backingOverflow,
+              required.allSatisfy({ roles[$0] != nil }),
               let root = roles["root-filesystem"],
               let packageLock = roles["package-lock"],
               packageLock.descriptor.sha256 == manifest.provenance.packageLockSHA256,
-              root.descriptor.sizeBytes == Int64(resources.diskMiB) * 1_048_576 else {
+              root.descriptor.sizeBytes >= requestedDiskBytes,
+              root.descriptor.sizeBytes <= maximumBackingBytes,
+              root.descriptor.sizeBytes % 4096 == 0 else {
             throw ProductionJobComponentError.definite("RUNTIME_INCOMPATIBLE")
         }
         let rootDigest = "sha256:" + root.descriptor.sha256
@@ -331,6 +353,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
             diskMiB: resources.diskMiB,
             preparedImageBytes: Int64(observed.st_blocks) * 512,
             expectedFilesystemDevice: expectedFilesystemDevice,
+            writableDiskBytes: root.descriptor.sizeBytes,
             writableTemplate: WritableDiskTemplateBinding(
                 digest: rootDigest, url: root.url,
                 identity: DiskDescriptorIdentity(
@@ -421,7 +444,7 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
         _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts,
         vm: VMSnapshot
     ) async throws -> DiskSnapshot {
-        let bytes = try Self.bytes(mib: artifacts.diskMiB)
+        let bytes = artifacts.writableDiskBytes
         do {
             let result: ManagedDiskResult
             if let template = artifacts.writableTemplate {
@@ -695,11 +718,19 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
         let vm = try await state.vm(id: intent.identity.vmID)
         let run = try await state.run(id: intent.identity.runID)
         let execution = try await existingExecution(id: intent.identity.executionID)
+        let startOperation: OperationSnapshot?
+        do {
+            startOperation = try await state.operation(
+                id: intent.identity.startOperationID)
+        } catch StateStoreError.notFound {
+            startOperation = nil
+        }
         let phase: JobExecutionPhase
         if vm.observedState == .terminationUnknown {
             phase = .terminationUncertain
         } else if execution?.reason == .startFailed
-                    || (execution == nil && vm.observedState == .failed) {
+                    || (execution == nil && (vm.observedState == .failed
+                        || startOperation?.state == .failed)) {
             phase = .startFailed
         } else if let execution,
                   [.completed, .failed].contains(execution.state) {

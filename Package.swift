@@ -85,6 +85,9 @@ let package = Package(
         .executable(
             name: "koala-volume-binding-fixture",
             targets: ["KoalaVolumeBindingFixture"]),
+        .executable(
+            name: "koala-job-volume-success-fixture",
+            targets: ["KoalaJobVolumeSuccessFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -334,6 +337,16 @@ let package = Package(
                 "KoalaRuntime", "KoalaRuntimeBundle", "KoalaStorage", "KoalaWorker",
             ]
         ),
+        .executableTarget(
+            name: "KoalaJobVolumeSuccessFixture",
+            dependencies: [
+                "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage",
+                "KoalaJobs", "KoalaManager", "KoalaResources", "KoalaRuntime",
+                "KoalaRuntimeBundle", "KoalaStorage", "KoalaWorker",
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -409,7 +422,10 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaJobsTests",
-            dependencies: ["KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaJobs"]
+            dependencies: [
+                "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
+                "KoalaJobs", "KoalaRuntimeBundle",
+            ]
         ),
     ]
 )

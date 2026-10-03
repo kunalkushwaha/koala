@@ -63,16 +63,14 @@ v1 start_failed <positive errno>
 
 Records live at `/var/lib/koala/executions/<execution-uuid>.result` on the
 writable guest filesystem. The lean adapter invokes the wrapper through the
-vminitd-managed container. The full adapter sends the same fields over F08
-root-only Unix broker protocol v3 using 32-bit big-endian magic, field count,
-terminal flag and field lengths. It then passes exactly three live standard-I/O
-descriptors with `SCM_RIGHTS`. The broker rejects regular-file/directory
-descriptors, requires terminal input and output for PTY mode, invokes the wrapper
-without a shell, and forwards only HUP, INT, QUIT and TERM control bytes to the
-wrapper. Each field is at most 64 KiB, the request is at most 1 MiB and at most
-1,024 fields are accepted. Broker v2 remains available for the pinned
-feasibility transcript; the legacy F08 shell request remains a feasibility-only
-path. Neither older path is used by Koala execution APIs.
+vminitd-managed container. The full adapter enters the preserved system root at
+`/host` and invokes the same wrapper directly from the per-run control
+container. This keeps the process in the namespace where additional job volumes
+are mounted while preserving separate argv, environment, standard I/O, terminal
+mode and signal delivery. The F08 root-only broker remains available for
+readiness, shutdown and the pinned feasibility transcript; it is not used by
+Koala execution APIs because its system-service namespace cannot observe
+per-control-container volume mounts.
 
 The host adapter attaches a bounded stdin source and bounded asynchronous output
 pump to the outer Containerization process. Pipe mode keeps stdout and stderr

@@ -110,8 +110,13 @@ public final class WorkerControlServer: @unchecked Sendable {
                     Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             }
-            guard result == 0, chmod(url.path, 0o600) == 0,
-                  listen(descriptor, 4) == 0 else { throw posix("bind control socket") }
+            guard result == 0 else { throw posix("bind control socket") }
+            guard chmod(url.path, 0o600) == 0 else {
+                throw posix("set control socket mode")
+            }
+            guard listen(descriptor, 4) == 0 else {
+                throw posix("listen on control socket")
+            }
             return descriptor
         } catch {
             close(descriptor); unlink(url.path); throw error

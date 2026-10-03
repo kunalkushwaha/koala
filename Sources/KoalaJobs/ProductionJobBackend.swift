@@ -30,6 +30,7 @@ public struct JobResolvedArtifacts: Equatable, Sendable {
     public let vcpus: Int
     public let memoryMiB: Int
     public let diskMiB: Int
+    public let writableDiskBytes: Int64
     public let preparedImageBytes: Int64
     public let expectedFilesystemDevice: UInt64
     public let writableTemplate: WritableDiskTemplateBinding?
@@ -40,6 +41,7 @@ public struct JobResolvedArtifacts: Equatable, Sendable {
         runtimeDigest: String,
         profileID: String, vcpus: Int, memoryMiB: Int, diskMiB: Int,
         preparedImageBytes: Int64, expectedFilesystemDevice: UInt64,
+        writableDiskBytes: Int64? = nil,
         writableTemplate: WritableDiskTemplateBinding? = nil,
         volumes: [JobResolvedVolume] = []
     ) {
@@ -49,6 +51,13 @@ public struct JobResolvedArtifacts: Equatable, Sendable {
         self.runtimeDigest = runtimeDigest
         self.profileID = profileID; self.vcpus = vcpus
         self.memoryMiB = memoryMiB; self.diskMiB = diskMiB
+        if let writableDiskBytes {
+            self.writableDiskBytes = writableDiskBytes
+        } else {
+            let (bytes, overflow) = Int64(diskMiB)
+                .multipliedReportingOverflow(by: 1_048_576)
+            self.writableDiskBytes = overflow ? -1 : bytes
+        }
         self.preparedImageBytes = preparedImageBytes
         self.expectedFilesystemDevice = expectedFilesystemDevice
         self.writableTemplate = writableTemplate
@@ -191,7 +200,9 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
 
             let disk = try await components.ensureStorage(
                 intent, artifacts: artifacts, vm: vm)
-            try Self.validate(disk, identity: intent.identity, capacityMiB: artifacts.diskMiB)
+            try Self.validate(
+                disk, identity: intent.identity,
+                capacityBytes: artifacts.writableDiskBytes)
             try await progress(
                 intent, checkpoint: "storage-ready", vmState: vm.observedState)
 
@@ -342,6 +353,15 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
                     executionState: execution.state,
                     executionReason: execution.reason, phase: .terminal)
                 return await finishTerminalExecution(intent, execution: observation)
+            }
+            let start: OperationSnapshot?
+            do {
+                start = try await store.operation(id: intent.identity.startOperationID)
+            } catch StateStoreError.notFound {
+                start = nil
+            }
+            if let start, start.state == .failed {
+                return await finishFailure(intent, code: "EXEC_START_FAILED")
             }
             let creation: OperationSnapshot?
             do {
@@ -601,9 +621,12 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
               }) else {
             throw ProductionJobComponentError.identityConflict
         }
-        let (capacityBytes, overflow) = Int64(artifacts.diskMiB)
+        let (minimumBytes, overflow) = Int64(artifacts.diskMiB)
             .multipliedReportingOverflow(by: 1_048_576)
-        guard !overflow else { throw ProductionJobComponentError.identityConflict }
+        guard !overflow, artifacts.writableDiskBytes >= minimumBytes,
+              artifacts.writableDiskBytes % 4096 == 0 else {
+            throw ProductionJobComponentError.identityConflict
+        }
         switch artifacts.profileID {
         case VMConfigurationProfile.lean.rawValue:
             guard artifacts.writableTemplate == nil else {
@@ -613,7 +636,7 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
             guard let template = artifacts.writableTemplate,
                   template.digest == artifacts.preparedImageDigest,
                   template.identity.device > 0,
-                  template.identity.sizeBytes == capacityBytes else {
+                  template.identity.sizeBytes == artifacts.writableDiskBytes else {
                 throw ProductionJobComponentError.identityConflict
             }
         default:
@@ -629,12 +652,11 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
     }
 
     private static func validate(
-        _ disk: DiskSnapshot, identity: JobIdentity, capacityMiB: Int
+        _ disk: DiskSnapshot, identity: JobIdentity, capacityBytes: Int64
     ) throws {
-        let (capacity, overflow) = Int64(capacityMiB).multipliedReportingOverflow(by: 1_048_576)
-        guard !overflow, disk.id == identity.writableDiskID,
+        guard disk.id == identity.writableDiskID,
               disk.kind == .writable, disk.vmID == identity.vmID,
-              disk.capacityBytes == capacity, disk.state == .ready else {
+              disk.capacityBytes == capacityBytes, disk.state == .ready else {
             throw ProductionJobComponentError.identityConflict
         }
     }

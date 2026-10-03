@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 import Testing
-@testable import KoalaWorker
+@_spi(Testing) @testable import KoalaWorker
 
 private func temporary(_ name: String) throws -> URL {
     let root = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -323,8 +323,8 @@ private actor AbsentBackend: VirtualMachineBackend {
     ])
     let full = try ContainerizationVZBackend.executionConfiguration(
         executionID: id, profile: .full, spec: spec)
-    #expect(full.arguments.prefix(6) == [
-        "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v3", "0",
+    #expect(full.arguments.prefix(5) == [
+        "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-exec-status", "run",
     ])
     #expect(full.arguments.suffix(2) == ["/usr/bin/printf", "$(id)"])
     let isolated = try ContainerizationVZBackend.executionConfiguration(
@@ -358,7 +358,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         executionID: id, profile: .full,
         spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
     #expect(terminal.terminal && terminal.stderr == nil)
-    #expect(terminal.arguments[5] == "1")
+    #expect(terminal.arguments[5] == id)
 }
 
 @Test func backendRejectsAliasedOrIncompleteControlFilesystemBeforeVZ() async throws {
@@ -485,4 +485,11 @@ private actor AbsentBackend: VirtualMachineBackend {
                 plan: invalid, serialOutput: pipe.fileHandleForWriting, network: nil)
         }
     }
+}
+
+@Test func volumeMountDestinationReachesRequestedWorkloadRoot() {
+    #expect(ContainerizationVZBackend.volumeMountDestination(
+        profile: .lean, destination: "/data") == "/data")
+    #expect(ContainerizationVZBackend.volumeMountDestination(
+        profile: .full, destination: "/data") == "/host/data")
 }

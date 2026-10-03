@@ -1,10 +1,10 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08, C09A–C09B, C10A, W06A and W07A are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C09, C10A, W06A and W07A are Complete**; phase 1 is closed and phase 2 is underway.
 
-Next: design and complete **C09C — production launchd and worker-process
-recovery**, the final bounded child of [C09 — manager lifecycle and crash
-reconciliation](C09.md). Every task follows **design → implement → test → verify → review**.
+Next: implement and complete **[C10B — runtime selection and rollback
+transaction](C10B.md)**, then close Phase 2 with C10C. Every task follows
+**design → implement → test → verify → review**.
 
 ## How to use this backlog
 
@@ -73,6 +73,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C09](C09.md) | Manager lifecycle and crash reconciliation | [C02](C02.md), [C07](C07.md), [C08](C08.md) |
 | [C09A](C09A.md) | Atomic lifecycle state transitions | [C02](C02.md), [C07](C07.md), [C08](C08.md) |
 | [C09B](C09B.md) | Manager and worker-process composition | [C09A](C09A.md), [C07](C07.md), [C08](C08.md) |
+| [C09C](C09C.md) | Production launchd worker ownership and recovery | [C09B](C09B.md), [C07](C07.md), [F03](F03.md) |
 | [C10](C10.md) | Stopped-VM runtime updates and rollback | [C09](C09.md) |
 | [C10A](C10A.md) | Signed runtime bundle verification and compatibility | [C04](C04.md), [F10](F10.md) |
 | [C10B](C10B.md) | Runtime selection and rollback transaction | [C10A](C10A.md), [C09](C09.md), [C04](C04.md), [F10](F10.md) |
@@ -111,7 +112,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W08](W08.md) | Logs, audit events and bounded retention | [W01](W01.md), [C02](C02.md) |
 | [W08A](W08A.md) | Durable bounded log, event and audit store | [W01](W01.md), [C02](C02.md), [C09](C09.md) |
 | [W08B](W08B.md) | Resumable log and event streaming API | [W08A](W08A.md), [W02B](W02B.md), [C02](C02.md) |
-| [W08C](W08C.md) | Real noisy-workload retention and recovery proof | [W08B](W08B.md), [W01C](W01C.md), [W03C](W03C.md), [C09](C09.md) |
+| [W08C](W08C.md) | Real noisy-workload retention and recovery proof | [W08B](W08B.md), [W01C](W01C.md), [W03C](W03C.md), [C09C](C09C.md) |
 | [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A](W09A.md) | Complete developer CLI command composition | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09B](W09B.md) | Production developer workflows end to end | [W09A](W09A.md), [W02C](W02C.md), [W03C](W03C.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W07C](W07C.md), [W08C](W08C.md), [S01C](S01C.md) |
@@ -132,7 +133,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S03B](S03B.md) | Production secret-free agent communication proof | [S03A](S03A.md), [W09B](W09B.md), [S01C](S01C.md), [W06C](W06C.md) |
 | [S04](S04.md) | Crash, pressure and endurance qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md) |
 | [S04A](S04A.md) | Deterministic crash and pressure qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md), [C09](C09.md), [C08](C08.md) |
-| [S04B](S04B.md) | Multi-VM endurance and final reconciliation | [S04A](S04A.md), [W09B](W09B.md), [C10C](C10C.md), [S01C](S01C.md), [W08C](W08C.md), [C09](C09.md) |
+| [S04B](S04B.md) | Multi-VM endurance and final reconciliation | [S04A](S04A.md), [W09B](W09B.md), [C10C](C10C.md), [S01C](S01C.md), [W08C](W08C.md), [C09C](C09C.md) |
 
 ## 5 — Distribution and acceptance
 

@@ -18,6 +18,7 @@ let package = Package(
         .library(name: "KoalaWorker", targets: ["KoalaWorker"]),
         .library(name: "KoalaResources", targets: ["KoalaResources"]),
         .library(name: "KoalaManager", targets: ["KoalaManager"]),
+        .library(name: "KoalaRuntime", targets: ["KoalaRuntime"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -39,6 +40,9 @@ let package = Package(
         .executable(
             name: "koala-manager-fixture",
             targets: ["KoalaManagerFixture"]),
+        .executable(
+            name: "koala-lifecycle-fixture",
+            targets: ["KoalaLifecycleFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -102,6 +106,11 @@ let package = Package(
             name: "KoalaManager",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaResources", "KoalaWorker"]
         ),
+        .target(
+            name: "KoalaRuntime",
+            dependencies: ["KoalaCore", "KoalaManager", "KoalaResources", "KoalaWorker"],
+            linkerSettings: [.linkedFramework("Security")]
+        ),
         .executableTarget(
             name: "KoalaHarness",
             path: "Sources/KoalaHarness"
@@ -160,6 +169,12 @@ let package = Package(
             name: "KoalaManagerFixture",
             dependencies: ["KoalaCore", "KoalaManager", "KoalaResources", "KoalaWorker"]
         ),
+        .executableTarget(
+            name: "KoalaLifecycleFixture",
+            dependencies: [
+                "KoalaCore", "KoalaManager", "KoalaResources", "KoalaRuntime", "KoalaWorker",
+            ]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -214,6 +229,10 @@ let package = Package(
         .testTarget(
             name: "KoalaManagerTests",
             dependencies: ["KoalaCore", "KoalaManager"]
+        ),
+        .testTarget(
+            name: "KoalaRuntimeTests",
+            dependencies: ["KoalaCore", "KoalaManager", "KoalaRuntime", "KoalaWorker"]
         ),
     ]
 )

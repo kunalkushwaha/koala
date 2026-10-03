@@ -22,32 +22,36 @@ public final class WorkerJournal: @unchecked Sendable {
 
     public init(url: URL, runID: String, workerID: String, limit: Int = 4 << 20) throws {
         guard limit > 0 else { throw WorkerError.invalidPlan("journal limit") }
-        descriptor = open(url.path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard descriptor >= 0 else { throw WorkerError.backend("open journal: \(errno)") }
-        var statValue = stat(); guard fstat(descriptor, &statValue) == 0,
-              (statValue.st_mode & S_IFMT) == S_IFREG, statValue.st_uid == geteuid(),
-              fchmod(descriptor, 0o600) == 0 else {
-            close(descriptor); throw WorkerError.invalidPlan("unsafe journal")
-        }
+        let opened = open(url.path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard opened >= 0 else { throw WorkerError.backend("open journal: \(errno)") }
+        descriptor = opened
         self.runID = runID; self.workerID = workerID; self.limit = limit
-        self.bytes = Int(statValue.st_size)
+        self.bytes = 0; self.sequence = 0
         do {
-            guard bytes <= limit else { throw WorkerError.invalidPlan("journal exceeds limit") }
-            let existing = try Data(contentsOf: url)
-            guard existing.isEmpty || existing.last == 0x0a else {
-                throw WorkerError.invalidPlan("incomplete journal tail")
-            }
-            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-            var prior: UInt64 = 0
-            for line in existing.split(separator: 0x0a) {
-                let record = try decoder.decode(WorkerJournalRecord.self, from: Data(line))
-                guard record.runId == runID, record.workerInstanceId == workerID,
-                      record.sequence == prior + 1 else {
-                    throw WorkerError.invalidPlan("invalid journal prefix")
-                }
-                prior = record.sequence
-            }
-            sequence = prior
+            let recovered = try Self.recover(
+                descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
+            bytes = recovered.bytes; sequence = recovered.sequence
+        } catch {
+            close(descriptor); throw error
+        }
+    }
+
+    public init(
+        inheritedDescriptor: Int32, runID: String, workerID: String,
+        limit: Int = 4 << 20
+    ) throws {
+        guard inheritedDescriptor >= 3, limit > 0 else {
+            throw WorkerError.invalidPlan("inherited journal descriptor")
+        }
+        let copied = fcntl(inheritedDescriptor, F_DUPFD_CLOEXEC, 20)
+        guard copied >= 0 else { throw WorkerError.backend("duplicate journal: \(errno)") }
+        descriptor = copied
+        self.runID = runID; self.workerID = workerID; self.limit = limit
+        self.bytes = 0; self.sequence = 0
+        do {
+            let recovered = try Self.recover(
+                descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
+            bytes = recovered.bytes; sequence = recovered.sequence
         } catch {
             close(descriptor); throw error
         }
@@ -56,6 +60,52 @@ public final class WorkerJournal: @unchecked Sendable {
     deinit { close(descriptor) }
 
     public var highWater: UInt64 { lock.withLock { sequence } }
+
+    private static func recover(
+        descriptor: Int32, runID: String, workerID: String, limit: Int
+    ) throws -> (bytes: Int, sequence: UInt64) {
+        var statValue = stat()
+        guard fstat(descriptor, &statValue) == 0,
+              (statValue.st_mode & S_IFMT) == S_IFREG,
+              statValue.st_uid == geteuid(), statValue.st_mode & 0o077 == 0,
+              fchmod(descriptor, 0o600) == 0,
+              statValue.st_size >= 0, statValue.st_size <= limit else {
+            throw WorkerError.invalidPlan("unsafe journal")
+        }
+        let bytes = Int(statValue.st_size)
+        var existing = Data(count: bytes)
+        if bytes > 0 {
+            let count = try existing.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                var offset = 0
+                while offset < bytes {
+                    let value = pread(descriptor, base.advanced(by: offset), bytes - offset, off_t(offset))
+                    if value < 0 {
+                        if errno == EINTR { continue }
+                        throw WorkerError.backend("read journal: \(errno)")
+                    }
+                    guard value > 0 else { throw WorkerError.invalidPlan("short journal read") }
+                    offset += value
+                }
+                return offset
+            }
+            guard count == bytes else { throw WorkerError.invalidPlan("short journal") }
+        }
+        guard existing.isEmpty || existing.last == 0x0a else {
+            throw WorkerError.invalidPlan("incomplete journal tail")
+        }
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        var prior: UInt64 = 0
+        for line in existing.split(separator: 0x0a) {
+            let record = try decoder.decode(WorkerJournalRecord.self, from: Data(line))
+            guard record.runId == runID, record.workerInstanceId == workerID,
+                  record.sequence == prior + 1 else {
+                throw WorkerError.invalidPlan("invalid journal prefix")
+            }
+            prior = record.sequence
+        }
+        return (bytes, prior)
+    }
 
     @discardableResult public func append(
         kind: String, payload: [String: String] = [:], durable: Bool

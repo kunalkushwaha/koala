@@ -1,0 +1,148 @@
+import Darwin
+import Foundation
+import KoalaWorker
+
+public enum ProductionWorkerProcess {
+    public static func run(runDirectory: URL) async throws {
+        let layout = try RuntimeLayout(
+            root: runDirectory.deletingLastPathComponent(),
+            runID: runDirectory.lastPathComponent)
+        try RuntimeFiles.ensureExistingRun(layout)
+        try validateInheritedDescriptors()
+        let bootstrap: WorkerBootstrap = try decodeDescriptor(3, limit: 1 << 20)
+        let plan = try RuntimeFiles.decode(
+            WorkerLaunchPlan.self, from: layout.plan, limit: 1 << 20)
+        let secret = try readDescriptor(4, limit: 128)
+        guard bootstrap.runId == layout.runID,
+              bootstrap.descriptors["bootstrap-manifest"] == 3,
+              bootstrap.descriptors["auth-secret"] == 4,
+              bootstrap.descriptors["serial-output"] == 5,
+              bootstrap.descriptors["event-output"] == 6,
+              bootstrap.descriptors["control-listener"] == 7,
+              bootstrap.descriptors["disk-lease"] == 8,
+              secret.count == 32 else {
+            throw RuntimeProcessError.invalidConfiguration("inherited worker identity")
+        }
+        guard flock(8, LOCK_EX | LOCK_NB) == 0 else {
+            throw RuntimeProcessError.process("inherited disk lease unavailable")
+        }
+        let worker = try ProductionVZWorker(
+            bootstrap: bootstrap, plan: plan, journalURL: layout.journal,
+            inheritedJournalDescriptor: 6, inheritedSerialDescriptor: 5)
+        let authenticator = try ReconnectAuthenticator(
+            secret: secret, runID: bootstrap.runId)
+        let endpoint = WorkerControlEndpoint(worker: worker, authenticator: authenticator)
+        let server = try WorkerControlServer(inheritedListener: 7, endpoint: endpoint)
+        let completion = WorkerProcessCompletion()
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "Koala VM \(bootstrap.vmId)")
+        defer {
+            ProcessInfo.processInfo.endActivity(activity)
+            _ = flock(8, LOCK_UN)
+        }
+        signal(SIGTERM, SIG_IGN)
+        signal(SIGINT, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+        term.setEventHandler { Task { await completion.resolve(.signal) } }
+        interrupt.setEventHandler { Task { await completion.resolve(.signal) } }
+        term.activate(); interrupt.activate()
+        defer { term.cancel(); interrupt.cancel() }
+
+        Task {
+            do {
+                while true {
+                    do {
+                        try await server.serveOne()
+                    } catch is WorkerError {
+                        // A malformed, unauthenticated, replayed or phase-invalid
+                        // request must not grant a same-UID client a VM kill switch.
+                        continue
+                    }
+                    if await worker.observation().phase == .stopped {
+                        await completion.resolve(.stopped)
+                        return
+                    }
+                }
+            } catch {
+                await completion.resolve(.controlFailure)
+            }
+        }
+        do { _ = try await worker.start() }
+        catch {
+            await completion.resolve(.bootFailure)
+            throw error
+        }
+        switch await completion.wait() {
+        case .signal, .controlFailure:
+            _ = await worker.stop(force: false)
+        case .stopped, .bootFailure:
+            break
+        }
+    }
+
+    private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure }
+
+    private actor WorkerProcessCompletion {
+        private var value: Completion?
+        private var continuation: CheckedContinuation<Completion, Never>?
+
+        func wait() async -> Completion {
+            if let value { return value }
+            return await withCheckedContinuation { continuation = $0 }
+        }
+
+        func resolve(_ result: Completion) {
+            guard value == nil else { return }
+            value = result
+            continuation?.resume(returning: result)
+            continuation = nil
+        }
+    }
+
+    private static func validateInheritedDescriptors() throws {
+        for descriptor: Int32 in [3, 4, 5, 6, 8] {
+            var info = stat()
+            guard fstat(descriptor, &info) == 0,
+                  (info.st_mode & S_IFMT) == S_IFREG,
+                  info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+                throw RuntimeProcessError.invalidConfiguration(
+                    "unsafe inherited descriptor \(descriptor)")
+            }
+        }
+        var socketType: Int32 = 0
+        var length = socklen_t(MemoryLayout.size(ofValue: socketType))
+        guard getsockopt(7, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
+              socketType == SOCK_STREAM else {
+            throw RuntimeProcessError.invalidConfiguration("control listener descriptor")
+        }
+    }
+
+    private static func decodeDescriptor<T: Decodable>(
+        _ descriptor: Int32, limit: Int
+    ) throws -> T {
+        try JSONDecoder().decode(T.self, from: readDescriptor(descriptor, limit: limit))
+    }
+
+    private static func readDescriptor(_ descriptor: Int32, limit: Int) throws -> Data {
+        guard lseek(descriptor, 0, SEEK_SET) == 0 else {
+            throw RuntimeProcessError.process("seek inherited descriptor")
+        }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: min(4096, limit + 1))
+        while true {
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw RuntimeProcessError.process("read inherited descriptor")
+            }
+            if count == 0 { break }
+            data.append(contentsOf: buffer[0..<count])
+            guard data.count <= limit else {
+                throw RuntimeProcessError.invalidConfiguration("inherited descriptor limit")
+            }
+        }
+        return data
+    }
+}

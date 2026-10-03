@@ -28,9 +28,10 @@ private func plan(runtime: String = "sha256:" + String(repeating: "1", count: 64
 }
 
 private actor FakeBackend: VirtualMachineBackend {
-    enum Mode { case normal, observationFailure, readinessFailure }
+    enum Mode { case normal, observationFailure, readinessFailure, slowStop }
     let mode: Mode
     var state = "absent"
+    var gracefulStopCount = 0
     init(_ mode: Mode = .normal) { self.mode = mode }
 
     func boot(
@@ -42,12 +43,17 @@ private actor FakeBackend: VirtualMachineBackend {
     func verifyReadiness(profile: WorkerProfile, timeoutSeconds: Int) async throws {
         if mode == .readinessFailure { throw WorkerError.backend("readiness timeout") }
     }
-    func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws { state = "stopped" }
+    func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws {
+        gracefulStopCount += 1
+        if mode == .slowStop { try await Task.sleep(for: .milliseconds(50)) }
+        state = "stopped"
+    }
     func forceStop() async throws { state = "stopped" }
     func observedState() async throws -> String {
         if mode == .observationFailure { throw WorkerError.backend("observation unavailable") }
         return state
     }
+    func stopCount() -> Int { gracefulStopCount }
 }
 
 private actor RevocationFlag {
@@ -127,6 +133,23 @@ private actor AbsentBackend: VirtualMachineBackend {
     let evidence = await uncertain.stop(force: true)
     #expect(!evidence.confirmed)
     #expect(await uncertain.observation().phase == .terminationUnknown)
+}
+
+@Test func concurrentStopRequestsCoalesceOneTeardown() async throws {
+    let journalURL = try temporary("coalesced-stop.jsonl")
+    let backend = FakeBackend(.slowStop)
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: journalURL,
+        backend: backend)
+    _ = try await worker.start()
+    async let first = worker.stop(force: false)
+    async let second = worker.stop(force: false)
+    let values = await [first, second]
+    #expect(values[0] == values[1])
+    #expect(await backend.stopCount() == 1)
+    let text = try String(contentsOf: journalURL, encoding: .utf8)
+    #expect(text.components(separatedBy: "\"kind\":\"stopping\"").count - 1 == 1)
+    #expect(text.components(separatedBy: "\"kind\":\"stopped\"").count - 1 == 1)
 }
 
 @Test func readinessFailureForcesConfirmedCleanupWithoutReady() async throws {

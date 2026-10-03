@@ -272,20 +272,34 @@ public actor ProductionVZWorker {
     private let backend: any VirtualMachineBackend
     private let journal: WorkerJournal
     private let serial = BoundedSerialRing()
+    private let serialMirror: BoundedSerialFileMirror?
     private var serialPipe: Pipe?
     private var phase: WorkerPhase = .starting
     private var helperStatus: WorkerHelperStatus = .absent
     private var termination: WorkerTerminationEvidence?
     private var networkAttachment: WorkerNetworkAttachment?
+    private var stopWaiters: [CheckedContinuation<WorkerTerminationEvidence, Never>] = []
 
     public init(
         bootstrap: WorkerBootstrap, plan: WorkerLaunchPlan, journalURL: URL,
+        inheritedJournalDescriptor: Int32? = nil,
+        inheritedSerialDescriptor: Int32? = nil,
         backend: any VirtualMachineBackend = ContainerizationVZBackend()
     ) throws {
         try Self.validate(bootstrap: bootstrap, plan: plan)
         self.bootstrap = bootstrap; self.plan = plan; self.backend = backend
-        journal = try WorkerJournal(
-            url: journalURL, runID: bootstrap.runId, workerID: bootstrap.workerInstanceId)
+        serialMirror = inheritedSerialDescriptor.map {
+            BoundedSerialFileMirror(descriptor: $0)
+        }
+        if let inheritedJournalDescriptor {
+            journal = try WorkerJournal(
+                inheritedDescriptor: inheritedJournalDescriptor,
+                runID: bootstrap.runId, workerID: bootstrap.workerInstanceId)
+        } else {
+            journal = try WorkerJournal(
+                url: journalURL, runID: bootstrap.runId,
+                workerID: bootstrap.workerInstanceId)
+        }
     }
 
     public func start(network: WorkerNetworkAttachment? = nil) async throws -> WorkerObservation {
@@ -300,9 +314,13 @@ public actor ProductionVZWorker {
         try journal.append(kind: "starting", payload: ["profile": plan.profile.rawValue], durable: true)
         let pipe = Pipe(); serialPipe = pipe
         let ring = serial
+        let mirror = serialMirror
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            if !data.isEmpty { ring.append(data) }
+            if !data.isEmpty {
+                ring.append(data)
+                mirror?.append(data)
+            }
         }
         do {
             try await backend.boot(
@@ -329,6 +347,9 @@ public actor ProductionVZWorker {
 
     public func stop(force: Bool, graceSeconds: Int = 15) async -> WorkerTerminationEvidence {
         if let termination { return termination }
+        if phase == .stopping {
+            return await withCheckedContinuation { stopWaiters.append($0) }
+        }
         phase = .stopping
         _ = try? journal.append(kind: "stopping", payload: ["forced": "\(force)"], durable: true)
         var usedForce = force
@@ -365,6 +386,7 @@ public actor ProductionVZWorker {
             } else {
                 _ = try? journal.append(kind: "termination-unknown", payload: ["state": state], durable: true)
             }
+            resolveStopWaiters(evidence)
             return evidence
         } catch {
             if let networkAttachment {
@@ -379,8 +401,15 @@ public actor ProductionVZWorker {
                 serialBytes: snapshot.data.count, serialDiscardedBytes: snapshot.discardedBytes)
             termination = evidence; phase = .terminationUnknown
             _ = try? journal.append(kind: "termination-unknown", payload: ["error": "\(error)"], durable: true)
+            resolveStopWaiters(evidence)
             return evidence
         }
+    }
+
+    private func resolveStopWaiters(_ evidence: WorkerTerminationEvidence) {
+        let waiters = stopWaiters
+        stopWaiters.removeAll(keepingCapacity: false)
+        for waiter in waiters { waiter.resume(returning: evidence) }
     }
 
     public func observation() -> WorkerObservation {

@@ -1,0 +1,270 @@
+import Darwin
+import Foundation
+import KoalaManager
+import KoalaRuntime
+import KoalaWorker
+import Testing
+@_spi(Testing) import KoalaCore
+
+private struct TestPlanResolver: WorkerLaunchPlanResolving {
+    func resolve(_ request: WorkerLaunchRequest) throws -> WorkerLaunchPlan {
+        throw RuntimeProcessError.invalidConfiguration("test resolver not called")
+    }
+}
+
+private struct TestVerifier: WorkerExecutableVerifying {
+    let failure: RuntimeProcessError?
+    func verify(executable: URL, identifier: String) throws {
+        if let failure { throw failure }
+    }
+}
+
+private struct TestIdentityReader: WorkerProcessIdentityReading {
+    let value: String?
+    func identity(pid: Int32) throws -> String? { value }
+}
+
+private func privateDirectory(_ label: String) throws -> URL {
+    let value = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-c09c-\(label)-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(
+        at: value, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    return value
+}
+
+private func privateFile(_ url: URL, data: Data = Data()) throws {
+    FileManager.default.createFile(
+        atPath: url.path, contents: data,
+        attributes: [.posixPermissions: 0o600])
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+}
+
+private func recoveryFixture(
+    root: URL, runID: String, pid: Int32, start: String
+) async throws -> (StateStore, RecoveryRunSnapshot, VMSnapshot, RunSnapshot, VMCurrentSpecSnapshot) {
+    let store = try StateStore(root: root.appendingPathComponent("state"))
+    let created = "2026-10-03T04:00:00Z"
+    _ = try await store.createVM(VMCreation(
+        id: "vm-1", name: "vm-1", mode: .service, cleanupPolicy: .retain,
+        normalizedSpec: Data("{\"profile\":\"lean\"}".utf8),
+        imageDigest: "sha256:image",
+        runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        profileID: "lean-v1", operationID: "create-1", createdAt: created))
+    _ = try await store.completeCreation(
+        vmID: "vm-1", operationID: "create-1", completedAt: created)
+    _ = try await store.beginRun(RunCreation(
+        id: runID, vmID: "vm-1", operationID: "start-1",
+        ownerInstanceID: "worker-1", ownerPID: pid,
+        ownerStartIdentity: start, createdAt: created,
+        leases: [], reservations: []))
+    let recovery = try #require(try await store.recoveryInventory().first)
+    return (
+        store, recovery, try await store.vm(id: "vm-1"),
+        try await store.run(id: runID), try await store.currentSpec(vmID: "vm-1"))
+}
+
+@Test func runtimeLayoutRejectsTraversalAndDerivesFixedNames() throws {
+    let root = URL(fileURLWithPath: "/tmp/koala-runtime-test")
+    #expect(throws: RuntimeProcessError.self) {
+        try RuntimeLayout(root: root, runID: "../escape")
+    }
+    let layout = try RuntimeLayout(root: root, runID: "run-01")
+    #expect(layout.directory.path == "/tmp/koala-runtime-test/run-01")
+    #expect(layout.secret.lastPathComponent == "reconnect.secret")
+    #expect(layout.socket.lastPathComponent == "control.sock")
+}
+
+@Test func inheritedJournalRecoversContiguousPrefix() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-c09c-journal-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(
+        at: root, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("events.jsonl")
+    var first: WorkerJournal? = try WorkerJournal(
+        url: url, runID: "run-1", workerID: "worker-1")
+    _ = try first?.append(kind: "starting", durable: true)
+    first = nil
+    let descriptor = open(url.path, O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW)
+    defer { close(descriptor) }
+    let inherited = try WorkerJournal(
+        inheritedDescriptor: descriptor, runID: "run-1", workerID: "worker-1")
+    #expect(inherited.highWater == 1)
+    _ = try inherited.append(kind: "ready", durable: true)
+    #expect(inherited.highWater == 2)
+}
+
+@Test func runtimeLookupRequiresLeaseAndExactProcessIdentity() async throws {
+    let root = try privateDirectory("lookup")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let values = try await recoveryFixture(
+        root: root, runID: "run-lookup", pid: 4242, start: "10:20")
+    _ = values.0
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    try FileManager.default.createDirectory(
+        at: runtimeRoot, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    let layout = try RuntimeLayout(root: runtimeRoot, runID: "run-lookup")
+    try FileManager.default.createDirectory(
+        at: layout.directory, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    try privateFile(layout.secret, data: Data(repeating: 7, count: 32))
+    try privateFile(layout.journal)
+    try privateFile(layout.lease)
+    let record = RuntimeProcessRecord(
+        runID: "run-lookup", workerInstanceID: "worker-1",
+        pid: 4242, processStartIdentity: "10:20")
+    try privateFile(layout.process, data: try JSONEncoder().encode(record))
+    let lease = open(layout.lease.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+    #expect(lease >= 0)
+    defer { if lease >= 0 { _ = flock(lease, LOCK_UN); close(lease) } }
+    #expect(flock(lease, LOCK_EX | LOCK_NB) == 0)
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"),
+            codeIdentifier: "test"), resolver: TestPlanResolver(),
+        verifier: TestVerifier(failure: nil),
+        identityReader: TestIdentityReader(value: "10:20"))
+    let result = await runtime.locate(values.1)
+    guard case .found(let handle) = result else {
+        Issue.record("matching process and held lease were not found")
+        return
+    }
+    #expect(handle.pid == 4242)
+    #expect(handle.reconnectSecret == Data(repeating: 7, count: 32))
+
+    let mismatched = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"),
+            codeIdentifier: "test"), resolver: TestPlanResolver(),
+        verifier: TestVerifier(failure: nil),
+        identityReader: TestIdentityReader(value: "99:99"))
+    guard case .uncertain = await mismatched.locate(values.1) else {
+        Issue.record("reused process identity did not remain uncertain while lease was held")
+        return
+    }
+}
+
+@Test func releasedLeaseConfirmsAbsenceWithoutCredential() async throws {
+    let root = try privateDirectory("absent")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let values = try await recoveryFixture(
+        root: root, runID: "run-absent", pid: 5252, start: "30:40")
+    _ = values.0
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    try FileManager.default.createDirectory(
+        at: runtimeRoot, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    let layout = try RuntimeLayout(root: runtimeRoot, runID: "run-absent")
+    try FileManager.default.createDirectory(
+        at: layout.directory, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    try privateFile(layout.lease)
+    try privateFile(layout.process, data: try JSONEncoder().encode(RuntimeProcessRecord(
+        runID: "run-absent", workerInstanceID: "worker-1",
+        pid: 5252, processStartIdentity: "30:40")))
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"),
+            codeIdentifier: "test"), resolver: TestPlanResolver(),
+        verifier: TestVerifier(failure: nil),
+        identityReader: TestIdentityReader(value: nil))
+    guard case .confirmedAbsent(let evidence) = await runtime.locate(values.1) else {
+        Issue.record("absent process with released lease was not confirmed")
+        return
+    }
+    #expect(String(decoding: evidence, as: UTF8.self).contains("process-and-lease-absent"))
+}
+
+@Test func runtimeLookupRejectsNonCanonicalCredentialLength() async throws {
+    let root = try privateDirectory("credential-length")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let values = try await recoveryFixture(
+        root: root, runID: "run-credential", pid: 4343, start: "11:21")
+    _ = values.0
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    try FileManager.default.createDirectory(
+        at: runtimeRoot, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    let layout = try RuntimeLayout(root: runtimeRoot, runID: "run-credential")
+    try FileManager.default.createDirectory(
+        at: layout.directory, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    try privateFile(layout.secret, data: Data(repeating: 7, count: 33))
+    try privateFile(layout.journal)
+    try privateFile(layout.lease)
+    try privateFile(layout.process, data: try JSONEncoder().encode(RuntimeProcessRecord(
+        runID: "run-credential", workerInstanceID: "worker-1",
+        pid: 4343, processStartIdentity: "11:21")))
+    let lease = open(layout.lease.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+    #expect(lease >= 0)
+    defer { if lease >= 0 { _ = flock(lease, LOCK_UN); close(lease) } }
+    #expect(flock(lease, LOCK_EX | LOCK_NB) == 0)
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"),
+            codeIdentifier: "test"), resolver: TestPlanResolver(),
+        verifier: TestVerifier(failure: nil),
+        identityReader: TestIdentityReader(value: "11:21"))
+    guard case .uncertain(let reason) = await runtime.locate(values.1) else {
+        Issue.record("non-canonical credential length did not fail closed")
+        return
+    }
+    #expect(reason == "runtime credential length")
+}
+
+@Test func missingPostSpawnRecordConvergesAfterLeaseRelease() async throws {
+    let root = try privateDirectory("missing-record")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let values = try await recoveryFixture(
+        root: root, runID: "run-missing", pid: 6262, start: "50:60")
+    _ = values.0
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    try FileManager.default.createDirectory(
+        at: runtimeRoot, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    let layout = try RuntimeLayout(root: runtimeRoot, runID: "run-missing")
+    try FileManager.default.createDirectory(
+        at: layout.directory, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    try privateFile(layout.lease)
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"),
+            codeIdentifier: "test"), resolver: TestPlanResolver(),
+        verifier: TestVerifier(failure: nil),
+        identityReader: TestIdentityReader(value: nil))
+    guard case .confirmedAbsent = await runtime.locate(values.1) else {
+        Issue.record("missing post-spawn record did not converge after lease release")
+        return
+    }
+}
+
+@Test func verifierFailureIsDefinitelyNotStarted() async throws {
+    let root = try privateDirectory("verifier")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let values = try await recoveryFixture(
+        root: root, runID: "run-verifier", pid: 7272, start: "70:80")
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    try FileManager.default.createDirectory(
+        at: runtimeRoot, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"),
+            codeIdentifier: "test"), resolver: TestPlanResolver(),
+        verifier: TestVerifier(failure: .codeIdentity("rejected")),
+        identityReader: TestIdentityReader(value: nil))
+    do {
+        _ = try await runtime.launch(WorkerLaunchRequest(
+            vm: values.2, run: values.3, spec: values.4))
+        Issue.record("code identity failure unexpectedly launched")
+    } catch WorkerLaunchFailure.definitelyNotStarted {
+        #expect(!FileManager.default.fileExists(
+            atPath: runtimeRoot.appendingPathComponent("run-verifier").path))
+    } catch {
+        Issue.record("code identity failure had wrong classification: \(error)")
+    }
+}

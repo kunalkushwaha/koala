@@ -1,0 +1,268 @@
+import Darwin
+import Foundation
+import KoalaCore
+import KoalaManager
+import KoalaWorker
+import Security
+
+public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
+    private let configuration: ProductionWorkerRuntimeConfiguration
+    private let resolver: any WorkerLaunchPlanResolving
+    private let verifier: any WorkerExecutableVerifying
+    private let identityReader: any WorkerProcessIdentityReading
+
+    public init(
+        configuration: ProductionWorkerRuntimeConfiguration,
+        resolver: any WorkerLaunchPlanResolving,
+        verifier: any WorkerExecutableVerifying = SecurityWorkerExecutableVerifier(),
+        identityReader: any WorkerProcessIdentityReading = DarwinWorkerProcessIdentityReader()
+    ) throws {
+        guard configuration.runtimeRoot.path.hasPrefix("/"),
+              configuration.executable.path.hasPrefix("/"),
+              !configuration.codeIdentifier.isEmpty else {
+            throw RuntimeProcessError.invalidConfiguration("absolute roots and code identity")
+        }
+        try RuntimeFiles.prepareRoot(configuration.runtimeRoot)
+        self.configuration = configuration
+        self.resolver = resolver
+        self.verifier = verifier
+        self.identityReader = identityReader
+    }
+
+    public func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
+        let layout: RuntimeLayout
+        let plan: WorkerLaunchPlan
+        do {
+            try verifier.verify(
+                executable: configuration.executable,
+                identifier: configuration.codeIdentifier)
+            layout = try RuntimeLayout(root: configuration.runtimeRoot, runID: request.run.id)
+            plan = try resolver.resolve(request)
+            try RuntimeFiles.prepareNewRun(layout)
+        } catch {
+            throw WorkerLaunchFailure.definitelyNotStarted(Self.stableReason(error))
+        }
+
+        var spawned = false
+        var sources: [Int32] = []
+        defer { for descriptor in sources where descriptor >= 0 { close(descriptor) } }
+        do {
+            guard request.spec.generation > 0,
+                  let generation = UInt64(exactly: request.spec.generation) else {
+                throw RuntimeProcessError.invalidConfiguration("spec generation")
+            }
+            let descriptors = [
+                "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
+                "event-output": 6, "control-listener": 7, "disk-lease": 8,
+            ]
+            let bootstrap = WorkerBootstrap(
+                vmId: request.vm.id, runId: request.run.id,
+                workerInstanceId: request.run.ownerInstanceID,
+                specGeneration: generation, runtimeDigest: request.spec.runtimeDigest,
+                descriptors: descriptors)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            var planData = try encoder.encode(plan); planData.append(0x0a)
+            var bootstrapData = try encoder.encode(bootstrap); bootstrapData.append(0x0a)
+            var secret = Data(count: 32)
+            let randomStatus = secret.withUnsafeMutableBytes {
+                SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
+            }
+            guard randomStatus == errSecSuccess else {
+                throw RuntimeProcessError.process("secure random unavailable")
+            }
+            try RuntimeFiles.writeNew(planData, to: layout.plan)
+            try RuntimeFiles.writeNew(bootstrapData, to: layout.bootstrap)
+            try RuntimeFiles.writeNew(secret, to: layout.secret)
+
+            let bootstrapFD = try RuntimeFiles.openPrivate(layout.bootstrap, flags: O_RDONLY)
+            let secretFD = try RuntimeFiles.openPrivate(layout.secret, flags: O_RDONLY)
+            let serialFD = try RuntimeFiles.createEmpty(layout.serial)
+            let journalFD = try RuntimeFiles.createEmpty(layout.journal)
+            let leaseFD = try RuntimeFiles.createEmpty(layout.lease)
+            sources.append(contentsOf: [bootstrapFD, secretFD, serialFD, journalFD, leaseFD])
+            guard flock(leaseFD, LOCK_EX | LOCK_NB) == 0 else {
+                throw RuntimeProcessError.process("new lease unavailable")
+            }
+            let listener = try WorkerControlServer.makeOwnerOnlyListener(at: layout.socket)
+            sources.append(listener)
+            let inheritedSources = try [
+                bootstrapFD, secretFD, serialFD, journalFD, listener, leaseFD,
+            ].map { try RuntimeFiles.duplicate($0) }
+            sources.append(contentsOf: inheritedSources)
+            let mapping: [(Int32, Int32)] = [
+                (inheritedSources[0], 3), (inheritedSources[1], 4),
+                (inheritedSources[2], 5), (inheritedSources[3], 6),
+                (inheritedSources[4], 7), (inheritedSources[5], 8),
+            ]
+            let pid = try Self.spawn(
+                executable: configuration.executable,
+                arguments: ["worker", "--run-dir", layout.directory.path],
+                descriptors: mapping)
+            spawned = true
+            Self.reapEventually(pid)
+            guard let processStartIdentity = try identityReader.identity(pid: pid) else {
+                throw RuntimeProcessError.process("spawned process disappeared")
+            }
+            try RuntimeFiles.replace(RuntimeProcessRecord(
+                runID: request.run.id,
+                workerInstanceID: request.run.ownerInstanceID,
+                pid: pid, processStartIdentity: processStartIdentity), at: layout.process)
+            return ManagedWorkerHandle(
+                runID: request.run.id,
+                workerInstanceID: request.run.ownerInstanceID,
+                pid: pid, processStartIdentity: processStartIdentity,
+                controlSocket: layout.socket, journal: layout.journal,
+                reconnectSecret: secret)
+        } catch {
+            if spawned {
+                throw WorkerLaunchFailure.outcomeUnknown(Self.stableReason(error))
+            }
+            Self.removeUnlaunched(layout)
+            throw WorkerLaunchFailure.definitelyNotStarted(Self.stableReason(error))
+        }
+    }
+
+    public func locate(_ recovery: RecoveryRunSnapshot) async -> WorkerLookupResult {
+        do {
+            let layout = try RuntimeLayout(
+                root: configuration.runtimeRoot, runID: recovery.run.id)
+            try RuntimeFiles.ensureExistingRun(layout)
+            guard try RuntimeFiles.regularFileExists(layout.process) else {
+                if try Self.leaseState(layout.lease) == .available {
+                    return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                        source: "spawn-record-absent-lease-available",
+                        runID: recovery.run.id))
+                }
+                return .uncertain("spawn record absent while runtime lease remains held")
+            }
+            let record = try RuntimeFiles.decode(
+                RuntimeProcessRecord.self, from: layout.process, limit: 16 << 10)
+            guard record.schemaVersion == 1,
+                  record.runID == recovery.run.id,
+                  record.workerInstanceID == recovery.run.ownerInstanceID,
+                  record.pid > 0,
+                  record.processStartIdentity == recovery.run.ownerStartIdentity,
+                  record.pid == recovery.run.ownerPID else {
+                return .uncertain("runtime process record mismatch")
+            }
+            let current = try identityReader.identity(pid: record.pid)
+            let lease = try Self.leaseState(layout.lease)
+            if current == record.processStartIdentity {
+                guard lease == .held else {
+                    return .uncertain("live process does not hold runtime lease")
+                }
+                let secret = try RuntimeFiles.read(layout.secret, limit: 128)
+                guard secret.count == 32 else {
+                    return .uncertain("runtime credential length")
+                }
+                return .found(ManagedWorkerHandle(
+                    runID: record.runID, workerInstanceID: record.workerInstanceID,
+                    pid: record.pid, processStartIdentity: record.processStartIdentity,
+                    controlSocket: layout.socket, journal: layout.journal,
+                    reconnectSecret: secret))
+            }
+            if lease == .available {
+                return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                    source: "process-and-lease-absent", runID: record.runID))
+            }
+            return .uncertain("recorded process absent but runtime lease remains held")
+        } catch {
+            return .uncertain(Self.stableReason(error))
+        }
+    }
+
+    public func inspect(runID: String) throws -> RuntimeProcessRecord {
+        let layout = try RuntimeLayout(root: configuration.runtimeRoot, runID: runID)
+        try RuntimeFiles.ensureExistingRun(layout)
+        return try RuntimeFiles.decode(
+            RuntimeProcessRecord.self, from: layout.process, limit: 16 << 10)
+    }
+
+    private enum LeaseState { case held, available }
+
+    private static func leaseState(_ url: URL) throws -> LeaseState {
+        let descriptor = try RuntimeFiles.openPrivate(url, flags: O_RDWR)
+        defer { close(descriptor) }
+        if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+            _ = flock(descriptor, LOCK_UN)
+            return .available
+        }
+        if errno == EWOULDBLOCK { return .held }
+        throw RuntimeProcessError.process("lease probe errno \(errno)")
+    }
+
+    private static func spawn(
+        executable: URL, arguments: [String], descriptors: [(Int32, Int32)]
+    ) throws -> Int32 {
+        var actions: posix_spawn_file_actions_t? = nil
+        var attributes: posix_spawnattr_t? = nil
+        guard posix_spawn_file_actions_init(&actions) == 0,
+              posix_spawnattr_init(&attributes) == 0 else {
+            throw RuntimeProcessError.process("initialize spawn")
+        }
+        defer {
+            posix_spawn_file_actions_destroy(&actions)
+            posix_spawnattr_destroy(&attributes)
+        }
+        for (source, target) in descriptors {
+            let result = posix_spawn_file_actions_adddup2(&actions, source, target)
+            guard result == 0 else {
+                throw RuntimeProcessError.process("map descriptor status \(result)")
+            }
+        }
+        let flags = Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
+        guard posix_spawnattr_setflags(&attributes, flags) == 0 else {
+            throw RuntimeProcessError.process("configure spawn flags")
+        }
+        let values = [executable.path] + arguments
+        let environment = [
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "TMPDIR=\(NSTemporaryDirectory())",
+        ]
+        var pid: pid_t = 0
+        let status = withCStringArray(values) { argv in
+            withCStringArray(environment) { envp in
+                posix_spawn(&pid, executable.path, &actions, &attributes, argv, envp)
+            }
+        }
+        guard status == 0 else {
+            throw RuntimeProcessError.process("posix_spawn status \(status)")
+        }
+        return pid
+    }
+
+    private static func withCStringArray<T>(
+        _ values: [String], _ body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) throws -> T
+    ) rethrows -> T {
+        var pointers = values.map { strdup($0) }
+        pointers.append(nil)
+        defer { for pointer in pointers where pointer != nil { free(pointer) } }
+        return try pointers.withUnsafeMutableBufferPointer { buffer in
+            try body(buffer.baseAddress!)
+        }
+    }
+
+    private nonisolated static func reapEventually(_ pid: pid_t) {
+        Task.detached(priority: .utility) {
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        }
+    }
+
+    private static func stableReason(_ error: Error) -> String {
+        switch error {
+        case let value as RuntimeProcessError: value.description
+        case let value as WorkerError: value.description
+        default: "runtime operation failed"
+        }
+    }
+
+    private static func removeUnlaunched(_ layout: RuntimeLayout) {
+        for url in [layout.socket, layout.process, layout.lease, layout.journal,
+                    layout.serial, layout.secret, layout.bootstrap, layout.plan] {
+            _ = unlink(url.path)
+        }
+        _ = rmdir(layout.directory.path)
+    }
+}

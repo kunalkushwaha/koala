@@ -540,6 +540,103 @@ public actor StateStore {
             from: [.degraded], to: .running)
     }
 
+    public func bindRunProcessIdentity(
+        runID: String, ownerInstanceID: String, pid: Int32, startIdentity: String
+    ) throws -> RunSnapshot {
+        try requireNonempty([runID, ownerInstanceID, startIdentity])
+        guard pid > 0 else {
+            throw StateStoreError.invalidInput("worker PID must be positive")
+        }
+        try database.transaction {
+            _ = try requireLiveRun(
+                runID: runID, ownerInstanceID: ownerInstanceID,
+                states: [.starting])
+            guard let row = try database.rows(
+                "SELECT owner_pid,owner_start_identity FROM runs WHERE id=?;",
+                [.text(runID)]).first else {
+                throw StateStoreError.notFound("run \(runID)")
+            }
+            if let existingPID = row.integer("owner_pid"),
+               let existingStart = row.text("owner_start_identity") {
+                guard existingPID == Int64(pid), existingStart == startIdentity else {
+                    throw StateStoreError.constraint("worker process identity already bound")
+                }
+                return
+            }
+            guard row.integer("owner_pid") == nil,
+                  row.text("owner_start_identity") == nil,
+                  try database.execute(
+                    """
+                    UPDATE runs SET owner_pid=?,owner_start_identity=?
+                    WHERE id=? AND owner_instance_id=? AND owner_pid IS NULL
+                      AND owner_start_identity IS NULL;
+                    """, [.integer(Int64(pid)), .text(startIdentity), .text(runID),
+                           .text(ownerInstanceID)]) == 1 else {
+                throw StateStoreError.constraint("partial worker process identity")
+            }
+        }
+        return try runSnapshot(id: runID)
+    }
+
+    public func beginReconciliation(
+        _ request: LifecycleOperationRequest
+    ) throws -> OperationSnapshot {
+        try requireNonempty([
+            request.id, request.vmID, request.runID ?? "", request.kind,
+            request.createdAt,
+        ])
+        guard request.kind == "reconcile", let runID = request.runID else {
+            throw StateStoreError.invalidInput("reconcile operation identity")
+        }
+        return try database.transaction {
+            if let existing = try existingMatchingOperation(request) { return existing }
+            _ = try requireLiveRun(
+                runID: runID, vmID: request.vmID,
+                states: [.starting, .running, .degraded, .stopping, .terminationUnknown])
+            guard try database.scalarInt(
+                """
+                SELECT count(*) FROM operations
+                WHERE vm_id=? AND state IN ('pending','running');
+                """, [.text(request.vmID)]) == 0 else {
+                throw StateStoreError.constraint("live operation blocks reconciliation")
+            }
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,run_id,kind,state,checkpoint,created_at)
+                VALUES (?,?,?,'reconcile','running','reconciliation-started',?);
+                """, [.text(request.id), .text(request.vmID), .text(runID),
+                       .text(request.createdAt)])
+            return try operationSnapshot(id: request.id)
+        }
+    }
+
+    public func markRunReattached(
+        runID: String, ownerInstanceID: String, operationID: String,
+        observedState: VMObservedState, completedAt: String
+    ) throws -> VMSnapshot {
+        try requireNonempty([runID, ownerInstanceID, operationID, completedAt])
+        guard observedState == .running || observedState == .degraded else {
+            throw StateStoreError.invalidInput("reattachment requires live state")
+        }
+        let vmID = try database.transaction {
+            let identity = try requireLiveRun(
+                runID: runID, ownerInstanceID: ownerInstanceID,
+                states: [.terminationUnknown])
+            try requireOperation(
+                id: operationID, vmID: identity.vmID, runID: runID,
+                kinds: ["reconcile"], states: [.running])
+            try database.execute(
+                "UPDATE vms SET observed_state=? WHERE id=?;",
+                [.text(observedState.rawValue), .text(identity.vmID)])
+            try finishOperation(
+                id: operationID, state: .succeeded,
+                checkpoint: "worker-reattached", completedAt: completedAt)
+            return identity.vmID
+        }
+        return try vmSnapshot(id: vmID)
+    }
+
     public func beginStop(_ request: LifecycleOperationRequest) throws -> OperationSnapshot {
         try requireNonempty([
             request.id, request.vmID, request.runID ?? "", request.kind, request.createdAt,
@@ -1436,9 +1533,33 @@ public actor StateStore {
                 throw StateStoreError.sqlite(code: 20, message: "invalid recovery row")
             }
             let run = try runSnapshot(id: runID)
+            let vm = try vmSnapshot(id: run.vmID)
+            let kinds: [String]
+            switch vm.observedState {
+            case .starting: kinds = ["start"]
+            case .stopping: kinds = ["stop", "cancel-start", "pressure-stop"]
+            default: kinds = ["reconcile"]
+            }
+            let placeholders = kinds.map { _ in "?" }.joined(separator: ",")
+            let arguments = [SQLiteValue.text(run.vmID)] + kinds.map(SQLiteValue.text)
+            let activeRows = try database.rows(
+                """
+                SELECT id FROM operations WHERE vm_id=?
+                  AND kind IN (\(placeholders)) AND state IN ('pending','running')
+                ORDER BY created_at DESC,id DESC;
+                """, arguments)
+            guard activeRows.count <= 1 else {
+                throw StateStoreError.constraint("multiple active lifecycle operations")
+            }
+            let active = try activeRows.first.flatMap { row -> OperationSnapshot? in
+                guard let id = row.text("id") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid operation row")
+                }
+                return try operationSnapshot(id: id)
+            }
             return RecoveryRunSnapshot(
-                vm: try vmSnapshot(id: run.vmID), run: run,
-                cleanup: try cleanupIntent(vmID: run.vmID))
+                vm: vm, run: run, cleanup: try cleanupIntent(vmID: run.vmID),
+                activeOperation: active)
         }
     }
 

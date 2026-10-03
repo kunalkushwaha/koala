@@ -16,8 +16,30 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
 
     public func proof(operation: String, nonce: String) -> String {
         let message = Data("1\n\(operation)\n\(runID)\n\(nonce)".utf8)
-        return HMAC<SHA256>.authenticationCode(for: message, using: secret)
-            .map { String(format: "%02x", $0) }.joined()
+        return Self.hex(HMAC<SHA256>.authenticationCode(for: message, using: secret))
+    }
+
+    public func responseProof(
+        nonce: String, workerInstanceID: String, phase: WorkerControlPhase,
+        lastJournalSequence: UInt64, helperStatus: WorkerHelperStatus
+    ) -> String {
+        let value = "1\nresponse\n\(runID)\n\(nonce)\n\(workerInstanceID)\n" +
+            "\(phase.rawValue)\n\(lastJournalSequence)\n\(helperStatus.rawValue)"
+        let message = Data(value.utf8)
+        return Self.hex(HMAC<SHA256>.authenticationCode(for: message, using: secret))
+    }
+
+    public func verifyResponse(_ response: WorkerControlResponse, nonce: String) -> Bool {
+        guard response.schemaVersion == 1, response.type == "control-response",
+              response.runId == runID, response.nonce == nonce,
+              response.protocolVersion.major == 1,
+              let proof = Self.decodeHex(response.proof) else { return false }
+        let value = "1\nresponse\n\(runID)\n\(nonce)\n\(response.workerInstanceId)\n" +
+            "\(response.phase.rawValue)\n\(response.lastJournalSequence)\n" +
+            "\(response.helperStatus.rawValue)"
+        let message = Data(value.utf8)
+        return HMAC<SHA256>.isValidAuthenticationCode(
+            proof, authenticating: message, using: secret)
     }
 
     public func authenticate(_ request: WorkerControlRequest) throws {
@@ -50,5 +72,9 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
             bytes.append(byte); index = next
         }
         return Data(bytes)
+    }
+
+    private static func hex<C: Sequence>(_ bytes: C) -> String where C.Element == UInt8 {
+        bytes.map { String(format: "%02x", $0) }.joined()
     }
 }

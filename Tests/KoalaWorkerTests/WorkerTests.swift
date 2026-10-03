@@ -177,7 +177,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         WorkerControlResponse.self, from: await endpoint.handle(encoded))
     #expect(response.phase == .ready)
     #expect(response.nonce == nonce)
-    #expect(response.proof == client.proof(operation: "response", nonce: nonce))
+    #expect(client.verifyResponse(response, nonce: nonce))
     await #expect(throws: WorkerError.replayedNonce) { try await endpoint.handle(encoded) }
     let duplicate = Data("{\"schemaVersion\":1,\"schemaVersion\":1}".utf8)
     await #expect(throws: WorkerError.authenticationFailed) {

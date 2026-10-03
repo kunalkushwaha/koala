@@ -35,7 +35,12 @@ public actor WorkerControlEndpoint {
         let response = WorkerControlResponse(
             runId: observation.runId, workerInstanceId: observation.workerInstanceId,
             nonce: request.nonce,
-            proof: authenticator.proof(operation: "response", nonce: request.nonce),
+            proof: authenticator.responseProof(
+                nonce: request.nonce,
+                workerInstanceID: observation.workerInstanceId,
+                phase: phase,
+                lastJournalSequence: observation.lastJournalSequence,
+                helperStatus: observation.helperStatus),
             phase: phase, lastJournalSequence: observation.lastJournalSequence,
             helperStatus: observation.helperStatus)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -137,6 +142,16 @@ public final class WorkerControlServer: @unchecked Sendable {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw posix("create control client") }
         do {
+            var noSignal: Int32 = 1
+            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
+                             socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0,
+                  setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                             socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
+                  setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout,
+                             socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else {
+                throw posix("configure control client")
+            }
             var address = try unixAddress(url.path)
             let result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {

@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "KoalaNetwork", targets: ["KoalaNetwork"]),
         .library(name: "KoalaWorker", targets: ["KoalaWorker"]),
         .library(name: "KoalaResources", targets: ["KoalaResources"]),
+        .library(name: "KoalaManager", targets: ["KoalaManager"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
@@ -25,6 +26,9 @@ let package = Package(
         .executable(
             name: "koala-lifecycle-state-fixture",
             targets: ["KoalaLifecycleStateFixture"]),
+        .executable(
+            name: "koala-manager-fixture",
+            targets: ["KoalaManagerFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -71,6 +75,10 @@ let package = Package(
             name: "KoalaResources",
             dependencies: ["KoalaCore"]
         ),
+        .target(
+            name: "KoalaManager",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaResources", "KoalaWorker"]
+        ),
         .executableTarget(
             name: "KoalaHarness",
             path: "Sources/KoalaHarness"
@@ -112,6 +120,10 @@ let package = Package(
             name: "KoalaLifecycleStateFixture",
             dependencies: ["KoalaCore"]
         ),
+        .executableTarget(
+            name: "KoalaManagerFixture",
+            dependencies: ["KoalaCore", "KoalaManager", "KoalaResources", "KoalaWorker"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -149,6 +161,10 @@ let package = Package(
         .testTarget(
             name: "KoalaLifecycleStateTests",
             dependencies: ["KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaManagerTests",
+            dependencies: ["KoalaCore", "KoalaManager"]
         ),
     ]
 )

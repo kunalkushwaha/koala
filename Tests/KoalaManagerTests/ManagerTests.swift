@@ -1,0 +1,592 @@
+import Darwin
+import Foundation
+import KoalaCore
+import KoalaResources
+import KoalaWorker
+import Testing
+@testable import KoalaManager
+
+private let fixedTime = "2026-10-03T02:00:00Z"
+
+private func temporaryRoot(_ label: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-c09b-\(label)-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+private struct FixedSampler: HostResourceSampling {
+    func sample(root: URL, pressure: MemoryPressureSignal) throws -> HostResourceSample {
+        HostResourceSample(
+            sampledAt: Date(), physicalMemoryBytes: 10_000,
+            availableMemoryBytes: 9_000, memoryPressure: pressure,
+            filesystemCapacityBytes: 10_000,
+            filesystemAvailableBytes: 9_000, filesystemDevice: 7)
+    }
+}
+
+private func testBudget() -> ResourceBudget {
+    ResourceBudget(
+        minimumHostMemoryReserveBytes: 0, hostMemoryReservePercent: 0,
+        minimumDiskReserveBytes: 0, diskReservePercent: 0,
+        leanOverheadBytes: 100, fullOverheadBytes: 200,
+        jobGrowthBytes: 10, persistentGrowthBytes: 20,
+        maximumConcurrentStarts: 4, maximumConcurrentPreparations: 2,
+        sampleMaximumAgeSeconds: 5, pressureStopConcurrency: 2,
+        pressureStopDeadlineSeconds: 1)
+}
+
+private actor FakeRuntime: WorkerRuntimeManaging {
+    var handle: ManagedWorkerHandle
+    var lookup: WorkerLookupResult
+    var launchFailure: WorkerLaunchFailure?
+    private(set) var launchCount = 0
+    private(set) var locateCount = 0
+
+    init(handle: ManagedWorkerHandle) {
+        self.handle = handle; self.lookup = .found(handle)
+    }
+
+    func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
+        launchCount += 1
+        if let launchFailure { throw launchFailure }
+        return handle
+    }
+
+    func locate(_ recovery: RecoveryRunSnapshot) async -> WorkerLookupResult {
+        locateCount += 1
+        return lookup
+    }
+
+    func setLookup(_ value: WorkerLookupResult) { lookup = value }
+    func setLaunchFailure(_ value: WorkerLaunchFailure?) { launchFailure = value }
+}
+
+private actor FakeControl: WorkerControlCommunicating {
+    var statusResponse: WorkerControlResponse
+    var stopResponse: WorkerControlResponse
+    var statusDelayNanoseconds: UInt64 = 0
+
+    init(status: WorkerControlResponse, stop: WorkerControlResponse) {
+        statusResponse = status; stopResponse = stop
+    }
+
+    func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        if statusDelayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: statusDelayNanoseconds)
+        }
+        return statusResponse
+    }
+
+    func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        stopResponse
+    }
+
+    func setStatus(_ response: WorkerControlResponse) { statusResponse = response }
+    func setStop(_ response: WorkerControlResponse) { stopResponse = response }
+    func setStatusDelay(_ value: UInt64) { statusDelayNanoseconds = value }
+}
+
+private actor MultiRuntime: WorkerRuntimeManaging {
+    let handles: [String: ManagedWorkerHandle]
+    init(_ handles: [String: ManagedWorkerHandle]) { self.handles = handles }
+    func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
+        guard let handle = handles[request.run.id] else {
+            throw WorkerLaunchFailure.definitelyNotStarted("missing test handle")
+        }
+        return handle
+    }
+    func locate(_ recovery: RecoveryRunSnapshot) async -> WorkerLookupResult {
+        handles[recovery.run.id].map(WorkerLookupResult.found)
+            ?? .confirmedAbsent(evidence: Data("{\"test\":\"absent\"}".utf8))
+    }
+}
+
+private actor BlockingControl: WorkerControlCommunicating {
+    private let blockedRun: String
+    private var entered = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(blockedRun: String) { self.blockedRun = blockedRun }
+
+    func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        if handle.runID == blockedRun {
+            entered = true
+            await withCheckedContinuation { continuation = $0 }
+        }
+        return response(
+            run: handle.runID, worker: handle.workerInstanceID,
+            phase: .ready, highWater: 2)
+    }
+
+    func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        response(
+            run: handle.runID, worker: handle.workerInstanceID,
+            phase: .stopped, highWater: 2)
+    }
+
+    func hasEntered() -> Bool { entered }
+    func release() { continuation?.resume(); continuation = nil }
+}
+
+private struct MisclassifiedControl: WorkerControlCommunicating {
+    func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        throw WorkerLaunchFailure.definitelyNotStarted("post-launch control error")
+    }
+    func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        throw WorkerLaunchFailure.definitelyNotStarted("post-launch control error")
+    }
+}
+
+private struct FakeJournal: WorkerJournalReading {
+    let records: [WorkerEventInput]
+    func events(
+        from handle: ManagedWorkerHandle, after sequence: Int64, through highWater: Int64
+    ) throws -> [WorkerEventInput] {
+        records.filter { $0.sequence > sequence && $0.sequence <= highWater }
+    }
+}
+
+private func response(
+    run: String, worker: String, phase: WorkerControlPhase, highWater: UInt64
+) -> WorkerControlResponse {
+    WorkerControlResponse(
+        runId: run, workerInstanceId: worker,
+        nonce: String(repeating: "a", count: 64), proof: String(repeating: "b", count: 64),
+        phase: phase, lastJournalSequence: highWater, helperStatus: .absent)
+}
+
+private func records(_ kinds: [String]) -> [WorkerEventInput] {
+    kinds.enumerated().map { index, kind in
+        WorkerEventInput(
+            sequence: Int64(index + 1), type: kind,
+            metadata: Data("{}".utf8), receivedAt: fixedTime)
+    }
+}
+
+private func createVM(
+    store: StateStore, id: String, mode: VMMode = .environment
+) async throws {
+    let operation = "create-\(id)"
+    _ = try await store.createVM(VMCreation(
+        id: id, name: id, mode: mode,
+        cleanupPolicy: mode == .job ? .remove : .retain,
+        normalizedSpec: Data("{\"id\":\"\(id)\"}".utf8),
+        imageDigest: "sha256:image", runtimeDigest: "sha256:runtime",
+        profileID: "lean-v1", operationID: operation, createdAt: fixedTime))
+    _ = try await store.completeCreation(
+        vmID: id, operationID: operation, completedAt: fixedTime)
+}
+
+private func runRequest(_ id: String) -> RunCreation {
+    RunCreation(
+        id: "run-\(id)", vmID: id, operationID: "start-\(id)",
+        ownerInstanceID: "worker-\(id)", createdAt: fixedTime,
+        leases: [], reservations: [
+            RunReservation(id: "guest-\(id)", kind: .guestMemory, bytes: 100),
+            RunReservation(id: "overhead-\(id)", kind: .hostOverhead, bytes: 100),
+            RunReservation(id: "growth-\(id)", kind: .diskGrowth, bytes: 10),
+        ])
+}
+
+private struct Context {
+    let root: URL
+    let store: StateStore
+    let manager: LifecycleManager
+    let runtime: FakeRuntime
+    let control: FakeControl
+    let handle: ManagedWorkerHandle
+}
+
+private func context(
+    _ id: String, status: WorkerControlPhase = .ready,
+    statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"]
+) async throws -> Context {
+    let root = try temporaryRoot(id)
+    let store = try StateStore(root: root)
+    try await createVM(store: store, id: id)
+    let handle = ManagedWorkerHandle(
+        runID: "run-\(id)", workerInstanceID: "worker-\(id)", pid: 4321,
+        processStartIdentity: "4321:1", controlSocket: root.appendingPathComponent("worker.sock"),
+        journal: root.appendingPathComponent("journal.jsonl"), reconnectSecret: Data(repeating: 7, count: 32))
+    let runtime = FakeRuntime(handle: handle)
+    let control = FakeControl(
+        status: response(run: handle.runID, worker: handle.workerInstanceID,
+                         phase: status, highWater: statusHighWater),
+        stop: response(run: handle.runID, worker: handle.workerInstanceID,
+                       phase: .stopped, highWater: UInt64(journalKinds.count)))
+    let admission = try ResourceAdmissionController(
+        store: store, root: root, sampler: FixedSampler(), budget: testBudget())
+    let manager = LifecycleManager(
+        store: store, admission: admission, runtime: runtime, control: control,
+        journal: FakeJournal(records: records(journalKinds)),
+        configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1))
+    return Context(
+        root: root, store: store, manager: manager, runtime: runtime,
+        control: control, handle: handle)
+}
+
+@Test func admittedStartBindsIdentityIngestsJournalAndRuns() async throws {
+    let value = try await context("success")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    let vm = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("success"), expectedFilesystemDevice: 7))
+    #expect(vm.observedState == .running)
+    let run = try await value.store.run(id: "run-success")
+    #expect(run.ownerPID == 4321)
+    #expect(run.ownerStartIdentity == "4321:1")
+    #expect(run.lastIngestedSequence == 2)
+    #expect(try await value.store.operation(id: "start-success").state == .succeeded)
+}
+
+@Test func definiteAndUnknownLaunchFailuresHaveDifferentOwnership() async throws {
+    let definite = try await context("definite", statusHighWater: 0, journalKinds: [])
+    defer { try? FileManager.default.removeItem(at: definite.root) }
+    await definite.runtime.setLaunchFailure(.definitelyNotStarted("spawn rejected"))
+    let failed = try await definite.manager.start(ManagerStartRequest(
+        run: runRequest("definite"), expectedFilesystemDevice: 7))
+    #expect(failed.observedState == .failed)
+    #expect(try await definite.store.run(id: "run-definite").liveReservationBytes == 0)
+
+    let unknown = try await context("unknown", statusHighWater: 0, journalKinds: [])
+    defer { try? FileManager.default.removeItem(at: unknown.root) }
+    await unknown.runtime.setLaunchFailure(.outcomeUnknown("spawn acknowledgement lost"))
+    let uncertain = try await unknown.manager.start(ManagerStartRequest(
+        run: runRequest("unknown"), expectedFilesystemDevice: 7))
+    #expect(uncertain.observedState == .terminationUnknown)
+    #expect(try await unknown.store.run(id: "run-unknown").liveReservationBytes == 210)
+}
+
+@Test func postLaunchErrorsCannotClaimWorkerWasAbsent() async throws {
+    let root = try temporaryRoot("post-launch")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    try await createVM(store: store, id: "post-launch")
+    let handle = ManagedWorkerHandle(
+        runID: "run-post-launch", workerInstanceID: "worker-post-launch", pid: 55,
+        processStartIdentity: "55:1", controlSocket: root.appendingPathComponent("sock"),
+        journal: root.appendingPathComponent("journal"),
+        reconnectSecret: Data(repeating: 5, count: 32))
+    let runtime = FakeRuntime(handle: handle)
+    let admission = try ResourceAdmissionController(
+        store: store, root: root, sampler: FixedSampler(), budget: testBudget())
+    let manager = LifecycleManager(
+        store: store, admission: admission, runtime: runtime,
+        control: MisclassifiedControl(), journal: FakeJournal(records: []))
+    let vm = try await manager.start(ManagerStartRequest(
+        run: runRequest("post-launch"), expectedFilesystemDevice: 7))
+    #expect(vm.observedState == .terminationUnknown)
+    #expect(try await store.run(id: handle.runID).liveReservationBytes == 210)
+}
+
+@Test func recoveryReattachesWithoutLaunchingAndReplayIsIdempotent() async throws {
+    let value = try await context("recover")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.store.beginAdmittedRun(RunCreation(
+        id: "run-recover", vmID: "recover", operationID: "start-recover",
+        ownerInstanceID: "worker-recover", ownerPID: 4321,
+        ownerStartIdentity: "4321:1", createdAt: fixedTime,
+        leases: [], reservations: runRequest("recover").reservations),
+        capacity: AdmissionCapacity(
+            physicalMemoryBytes: 10_000, memoryReserveBytes: 0,
+            filesystemCapacityBytes: 10_000, filesystemAvailableBytes: 9_000,
+            diskReserveBytes: 0))
+    let first = await value.manager.recover()
+    #expect(first.count == 1)
+    #expect(first[0].state == .running)
+    let second = await value.manager.recover()
+    #expect(second.count == 1)
+    #expect(second[0].state == .running)
+    #expect(await value.runtime.launchCount == 0)
+    #expect(try await value.store.run(id: "run-recover").lastIngestedSequence == 2)
+}
+
+@Test func cancellationUsesCancelStartAndSameVMMutationIsSerialized() async throws {
+    let value = try await context("cancel")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    await value.control.setStatusDelay(2_000_000_000)
+    let start = Task {
+        try await value.manager.start(ManagerStartRequest(
+            run: runRequest("cancel"), expectedFilesystemDevice: 7))
+    }
+    for _ in 0..<100 {
+        if (try? await value.store.vm(id: "cancel").observedState) == .starting { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    await #expect(throws: ManagerError.self) {
+        try await value.manager.stop(ManagerStopRequest(
+            vmID: "cancel", runID: "run-cancel", operationID: "conflict"))
+    }
+    start.cancel()
+    await #expect(throws: CancellationError.self) { try await start.value }
+    #expect(try await value.store.vm(id: "cancel").observedState == .stopped)
+    #expect(try await value.store.operation(id: "start-cancel").state == .cancelled)
+    let inventory = try await value.store.recoveryInventory()
+    #expect(inventory.isEmpty)
+}
+
+@Test func recoveryUncertaintyRetainsThenAuthenticatedWorkerReattaches() async throws {
+    let value = try await context("reattach")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("reattach"), expectedFilesystemDevice: 7))
+    await value.runtime.setLookup(.uncertain("socket unavailable"))
+    let uncertain = await value.manager.recover()
+    #expect(uncertain[0].state == .terminationUnknown)
+    #expect(try await value.store.run(id: "run-reattach").liveReservationBytes == 210)
+    await value.runtime.setLookup(.found(value.handle))
+    let recovered = await value.manager.recover()
+    #expect(recovered[0].state == .running)
+    #expect(recovered[0].error == nil)
+    #expect(try await value.store.run(id: "run-reattach").liveReservationBytes == 210)
+}
+
+@Test func confirmedAbsenceAndPressureStopReleaseOnlyAfterEvidence() async throws {
+    let lost = try await context("lost")
+    defer { try? FileManager.default.removeItem(at: lost.root) }
+    _ = try await lost.manager.start(ManagerStartRequest(
+        run: runRequest("lost"), expectedFilesystemDevice: 7))
+    await lost.runtime.setLookup(.confirmedAbsent(
+        evidence: Data("{\"process\":\"absent\",\"lease\":\"released\"}".utf8)))
+    let result = await lost.manager.recover()
+    #expect(result[0].state == .failed)
+    #expect(try await lost.store.run(id: "run-lost").liveReservationBytes == 0)
+
+    let pressure = try await context("pressure")
+    defer { try? FileManager.default.removeItem(at: pressure.root) }
+    _ = try await pressure.manager.start(ManagerStartRequest(
+        run: runRequest("pressure"), expectedFilesystemDevice: 7))
+    let responder = LifecyclePressureResponder()
+    responder.install(pressure.manager)
+    let live = try #require(await pressure.store.resourceReservations().runs.first)
+    let answer = await responder.requestStop(
+        run: live,
+        reason: .memory, deadline: Date().addingTimeInterval(1))
+    #expect(answer == .confirmed)
+    #expect(try await pressure.store.vm(id: "pressure").observedState == .stopped)
+    #expect(try await pressure.store.run(id: "run-pressure").liveReservationBytes == 0)
+}
+
+@Test func journalReaderRejectsUnsafeAndForeignFiles() throws {
+    let root = try temporaryRoot("journal")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let journalURL = root.appendingPathComponent("events.jsonl")
+    var writer: WorkerJournal? = try WorkerJournal(
+        url: journalURL, runID: "run-journal", workerID: "worker-journal")
+    _ = try writer?.append(kind: "starting", durable: true)
+    _ = try writer?.append(kind: "ready", durable: true)
+    writer = nil
+    let handle = ManagedWorkerHandle(
+        runID: "run-journal", workerInstanceID: "worker-journal", pid: 1,
+        processStartIdentity: "1:1", controlSocket: root.appendingPathComponent("sock"),
+        journal: journalURL, reconnectSecret: Data(repeating: 1, count: 32))
+    let reader = StrictWorkerJournalReader()
+    #expect(try reader.events(from: handle, after: 0, through: 2).count == 2)
+    #expect(try reader.events(from: handle, after: 1, through: 2).map(\.sequence) == [2])
+    #expect(try reader.events(from: handle, after: 0, through: 1).map(\.sequence) == [1])
+    let validData = try Data(contentsOf: journalURL)
+    var futurePartial = validData
+    futurePartial.append(Data("{\"sequence\":3".utf8))
+    try futurePartial.write(to: journalURL)
+    #expect(try reader.events(from: handle, after: 0, through: 2).count == 2)
+    try validData.write(to: journalURL)
+
+    let foreign = ManagedWorkerHandle(
+        runID: handle.runID, workerInstanceID: "different-worker", pid: 1,
+        processStartIdentity: "1:1", controlSocket: handle.controlSocket,
+        journal: journalURL, reconnectSecret: handle.reconnectSecret)
+    #expect(throws: ManagerError.self) {
+        try reader.events(from: foreign, after: 0, through: 2)
+    }
+    #expect(throws: ManagerError.self) {
+        try StrictWorkerJournalReader(maximumBytes: 1).events(
+            from: handle, after: 0, through: 2)
+    }
+
+    try FileManager.default.setAttributes(
+        [.posixPermissions: 0o644], ofItemAtPath: journalURL.path)
+    #expect(throws: ManagerError.self) {
+        try reader.events(from: handle, after: 0, through: 2)
+    }
+    try FileManager.default.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: journalURL.path)
+
+    let symlink = root.appendingPathComponent("events-link.jsonl")
+    try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: journalURL)
+    let linked = ManagedWorkerHandle(
+        runID: handle.runID, workerInstanceID: handle.workerInstanceID, pid: 1,
+        processStartIdentity: "1:1", controlSocket: handle.controlSocket,
+        journal: symlink, reconnectSecret: handle.reconnectSecret)
+    #expect(throws: ManagerError.self) {
+        try reader.events(from: linked, after: 0, through: 2)
+    }
+
+    var truncated = try Data(contentsOf: journalURL); truncated.removeLast()
+    try truncated.write(to: journalURL)
+    #expect(throws: ManagerError.self) {
+        try reader.events(from: handle, after: 0, through: 2)
+    }
+    let text = try #require(String(data: validData, encoding: .utf8))
+    let gapped = text.replacingOccurrences(of: "\"sequence\":2", with: "\"sequence\":3")
+    try Data(gapped.utf8).write(to: journalURL)
+    #expect(throws: ManagerError.self) {
+        try reader.events(from: handle, after: 0, through: 3)
+    }
+}
+
+@Test func responseProofBindsEveryLifecycleField() throws {
+    let secret = Data(repeating: 9, count: 32)
+    let auth = try ReconnectAuthenticator(secret: secret, runID: "run-proof")
+    let nonce = String(repeating: "a", count: 64)
+    let proof = auth.responseProof(
+        nonce: nonce, workerInstanceID: "worker-proof", phase: .ready,
+        lastJournalSequence: 7, helperStatus: .ready)
+    let valid = WorkerControlResponse(
+        runId: "run-proof", workerInstanceId: "worker-proof", nonce: nonce,
+        proof: proof, phase: .ready, lastJournalSequence: 7, helperStatus: .ready)
+    #expect(auth.verifyResponse(valid, nonce: nonce))
+    let changed = WorkerControlResponse(
+        runId: "run-proof", workerInstanceId: "worker-proof", nonce: nonce,
+        proof: proof, phase: .degraded, lastJournalSequence: 7, helperStatus: .ready)
+    #expect(!auth.verifyResponse(changed, nonce: nonce))
+}
+
+@Test func differentVMsProgressWhileOneVMRejectsConflict() async throws {
+    let root = try temporaryRoot("parallel")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    try await createVM(store: store, id: "parallel-a")
+    try await createVM(store: store, id: "parallel-b")
+    func handle(_ id: String, pid: Int32) -> ManagedWorkerHandle {
+        ManagedWorkerHandle(
+            runID: "run-\(id)", workerInstanceID: "worker-\(id)", pid: pid,
+            processStartIdentity: "\(pid):1",
+            controlSocket: root.appendingPathComponent("\(id).sock"),
+            journal: root.appendingPathComponent("\(id).jsonl"),
+            reconnectSecret: Data(repeating: UInt8(pid), count: 32))
+    }
+    let runtime = MultiRuntime([
+        "run-parallel-a": handle("parallel-a", pid: 11),
+        "run-parallel-b": handle("parallel-b", pid: 12),
+    ])
+    let control = BlockingControl(blockedRun: "run-parallel-a")
+    let admission = try ResourceAdmissionController(
+        store: store, root: root, sampler: FixedSampler(), budget: testBudget())
+    let manager = LifecycleManager(
+        store: store, admission: admission, runtime: runtime, control: control,
+        journal: FakeJournal(records: records(["starting", "ready"])))
+    let first = Task {
+        try await manager.start(ManagerStartRequest(
+            run: runRequest("parallel-a"), expectedFilesystemDevice: 7))
+    }
+    for _ in 0..<100 {
+        if await control.hasEntered() { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(await control.hasEntered())
+    let second = try await manager.start(ManagerStartRequest(
+        run: runRequest("parallel-b"), expectedFilesystemDevice: 7))
+    #expect(second.observedState == .running)
+    await #expect(throws: ManagerError.self) {
+        try await manager.stop(ManagerStopRequest(
+            vmID: "parallel-a", runID: "run-parallel-a", operationID: "conflict-a"))
+    }
+    await control.release()
+    #expect(try await first.value.observedState == .running)
+}
+
+private func readExactly(_ count: Int, descriptor: Int32) throws -> Data {
+    var data = Data(count: count); var offset = 0
+    try data.withUnsafeMutableBytes { raw in
+        while offset < count {
+            let received = Darwin.read(
+                descriptor, raw.baseAddress!.advanced(by: offset), count - offset)
+            guard received > 0 else { throw ManagerError.control("test server read") }
+            offset += received
+        }
+    }
+    return data
+}
+
+private func readFrame(_ descriptor: Int32) throws -> Data {
+    let header = try readExactly(4, descriptor: descriptor)
+    let count = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    return try readExactly(Int(count), descriptor: descriptor)
+}
+
+private func writeFrame(_ data: Data, descriptor: Int32) throws {
+    let count = UInt32(data.count)
+    var frame = Data([
+        UInt8(truncatingIfNeeded: count >> 24), UInt8(truncatingIfNeeded: count >> 16),
+        UInt8(truncatingIfNeeded: count >> 8), UInt8(truncatingIfNeeded: count),
+    ]); frame.append(data)
+    try frame.withUnsafeBytes { raw in
+        var offset = 0
+        while offset < raw.count {
+            let written = Darwin.write(
+                descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
+            guard written > 0 else { throw ManagerError.control("test server write") }
+            offset += written
+        }
+    }
+}
+
+private func serveControlResponse(
+    listener: Int32, secret: Data, runID: String, workerID: String, forged: Bool
+) async throws {
+    try await Task.detached {
+        let connection = Darwin.accept(listener, nil, nil)
+        guard connection >= 0 else { throw ManagerError.control("test accept") }
+        defer { close(connection) }
+        let request = try JSONDecoder().decode(
+            WorkerControlRequest.self, from: readFrame(connection))
+        let authenticator = try ReconnectAuthenticator(secret: secret, runID: runID)
+        try authenticator.authenticate(request)
+        let signedPhase: WorkerControlPhase = .ready
+        let returnedPhase: WorkerControlPhase = forged ? .degraded : signedPhase
+        let proof = authenticator.responseProof(
+            nonce: request.nonce, workerInstanceID: workerID, phase: signedPhase,
+            lastJournalSequence: 2, helperStatus: .ready)
+        let response = WorkerControlResponse(
+            runId: runID, workerInstanceId: workerID, nonce: request.nonce,
+            proof: proof, phase: returnedPhase, lastJournalSequence: 2,
+            helperStatus: .ready)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        try writeFrame(try encoder.encode(response), descriptor: connection)
+    }.value
+}
+
+@Test func unixControlClientAcceptsBoundResponseAndRejectsTampering() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kc-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secret = Data(repeating: 4, count: 32)
+    let client = UnixWorkerControlClient()
+
+    let validSocket = root.appendingPathComponent("valid.sock")
+    let validListener = try WorkerControlServer.makeOwnerOnlyListener(at: validSocket)
+    defer { close(validListener) }
+    let validHandle = ManagedWorkerHandle(
+        runID: "run-control", workerInstanceID: "worker-control", pid: 2,
+        processStartIdentity: "2:1", controlSocket: validSocket,
+        journal: root.appendingPathComponent("unused"), reconnectSecret: secret)
+    async let validServer: Void = serveControlResponse(
+        listener: validListener, secret: secret, runID: validHandle.runID,
+        workerID: validHandle.workerInstanceID, forged: false)
+    let valid = try await client.status(validHandle)
+    try await validServer
+    #expect(valid.phase == .ready)
+
+    let forgedSocket = root.appendingPathComponent("forged.sock")
+    let forgedListener = try WorkerControlServer.makeOwnerOnlyListener(at: forgedSocket)
+    defer { close(forgedListener) }
+    let forgedHandle = ManagedWorkerHandle(
+        runID: validHandle.runID, workerInstanceID: validHandle.workerInstanceID, pid: 2,
+        processStartIdentity: "2:1", controlSocket: forgedSocket,
+        journal: validHandle.journal, reconnectSecret: secret)
+    async let forgedServer: Void = serveControlResponse(
+        listener: forgedListener, secret: secret, runID: forgedHandle.runID,
+        workerID: forgedHandle.workerInstanceID, forged: true)
+    await #expect(throws: ManagerError.self) { try await client.status(forgedHandle) }
+    try await forgedServer
+}

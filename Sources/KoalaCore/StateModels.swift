@@ -337,6 +337,7 @@ public struct RecoveryRunSnapshot: Codable, Equatable, Sendable {
     public let vm: VMSnapshot
     public let run: RunSnapshot
     public let cleanup: CleanupIntentSnapshot?
+    public let activeOperation: OperationSnapshot?
 }
 
 public struct OperationSnapshot: Codable, Equatable, Sendable {

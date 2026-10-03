@@ -186,7 +186,7 @@ private struct Report: Codable {
         let responseData = try WorkerControlServer.exchange(JSONEncoder().encode(request), on: descriptor)
         let response = try JSONDecoder().decode(WorkerControlResponse.self, from: responseData)
         guard response.runId == runID, response.nonce == nonce, response.phase == .ready,
-              response.proof == auth.proof(operation: "response", nonce: nonce) else {
+              auth.verifyResponse(response, nonce: nonce) else {
             throw WorkerError.authenticationFailed
         }
         FileHandle.standardOutput.write(Data("authenticated\n".utf8))

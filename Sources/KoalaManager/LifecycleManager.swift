@@ -532,10 +532,15 @@ public actor LifecycleManager {
         run: RunSnapshot, operationID: String, evidence: Data,
         disposition: TerminationDisposition, failureCode: String?
     ) async throws -> VMSnapshot {
+        let confirmedLoss = disposition == .failed
+            && failureCode.map {
+                ["WORKER_LOST", "WORKER_STOPPED_UNEXPECTEDLY"].contains($0)
+            } == true
         let vm = try await store.confirmLifecycleTermination(
             runID: run.id, ownerInstanceID: run.ownerInstanceID,
             at: Self.timestamp(), evidence: evidence, operationID: operationID,
-            disposition: disposition, failureCode: failureCode)
+            disposition: disposition, failureCode: failureCode,
+            markNonterminalExecutionsLost: confirmedLoss)
         if vm.mode == .job { await cleanup?.notifyCleanup(vmID: vm.id) }
         return vm
     }

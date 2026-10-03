@@ -1,4 +1,5 @@
 import Darwin
+import CryptoKit
 import Foundation
 import KoalaCore
 import KoalaResources
@@ -365,6 +366,71 @@ private func context(
     #expect(answer == .confirmed)
     #expect(try await pressure.store.vm(id: "pressure").observedState == .stopped)
     #expect(try await pressure.store.run(id: "run-pressure").liveReservationBytes == 0)
+}
+
+@Test func confirmedUnexpectedJobLossAtomicallyRecordsLostBeforeCleanup() async throws {
+    let root = try temporaryRoot("job-worker-loss")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    try await createVM(store: store, id: "job-worker-loss", mode: .job)
+    let handle = ManagedWorkerHandle(
+        runID: "run-job-worker-loss", workerInstanceID: "worker-job-worker-loss",
+        pid: 4321, processStartIdentity: "4321:1",
+        controlSocket: root.appendingPathComponent("worker.sock"),
+        journal: root.appendingPathComponent("journal.jsonl"),
+        reconnectSecret: Data(repeating: 7, count: 32))
+    let runtime = FakeRuntime(handle: handle)
+    _ = try await store.beginAdmittedRun(RunCreation(
+        id: handle.runID, vmID: "job-worker-loss",
+        operationID: "start-job-worker-loss",
+        ownerInstanceID: handle.workerInstanceID,
+        ownerPID: handle.pid, ownerStartIdentity: handle.processStartIdentity,
+        createdAt: fixedTime, leases: [],
+        reservations: runRequest("job-worker-loss").reservations),
+        capacity: AdmissionCapacity(
+            physicalMemoryBytes: 10_000, memoryReserveBytes: 0,
+            filesystemCapacityBytes: 10_000, filesystemAvailableBytes: 9_000,
+            diskReserveBytes: 0))
+    _ = try await store.markRunReady(
+        runID: handle.runID, ownerInstanceID: handle.workerInstanceID,
+        completedAt: fixedTime)
+    let executionID = UUID().uuidString.lowercased()
+    let executionOperationID = UUID().uuidString.lowercased()
+    let request = Data("{\"argv\":[\"/bin/sleep\",\"300\"]}".utf8)
+    let digest = SHA256.hash(data: request)
+        .map { String(format: "%02x", $0) }.joined()
+    _ = try await store.beginExecution(ExecutionAcceptance(
+        id: executionID, vmID: "job-worker-loss", runID: handle.runID,
+        operationID: executionOperationID, kind: .primary,
+        canonicalRequest: request, requestDigest: digest, createdAt: fixedTime,
+        readyGuestChannel: true))
+    _ = try await store.markExecutionRunning(
+        id: executionID, requestDigest: digest, observedAt: fixedTime)
+    await runtime.setLookup(.confirmedAbsent(
+        evidence: Data("{\"lease\":\"released\",\"process\":\"absent\"}".utf8)))
+    let admission = try ResourceAdmissionController(
+        store: store, root: root, sampler: FixedSampler(), budget: testBudget())
+    let manager = LifecycleManager(
+        store: store, admission: admission, runtime: runtime,
+        control: FakeControl(
+            status: response(
+                run: handle.runID, worker: handle.workerInstanceID,
+                phase: .ready, highWater: 0),
+            stop: response(
+                run: handle.runID, worker: handle.workerInstanceID,
+                phase: .stopped, highWater: 0)),
+        journal: FakeJournal(records: []))
+
+    let recovered = await manager.recover()
+    #expect(recovered.first?.error == nil)
+    #expect(recovered.count == 1 && recovered[0].state == .deleting)
+    let execution = try await store.execution(id: executionID)
+    #expect(execution.state == .failed && execution.reason == .lost)
+    #expect(execution.exitCode == nil && execution.signal == nil)
+    #expect(try await store.operation(id: executionOperationID).state == .failed)
+    #expect(try await store.cleanupIntent(vmID: "job-worker-loss")?.state == "removing")
+    #expect(try await store.run(id: handle.runID).terminationConfirmedAt != nil)
+    #expect(try await store.run(id: handle.runID).liveReservationBytes == 0)
 }
 
 @Test func journalReaderRejectsUnsafeAndForeignFiles() throws {

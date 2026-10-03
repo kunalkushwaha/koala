@@ -975,7 +975,9 @@ public actor StateStore {
             guard try database.scalarInt(
                 """
                 SELECT count(*) FROM operations
-                WHERE vm_id=? AND state IN ('pending','running');
+                WHERE vm_id=? AND state IN ('pending','running')
+                  AND kind IN ('start','stop','cancel-start','pressure-stop',
+                               'execution-enforcement','reconcile');
                 """, [.text(request.vmID)]) == 0 else {
                 throw StateStoreError.constraint("live operation blocks reconciliation")
             }
@@ -2515,7 +2517,8 @@ public actor StateStore {
         runID: String, ownerInstanceID: String, at timestamp: String,
         evidence: Data, operationID: String,
         disposition: TerminationDisposition,
-        failureCode: String? = nil, idempotencyExpiresAt: String? = nil
+        failureCode: String? = nil, idempotencyExpiresAt: String? = nil,
+        markNonterminalExecutionsLost: Bool = false
     ) throws -> VMSnapshot {
         try requireNonempty([runID, ownerInstanceID, timestamp, operationID])
         if disposition == .failed, failureCode?.isEmpty != false {
@@ -2523,6 +2526,10 @@ public actor StateStore {
         }
         if disposition == .stopped, failureCode != nil {
             throw StateStoreError.invalidInput("stopped termination cannot have error code")
+        }
+        if markNonterminalExecutionsLost, disposition != .failed {
+            throw StateStoreError.invalidInput(
+                "execution loss requires failed termination")
         }
         let canonicalEvidence = try CanonicalJSON.objectString(evidence)
         let vmID = try database.transaction {
@@ -2550,6 +2557,28 @@ public actor StateStore {
             try database.execute(
                 "UPDATE reservations SET released_at=? WHERE run_id=? AND released_at IS NULL;",
                 [.text(timestamp), .text(runID)])
+
+            if markNonterminalExecutionsLost {
+                let expiry = try Self.retentionExpiry(after: timestamp)
+                let executions = try database.rows(
+                    """
+                    SELECT e.id,i.request_digest FROM executions e
+                    JOIN execution_intents i ON i.execution_id=e.id
+                    WHERE e.run_id=? AND e.state IN ('pending','running') ORDER BY e.id;
+                    """, [.text(runID)])
+                for execution in executions {
+                    guard let id = execution.text("id"),
+                          let digest = execution.text("request_digest") else {
+                        throw StateStoreError.sqlite(
+                            code: 20, message: "invalid execution loss row")
+                    }
+                    try applyExecutionResult(
+                        id: id, runID: runID, requestDigest: digest,
+                        evidence: ExecutionResultEvidence(
+                            reason: .lost, observedAt: timestamp,
+                            idempotencyExpiresAt: expiry), allowLost: true)
+                }
+            }
 
             let destination: VMObservedState
             if mode == .job {

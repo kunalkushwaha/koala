@@ -176,6 +176,43 @@ private struct MatrixReport: Codable {
     let cases: [CaseReport]
 }
 
+private struct DisruptionPhaseReport: Codable {
+    let phase: String
+    let vmState: String
+    let jobCheckpoint: String
+    let jobLastError: String?
+    let operationState: String
+    let executionState: String
+    let executionReason: String?
+    let terminationConfirmed: Bool
+    let runLiveLeases: Int64
+    let runLiveReservationBytes: Int64
+    let totalLiveReservationBytes: Int64
+    let privateDiskState: String
+    let privateDiskExists: Bool
+    let volumeAttachments: Int
+    let volumeLiveLeases: Int
+    let vmSpecArtifactReferences: Int
+    let runArtifactReferences: Int
+    let operationArtifactReferences: Int
+    let runtimeLeaseAvailable: Bool
+}
+
+private struct DisruptionReport: Codable {
+    let schemaVersion: Int
+    let stateDatabasePath: String
+    let workerPID: Int32
+    let workerStartIdentity: String
+    let phases: [DisruptionPhaseReport]
+    let final: CaseReport
+}
+
+private final class DisruptionCapture {
+    var workerPID: Int32?
+    var workerStartIdentity: String?
+    var phases: [DisruptionPhaseReport] = []
+}
+
 private enum JobScenario: String, CaseIterable {
     case success
     case nonzero
@@ -183,6 +220,7 @@ private enum JobScenario: String, CaseIterable {
     case startFailure = "start-failure"
     case deadline
     case cancellation
+    case workerDisruption = "worker-disruption"
 
     static let terminalMatrix: [JobScenario] = [
         .nonzero, .signal, .startFailure, .deadline, .cancellation,
@@ -436,6 +474,7 @@ private struct FixtureEnvironment {
     let storage: DiskStorageService
     let admission: ResourceAdmissionController
     let lifecycle: LifecycleManager
+    let productionRuntime: ProductionWorkerRuntime
     let cleanup: JobCleanupCoordinator
     let enforcer: ExecutionEnforcer
     let budget: ResourceBudget
@@ -518,7 +557,7 @@ private struct Runner {
             cleanup: cleanup,
             configuration: ManagerConfiguration(
                 readinessAttempts: 800, readinessPollNanoseconds: 50_000_000,
-                primaryPollNanoseconds: 20_000_000))
+                primaryPollNanoseconds: 1_000_000_000))
 
         let leanResolver = try OCIProductionJobArtifactResolver(
             state: state,
@@ -535,7 +574,8 @@ private struct Runner {
             storageRoot: storageRoot)
         return FixtureEnvironment(
             stateRoot: stateRoot, state: state, storage: storage,
-            admission: admission, lifecycle: lifecycle, cleanup: cleanup,
+            admission: admission, lifecycle: lifecycle,
+            productionRuntime: productionRuntime, cleanup: cleanup,
             enforcer: ExecutionEnforcer(store: state, lifecycle: lifecycle),
             budget: budget, leanResolver: leanResolver, fullResolver: fullResolver,
             leanRuntimeDigest: factory.leanRuntimeDigest)
@@ -596,12 +636,41 @@ private struct Runner {
             cases: reports)
     }
 
+    func runDisruption() async throws -> DisruptionReport {
+        let environment = try await environment()
+        let capture = DisruptionCapture()
+        let report = try await runCase(
+            profile: .lean, scenario: .workerDisruption,
+            artifacts: environment.leanResolver, environment: environment,
+            image: [
+                "kind": "oci", "reference": "fixture/lean",
+                "platform": "linux/arm64",
+            ],
+            runtimeDigest: environment.leanRuntimeDigest,
+            resources: ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256],
+            disruption: capture)
+        guard let pid = capture.workerPID,
+              let startIdentity = capture.workerStartIdentity,
+              capture.phases.map(\.phase) == [
+                "running", "termination-unknown", "reattached",
+                "confirmed-loss", "cleanup-complete",
+              ] else {
+            throw FixtureError.invalid("incomplete disruption evidence")
+        }
+        return DisruptionReport(
+            schemaVersion: try await environment.state.inspect().schemaVersion,
+            stateDatabasePath: environment.stateRoot
+                .appendingPathComponent("state.sqlite3").path,
+            workerPID: pid, workerStartIdentity: startIdentity,
+            phases: capture.phases, final: report)
+    }
+
     private func runCase(
         profile: WorkerProfile, scenario: JobScenario,
         artifacts: any ProductionJobArtifactResolving,
         environment: FixtureEnvironment,
         image: [String: Any], runtimeDigest: String?,
-        resources: [String: Any]?
+        resources: [String: Any]?, disruption: DisruptionCapture? = nil
     ) async throws -> CaseReport {
         let state = environment.state
         let storage = environment.storage
@@ -651,7 +720,7 @@ private struct Runner {
                 "arguments": [prelude + "; exec \(sleepCommand)"],
                 "timeoutSeconds": 2,
             ]
-        case .cancellation:
+        case .cancellation, .workerDisruption:
             process = [
                 "entrypoint": ["/bin/sh", "-c"],
                 "arguments": [prelude + "; exec \(sleepCommand)"],
@@ -696,6 +765,7 @@ private struct Runner {
         var terminal: JobIntentSnapshot?
         var cancellationRunningSince: Date?
         var cancellationRequested = false
+        var disruptionCompleted = false
         for _ in 0..<2_400 {
             let intent = try await state.jobIntent(operationID: identity.operationID)
             if intent.state == "done" { terminal = intent; break }
@@ -714,6 +784,19 @@ private struct Runner {
                     cancellationRunningSince = Date()
                 }
             }
+            if scenario == .workerDisruption, !disruptionCompleted,
+               let execution = try? await state.execution(id: identity.executionID),
+               execution.state == .running {
+                guard let disruption else {
+                    throw FixtureError.invalid("missing disruption capture")
+                }
+                try await Task.sleep(for: .milliseconds(50))
+                try await runWorkerDisruption(
+                    identity: identity, privateDiskID: identity.writableDiskID,
+                    volumeIDs: [writableVolume.disk.id, readOnlyVolume.disk.id],
+                    environment: environment, capture: disruption)
+                disruptionCompleted = true
+            }
             if let vm = try? await state.vm(id: identity.vmID),
                vm.observedState == .terminationUnknown { _ = await lifecycle.recover() }
             try await Task.sleep(for: .milliseconds(50))
@@ -727,6 +810,7 @@ private struct Runner {
         case .startFailure: expectedOperation = (.failed, "EXEC_START_FAILED")
         case .deadline: expectedOperation = (.failed, "EXECUTION_TIMED_OUT")
         case .cancellation: expectedOperation = (.cancelled, nil)
+        case .workerDisruption: expectedOperation = (.failed, "EXECUTION_LOST")
         }
         guard operation.state == expectedOperation.0,
               operation.errorCode == expectedOperation.1 else {
@@ -811,12 +895,16 @@ private struct Runner {
         case .cancellation:
             executionMatches = [.completed, .failed].contains(execution.state)
                 && execution.reason != nil
+        case .workerDisruption:
+            executionMatches = execution.state == .failed
+                && execution.reason == .lost
+                && execution.exitCode == nil && execution.signal == nil
         }
         guard executionMatches else {
             throw FixtureError.invalid("\(profile.rawValue) \(scenario.rawValue) execution")
         }
         let privatePath = storageRoot.appendingPathComponent(privateDisk.relativePath)
-        return CaseReport(
+        let report = CaseReport(
             profile: profile.rawValue, scenario: scenario.rawValue,
             operationID: identity.operationID,
             vmID: identity.vmID, runID: identity.runID,
@@ -845,6 +933,179 @@ private struct Runner {
                 id: identity.executionOperationID)) != nil,
             jobOperationRetained: (try? await state.operation(
                 id: identity.operationID)) != nil)
+        if let disruption {
+            try await appendDisruptionSnapshot(
+                phase: "cleanup-complete", identity: identity,
+                privateDiskID: privateDisk.id,
+                volumeIDs: [writableVolume.disk.id, readOnlyVolume.disk.id],
+                environment: environment, capture: disruption)
+        }
+        return report
+    }
+
+    private func runWorkerDisruption(
+        identity: JobIdentity, privateDiskID: String, volumeIDs: [String],
+        environment: FixtureEnvironment, capture: DisruptionCapture
+    ) async throws {
+        let state = environment.state
+        let record = try await environment.productionRuntime.inspect(runID: identity.runID)
+        let run = try await state.run(id: identity.runID)
+        guard record.pid == run.ownerPID,
+              record.processStartIdentity == run.ownerStartIdentity,
+              record.workerInstanceID == run.ownerInstanceID else {
+            throw FixtureError.invalid("worker process authority mismatch")
+        }
+        capture.workerPID = record.pid
+        capture.workerStartIdentity = record.processStartIdentity
+        try await appendDisruptionSnapshot(
+            phase: "running", identity: identity, privateDiskID: privateDiskID,
+            volumeIDs: volumeIDs, environment: environment, capture: capture)
+
+        guard kill(record.pid, SIGSTOP) == 0 else {
+            throw FixtureError.invalid("SIGSTOP worker errno \(errno)")
+        }
+        var workerStopped = true
+        defer { if workerStopped { _ = kill(record.pid, SIGCONT) } }
+        try await Task.sleep(for: .milliseconds(100))
+        let uncertain = await environment.lifecycle.recover()
+        guard uncertain.count == 1,
+              uncertain[0].runID == identity.runID,
+              uncertain[0].state == .terminationUnknown else {
+            throw FixtureError.invalid("hung worker did not become uncertain")
+        }
+        for _ in 0..<200 {
+            let intent = try await state.jobIntent(operationID: identity.operationID)
+            if intent.checkpoint == "termination-uncertain" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard try await state.jobIntent(
+            operationID: identity.operationID).checkpoint == "termination-uncertain" else {
+            throw FixtureError.invalid("outer job did not expose uncertainty")
+        }
+        try await appendDisruptionSnapshot(
+            phase: "termination-unknown", identity: identity,
+            privateDiskID: privateDiskID, volumeIDs: volumeIDs,
+            environment: environment, capture: capture)
+
+        guard kill(record.pid, SIGCONT) == 0 else {
+            throw FixtureError.invalid("SIGCONT worker errno \(errno)")
+        }
+        workerStopped = false
+        let reattached = await environment.lifecycle.recover()
+        guard reattached.count == 1,
+              reattached[0].runID == identity.runID,
+              reattached[0].state == .running else {
+            throw FixtureError.invalid("worker did not reattach")
+        }
+        let current = try await environment.productionRuntime.inspect(runID: identity.runID)
+        guard current == record else {
+            throw FixtureError.invalid("reattachment changed worker identity")
+        }
+        try await appendDisruptionSnapshot(
+            phase: "reattached", identity: identity, privateDiskID: privateDiskID,
+            volumeIDs: volumeIDs, environment: environment, capture: capture)
+
+        guard kill(record.pid, SIGKILL) == 0 else {
+            throw FixtureError.invalid("SIGKILL worker errno \(errno)")
+        }
+        let inspector = ProductionRuntimeInspector(runtimeRoot: runtimeRoot)
+        var leaseReleased = false
+        for _ in 0..<400 {
+            if (try? inspector.leaseAvailable(runID: identity.runID)) == true {
+                leaseReleased = true; break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard leaseReleased else { throw FixtureError.timeout("worker lease release") }
+        let lost = await environment.lifecycle.recover()
+        guard lost.count == 1, lost[0].runID == identity.runID,
+              lost[0].state == .deleting else {
+            throw FixtureError.invalid("worker loss was not confirmed")
+        }
+        let execution = try await state.execution(id: identity.executionID)
+        guard execution.state == .failed, execution.reason == .lost,
+              execution.exitCode == nil, execution.signal == nil else {
+            throw FixtureError.invalid("confirmed loss did not atomically mark execution")
+        }
+        let residual = try await ExecutionReconciler(store: state)
+            .confirmedRunLoss(
+                runID: identity.runID,
+                observedAt: ISO8601DateFormatter().string(from: Date()))
+        guard residual.isEmpty else {
+            throw FixtureError.invalid("confirmed-loss reconciliation left executions")
+        }
+        try await appendDisruptionSnapshot(
+            phase: "confirmed-loss", identity: identity,
+            privateDiskID: privateDiskID, volumeIDs: volumeIDs,
+            environment: environment, capture: capture)
+    }
+
+    private func appendDisruptionSnapshot(
+        phase: String, identity: JobIdentity, privateDiskID: String,
+        volumeIDs: [String], environment: FixtureEnvironment,
+        capture: DisruptionCapture
+    ) async throws {
+        let snapshot = try await disruptionSnapshot(
+            phase: phase, identity: identity, privateDiskID: privateDiskID,
+            volumeIDs: volumeIDs, environment: environment)
+        capture.phases.append(snapshot)
+        let directory = output.appendingPathComponent("disruption-phases", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try Self.directory(directory)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(snapshot); data.append(0x0a)
+        let destination = directory.appendingPathComponent("\(phase).json")
+        guard !FileManager.default.fileExists(atPath: destination.path) else {
+            throw FixtureError.invalid("duplicate disruption phase \(phase)")
+        }
+        try data.write(to: destination, options: .atomic)
+    }
+
+    private func disruptionSnapshot(
+        phase: String, identity: JobIdentity, privateDiskID: String,
+        volumeIDs: [String], environment: FixtureEnvironment
+    ) async throws -> DisruptionPhaseReport {
+        let state = environment.state
+        let vm = try await state.vm(id: identity.vmID)
+        let run = try await state.run(id: identity.runID)
+        let intent = try await state.jobIntent(operationID: identity.operationID)
+        let operation = try await state.operation(id: identity.operationID)
+        let execution = try await state.execution(id: identity.executionID)
+        let privateDisk = try await state.disk(id: privateDiskID)
+        var volumes: [DiskSnapshot] = []
+        for volumeID in volumeIDs {
+            volumes.append(try await state.disk(id: volumeID))
+        }
+        let reservations = try await state.resourceReservations()
+        let storageRoot = await environment.storage.root
+        let privatePath = storageRoot.appendingPathComponent(privateDisk.relativePath)
+        let inspector = ProductionRuntimeInspector(runtimeRoot: runtimeRoot)
+        let runtimeLeaseAvailable = try inspector.leaseAvailable(runID: identity.runID)
+        return DisruptionPhaseReport(
+            phase: phase, vmState: vm.observedState.rawValue,
+            jobCheckpoint: intent.checkpoint, jobLastError: intent.lastError,
+            operationState: operation.state.rawValue,
+            executionState: execution.state.rawValue,
+            executionReason: execution.reason?.rawValue,
+            terminationConfirmed: run.terminationConfirmedAt != nil,
+            runLiveLeases: run.liveLeaseCount,
+            runLiveReservationBytes: run.liveReservationBytes,
+            totalLiveReservationBytes: reservations.guestMemoryBytes
+                + reservations.hostOverheadBytes + reservations.preparationBytes
+                + reservations.diskGrowthBytes,
+            privateDiskState: privateDisk.state.rawValue,
+            privateDiskExists: FileManager.default.fileExists(atPath: privatePath.path),
+            volumeAttachments: volumes.reduce(0) { $0 + $1.attachments.count },
+            volumeLiveLeases: volumes.reduce(0) { $0 + Int($1.liveLeaseCount) },
+            vmSpecArtifactReferences: try await state.artifactReferences(
+                ownerKind: .vmSpec, ownerID: "\(identity.vmID):1").count,
+            runArtifactReferences: try await state.artifactReferences(
+                ownerKind: .run, ownerID: identity.runID).count,
+            operationArtifactReferences: try await state.artifactReferences(
+                ownerKind: .operation, ownerID: identity.operationID).count,
+            runtimeLeaseAvailable: runtimeLeaseAvailable)
     }
 
     private func createVolume(
@@ -923,6 +1184,27 @@ private struct KoalaJobVolumeSuccessFixture {
                     runtimeRoot: URL(
                         fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
                     .runMatrix()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                var data = try encoder.encode(report); data.append(0x0a)
+                try data.write(to: output.appendingPathComponent("report.json"), options: .atomic)
+                FileHandle.standardOutput.write(data)
+            case "disruption":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "disruption OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let output = URL(fileURLWithPath: arguments[1], isDirectory: true)
+                let report = try await Runner(
+                    output: output,
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runDisruption()
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)

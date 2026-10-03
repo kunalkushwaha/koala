@@ -579,6 +579,72 @@ public struct OperationCancellationResult: Sendable {
     public let cancellationAccepted: Bool
 }
 
+public struct JobIdentity: Codable, Equatable, Sendable {
+    public let operationID: String
+    public let vmID: String
+    public let runID: String
+    public let createOperationID: String
+    public let startOperationID: String
+    public let executionID: String
+    public let executionOperationID: String
+    public let writableDiskID: String
+
+    public init(
+        operationID: String, vmID: String, runID: String,
+        createOperationID: String, startOperationID: String,
+        executionID: String, executionOperationID: String,
+        writableDiskID: String
+    ) {
+        self.operationID = operationID; self.vmID = vmID; self.runID = runID
+        self.createOperationID = createOperationID
+        self.startOperationID = startOperationID
+        self.executionID = executionID
+        self.executionOperationID = executionOperationID
+        self.writableDiskID = writableDiskID
+    }
+}
+
+public struct JobAcceptance: Sendable {
+    public let identity: JobIdentity
+    public let canonicalSpec: Data
+    public let requestDigest: String
+    public let resultJSON: Data
+    public let createdAt: String
+    public let idempotencyScope: String?
+    public let idempotencyKey: String?
+
+    public init(
+        identity: JobIdentity, canonicalSpec: Data, requestDigest: String,
+        resultJSON: Data, createdAt: String,
+        idempotencyScope: String? = nil, idempotencyKey: String? = nil
+    ) {
+        self.identity = identity; self.canonicalSpec = canonicalSpec
+        self.requestDigest = requestDigest; self.resultJSON = resultJSON
+        self.createdAt = createdAt; self.idempotencyScope = idempotencyScope
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct JobIntentSnapshot: Codable, Equatable, Sendable {
+    public let identity: JobIdentity
+    public let canonicalSpecJSON: String
+    public let requestDigest: String
+    public let state: String
+    public let checkpoint: String
+    public let retryAfter: String?
+    public let lastError: String?
+    public let attemptCount: Int64
+    public let cancelRequested: Bool
+    public let createdAt: String
+    public let updatedAt: String
+}
+
+public struct JobAcceptanceResult: Sendable {
+    public let intent: JobIntentSnapshot
+    public let operation: OperationSnapshot
+    public let replayed: Bool
+}
+
 public struct ArtifactRecord: Codable, Equatable, Sendable {
     public let digest: String
     public let kind: String
@@ -680,6 +746,8 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
     case afterRuntimeUpdateCommitCommit
     case afterExecutionAcceptanceRowsBeforeCommit
     case afterExecutionAcceptanceCommit
+    case afterJobAcceptanceRowsBeforeCommit
+    case afterJobAcceptanceCommit
 }
 
 @_spi(Testing) public struct StateStoreTestingOptions: Sendable {

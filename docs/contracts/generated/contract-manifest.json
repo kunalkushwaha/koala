@@ -2,8 +2,8 @@
   "files": [
     {
       "path": "openapi.json",
-      "sha256": "ff05dcebc551d270c220ce6c2c8f7542fdd1af5e685f0ff8326ef4053d776c34",
-      "sizeBytes": 29921
+      "sha256": "0645e84141e0bfd8e7408769a298c89b4abaf88570be1524fc25ed364cf80f6d",
+      "sizeBytes": 30270
     },
     {
       "path": "performance-budgets.json",
@@ -24,6 +24,11 @@
       "path": "state-v4.sql",
       "sha256": "46e41a4c8da3e378905fe171434062426f60b15e81cf6361bf3c2c151b5c0d1d",
       "sizeBytes": 203
+    },
+    {
+      "path": "state-v5.sql",
+      "sha256": "f2dc7b1a6debdc5cde0185f5bf6d65fe7b684b573d74b48543aafb5c13942c62",
+      "sizeBytes": 938
     },
     {
       "path": "state.sql",
@@ -57,8 +62,8 @@
     },
     {
       "path": "schemas/public-api.schema.json",
-      "sha256": "64bea8ee49c2ad7f5cb5225e94ad6c252a6bd9ce4feaab60e7cf5aba7f213fef",
-      "sizeBytes": 4661
+      "sha256": "998e47d1ae39f2babf95a06b9d97d1b5f199bdaad67db3213132838cd77fe44f",
+      "sizeBytes": 7006
     },
     {
       "path": "schemas/runtime-manifest.schema.json",
@@ -206,6 +211,6 @@
       "sizeBytes": 832
     }
   ],
-  "generatorVersion": 5,
+  "generatorVersion": 6,
   "schemaVersion": 1
 }

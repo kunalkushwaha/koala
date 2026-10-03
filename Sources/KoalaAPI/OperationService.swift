@@ -37,12 +37,23 @@ public struct CancellationReceipt: Codable, Equatable, Sendable {
     public let cancellationAccepted: Bool
 }
 
+public protocol OperationCancellationObserving: Sendable {
+    func operationCancellationRequested(id: String) async
+}
+
 public actor OperationService {
     public static let idempotencyRetentionSeconds: TimeInterval = 24 * 60 * 60
 
     private let store: StateStore
+    private let cancellationObserver: (any OperationCancellationObserving)?
 
-    public init(store: StateStore) { self.store = store }
+    public init(
+        store: StateStore,
+        cancellationObserver: (any OperationCancellationObserving)? = nil
+    ) {
+        self.store = store
+        self.cancellationObserver = cancellationObserver
+    }
 
     public func accept(
         kind: String, scope: String, request: APIRequest,
@@ -100,6 +111,9 @@ public actor OperationService {
 
     public func cancel(id: String) async throws -> CancellationReceipt {
         let result = try await store.requestOperationCancellation(id: id)
+        if result.cancellationAccepted {
+            await cancellationObserver?.operationCancellationRequested(id: id)
+        }
         return CancellationReceipt(
             operation: Self.view(result.operation),
             cancellationAccepted: result.cancellationAccepted)

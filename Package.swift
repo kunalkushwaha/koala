@@ -21,6 +21,7 @@ let package = Package(
         .library(name: "KoalaRuntime", targets: ["KoalaRuntime"]),
         .library(name: "KoalaRuntimeUpdate", targets: ["KoalaRuntimeUpdate"]),
         .library(name: "KoalaExecution", targets: ["KoalaExecution"]),
+        .library(name: "KoalaJobs", targets: ["KoalaJobs"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -66,6 +67,9 @@ let package = Package(
         .executable(
             name: "koala-cleanup-fixture",
             targets: ["KoalaCleanupFixture"]),
+        .executable(
+            name: "koala-job-ledger-fixture",
+            targets: ["KoalaJobLedgerFixture"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
@@ -80,6 +84,7 @@ let package = Package(
                 .copy("Resources/state-v2.sql"),
                 .copy("Resources/state-v3.sql"),
                 .copy("Resources/state-v4.sql"),
+                .copy("Resources/state-v5.sql"),
             ]
         ),
         .target(
@@ -159,6 +164,10 @@ let package = Package(
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
                 "KoalaManager", "KoalaWorker",
             ]
+        ),
+        .target(
+            name: "KoalaJobs",
+            dependencies: ["KoalaAPI", "KoalaConfiguration", "KoalaCore"]
         ),
         .executableTarget(
             name: "KoalaHarness",
@@ -267,6 +276,10 @@ let package = Package(
             name: "KoalaCleanupFixture",
             dependencies: ["KoalaCore", "KoalaRuntime", "KoalaStorage"]
         ),
+        .executableTarget(
+            name: "KoalaJobLedgerFixture",
+            dependencies: ["KoalaCore"]
+        ),
         .testTarget(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
@@ -339,6 +352,10 @@ let package = Package(
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
                 "KoalaImage", "KoalaManager", "KoalaResources", "KoalaWorker",
             ]
+        ),
+        .testTarget(
+            name: "KoalaJobsTests",
+            dependencies: ["KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaJobs"]
         ),
     ]
 )

@@ -2,8 +2,9 @@
 
 Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: implement and complete **[W03C — disposable job API and real failure
-matrix](W03C.md)**. Every task follows
+Next: implement and complete **[W03C2 — production job composition and real
+failure matrix](W03C2.md)**. W03C1's durable API/orchestration layer is Complete;
+the W03C parent remains open. Every task follows
 **design → implement → test → verify → review**.
 
 ## How to use this backlog
@@ -95,6 +96,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W03A](W03A.md) | Durable deadlines and execution cancellation | [W01](W01.md), [C09](C09.md) |
 | [W03B](W03B.md) | Restart-safe disposable cleanup coordinator | [W03A](W03A.md), [C05](C05.md), [C09](C09.md) |
 | [W03C](W03C.md) | Disposable job API and real failure matrix | [W03B](W03B.md), [W01C](W01C.md), [C08](C08.md) |
+| [W03C1](W03C1.md) | Durable disposable-job API and orchestration ledger | [W03B](W03B.md), [W01C](W01C.md), [C08](C08.md) |
+| [W03C2](W03C2.md) | Production job composition and real failure matrix | [W03C1](W03C1.md), [W01C](W01C.md), [C10C](C10C.md) |
 | [W04](W04.md) | Bounded guest file transfers | [W02](W02.md) |
 | [W04A](W04A.md) | Durable bounded file-transfer protocol | [W02](W02.md), [W01](W01.md) |
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |

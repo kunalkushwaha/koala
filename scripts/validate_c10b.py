@@ -47,8 +47,8 @@ def main() -> None:
                 "SQLite integrity check passed")
         require(not connection.execute("pragma foreign_key_check").fetchall(),
                 "SQLite foreign keys passed")
-        require(connection.execute("pragma user_version").fetchone()[0] == 4,
-                "state schema migrated to version four")
+        require(connection.execute("pragma user_version").fetchone()[0] == 5,
+                "state schema migrated to current version")
         vm = dict(connection.execute(
             "select id,current_spec_generation,observed_state from vms").fetchone())
         require(vm == {"id": report["vmID"], "current_spec_generation": 3,

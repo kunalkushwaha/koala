@@ -61,6 +61,120 @@
       ],
       "type": "object"
     },
+    "JobOperationResult": {
+      "additionalProperties": false,
+      "properties": {
+        "cleanupState": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executionId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "executionReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executionState": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "infrastructureState": {
+          "enum": [
+            "accepted",
+            "running",
+            "termination-uncertain",
+            "cleanup-retrying",
+            "completed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "runId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "vmId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "vmState": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "vmId",
+        "runId",
+        "executionId",
+        "vmState",
+        "executionState",
+        "executionReason",
+        "cleanupState",
+        "infrastructureState"
+      ],
+      "type": "object"
+    },
+    "JobReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "executionId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "operationId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "runId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "vmId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operationId",
+        "vmId",
+        "runId",
+        "executionId",
+        "state",
+        "checkpoint",
+        "replayed"
+      ],
+      "type": "object"
+    },
     "RuntimeUpdate": {
       "additionalProperties": false,
       "properties": {

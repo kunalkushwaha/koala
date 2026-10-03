@@ -26,7 +26,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-swift test --scratch-path "$BUILD" 2>&1 | tee "$EVIDENCE/swift-test.txt"
+swift test --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  --no-parallel 2>&1 | tee "$EVIDENCE/swift-test.txt"
 swift build --product koala-storage-fixture --scratch-path "$BUILD" \
   >"$EVIDENCE/swift-build-fixture.txt" 2>&1
 BIN="$BUILD/arm64-apple-macosx/debug/koala-storage-fixture"

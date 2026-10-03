@@ -244,6 +244,16 @@ def validate_api(repo: Path, contracts: Path, checks: Checks):
                        f"binary upload accepts Idempotency-Key: {path}")
         checks.require("application/octet-stream" in operation["requestBody"]["content"],
                        f"binary upload media type changed: {path}")
+    job = document["paths"]["/v1/jobs"]["post"]
+    checks.require(job["responses"]["202"]["content"]["application/json"]["schema"] ==
+                   {"$ref": "#/components/schemas/JobReceipt"},
+                   "job acceptance response is not the durable receipt")
+    job_result = load(contracts / "schemas/public-api.schema.json")["$defs"][
+        "JobOperationResult"]
+    checks.require(set(job_result["required"]) == {
+        "schemaVersion", "vmId", "runId", "executionId", "vmState",
+        "executionState", "executionReason", "cleanupState", "infrastructureState",
+    }, "job operation result can omit an authority field")
 
 
 def validate_database(sql_path: Path, checks: Checks):
@@ -382,10 +392,10 @@ def main() -> int:
                        and {"packet-socket", "network-lifecycle", "auth-secret"}
                        <= set(worker["descriptors"]), "F09 worker topology missing")
         manifest = load(contracts / "generated/contract-manifest.json")
-        checks.require(manifest["generatorVersion"] == 5
+        checks.require(manifest["generatorVersion"] == 6
                        and any(item["path"] == "performance-budgets.json"
                                for item in manifest["files"]),
-                       "F11 budget contract is absent from generator version 5")
+                       "F11 budget contract is absent from generator version 6")
         checks.require(len(manifest["files"]) >= 33, "contract manifest is incomplete")
         report = {
             "schemaVersion": 1,

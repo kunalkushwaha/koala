@@ -21,8 +21,8 @@ def main() -> None:
             raise SystemExit(f"FAIL: {label}")
         checks.append(label)
 
-    require(report["schemaVersion"] == 1 and report["migratedVersion"] == 4,
-            "fixture installed state schema v4")
+    require(report["schemaVersion"] == 1 and report["migratedVersion"] == 5,
+            "fixture installed current state schema")
     success = report["success"]
     require(success["vmState"] == "Deleted" and success["cleanupState"] == "done",
             "successful cleanup tombstoned the job")
@@ -63,8 +63,8 @@ def main() -> None:
     for case in ("success", "retry", "retained"):
         database = sqlite3.connect(fixture / case / "state/state.sqlite3")
         try:
-            require(database.execute("pragma user_version").fetchone()[0] == 4,
-                    f"{case} database uses schema v4")
+            require(database.execute("pragma user_version").fetchone()[0] == 5,
+                    f"{case} database uses current schema")
             require(database.execute("pragma integrity_check").fetchone()[0] == "ok",
                     f"{case} database integrity passed")
             require(not database.execute("pragma foreign_key_check").fetchall(),
@@ -131,7 +131,7 @@ def main() -> None:
     require(contract == bundled, "bundled state-v4 migration matches reviewed contract")
     manifest = json.loads((repository /
         "docs/contracts/generated/contract-manifest.json").read_text())
-    require(manifest["generatorVersion"] == 5
+    require(manifest["generatorVersion"] == 6
             and any(item["path"] == "state-v4.sql" for item in manifest["files"]),
             "frozen manifest includes state-v4 migration")
 

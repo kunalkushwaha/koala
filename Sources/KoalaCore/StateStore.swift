@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 4
+    public static let supportedSchemaVersion = 5
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
@@ -13,7 +13,7 @@ public actor StateStore {
     }
 
     @_spi(Testing) public static func bundledMigrationData(version: Int) throws -> Data {
-        guard (2...4).contains(version),
+        guard (2...5).contains(version),
               let url = Bundle.module.url(
                 forResource: "state-v\(version)", withExtension: "sql") else {
             throw StateStoreError.migrationFailed("bundled migration missing")
@@ -1412,6 +1412,211 @@ public actor StateStore {
         }
     }
 
+    public func acceptJob(_ request: JobAcceptance) throws -> JobAcceptanceResult {
+        let identity = request.identity
+        try requireNonempty([
+            identity.operationID, identity.vmID, identity.runID,
+            identity.createOperationID, identity.startOperationID,
+            identity.executionID, identity.executionOperationID,
+            identity.writableDiskID, request.requestDigest, request.createdAt,
+        ])
+        guard (request.idempotencyScope == nil) == (request.idempotencyKey == nil) else {
+            throw StateStoreError.invalidInput("incomplete job idempotency identity")
+        }
+        if let key = request.idempotencyKey {
+            guard !key.isEmpty, key.utf8.count <= 255 else {
+                throw StateStoreError.invalidInput("idempotency key length")
+            }
+        }
+        let canonicalSpec = try CanonicalJSON.objectString(request.canonicalSpec)
+        let result = try CanonicalJSON.objectString(request.resultJSON)
+        let accepted = try database.transaction {
+            try database.execute(
+                "DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at<=?;",
+                [.text(request.createdAt)])
+            if let scope = request.idempotencyScope, let key = request.idempotencyKey,
+               let existing = try database.rows(
+                """
+                SELECT request_digest,operation_id FROM idempotency_keys
+                WHERE scope=? AND key=?;
+                """, [.text(scope), .text(key)]).first {
+                guard existing.text("request_digest") == request.requestDigest,
+                      let operationID = existing.text("operation_id") else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                let operation = try operationSnapshot(id: operationID)
+                guard operation.kind == "job.run" else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                return JobAcceptanceResult(
+                    intent: try jobIntentSnapshot(operationID: operationID),
+                    operation: operation, replayed: true)
+            }
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,kind,state,checkpoint,result_json,created_at)
+                VALUES (?,'job.run','pending','accepted',?,?);
+                """, [.text(identity.operationID), .text(result), .text(request.createdAt)])
+            try database.execute(
+                """
+                INSERT INTO job_intents
+                  (operation_id,vm_id,run_id,create_operation_id,start_operation_id,
+                   execution_id,execution_operation_id,writable_disk_id,
+                   canonical_spec_json,request_digest,state,checkpoint,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'accepted','accepted',?,?);
+                """, [
+                    .text(identity.operationID), .text(identity.vmID), .text(identity.runID),
+                    .text(identity.createOperationID), .text(identity.startOperationID),
+                    .text(identity.executionID), .text(identity.executionOperationID),
+                    .text(identity.writableDiskID), .text(canonicalSpec),
+                    .text(request.requestDigest), .text(request.createdAt),
+                    .text(request.createdAt),
+                ])
+            if let scope = request.idempotencyScope, let key = request.idempotencyKey {
+                try database.execute(
+                    """
+                    INSERT INTO idempotency_keys
+                      (scope,key,request_digest,operation_id,expires_at)
+                    VALUES (?,?,?,?,NULL);
+                    """, [.text(scope), .text(key), .text(request.requestDigest),
+                           .text(identity.operationID)])
+            }
+            crashIfRequested(.afterJobAcceptanceRowsBeforeCommit)
+            return JobAcceptanceResult(
+                intent: try jobIntentSnapshot(operationID: identity.operationID),
+                operation: try operationSnapshot(id: identity.operationID), replayed: false)
+        }
+        crashIfRequested(.afterJobAcceptanceCommit)
+        return accepted
+    }
+
+    public func jobIntent(operationID: String) throws -> JobIntentSnapshot {
+        try requireNonempty([operationID])
+        return try jobIntentSnapshot(operationID: operationID)
+    }
+
+    public func pendingJobIntents() throws -> [JobIntentSnapshot] {
+        try database.rows(
+            """
+            SELECT operation_id FROM job_intents WHERE state<>'done'
+            ORDER BY COALESCE(retry_after,''),created_at,operation_id;
+            """).map { row in
+                guard let id = row.text("operation_id") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid job intent row")
+                }
+                return try jobIntentSnapshot(operationID: id)
+            }
+    }
+
+    public func recordJobProgress(
+        operationID: String, checkpoint: String, resultJSON: Data,
+        updatedAt: String
+    ) throws -> JobIntentSnapshot {
+        try requireNonempty([operationID, checkpoint, updatedAt])
+        let result = try CanonicalJSON.objectString(resultJSON)
+        try database.transaction {
+            guard try database.execute(
+                """
+                UPDATE job_intents SET state='running',checkpoint=?,retry_after=NULL,
+                    last_error=NULL,attempt_count=0,updated_at=?
+                WHERE operation_id=? AND state IN ('accepted','running');
+                """, [.text(checkpoint), .text(updatedAt), .text(operationID)]) == 1 else {
+                throw StateStoreError.invalidState("job is terminal")
+            }
+            guard try database.execute(
+                """
+                UPDATE operations SET state='running',checkpoint=?,result_json=?,error_code=NULL
+                WHERE id=? AND kind='job.run' AND state IN ('pending','running');
+                """, [.text(checkpoint), .text(result), .text(operationID)]) == 1 else {
+                throw StateStoreError.invalidState("job operation is terminal")
+            }
+        }
+        return try jobIntentSnapshot(operationID: operationID)
+    }
+
+    public func recordJobRetry(
+        operationID: String, checkpoint: String, retryAfter: String,
+        errorCode: String, resultJSON: Data, updatedAt: String
+    ) throws -> JobIntentSnapshot {
+        try requireNonempty([
+            operationID, checkpoint, retryAfter, errorCode, updatedAt,
+        ])
+        try validateFixedCode(errorCode)
+        let result = try CanonicalJSON.objectString(resultJSON)
+        try database.transaction {
+            guard try database.execute(
+                """
+                UPDATE job_intents SET state='running',checkpoint=?,retry_after=?,
+                    last_error=?,attempt_count=attempt_count+1,updated_at=?
+                WHERE operation_id=? AND state IN ('accepted','running');
+                """, [.text(checkpoint), .text(retryAfter), .text(errorCode),
+                       .text(updatedAt), .text(operationID)]) == 1 else {
+                throw StateStoreError.invalidState("job is terminal")
+            }
+            guard try database.execute(
+                """
+                UPDATE operations SET state='running',checkpoint=?,result_json=?,error_code=?
+                WHERE id=? AND kind='job.run' AND state IN ('pending','running');
+                """, [.text(checkpoint), .text(result), .text(errorCode),
+                       .text(operationID)]) == 1 else {
+                throw StateStoreError.invalidState("job operation is terminal")
+            }
+        }
+        return try jobIntentSnapshot(operationID: operationID)
+    }
+
+    public func completeJob(
+        operationID: String, state: OperationState, checkpoint: String,
+        resultJSON: Data, errorCode: String?, completedAt: String,
+        idempotencyExpiresAt: String
+    ) throws -> JobIntentSnapshot {
+        try requireNonempty([
+            operationID, checkpoint, completedAt, idempotencyExpiresAt,
+        ])
+        guard [.succeeded, .failed, .cancelled].contains(state),
+              (state == .failed) == (errorCode != nil) else {
+            throw StateStoreError.invalidInput("invalid terminal job outcome")
+        }
+        if let errorCode { try validateFixedCode(errorCode) }
+        let result = try CanonicalJSON.objectString(resultJSON)
+        try database.transaction {
+            let operation = try operationSnapshot(id: operationID)
+            guard operation.kind == "job.run" else {
+                throw StateStoreError.invalidInput("operation is not a job")
+            }
+            if [.succeeded, .failed, .cancelled].contains(operation.state) {
+                let intent = try jobIntentSnapshot(operationID: operationID)
+                guard intent.state == "done" else {
+                    throw StateStoreError.invalidState("terminal job intent mismatch")
+                }
+                return
+            }
+            guard try database.execute(
+                """
+                UPDATE job_intents SET state='done',checkpoint=?,retry_after=NULL,
+                    last_error=?,attempt_count=0,updated_at=?
+                WHERE operation_id=? AND state IN ('accepted','running');
+                """, [.text(checkpoint), optional(errorCode), .text(completedAt),
+                       .text(operationID)]) == 1 else {
+                throw StateStoreError.invalidState("job intent is terminal")
+            }
+            guard try database.execute(
+                """
+                UPDATE operations SET state=?,checkpoint=?,result_json=?,error_code=?,
+                    completed_at=? WHERE id=? AND kind='job.run'
+                    AND state IN ('pending','running');
+                """, [.text(state.rawValue), .text(checkpoint), .text(result),
+                       optional(errorCode), .text(completedAt), .text(operationID)]) == 1 else {
+                throw StateStoreError.invalidState("job operation is terminal")
+            }
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                [.text(idempotencyExpiresAt), .text(operationID)])
+        }
+        return try jobIntentSnapshot(operationID: operationID)
+    }
+
     public func requestOperationCancellation(id: String) throws -> OperationCancellationResult {
         try database.transaction {
             let before = try operationSnapshot(id: id)
@@ -2580,6 +2785,49 @@ public actor StateStore {
             errorCode: row.text("error_code"), completedAt: row.text("completed_at"))
     }
 
+    private func jobIntentSnapshot(operationID: String) throws -> JobIntentSnapshot {
+        guard let row = try database.rows(
+            """
+            SELECT j.operation_id,j.vm_id,j.run_id,j.create_operation_id,
+                   j.start_operation_id,j.execution_id,j.execution_operation_id,
+                   j.writable_disk_id,j.canonical_spec_json,j.request_digest,
+                   j.state,j.checkpoint,j.retry_after,j.last_error,j.attempt_count,
+                   j.created_at,j.updated_at,o.cancel_requested
+            FROM job_intents j JOIN operations o ON o.id=j.operation_id
+            WHERE j.operation_id=?;
+            """, [.text(operationID)]).first,
+              let identifier = row.text("operation_id"),
+              let vmID = row.text("vm_id"),
+              let runID = row.text("run_id"),
+              let createOperationID = row.text("create_operation_id"),
+              let startOperationID = row.text("start_operation_id"),
+              let executionID = row.text("execution_id"),
+              let executionOperationID = row.text("execution_operation_id"),
+              let writableDiskID = row.text("writable_disk_id"),
+              let canonicalSpecJSON = row.text("canonical_spec_json"),
+              let requestDigest = row.text("request_digest"),
+              let state = row.text("state"),
+              let checkpoint = row.text("checkpoint"),
+              let attemptCount = row.integer("attempt_count"),
+              let cancelRequested = row.integer("cancel_requested"),
+              let createdAt = row.text("created_at"),
+              let updatedAt = row.text("updated_at") else {
+            throw StateStoreError.notFound("job intent \(operationID)")
+        }
+        return JobIntentSnapshot(
+            identity: JobIdentity(
+                operationID: identifier, vmID: vmID, runID: runID,
+                createOperationID: createOperationID,
+                startOperationID: startOperationID, executionID: executionID,
+                executionOperationID: executionOperationID,
+                writableDiskID: writableDiskID),
+            canonicalSpecJSON: canonicalSpecJSON, requestDigest: requestDigest,
+            state: state, checkpoint: checkpoint, retryAfter: row.text("retry_after"),
+            lastError: row.text("last_error"), attemptCount: attemptCount,
+            cancelRequested: cancelRequested == 1, createdAt: createdAt,
+            updatedAt: updatedAt)
+    }
+
     private func executionSnapshot(id: String) throws -> ExecutionSnapshot {
         guard let row = try database.rows(
             """
@@ -3347,6 +3595,15 @@ public actor StateStore {
     private func requireNonempty(_ values: [String]) throws {
         guard values.allSatisfy({ !$0.isEmpty }) else {
             throw StateStoreError.invalidInput("required string is empty")
+        }
+    }
+
+    private func validateFixedCode(_ value: String) throws {
+        guard value.utf8.count <= 64,
+              value.utf8.allSatisfy({
+                  ($0 >= 65 && $0 <= 90) || ($0 >= 48 && $0 <= 57) || $0 == 95
+              }) else {
+            throw StateStoreError.invalidInput("invalid fixed error code")
         }
     }
 

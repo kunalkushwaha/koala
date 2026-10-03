@@ -34,6 +34,12 @@
       "Error": {
         "$ref": "schemas/common.schema.json#/$defs/Error"
       },
+      "JobOperationResult": {
+        "$ref": "schemas/public-api.schema.json#/$defs/JobOperationResult"
+      },
+      "JobReceipt": {
+        "$ref": "schemas/public-api.schema.json#/$defs/JobReceipt"
+      },
       "NamedSecretMetadata": {
         "additionalProperties": false,
         "properties": {
@@ -499,11 +505,15 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Success"
-          },
           "202": {
-            "description": "Accepted"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobReceipt"
+                }
+              }
+            },
+            "description": "Durably accepted"
           },
           "400": {
             "description": "Invalid request"
@@ -1307,7 +1317,7 @@
       "url": "http://koala.local"
     }
   ],
-  "x-koala-document-revision": 1,
+  "x-koala-document-revision": 2,
   "x-koala-transport": {
     "kind": "unix-domain-socket",
     "tcpListener": false

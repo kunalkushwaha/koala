@@ -20,7 +20,7 @@ def main() -> None:
     report = json.loads((evidence / "fixture/report.json").read_text())
     enforcement = report["enforcement"]
 
-    require(report["migratedVersion"] == 4, "fixture installed state schema v4", checks)
+    require(report["migratedVersion"] == 5, "fixture installed state schema v5", checks)
     require(enforcement["replayPreservedDeadline"],
             "keyed retry preserved the original deadline", checks)
     require(enforcement["deadlineAt"] == "2027-01-01T00:01:04.000Z",
@@ -36,8 +36,8 @@ def main() -> None:
 
     database = sqlite3.connect(evidence / "fixture/enforcement/state.sqlite3")
     try:
-        require(database.execute("pragma user_version").fetchone()[0] == 4,
-                "raw database reports schema v4", checks)
+        require(database.execute("pragma user_version").fetchone()[0] == 5,
+                "raw database reports schema v5", checks)
         require(database.execute("pragma integrity_check").fetchone()[0] == "ok",
                 "raw database integrity passed", checks)
         require(not database.execute("pragma foreign_key_check").fetchall(),

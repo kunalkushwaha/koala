@@ -20,6 +20,7 @@ calls or guest RPC within a transaction.
 | `disks`, `disk_attachments`, `leases` | Storage identity, logical capacity, durable references and exclusive live-use leases |
 | `reservations` | Active RAM, preparation bytes and disk-growth headroom; amount and accounting kind remain separate |
 | `cleanup_intents` | Durable, retryable job/removal cleanup, created with the VM rather than after success |
+| `job_intents` | Durable outer job transaction, canonical request and preallocated VM/run/execution/internal identities |
 | `worker_events` | Idempotent journal ingestion and bounded metadata event history |
 | `idempotency_keys` | Optional non-secret request key to request fingerprint and original operation |
 
@@ -54,8 +55,9 @@ frozen contract in this directory. Additive `state-v2.sql` stores durable
 execution intents. Additive `state-v3.sql` separates guest-observed terminal
 evidence from a winning host cancellation/timeout reason and stores enforcement
 operations and checkpoints. Additive `state-v4.sql` adds the durable bounded
-retry counter for disposable cleanup. The generated contract manifest covers
-all four migration files.
+retry counter for disposable cleanup. Additive `state-v5.sql` stores the outer
+disposable-job intent, stable child identities and restartable orchestration
+checkpoint. The generated contract manifest covers all five migration files.
 
 The store root is an owned directory with mode `0700`. The database, manager
 lock, emergency reserve and migration backups use mode `0600`; symbolic links in

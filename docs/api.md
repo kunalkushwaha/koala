@@ -199,6 +199,46 @@ Example asynchronous receipt:
 
 Operation states are `pending`, `running`, `succeeded`, `failed`, and `cancelled`. An operation result can include `vmId`, `runId`, `executionId`, or reclaimed bytes. Progress stages are informative and may grow additively; clients rely on terminal state and result fields. Cancelling creation after storage was committed reports what was created and whether compensating deletion completed. VM states are `Creating`, `Stopped`, `Starting`, `Running`, `Degraded`, `Stopping`, `TerminationUnknown`, `Failed`, `Deleting`, and `Deleted`. A failed operation need not imply VM termination: expose its observed state and cleanup progress separately. Job cleanup is automatic after confirmed termination, including failed starts and cancellation; uncertainty retains leases and blocks reuse.
 
+`POST /v1/jobs` accepts a VM spec whose mode is `job`. Its `202` receipt fixes
+the outer operation, VM, run and primary-execution identities before preparation
+begins:
+
+```json
+{
+  "operationId": "00000000-0000-4000-8000-000000000030",
+  "vmId": "00000000-0000-4000-8000-000000000031",
+  "runId": "00000000-0000-4000-8000-000000000032",
+  "executionId": "00000000-0000-4000-8000-000000000033",
+  "state": "pending",
+  "checkpoint": "accepted",
+  "replayed": false
+}
+```
+
+The outer `job.run` operation always carries a versioned result with those same
+identities. `vmState`, `executionState`, `executionReason`, and `cleanupState`
+are present as strings or explicit nulls. `infrastructureState` distinguishes
+ordinary progress, termination uncertainty, cleanup retry and terminal
+completion. A workload's nonzero exit or signal remains execution evidence and
+does not by itself fail the outer operation. Preparation, boot and guest process
+start failures fail the outer operation only after cleanup is durably complete.
+While termination or cleanup is uncertain, the operation remains running and is
+resumed from its SQLite checkpoint after manager restart.
+
+```json
+{
+  "schemaVersion": 1,
+  "vmId": "00000000-0000-4000-8000-000000000031",
+  "runId": "00000000-0000-4000-8000-000000000032",
+  "executionId": "00000000-0000-4000-8000-000000000033",
+  "vmState": "Deleted",
+  "executionState": "completed",
+  "executionReason": "exited",
+  "cleanupState": "done",
+  "infrastructureState": "completed"
+}
+```
+
 Example terminal execution result:
 
 ```json

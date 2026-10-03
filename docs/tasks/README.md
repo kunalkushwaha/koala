@@ -1,9 +1,9 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01A, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: implement and complete **[W01A — durable execution ledger and worker
-engine](W01A.md)** as the first Phase 3 runtime task. Every task follows
+Next: implement and complete **[W01B — process resolution, execution API and mode
+lifecycle](W01B.md)**. Every task follows
 **design → implement → test → verify → review**.
 
 ## How to use this backlog

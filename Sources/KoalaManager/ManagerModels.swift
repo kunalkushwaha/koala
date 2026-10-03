@@ -29,17 +29,20 @@ public struct ManagedWorkerHandle: Sendable, Equatable {
     public let pid: Int32
     public let processStartIdentity: String
     public let controlSocket: URL
+    public let executionSocket: URL
     public let journal: URL
     public let reconnectSecret: Data
 
     public init(
         runID: String, workerInstanceID: String, pid: Int32,
         processStartIdentity: String, controlSocket: URL, journal: URL,
-        reconnectSecret: Data
+        reconnectSecret: Data, executionSocket: URL? = nil
     ) {
         self.runID = runID; self.workerInstanceID = workerInstanceID
         self.pid = pid; self.processStartIdentity = processStartIdentity
         self.controlSocket = controlSocket; self.journal = journal
+        self.executionSocket = executionSocket ?? controlSocket.deletingLastPathComponent()
+            .appendingPathComponent("execution.sock")
         self.reconnectSecret = reconnectSecret
     }
 }
@@ -73,6 +76,17 @@ public protocol WorkerRuntimeManaging: Sendable {
 public protocol WorkerControlCommunicating: Sendable {
     func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse
     func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse
+}
+
+public protocol WorkerExecutionCommunicating: Sendable {
+    func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus
+    func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus
 }
 
 public protocol WorkerJournalReading: Sendable {

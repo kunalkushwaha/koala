@@ -1,0 +1,77 @@
+import Darwin
+import Foundation
+import KoalaAPI
+import KoalaWorker
+
+public struct UnixWorkerExecutionClient: WorkerExecutionCommunicating, Sendable {
+    public init() {}
+
+    public func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus {
+        try await request(
+            operation: "execution-start", handle: handle, executionID: executionID,
+            kind: kind, requestDigest: try spec.digest(), spec: spec)
+    }
+
+    public func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        try await request(
+            operation: "execution-query", handle: handle, executionID: executionID,
+            kind: kind, requestDigest: requestDigest, spec: nil)
+    }
+
+    private func request(
+        operation: String, handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String, spec: WorkerExecutionSpec?
+    ) async throws -> WorkerExecutionStatus {
+        let authenticator = try ReconnectAuthenticator(
+            secret: handle.reconnectSecret, runID: handle.runID)
+        let nonce = (UUID().uuidString + UUID().uuidString)
+            .lowercased().replacingOccurrences(of: "-", with: "")
+        let proof = authenticator.executionProof(
+            operation: operation, executionID: executionID,
+            kind: kind, requestDigest: requestDigest, nonce: nonce)
+        let request = WorkerExecutionRequest(
+            operation: operation, runId: handle.runID, executionId: executionID,
+            kind: kind, requestDigest: requestDigest, nonce: nonce,
+            proof: proof, spec: spec)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let payload = try encoder.encode(request)
+        let socket = handle.executionSocket
+        let responseData: Data = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let descriptor = try WorkerControlServer.connect(to: socket)
+                    defer { Darwin.close(descriptor) }
+                    continuation.resume(
+                        returning: try WorkerControlServer.exchange(payload, on: descriptor))
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+        let canonical: Data
+        do {
+            canonical = try StrictJSON.canonicalObject(
+                responseData, allowedTopLevelKeys: [
+                    "schemaVersion", "type", "runId", "workerInstanceId", "nonce",
+                    "proof", "protocol", "status",
+                ])
+        } catch { throw ManagerError.control("invalid execution response JSON") }
+        let response: WorkerExecutionResponse
+        do { response = try JSONDecoder().decode(WorkerExecutionResponse.self, from: canonical) }
+        catch { throw ManagerError.control("invalid execution response shape") }
+        guard try encoder.encode(response) == canonical,
+              response.workerInstanceId == handle.workerInstanceID,
+              response.status.executionId == executionID,
+              response.status.requestDigest == requestDigest,
+              response.status.kind == kind,
+              authenticator.verifyExecutionResponse(response, nonce: nonce) else {
+            throw ManagerError.control("execution response authentication")
+        }
+        return response.status
+    }
+}

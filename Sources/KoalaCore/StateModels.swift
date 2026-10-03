@@ -25,6 +25,19 @@ public enum OperationState: String, Codable, Sendable {
     case pending, running, succeeded, failed, cancelled
 }
 
+public enum ExecutionKind: String, Codable, Sendable {
+    case primary, exec
+}
+
+public enum ExecutionState: String, Codable, Sendable {
+    case pending, running, completed, failed
+}
+
+public enum ExecutionReason: String, Codable, Sendable {
+    case exited, signaled, timedOut = "timed_out", cancelled, lost
+    case startFailed = "start_failed"
+}
+
 public enum DiskKind: String, Codable, Sendable {
     case writable, volume
 }
@@ -406,6 +419,80 @@ public struct OperationSnapshot: Codable, Equatable, Sendable {
     public let completedAt: String?
 }
 
+public struct ExecutionAcceptance: Sendable {
+    public let id: String
+    public let vmID: String
+    public let runID: String
+    public let operationID: String
+    public let kind: ExecutionKind
+    public let canonicalRequest: Data
+    public let requestDigest: String
+    public let createdAt: String
+    public let readyGuestChannel: Bool
+    public let idempotencyScope: String?
+    public let idempotencyKey: String?
+
+    public init(
+        id: String, vmID: String, runID: String, operationID: String,
+        kind: ExecutionKind, canonicalRequest: Data, requestDigest: String,
+        createdAt: String, readyGuestChannel: Bool,
+        idempotencyScope: String? = nil, idempotencyKey: String? = nil
+    ) {
+        self.id = id; self.vmID = vmID; self.runID = runID
+        self.operationID = operationID; self.kind = kind
+        self.canonicalRequest = canonicalRequest; self.requestDigest = requestDigest
+        self.createdAt = createdAt; self.readyGuestChannel = readyGuestChannel
+        self.idempotencyScope = idempotencyScope; self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct ExecutionSnapshot: Codable, Equatable, Sendable {
+    public let id: String
+    public let vmID: String
+    public let runID: String
+    public let operationID: String
+    public let kind: ExecutionKind
+    public let state: ExecutionState
+    public let reason: ExecutionReason?
+    public let exitCode: Int32?
+    public let signal: Int32?
+    public let deadlineAt: String?
+    public let startedAt: String?
+    public let finishedAt: String?
+    public let logsTruncated: Bool
+    public let vmStoppedForEnforcement: Bool
+}
+
+public struct ExecutionIntentSnapshot: Codable, Equatable, Sendable {
+    public let executionID: String
+    public let canonicalRequestJSON: String
+    public let requestDigest: String
+    public let createdAt: String
+}
+
+public struct ExecutionAcceptanceResult: Sendable {
+    public let execution: ExecutionSnapshot
+    public let operation: OperationSnapshot
+    public let replayed: Bool
+}
+
+public struct ExecutionResultEvidence: Sendable {
+    public let reason: ExecutionReason
+    public let exitCode: Int32?
+    public let signal: Int32?
+    public let observedAt: String
+    public let idempotencyExpiresAt: String?
+
+    public init(
+        reason: ExecutionReason, exitCode: Int32? = nil, signal: Int32? = nil,
+        observedAt: String, idempotencyExpiresAt: String? = nil
+    ) {
+        self.reason = reason; self.exitCode = exitCode; self.signal = signal
+        self.observedAt = observedAt
+        self.idempotencyExpiresAt = idempotencyExpiresAt
+    }
+}
+
 public struct OperationAcceptance: Sendable {
     public let id: String
     public let vmID: String?
@@ -544,6 +631,8 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
     case afterRuntimeUpdateAcceptanceCommit
     case afterRuntimeUpdateCommitRowsBeforeCommit
     case afterRuntimeUpdateCommitCommit
+    case afterExecutionAcceptanceRowsBeforeCommit
+    case afterExecutionAcceptanceCommit
 }
 
 @_spi(Testing) public struct StateStoreTestingOptions: Sendable {

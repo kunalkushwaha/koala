@@ -26,9 +26,11 @@ test -f "$F08/root-8192.ext4"
 test -f "$F08/package-lock.txt"
 
 swift test --disable-sandbox --scratch-path "$BUILD" \
-  --filter KoalaRuntimeTests 2>&1 | tee "$ROOT/.artifacts/c10c/runtime-tests.txt"
+  --filter KoalaRuntimeTests --no-parallel 2>&1 | \
+  tee "$ROOT/.artifacts/c10c/runtime-tests.txt"
 swift test --disable-sandbox --scratch-path "$BUILD" \
-  --filter KoalaWorkerTests 2>&1 | tee "$ROOT/.artifacts/c10c/worker-tests.txt"
+  --filter KoalaWorkerTests --no-parallel 2>&1 | \
+  tee "$ROOT/.artifacts/c10c/worker-tests.txt"
 swift build --disable-sandbox --scratch-path "$BUILD" -c release \
   --product koala-runtime-resolver-fixture 2>&1 | \
   tee "$ROOT/.artifacts/c10c/release-build.txt"

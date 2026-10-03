@@ -62,12 +62,13 @@ public struct WorkerBootstrap: Codable, Equatable, Sendable {
     public init(
         vmId: String, runId: String, workerInstanceId: String,
         specGeneration: UInt64, runtimeDigest: String,
-        requiredFeatures: [String] = ["exec", "recovery"],
+        requiredFeatures: [String] = ["exec", "recovery", "execution-v1"],
         descriptors: [String: Int]
     ) {
         self.schemaVersion = 1; self.type = "bootstrap"
         self.vmId = vmId; self.runId = runId; self.workerInstanceId = workerInstanceId
-        self.specGeneration = specGeneration; self.protocolVersion = .init()
+        self.specGeneration = specGeneration
+        self.protocolVersion = .init(major: 1, minor: 1)
         self.requiredFeatures = requiredFeatures; self.runtimeDigest = runtimeDigest
         self.deviceProfileMajor = 1
         self.sandbox = .init(
@@ -218,7 +219,7 @@ public struct WorkerControlResponse: Codable, Equatable, Sendable {
     public let workerInstanceId: String
     public let nonce: String
     public let proof: String
-    public let protocolVersion = WorkerProtocolVersion()
+    public let protocolVersion = WorkerProtocolVersion(major: 1, minor: 1)
     public let phase: WorkerControlPhase
     public let lastJournalSequence: UInt64
     public let helperStatus: WorkerHelperStatus

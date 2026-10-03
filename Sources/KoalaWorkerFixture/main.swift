@@ -210,6 +210,7 @@ private struct Report: Codable {
             runtimeDigest: runtime, descriptors: [
                 "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
                 "event-output": 6, "control-listener": 7,
+                "execution-listener": 9,
             ])
     }
 

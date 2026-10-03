@@ -20,6 +20,7 @@ public enum ProductionWorkerProcess {
               bootstrap.descriptors["event-output"] == 6,
               bootstrap.descriptors["control-listener"] == 7,
               bootstrap.descriptors["disk-lease"] == 8,
+              bootstrap.descriptors["execution-listener"] == 9,
               secret.count == 32 else {
             throw RuntimeProcessError.invalidConfiguration("inherited worker identity")
         }
@@ -33,6 +34,11 @@ public enum ProductionWorkerProcess {
             secret: secret, runID: bootstrap.runId)
         let endpoint = WorkerControlEndpoint(worker: worker, authenticator: authenticator)
         let server = try WorkerControlServer(inheritedListener: 7, endpoint: endpoint)
+        let executionEndpoint = WorkerExecutionEndpoint(
+            runID: bootstrap.runId, workerInstanceID: bootstrap.workerInstanceId,
+            engine: worker.executionEngine, authenticator: authenticator)
+        let executionServer = try WorkerExecutionServer(
+            inheritedListener: 9, endpoint: executionEndpoint)
         let completion = WorkerProcessCompletion()
         let activity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep,
@@ -67,6 +73,18 @@ public enum ProductionWorkerProcess {
                 }
             } catch {
                 await completion.resolve(.controlFailure)
+            }
+        }
+        Task {
+            while true {
+                do { try await executionServer.serveOne() }
+                catch is WorkerError {
+                    // Reject malformed, unauthenticated, replayed and
+                    // authority-expanding execution requests without changing
+                    // lifecycle ownership.
+                    continue
+                }
+                catch { return }
             }
         }
         do { _ = try await worker.start() }
@@ -111,11 +129,14 @@ public enum ProductionWorkerProcess {
                     "unsafe inherited descriptor \(descriptor)")
             }
         }
-        var socketType: Int32 = 0
-        var length = socklen_t(MemoryLayout.size(ofValue: socketType))
-        guard getsockopt(7, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
-              socketType == SOCK_STREAM else {
-            throw RuntimeProcessError.invalidConfiguration("control listener descriptor")
+        for descriptor: Int32 in [7, 9] {
+            var socketType: Int32 = 0
+            var length = socklen_t(MemoryLayout.size(ofValue: socketType))
+            guard getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
+                  socketType == SOCK_STREAM else {
+                throw RuntimeProcessError.invalidConfiguration(
+                    "worker listener descriptor \(descriptor)")
+            }
         }
     }
 

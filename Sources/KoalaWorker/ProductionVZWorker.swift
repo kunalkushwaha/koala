@@ -294,6 +294,7 @@ public actor ProductionVZWorker {
     private let plan: WorkerLaunchPlan
     private let backend: any VirtualMachineBackend
     private let journal: WorkerJournal
+    public nonisolated let executionEngine: WorkerExecutionEngine
     private let serial = BoundedSerialRing()
     private let serialMirror: BoundedSerialFileMirror?
     private var serialPipe: Pipe?
@@ -307,22 +308,27 @@ public actor ProductionVZWorker {
         bootstrap: WorkerBootstrap, plan: WorkerLaunchPlan, journalURL: URL,
         inheritedJournalDescriptor: Int32? = nil,
         inheritedSerialDescriptor: Int32? = nil,
-        backend: any VirtualMachineBackend = ContainerizationVZBackend()
+        backend: any VirtualMachineBackend = ContainerizationVZBackend(),
+        executionBackend: any GuestExecutionBackend = UnavailableGuestExecutionBackend()
     ) throws {
         try Self.validate(bootstrap: bootstrap, plan: plan)
         self.bootstrap = bootstrap; self.plan = plan; self.backend = backend
         serialMirror = inheritedSerialDescriptor.map {
             BoundedSerialFileMirror(descriptor: $0)
         }
+        let workerJournal: WorkerJournal
         if let inheritedJournalDescriptor {
-            journal = try WorkerJournal(
+            workerJournal = try WorkerJournal(
                 inheritedDescriptor: inheritedJournalDescriptor,
                 runID: bootstrap.runId, workerID: bootstrap.workerInstanceId)
         } else {
-            journal = try WorkerJournal(
+            workerJournal = try WorkerJournal(
                 url: journalURL, runID: bootstrap.runId,
                 workerID: bootstrap.workerInstanceId)
         }
+        journal = workerJournal
+        executionEngine = try WorkerExecutionEngine(
+            journal: workerJournal, backend: executionBackend)
     }
 
     public func start(network: WorkerNetworkAttachment? = nil) async throws -> WorkerObservation {
@@ -464,18 +470,19 @@ public actor ProductionVZWorker {
         guard bootstrap.schemaVersion == 1, bootstrap.type == "bootstrap",
               validID(bootstrap.vmId), validID(bootstrap.runId),
               validID(bootstrap.workerInstanceId), bootstrap.specGeneration > 0,
-              bootstrap.protocolVersion.major == 1, bootstrap.protocolVersion.minor >= 0,
+              bootstrap.protocolVersion.major == 1, bootstrap.protocolVersion.minor >= 1,
               bootstrap.deviceProfileMajor == 1,
               bootstrap.sandbox.mechanism == "seatbelt-per-run",
               Self.isLowerHex(bootstrap.sandbox.profileSHA256, count: 64) else {
             throw WorkerError.invalidBootstrap("identity or protocol")
         }
-        guard Set(bootstrap.requiredFeatures).isSuperset(of: ["exec", "recovery"]),
+        guard Set(bootstrap.requiredFeatures).isSuperset(
+                of: ["exec", "recovery", "execution-v1"]),
               bootstrap.requiredFeatures.count == Set(bootstrap.requiredFeatures).count else {
             throw WorkerError.incompatible("required features")
         }
         let requiredRoles = ["bootstrap-manifest", "auth-secret", "control-listener",
-                             "serial-output", "event-output"]
+                             "serial-output", "event-output", "execution-listener"]
         guard requiredRoles.allSatisfy({ bootstrap.descriptors[$0] != nil }),
               Set(bootstrap.descriptors.values).count == bootstrap.descriptors.count,
               bootstrap.descriptors.values.allSatisfy({ (3...1023).contains($0) }) else {
@@ -491,9 +498,9 @@ public actor ProductionVZWorker {
         }
         guard plan.deviceProfileMajor == bootstrap.deviceProfileMajor,
               plan.guestProtocolMinimum.major == 1,
-              plan.guestProtocolMinimum.minor <= bootstrap.protocolVersion.minor,
+              plan.guestProtocolMinimum.minor <= 0,
               plan.guestProtocolMaximum.major == 1,
-              plan.guestProtocolMaximum.minor >= bootstrap.protocolVersion.minor,
+              plan.guestProtocolMaximum.minor >= 0,
               plan.adapterCommit == "bc994b88df46207fad7775b0eabc51947e315881" else {
             throw WorkerError.incompatible("device, guest protocol, or adapter identity")
         }

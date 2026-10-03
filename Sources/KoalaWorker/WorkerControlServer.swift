@@ -69,28 +69,8 @@ public final class WorkerControlServer: @unchecked Sendable {
     }
 
     public func serveOne() async throws {
-        let listener = listener; let expectedUID = expectedUID
-        let connection: Int32 = try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let connection = Darwin.accept(listener, nil, nil)
-                    guard connection >= 0 else { throw Self.posix("accept control connection") }
-                    var peerUID: uid_t = 0; var peerGID: gid_t = 0
-                    guard getpeereid(connection, &peerUID, &peerGID) == 0,
-                          peerUID == expectedUID else {
-                        close(connection); throw WorkerError.authenticationFailed
-                    }
-                    var timeout = timeval(tv_sec: 5, tv_usec: 0)
-                    guard setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout,
-                                     socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
-                          setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout,
-                                     socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else {
-                        close(connection); throw Self.posix("configure control timeout")
-                    }
-                    continuation.resume(returning: connection)
-                } catch { continuation.resume(throwing: error) }
-            }
-        }
+        let connection = try await Self.acceptOwner(
+            listener: listener, expectedUID: expectedUID)
         defer { close(connection) }
         let body = try Self.readFrame(connection)
         let response = try await endpoint.handle(body)
@@ -167,14 +147,38 @@ public final class WorkerControlServer: @unchecked Sendable {
         try writeFrame(request, to: descriptor); return try readFrame(descriptor)
     }
 
-    private static func readFrame(_ descriptor: Int32) throws -> Data {
+    static func acceptOwner(listener: Int32, expectedUID: uid_t) async throws -> Int32 {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let connection = Darwin.accept(listener, nil, nil)
+                    guard connection >= 0 else { throw Self.posix("accept owner connection") }
+                    var peerUID: uid_t = 0; var peerGID: gid_t = 0
+                    guard getpeereid(connection, &peerUID, &peerGID) == 0,
+                          peerUID == expectedUID else {
+                        close(connection); throw WorkerError.authenticationFailed
+                    }
+                    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+                    guard setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                                     socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
+                          setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout,
+                                     socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else {
+                        close(connection); throw Self.posix("configure owner timeout")
+                    }
+                    continuation.resume(returning: connection)
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    static func readFrame(_ descriptor: Int32) throws -> Data {
         let header = try readExactly(4, from: descriptor)
         let count = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
         guard count > 0, count <= 1 << 20 else { throw WorkerError.authenticationFailed }
         return try readExactly(Int(count), from: descriptor)
     }
 
-    private static func writeFrame(_ data: Data, to descriptor: Int32) throws {
+    static func writeFrame(_ data: Data, to descriptor: Int32) throws {
         guard !data.isEmpty, data.count <= 1 << 20 else { throw WorkerError.authenticationFailed }
         let count = UInt32(data.count)
         var framed = Data([

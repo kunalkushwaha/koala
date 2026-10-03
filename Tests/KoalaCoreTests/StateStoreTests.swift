@@ -40,7 +40,7 @@ private func request(
     defer { try? FileManager.default.removeItem(at: root) }
     let store = try StateStore(root: root, managerID: "test-manager")
     let inspection = try await store.inspect()
-    #expect(inspection.schemaVersion == 1)
+    #expect(inspection.schemaVersion == StateStore.supportedSchemaVersion)
     #expect(inspection.journalMode.lowercased() == "wal")
     #expect(inspection.integrityCheck == "ok")
     #expect(inspection.foreignKeyViolationCount == 0)

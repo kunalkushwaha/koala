@@ -13,7 +13,7 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/c01/swiftpm-module-cache"
 
 cmp "$ROOT/docs/contracts/state.sql" \
   "$ROOT/Sources/KoalaCore/Resources/state-v1.sql"
-swift test --scratch-path "$BUILD" 2>&1 | tee "$EVIDENCE/swift-test.txt"
+swift test --scratch-path "$BUILD" --no-parallel 2>&1 | tee "$EVIDENCE/swift-test.txt"
 swift build --product koala-state-fixture --scratch-path "$BUILD" \
   > "$EVIDENCE/swift-build.txt" 2>&1
 BIN="$BUILD/arm64-apple-macosx/debug/koala-state-fixture"

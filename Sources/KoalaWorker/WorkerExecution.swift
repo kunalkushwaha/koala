@@ -1,0 +1,406 @@
+import CryptoKit
+import Foundation
+
+public enum WorkerExecutionKind: String, Codable, Sendable { case primary, exec }
+public enum WorkerExecutionState: String, Codable, Sendable {
+    case pending, running, completed, failed
+}
+public enum WorkerExecutionReason: String, Codable, Sendable {
+    case exited, signaled, timedOut = "timed_out", cancelled, lost
+    case startFailed = "start_failed"
+}
+
+public struct WorkerExecutionSpec: Codable, Equatable, Sendable {
+    public let argv: [String]
+    public let environment: [String: String]
+    public let cwd: String?
+    public let user: String?
+    public let terminal: Bool
+
+    public init(
+        argv: [String], environment: [String: String] = [:], cwd: String? = nil,
+        user: String? = nil, terminal: Bool = false
+    ) {
+        self.argv = argv; self.environment = environment; self.cwd = cwd
+        self.user = user; self.terminal = terminal
+    }
+
+    public func canonicalData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(self)
+    }
+
+    public func digest() throws -> String {
+        SHA256.hash(data: try canonicalData())
+            .map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+public struct WorkerExecutionRequest: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let type: String
+    public let operation: String
+    public let runId: String
+    public let executionId: String
+    public let kind: WorkerExecutionKind
+    public let requestDigest: String
+    public let nonce: String
+    public let proof: String
+    public let spec: WorkerExecutionSpec?
+
+    public init(
+        operation: String, runId: String, executionId: String,
+        kind: WorkerExecutionKind, requestDigest: String, nonce: String,
+        proof: String, spec: WorkerExecutionSpec?
+    ) {
+        self.schemaVersion = 1; self.type = "execution-request"
+        self.operation = operation; self.runId = runId; self.executionId = executionId
+        self.kind = kind; self.requestDigest = requestDigest; self.nonce = nonce
+        self.proof = proof; self.spec = spec
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, type, operation, runId, executionId, kind
+        case requestDigest, nonce, proof, spec
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schemaVersion, forKey: .schemaVersion)
+        try values.encode(type, forKey: .type)
+        try values.encode(operation, forKey: .operation)
+        try values.encode(runId, forKey: .runId)
+        try values.encode(executionId, forKey: .executionId)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(requestDigest, forKey: .requestDigest)
+        try values.encode(nonce, forKey: .nonce)
+        try values.encode(proof, forKey: .proof)
+        try values.encode(spec, forKey: .spec)
+    }
+}
+
+public struct WorkerExecutionStatus: Codable, Equatable, Sendable {
+    public let executionId: String
+    public let requestDigest: String
+    public let kind: WorkerExecutionKind
+    public let state: WorkerExecutionState
+    public let reason: WorkerExecutionReason?
+    public let exitCode: Int32?
+    public let signal: Int32?
+    public let observedAt: String?
+    public let lastJournalSequence: UInt64
+
+    public init(
+        executionId: String, requestDigest: String, kind: WorkerExecutionKind,
+        state: WorkerExecutionState, reason: WorkerExecutionReason?,
+        exitCode: Int32?, signal: Int32?, observedAt: String?,
+        lastJournalSequence: UInt64
+    ) {
+        self.executionId = executionId; self.requestDigest = requestDigest
+        self.kind = kind; self.state = state; self.reason = reason
+        self.exitCode = exitCode; self.signal = signal; self.observedAt = observedAt
+        self.lastJournalSequence = lastJournalSequence
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case executionId, requestDigest, kind, state, reason, exitCode, signal
+        case observedAt, lastJournalSequence
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(executionId, forKey: .executionId)
+        try values.encode(requestDigest, forKey: .requestDigest)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(state, forKey: .state)
+        try values.encode(reason, forKey: .reason)
+        try values.encode(exitCode, forKey: .exitCode)
+        try values.encode(signal, forKey: .signal)
+        try values.encode(observedAt, forKey: .observedAt)
+        try values.encode(lastJournalSequence, forKey: .lastJournalSequence)
+    }
+}
+
+public struct WorkerExecutionResponse: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let type: String
+    public let runId: String
+    public let workerInstanceId: String
+    public let nonce: String
+    public let proof: String
+    public let protocolVersion: WorkerProtocolVersion
+    public let status: WorkerExecutionStatus
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, type, runId, workerInstanceId, nonce, proof
+        case protocolVersion = "protocol"
+        case status
+    }
+
+    public init(
+        runId: String, workerInstanceId: String, nonce: String, proof: String,
+        status: WorkerExecutionStatus
+    ) {
+        self.schemaVersion = 1; self.type = "execution-response"
+        self.runId = runId; self.workerInstanceId = workerInstanceId
+        self.nonce = nonce; self.proof = proof
+        self.protocolVersion = .init(major: 1, minor: 1); self.status = status
+    }
+}
+
+public enum GuestExecutionObservation: Equatable, Sendable {
+    case unknown
+    case running(observedAt: String)
+    case exited(code: Int32, observedAt: String)
+    case signaled(signal: Int32, observedAt: String)
+}
+
+public enum GuestExecutionDispatchError: Error, Equatable, Sendable {
+    case definitelyNotStarted
+    case outcomeUnknown
+}
+
+public protocol GuestExecutionBackend: Sendable {
+    func start(
+        executionID: String, kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> GuestExecutionObservation
+    func query(executionID: String) async throws -> GuestExecutionObservation
+}
+
+public struct UnavailableGuestExecutionBackend: GuestExecutionBackend {
+    public init() {}
+    public func start(
+        executionID: String, kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> GuestExecutionObservation { .unknown }
+    public func query(executionID: String) async throws -> GuestExecutionObservation { .unknown }
+}
+
+public actor WorkerExecutionEngine {
+    private struct Entry: Sendable {
+        let id: String
+        let digest: String
+        let kind: WorkerExecutionKind
+        var state: WorkerExecutionState
+        var reason: WorkerExecutionReason?
+        var exitCode: Int32?
+        var signal: Int32?
+        var observedAt: String?
+    }
+
+    private let journal: WorkerJournal
+    private let backend: any GuestExecutionBackend
+    private var entries: [String: Entry]
+
+    public init(
+        journal: WorkerJournal, backend: any GuestExecutionBackend
+    ) throws {
+        self.journal = journal; self.backend = backend
+        self.entries = try Self.recover(journal.records)
+    }
+
+    public func start(
+        executionID: String, kind: WorkerExecutionKind,
+        requestDigest: String, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus {
+        try Self.validate(
+            executionID: executionID, requestDigest: requestDigest, spec: spec)
+        guard try spec.digest() == requestDigest else {
+            throw WorkerError.invalidPlan("execution request digest")
+        }
+        if let existing = entries[executionID] {
+            guard existing.digest == requestDigest, existing.kind == kind else {
+                throw WorkerError.invalidPlan("execution identity conflict")
+            }
+            return try await reconcile(existing)
+        }
+        try journal.append(
+            kind: "execution-intent",
+            payload: [
+                "executionId": executionID, "requestDigest": requestDigest,
+                "kind": kind.rawValue,
+            ], durable: true)
+        let entry = Entry(
+            id: executionID, digest: requestDigest, kind: kind, state: .pending,
+            reason: nil, exitCode: nil, signal: nil, observedAt: nil)
+        entries[executionID] = entry
+        do {
+            return try apply(
+                try await backend.start(
+                    executionID: executionID, kind: kind, spec: spec), to: entry)
+        } catch GuestExecutionDispatchError.definitelyNotStarted {
+            return try recordResult(
+                entry, state: .failed, reason: .startFailed,
+                exitCode: nil, signal: nil, observedAt: Self.timestamp())
+        } catch {
+            return status(entry)
+        }
+    }
+
+    public func query(
+        executionID: String, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        guard let entry = entries[executionID], entry.digest == requestDigest else {
+            throw WorkerError.invalidPlan("unknown execution identity")
+        }
+        return try await reconcile(entry)
+    }
+
+    private func reconcile(_ entry: Entry) async throws -> WorkerExecutionStatus {
+        if [.completed, .failed].contains(entry.state) { return status(entry) }
+        do { return try apply(try await backend.query(executionID: entry.id), to: entry) }
+        catch { return status(entry) }
+    }
+
+    private func apply(
+        _ observation: GuestExecutionObservation, to entry: Entry
+    ) throws -> WorkerExecutionStatus {
+        switch observation {
+        case .unknown: return status(entry)
+        case .running(let observedAt):
+            if entry.state == .running { return status(entry) }
+            guard entry.state == .pending else { return status(entry) }
+            try journal.append(
+                kind: "execution-started",
+                payload: [
+                    "executionId": entry.id, "requestDigest": entry.digest,
+                    "observedAt": observedAt,
+                ], durable: true)
+            var updated = entry; updated.state = .running; updated.observedAt = observedAt
+            entries[entry.id] = updated
+            return status(updated)
+        case .exited(let code, let observedAt):
+            return try recordResult(
+                entry, state: .completed, reason: .exited,
+                exitCode: code, signal: nil, observedAt: observedAt)
+        case .signaled(let signal, let observedAt):
+            return try recordResult(
+                entry, state: .completed, reason: .signaled,
+                exitCode: nil, signal: signal, observedAt: observedAt)
+        }
+    }
+
+    private func recordResult(
+        _ entry: Entry, state: WorkerExecutionState, reason: WorkerExecutionReason,
+        exitCode: Int32?, signal: Int32?, observedAt: String
+    ) throws -> WorkerExecutionStatus {
+        if [.completed, .failed].contains(entry.state) { return status(entry) }
+        try journal.append(
+            kind: "execution-result",
+            payload: [
+                "executionId": entry.id, "requestDigest": entry.digest,
+                "state": state.rawValue, "reason": reason.rawValue,
+                "exitCode": exitCode.map(String.init) ?? "null",
+                "signal": signal.map(String.init) ?? "null",
+                "observedAt": observedAt,
+            ], durable: true)
+        var updated = entry; updated.state = state; updated.reason = reason
+        updated.exitCode = exitCode; updated.signal = signal; updated.observedAt = observedAt
+        entries[entry.id] = updated
+        return status(updated)
+    }
+
+    private func status(_ entry: Entry) -> WorkerExecutionStatus {
+        WorkerExecutionStatus(
+            executionId: entry.id, requestDigest: entry.digest, kind: entry.kind,
+            state: entry.state, reason: entry.reason, exitCode: entry.exitCode,
+            signal: entry.signal, observedAt: entry.observedAt,
+            lastJournalSequence: journal.highWater)
+    }
+
+    private static func recover(
+        _ records: [WorkerJournalRecord]
+    ) throws -> [String: Entry] {
+        var entries: [String: Entry] = [:]
+        for record in records {
+            let payload = record.payload
+            switch record.kind {
+            case "execution-intent":
+                guard payload.count == 3,
+                      let id = payload["executionId"], let digest = payload["requestDigest"],
+                      let kindRaw = payload["kind"],
+                      let kind = WorkerExecutionKind(rawValue: kindRaw),
+                      entries[id] == nil else {
+                    throw WorkerError.invalidPlan("invalid execution journal intent")
+                }
+                entries[id] = Entry(
+                    id: id, digest: digest, kind: kind, state: .pending,
+                    reason: nil, exitCode: nil, signal: nil, observedAt: nil)
+            case "execution-started":
+                guard payload.count == 3, let id = payload["executionId"],
+                      let digest = payload["requestDigest"],
+                      let observedAt = payload["observedAt"],
+                      var entry = entries[id], entry.digest == digest,
+                      entry.state == .pending else {
+                    throw WorkerError.invalidPlan("invalid execution journal start")
+                }
+                entry.state = .running; entry.observedAt = observedAt; entries[id] = entry
+            case "execution-result":
+                guard payload.count == 7, let id = payload["executionId"],
+                      let digest = payload["requestDigest"],
+                      let stateRaw = payload["state"],
+                      let state = WorkerExecutionState(rawValue: stateRaw),
+                      let reasonRaw = payload["reason"],
+                      let reason = WorkerExecutionReason(rawValue: reasonRaw),
+                      let observedAt = payload["observedAt"], var entry = entries[id],
+                      entry.digest == digest, ![.completed, .failed].contains(entry.state),
+                      [.completed, .failed].contains(state),
+                      reason != .lost,
+                      (state == .completed) == [.exited, .signaled].contains(reason),
+                      let exitValue = Self.optionalInt32Strict(payload["exitCode"]),
+                      let signalValue = Self.optionalInt32Strict(payload["signal"]),
+                      (reason == .exited) == (exitValue.value != nil),
+                      (reason == .signaled) == (signalValue.value != nil) else {
+                    throw WorkerError.invalidPlan("invalid execution journal result")
+                }
+                entry.state = state; entry.reason = reason
+                entry.exitCode = exitValue.value
+                entry.signal = signalValue.value
+                entry.observedAt = observedAt; entries[id] = entry
+            default: continue
+            }
+        }
+        return entries
+    }
+
+    private struct OptionalInt32Value { let value: Int32? }
+
+    private static func optionalInt32Strict(_ value: String?) -> OptionalInt32Value? {
+        guard let value else { return nil }
+        if value == "null" { return OptionalInt32Value(value: nil) }
+        guard let parsed = Int32(value) else { return nil }
+        return OptionalInt32Value(value: parsed)
+    }
+
+    private static func validate(
+        executionID: String, requestDigest: String, spec: WorkerExecutionSpec
+    ) throws {
+        guard let uuid = UUID(uuidString: executionID),
+              uuid.uuidString.lowercased() == executionID,
+              requestDigest.utf8.count == 64,
+              requestDigest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              (1...256).contains(spec.argv.count),
+              spec.argv.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 && !$0.contains("\0") }),
+              spec.argv.reduce(0, { $0 + $1.utf8.count }) <= 64 << 10,
+              spec.environment.count <= 256,
+              spec.environment.allSatisfy({ key, value in
+                  !key.isEmpty && key.utf8.count <= 256 && !key.contains("=")
+                    && !key.contains("\0") && value.utf8.count <= 16 << 10
+                    && !value.contains("\0")
+              }),
+              spec.environment.reduce(0, { $0 + $1.key.utf8.count + $1.value.utf8.count })
+                <= 256 << 10,
+              spec.cwd.map({ $0.hasPrefix("/") && $0.utf8.count <= 4096 && !$0.contains("\0") })
+                ?? true,
+              spec.user.map({ !$0.isEmpty && $0.utf8.count <= 256 && !$0.contains("\0") })
+                ?? true else {
+            throw WorkerError.invalidPlan("execution request bounds")
+        }
+    }
+
+    private static func timestamp() -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date())
+    }
+}

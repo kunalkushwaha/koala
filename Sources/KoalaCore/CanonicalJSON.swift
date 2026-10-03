@@ -2,16 +2,15 @@ import Foundation
 
 enum CanonicalJSON {
     static func objectString(_ data: Data) throws -> String {
-        let value: Any
+        let document: StrictJSONDocument
         do {
-            value = try JSONSerialization.jsonObject(with: data, options: [])
+            document = try StrictJSONDocument.parse(data)
         } catch {
             throw StateStoreError.invalidInput("JSON is invalid")
         }
-        guard value is [String: Any] else {
+        guard case .object = document.root else {
             throw StateStoreError.invalidInput("JSON root must be an object")
         }
-        let encoded = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
-        return String(decoding: encoded, as: UTF8.self)
+        return String(decoding: document.canonicalData, as: UTF8.self)
     }
 }

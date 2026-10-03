@@ -73,6 +73,7 @@ private func recoveryFixture(
     #expect(layout.directory.path == "/tmp/koala-runtime-test/run-01")
     #expect(layout.secret.lastPathComponent == "reconnect.secret")
     #expect(layout.socket.lastPathComponent == "control.sock")
+    #expect(layout.executionSocket.lastPathComponent == "execution.sock")
 }
 
 @Test func inheritedJournalRecoversContiguousPrefix() throws {

@@ -82,6 +82,7 @@ public struct RuntimeLayout: Sendable, Equatable {
     public var lease: URL { directory.appendingPathComponent("disk.lease") }
     public var process: URL { directory.appendingPathComponent("process.json") }
     public var socket: URL { directory.appendingPathComponent("control.sock") }
+    public var executionSocket: URL { directory.appendingPathComponent("execution.sock") }
 
     private static func validIdentity(_ value: String) -> Bool {
         guard !value.isEmpty, value.utf8.count <= 128,

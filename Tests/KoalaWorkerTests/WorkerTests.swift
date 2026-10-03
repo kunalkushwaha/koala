@@ -26,7 +26,7 @@ private func bootstrap(runtime: String = "sha256:" + String(repeating: "1", coun
         specGeneration: 1, runtimeDigest: runtime,
         descriptors: [
             "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
-            "event-output": 6, "control-listener": 7,
+            "event-output": 6, "control-listener": 7, "execution-listener": 9,
         ])
 }
 
@@ -192,6 +192,20 @@ private actor AbsentBackend: VirtualMachineBackend {
         _ = try ProductionVZWorker(
             bootstrap: bootstrap(runtime: "sha256:" + String(repeating: "2", count: 64)),
             plan: plan(), journalURL: journal, backend: FakeBackend())
+    }
+    let missingExecutionListener = WorkerBootstrap(
+        vmId: "vm-1", runId: "run-1", workerInstanceId: "worker-1",
+        specGeneration: 1,
+        runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        descriptors: [
+            "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
+            "event-output": 6, "control-listener": 7,
+        ])
+    #expect(throws: WorkerError.self) {
+        _ = try ProductionVZWorker(
+            bootstrap: missingExecutionListener, plan: plan(),
+            journalURL: try temporary("missing-execution-listener.jsonl"),
+            backend: FakeBackend())
     }
 }
 

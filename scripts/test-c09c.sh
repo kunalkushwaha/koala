@@ -131,7 +131,8 @@ test -f "$F02/init.ext4"
 test -f "$F02/base.ext4"
 test -f "$F02/writable.ext4"
 cmp "$ROOT/docs/contracts/state.sql" "$ROOT/Sources/KoalaCore/Resources/state-v1.sql"
-swift test --disable-sandbox --scratch-path "$BUILD" 2>&1 | tee "$EVIDENCE/swift-test.txt"
+swift test --disable-sandbox --scratch-path "$BUILD" --no-parallel 2>&1 | \
+  tee "$EVIDENCE/swift-test.txt"
 swift build --disable-sandbox --product koala-lifecycle-fixture --scratch-path "$BUILD" \
   >"$EVIDENCE/swift-build-fixture.txt" 2>&1
 cp "$BUILD/arm64-apple-macosx/debug/koala-lifecycle-fixture" "$BIN"

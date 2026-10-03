@@ -54,6 +54,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             let descriptors = [
                 "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
                 "event-output": 6, "control-listener": 7, "disk-lease": 8,
+                "execution-listener": 9,
             ]
             let bootstrap = WorkerBootstrap(
                 vmId: request.vm.id, runId: request.run.id,
@@ -86,14 +87,19 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             }
             let listener = try WorkerControlServer.makeOwnerOnlyListener(at: layout.socket)
             sources.append(listener)
+            let executionListener = try WorkerControlServer.makeOwnerOnlyListener(
+                at: layout.executionSocket)
+            sources.append(executionListener)
             let inheritedSources = try [
                 bootstrapFD, secretFD, serialFD, journalFD, listener, leaseFD,
+                executionListener,
             ].map { try RuntimeFiles.duplicate($0) }
             sources.append(contentsOf: inheritedSources)
             let mapping: [(Int32, Int32)] = [
                 (inheritedSources[0], 3), (inheritedSources[1], 4),
                 (inheritedSources[2], 5), (inheritedSources[3], 6),
                 (inheritedSources[4], 7), (inheritedSources[5], 8),
+                (inheritedSources[6], 9),
             ]
             let pid = try Self.spawn(
                 executable: configuration.executable,
@@ -113,7 +119,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 workerInstanceID: request.run.ownerInstanceID,
                 pid: pid, processStartIdentity: processStartIdentity,
                 controlSocket: layout.socket, journal: layout.journal,
-                reconnectSecret: secret)
+                reconnectSecret: secret, executionSocket: layout.executionSocket)
         } catch {
             if spawned {
                 throw WorkerLaunchFailure.outcomeUnknown(Self.stableReason(error))
@@ -160,7 +166,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                     runID: record.runID, workerInstanceID: record.workerInstanceID,
                     pid: record.pid, processStartIdentity: record.processStartIdentity,
                     controlSocket: layout.socket, journal: layout.journal,
-                    reconnectSecret: secret))
+                    reconnectSecret: secret, executionSocket: layout.executionSocket))
             }
             if lease == .available {
                 return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
@@ -259,7 +265,8 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     }
 
     private static func removeUnlaunched(_ layout: RuntimeLayout) {
-        for url in [layout.socket, layout.process, layout.lease, layout.journal,
+        for url in [layout.socket, layout.executionSocket, layout.process,
+                    layout.lease, layout.journal,
                     layout.serial, layout.secret, layout.bootstrap, layout.plan] {
             _ = unlink(url.path)
         }

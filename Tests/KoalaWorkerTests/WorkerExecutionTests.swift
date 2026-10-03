@@ -1,0 +1,287 @@
+import Darwin
+import Foundation
+import Testing
+@testable import KoalaWorker
+
+private actor ExecutionBackendProbe: GuestExecutionBackend {
+    var starts = 0
+    var queries = 0
+    var startObservation: GuestExecutionObservation
+    var queryObservation: GuestExecutionObservation
+    let startDelayNanoseconds: UInt64
+
+    init(
+        start: GuestExecutionObservation = .running(
+            observedAt: "2027-01-01T00:00:01.000Z"),
+        query: GuestExecutionObservation = .unknown,
+        startDelayNanoseconds: UInt64 = 0
+    ) {
+        startObservation = start; queryObservation = query
+        self.startDelayNanoseconds = startDelayNanoseconds
+    }
+
+    func start(
+        executionID: String, kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> GuestExecutionObservation {
+        starts += 1
+        if startDelayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: startDelayNanoseconds)
+        }
+        return startObservation
+    }
+
+    func query(executionID: String) async throws -> GuestExecutionObservation {
+        queries += 1; return queryObservation
+    }
+
+    func counts() -> (Int, Int) { (starts, queries) }
+}
+
+@Test func concurrentExecutionRetriesDispatchAtMostOnce() async throws {
+    let (root, journal) = try executionJournal("concurrent-dedup")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backend = ExecutionBackendProbe(startDelayNanoseconds: 30_000_000)
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/echo", "concurrent"])
+    let digest = try spec.digest()
+    try await withThrowingTaskGroup(of: WorkerExecutionStatus.self) { group in
+        for _ in 0..<16 {
+            group.addTask {
+                try await engine.start(
+                    executionID: id, kind: .exec,
+                    requestDigest: digest, spec: spec)
+            }
+        }
+        var count = 0
+        for try await status in group {
+            #expect([.pending, .running].contains(status.state))
+            count += 1
+        }
+        #expect(count == 16)
+    }
+    #expect(await backend.counts().0 == 1)
+    let recoveredJournal = try WorkerJournal(
+        url: root.appendingPathComponent("events.jsonl"),
+        runID: "run-execution", workerID: "worker-execution")
+    let recoveredBackend = ExecutionBackendProbe(query: .exited(
+        code: 0, observedAt: "2027-01-01T00:00:02.000Z"))
+    let recovered = try WorkerExecutionEngine(
+        journal: recoveredJournal, backend: recoveredBackend)
+    #expect(try await recovered.query(
+        executionID: id, requestDigest: digest).state == .completed)
+    #expect(await recoveredBackend.counts() == (0, 1))
+}
+
+private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
+    let root = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(
+        "kw1-\(name)-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(
+        at: root, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    return (root, try WorkerJournal(
+        url: root.appendingPathComponent("events.jsonl"),
+        runID: "run-execution", workerID: "worker-execution"))
+}
+
+@Test func executionEngineStartsOnceAndRejectsChangedDigest() async throws {
+    let (root, journal) = try executionJournal("dedup")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backend = ExecutionBackendProbe()
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/echo", "hello"])
+    let digest = try spec.digest()
+    let first = try await engine.start(
+        executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    #expect(first.state == .running && first.lastJournalSequence == 2)
+    let duplicate = try await engine.start(
+        executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    #expect(duplicate.state == .running)
+    #expect(await backend.counts().0 == 1)
+    let changed = WorkerExecutionSpec(argv: ["/bin/echo", "changed"])
+    await #expect(throws: WorkerError.self) {
+        try await engine.start(
+            executionID: id, kind: .exec,
+            requestDigest: try changed.digest(), spec: changed)
+    }
+}
+
+@Test func executionEngineRecoversIntentAndQueriesWithoutReplay() async throws {
+    let (root, journal) = try executionJournal("recover")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let firstBackend = ExecutionBackendProbe(start: .unknown)
+    let first = try WorkerExecutionEngine(journal: journal, backend: firstBackend)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/false"])
+    let digest = try spec.digest()
+    #expect(try await first.start(
+        executionID: id, kind: .primary,
+        requestDigest: digest, spec: spec).state == .pending)
+
+    let recoveredJournal = try WorkerJournal(
+        url: root.appendingPathComponent("events.jsonl"),
+        runID: "run-execution", workerID: "worker-execution")
+    let recoveredBackend = ExecutionBackendProbe(query: .exited(
+        code: 23, observedAt: "2027-01-01T00:00:02.000Z"))
+    let recovered = try WorkerExecutionEngine(
+        journal: recoveredJournal, backend: recoveredBackend)
+    let result = try await recovered.query(executionID: id, requestDigest: digest)
+    #expect(result.state == .completed && result.reason == .exited)
+    #expect(result.exitCode == 23 && result.lastJournalSequence == 2)
+    #expect(await firstBackend.counts().0 == 1)
+    #expect(await recoveredBackend.counts() == (0, 1))
+    let terminalJournal = try WorkerJournal(
+        url: root.appendingPathComponent("events.jsonl"),
+        runID: "run-execution", workerID: "worker-execution")
+    let terminalBackend = ExecutionBackendProbe()
+    let terminal = try WorkerExecutionEngine(
+        journal: terminalJournal, backend: terminalBackend)
+    let replay = try await terminal.query(executionID: id, requestDigest: digest)
+    #expect(replay.state == .completed && replay.exitCode == 23)
+    #expect(await terminalBackend.counts() == (0, 0))
+    #expect(!String(decoding: try Data(
+        contentsOf: root.appendingPathComponent("events.jsonl")), as: UTF8.self)
+        .contains("/bin/false"))
+}
+
+@Test func executionEndpointAuthenticatesBindsResponseAndRejectsReplay() async throws {
+    let (root, journal) = try executionJournal("endpoint")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let engine = try WorkerExecutionEngine(
+        journal: journal, backend: ExecutionBackendProbe())
+    let secret = Data(repeating: 0x4a, count: 32)
+    let authenticator = try ReconnectAuthenticator(
+        secret: secret, runID: "run-execution")
+    let endpoint = WorkerExecutionEndpoint(
+        runID: "run-execution", workerInstanceID: "worker-execution",
+        engine: engine, authenticator: authenticator)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(
+        argv: ["/usr/bin/id"], environment: ["LANG": "C"], cwd: "/tmp",
+        user: "1000:1000")
+    let digest = try spec.digest()
+    let nonce = String(repeating: "a", count: 32)
+    let request = WorkerExecutionRequest(
+        operation: "execution-start", runId: "run-execution", executionId: id,
+        kind: .exec, requestDigest: digest, nonce: nonce,
+        proof: authenticator.executionProof(
+            operation: "execution-start", executionID: id,
+            kind: .exec, requestDigest: digest, nonce: nonce), spec: spec)
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let responseData = try await endpoint.handle(encoder.encode(request))
+    let response = try JSONDecoder().decode(WorkerExecutionResponse.self, from: responseData)
+    #expect(authenticator.verifyExecutionResponse(response, nonce: nonce))
+    #expect(response.status.state == .running && response.status.executionId == id)
+    let responseObject = try #require(
+        JSONSerialization.jsonObject(with: responseData) as? [String: Any])
+    let statusObject = try #require(responseObject["status"] as? [String: Any])
+    #expect(statusObject["reason"] is NSNull && statusObject["exitCode"] is NSNull)
+    let queryNonce = String(repeating: "d", count: 32)
+    let query = WorkerExecutionRequest(
+        operation: "execution-query", runId: "run-execution", executionId: id,
+        kind: .exec, requestDigest: digest, nonce: queryNonce,
+        proof: authenticator.executionProof(
+            operation: "execution-query", executionID: id,
+            kind: .exec, requestDigest: digest, nonce: queryNonce), spec: nil)
+    let queryData = try encoder.encode(query)
+    let queryObject = try #require(
+        JSONSerialization.jsonObject(with: queryData) as? [String: Any])
+    #expect(queryObject["spec"] is NSNull)
+    let queryResponseData = try await endpoint.handle(queryData)
+    let queryResponse = try JSONDecoder().decode(
+        WorkerExecutionResponse.self, from: queryResponseData)
+    #expect(authenticator.verifyExecutionResponse(queryResponse, nonce: queryNonce))
+    #expect(queryResponse.status.state == .running)
+    let tamperedNonce = String(repeating: "e", count: 32)
+    let tamperedKind = WorkerExecutionRequest(
+        operation: "execution-query", runId: "run-execution", executionId: id,
+        kind: .primary, requestDigest: digest, nonce: tamperedNonce,
+        proof: authenticator.executionProof(
+            operation: "execution-query", executionID: id,
+            kind: .exec, requestDigest: digest, nonce: tamperedNonce), spec: nil)
+    await #expect(throws: WorkerError.self) {
+        try await endpoint.handle(encoder.encode(tamperedKind))
+    }
+    await #expect(throws: WorkerError.self) {
+        try await endpoint.handle(encoder.encode(request))
+    }
+}
+
+@Test func executionEndpointRejectsUnknownNestedAuthorityAndOversizedInput() async throws {
+    let (root, journal) = try executionJournal("host-authority")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backend = ExecutionBackendProbe()
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+    let secret = Data(repeating: 0x5b, count: 32)
+    let authenticator = try ReconnectAuthenticator(
+        secret: secret, runID: "run-execution")
+    let endpoint = WorkerExecutionEndpoint(
+        runID: "run-execution", workerInstanceID: "worker-execution",
+        engine: engine, authenticator: authenticator)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+    let digest = try spec.digest()
+    let nonce = String(repeating: "b", count: 32)
+    let request = WorkerExecutionRequest(
+        operation: "execution-start", runId: "run-execution", executionId: id,
+        kind: .exec, requestDigest: digest, nonce: nonce,
+        proof: authenticator.executionProof(
+            operation: "execution-start", executionID: id,
+            kind: .exec, requestDigest: digest, nonce: nonce), spec: spec)
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    var object = try #require(
+        JSONSerialization.jsonObject(with: encoder.encode(request)) as? [String: Any])
+    var specObject = try #require(object["spec"] as? [String: Any])
+    specObject["hostPath"] = "/Users/example/.ssh"
+    object["spec"] = specObject
+    await #expect(throws: WorkerError.self) {
+        try await endpoint.handle(JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys]))
+    }
+    let oversized = WorkerExecutionSpec(argv: [String(repeating: "x", count: 4097)])
+    await #expect(throws: WorkerError.self) {
+        try await engine.start(
+            executionID: UUID().uuidString.lowercased(), kind: .exec,
+            requestDigest: try oversized.digest(), spec: oversized)
+    }
+    #expect(await backend.counts().0 == 0)
+}
+
+@Test func executionServerUsesSeparateOwnerOnlyFramedSocket() async throws {
+    let (root, journal) = try executionJournal("socket")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let engine = try WorkerExecutionEngine(
+        journal: journal, backend: ExecutionBackendProbe())
+    let secret = Data(repeating: 0x6c, count: 32)
+    let authenticator = try ReconnectAuthenticator(
+        secret: secret, runID: "run-execution")
+    let endpoint = WorkerExecutionEndpoint(
+        runID: "run-execution", workerInstanceID: "worker-execution",
+        engine: engine, authenticator: authenticator)
+    let socket = root.appendingPathComponent("execution.sock")
+    let listener = try WorkerControlServer.makeOwnerOnlyListener(at: socket)
+    defer { close(listener) }
+    let server = try WorkerExecutionServer(
+        inheritedListener: listener, endpoint: endpoint)
+    let serve = Task { try await server.serveOne() }
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+    let digest = try spec.digest()
+    let nonce = String(repeating: "c", count: 32)
+    let request = WorkerExecutionRequest(
+        operation: "execution-start", runId: "run-execution", executionId: id,
+        kind: .exec, requestDigest: digest, nonce: nonce,
+        proof: authenticator.executionProof(
+            operation: "execution-start", executionID: id,
+            kind: .exec, requestDigest: digest, nonce: nonce), spec: spec)
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let descriptor = try WorkerControlServer.connect(to: socket)
+    defer { close(descriptor) }
+    let data = try WorkerControlServer.exchange(encoder.encode(request), on: descriptor)
+    try await serve.value
+    let response = try JSONDecoder().decode(WorkerExecutionResponse.self, from: data)
+    #expect(authenticator.verifyExecutionResponse(response, nonce: nonce))
+    let attributes = try FileManager.default.attributesOfItem(atPath: socket.path)
+    #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+}

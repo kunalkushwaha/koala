@@ -1,12 +1,21 @@
 import Darwin
+import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 1
+    public static let supportedSchemaVersion = 2
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
             throw StateStoreError.migrationFailed("bundled state-v1.sql missing")
+        }
+        return try Data(contentsOf: url)
+    }
+
+    @_spi(Testing) public static func bundledMigrationData(version: Int) throws -> Data {
+        guard version == 2,
+              let url = Bundle.module.url(forResource: "state-v2", withExtension: "sql") else {
+            throw StateStoreError.migrationFailed("bundled migration missing")
         }
         return try Data(contentsOf: url)
     }
@@ -1575,6 +1584,9 @@ public actor StateStore {
                     VALUES (?,?,?,?,?);
                     """, [.text(runID), .integer(event.sequence), .text(event.type),
                            .text(metadata), .text(event.receivedAt)])
+                try applyExecutionEvent(
+                    runID: runID, type: event.type, metadata: metadata,
+                    receivedAt: event.receivedAt)
                 highWater = event.sequence
             }
             try database.execute(
@@ -1582,6 +1594,196 @@ public actor StateStore {
                 [.integer(highWater), .text(runID)])
             return highWater
         }
+    }
+
+    public func beginExecution(
+        _ request: ExecutionAcceptance
+    ) throws -> ExecutionAcceptanceResult {
+        try requireNonempty([
+            request.id, request.vmID, request.runID, request.operationID,
+            request.requestDigest, request.createdAt,
+        ])
+        guard Self.isCanonicalUUID(request.id),
+              Self.isCanonicalUUID(request.operationID) else {
+            throw StateStoreError.invalidInput("execution or operation identity")
+        }
+        let canonical = try CanonicalJSON.objectString(request.canonicalRequest)
+        let observedDigest = SHA256.hash(data: Data(canonical.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        guard request.requestDigest == observedDigest else {
+            throw StateStoreError.invalidInput("execution request digest")
+        }
+        let hasScope = request.idempotencyScope != nil
+        let hasKey = request.idempotencyKey != nil
+        guard hasScope == hasKey else {
+            throw StateStoreError.invalidInput("incomplete idempotency identity")
+        }
+        if let key = request.idempotencyKey {
+            guard !key.isEmpty, key.utf8.count <= 255 else {
+                throw StateStoreError.invalidInput("idempotency key length")
+            }
+        }
+        let result = try database.transaction {
+            try database.execute(
+                "DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at<=?;",
+                [.text(request.createdAt)])
+            if let scope = request.idempotencyScope,
+               let key = request.idempotencyKey,
+               let existing = try database.rows(
+                    """
+                    SELECT request_digest,operation_id FROM idempotency_keys
+                    WHERE scope=? AND key=?;
+                    """, [.text(scope), .text(key)]).first {
+                guard existing.text("request_digest") == request.requestDigest,
+                      let operationID = existing.text("operation_id"),
+                      let row = try database.rows(
+                        "SELECT id,vm_id,run_id,kind FROM executions WHERE operation_id=?;",
+                        [.text(operationID)]).first,
+                      row.text("vm_id") == request.vmID,
+                      row.text("run_id") == request.runID,
+                      row.text("kind") == request.kind.rawValue,
+                      let executionID = row.text("id") else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                return ExecutionAcceptanceResult(
+                    execution: try executionSnapshot(id: executionID),
+                    operation: try operationSnapshot(id: operationID), replayed: true)
+            }
+            guard request.readyGuestChannel else {
+                throw StateStoreError.invalidState("guest channel is not ready")
+            }
+            _ = try requireLiveRun(
+                runID: request.runID, vmID: request.vmID,
+                states: [.running, .degraded])
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,run_id,kind,state,checkpoint,created_at)
+                VALUES (?,?,?,'execution','pending','execution-accepted',?);
+                """, [.text(request.operationID), .text(request.vmID),
+                       .text(request.runID), .text(request.createdAt)])
+            try database.execute(
+                """
+                INSERT INTO executions
+                  (id,vm_id,run_id,operation_id,kind,state)
+                VALUES (?,?,?,?,?,'pending');
+                """, [.text(request.id), .text(request.vmID), .text(request.runID),
+                       .text(request.operationID), .text(request.kind.rawValue)])
+            try database.execute(
+                """
+                INSERT INTO execution_intents
+                  (execution_id,canonical_request_json,request_digest,created_at)
+                VALUES (?,?,?,?);
+                """, [.text(request.id), .text(canonical),
+                       .text(request.requestDigest), .text(request.createdAt)])
+            if let scope = request.idempotencyScope, let key = request.idempotencyKey {
+                try database.execute(
+                    """
+                    INSERT INTO idempotency_keys
+                      (scope,key,request_digest,operation_id,expires_at)
+                    VALUES (?,?,?,?,NULL);
+                    """, [.text(scope), .text(key), .text(request.requestDigest),
+                           .text(request.operationID)])
+            }
+            crashIfRequested(.afterExecutionAcceptanceRowsBeforeCommit)
+            return ExecutionAcceptanceResult(
+                execution: try executionSnapshot(id: request.id),
+                operation: try operationSnapshot(id: request.operationID), replayed: false)
+        }
+        crashIfRequested(.afterExecutionAcceptanceCommit)
+        return result
+    }
+
+    public func markExecutionRunning(
+        id: String, requestDigest: String, observedAt: String
+    ) throws -> ExecutionSnapshot {
+        try requireNonempty([id, requestDigest, observedAt])
+        return try database.transaction {
+            try applyExecutionStarted(
+                id: id, runID: nil, requestDigest: requestDigest,
+                observedAt: observedAt)
+            return try executionSnapshot(id: id)
+        }
+    }
+
+    public func finishExecution(
+        id: String, requestDigest: String, evidence: ExecutionResultEvidence
+    ) throws -> ExecutionSnapshot {
+        try requireNonempty([id, requestDigest, evidence.observedAt])
+        guard evidence.reason != .lost else {
+            throw StateStoreError.invalidInput(
+                "lost requires confirmed run termination")
+        }
+        return try database.transaction {
+            try applyExecutionResult(
+                id: id, runID: nil, requestDigest: requestDigest,
+                evidence: evidence)
+            return try executionSnapshot(id: id)
+        }
+    }
+
+    public func markNonterminalExecutionsLost(
+        runID: String, observedAt: String, idempotencyExpiresAt: String
+    ) throws -> [ExecutionSnapshot] {
+        try requireNonempty([runID, observedAt, idempotencyExpiresAt])
+        return try database.transaction {
+            guard try database.scalarInt(
+                "SELECT count(*) FROM runs WHERE id=? AND termination_confirmed_at IS NOT NULL;",
+                [.text(runID)]) == 1 else {
+                throw StateStoreError.invalidState("run termination is unconfirmed")
+            }
+            let rows = try database.rows(
+                """
+                SELECT e.id,i.request_digest FROM executions e
+                JOIN execution_intents i ON i.execution_id=e.id
+                WHERE e.run_id=? AND e.state IN ('pending','running') ORDER BY e.id;
+                """, [.text(runID)])
+            var snapshots: [ExecutionSnapshot] = []
+            for row in rows {
+                guard let id = row.text("id"), let digest = row.text("request_digest") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid execution row")
+                }
+                try applyExecutionResult(
+                    id: id, runID: runID, requestDigest: digest,
+                    evidence: ExecutionResultEvidence(
+                        reason: .lost, observedAt: observedAt,
+                        idempotencyExpiresAt: idempotencyExpiresAt), allowLost: true)
+                snapshots.append(try executionSnapshot(id: id))
+            }
+            return snapshots
+        }
+    }
+
+    public func execution(id: String) throws -> ExecutionSnapshot {
+        try executionSnapshot(id: id)
+    }
+
+    public func executionIntent(id: String) throws -> ExecutionIntentSnapshot {
+        guard let row = try database.rows(
+            """
+            SELECT execution_id,canonical_request_json,request_digest,created_at
+            FROM execution_intents WHERE execution_id=?;
+            """, [.text(id)]).first,
+              let executionID = row.text("execution_id"),
+              let canonical = row.text("canonical_request_json"),
+              let digest = row.text("request_digest"),
+              let createdAt = row.text("created_at") else {
+            throw StateStoreError.notFound("execution intent \(id)")
+        }
+        return ExecutionIntentSnapshot(
+            executionID: executionID, canonicalRequestJSON: canonical,
+            requestDigest: digest, createdAt: createdAt)
+    }
+
+    public func nonterminalExecutions(runID: String) throws -> [ExecutionSnapshot] {
+        try database.rows(
+            "SELECT id FROM executions WHERE run_id=? AND state IN ('pending','running') ORDER BY id;",
+            [.text(runID)]).map { row in
+                guard let id = row.text("id") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid execution row")
+                }
+                return try executionSnapshot(id: id)
+            }
     }
 
     public func pruneWorkerEvents(runID: String, through sequence: Int64) throws -> Int32 {
@@ -1937,6 +2139,255 @@ public actor StateStore {
             errorCode: row.text("error_code"), completedAt: row.text("completed_at"))
     }
 
+    private func executionSnapshot(id: String) throws -> ExecutionSnapshot {
+        guard let row = try database.rows(
+            """
+            SELECT id,vm_id,run_id,operation_id,kind,state,reason,exit_code,signal,
+                   deadline_at,started_at,finished_at,logs_truncated,
+                   vm_stopped_for_enforcement
+            FROM executions WHERE id=?;
+            """, [.text(id)]).first,
+              let identifier = row.text("id"), let vmID = row.text("vm_id"),
+              let runID = row.text("run_id"), let operationID = row.text("operation_id"),
+              let kindRaw = row.text("kind"), let kind = ExecutionKind(rawValue: kindRaw),
+              let stateRaw = row.text("state"), let state = ExecutionState(rawValue: stateRaw),
+              let logs = row.integer("logs_truncated"),
+              let stopped = row.integer("vm_stopped_for_enforcement") else {
+            throw StateStoreError.notFound("execution \(id)")
+        }
+        let reason: ExecutionReason?
+        if let raw = row.text("reason") {
+            guard let parsed = ExecutionReason(rawValue: raw) else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid execution reason")
+            }
+            reason = parsed
+        } else { reason = nil }
+        let exitCode = try row.integer("exit_code").map {
+            guard let value = Int32(exactly: $0) else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid execution exit code")
+            }
+            return value
+        }
+        let signal = try row.integer("signal").map {
+            guard let value = Int32(exactly: $0) else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid execution signal")
+            }
+            return value
+        }
+        return ExecutionSnapshot(
+            id: identifier, vmID: vmID, runID: runID, operationID: operationID,
+            kind: kind, state: state, reason: reason, exitCode: exitCode,
+            signal: signal, deadlineAt: row.text("deadline_at"),
+            startedAt: row.text("started_at"), finishedAt: row.text("finished_at"),
+            logsTruncated: logs == 1, vmStoppedForEnforcement: stopped == 1)
+    }
+
+    private func applyExecutionEvent(
+        runID: String, type: String, metadata: String, receivedAt: String
+    ) throws {
+        guard ["execution-intent", "execution-started", "execution-result"].contains(type)
+        else { return }
+        let document: StrictJSONDocument
+        do { document = try StrictJSONDocument.parse(Data(metadata.utf8), maximumDepth: 4) }
+        catch { throw StateStoreError.invalidInput("execution journal metadata") }
+        guard case .object(let object) = document.root else {
+            throw StateStoreError.invalidInput("execution journal metadata")
+        }
+        func exact(_ keys: Set<String>) throws {
+            guard Set(object.keys) == keys else {
+                throw StateStoreError.invalidInput("execution journal fields")
+            }
+        }
+        func string(_ key: String) throws -> String {
+            guard case .string(let value)? = object[key], !value.isEmpty else {
+                throw StateStoreError.invalidInput("execution journal \(key)")
+            }
+            return value
+        }
+        let id = try string("executionId")
+        let digest = try string("requestDigest")
+        switch type {
+        case "execution-intent":
+            try exact(["executionId", "requestDigest", "kind"])
+            let kind = try string("kind")
+            guard let row = try database.rows(
+                """
+                SELECT e.run_id,e.kind,i.request_digest FROM executions e
+                JOIN execution_intents i ON i.execution_id=e.id WHERE e.id=?;
+                """, [.text(id)]).first,
+                  row.text("run_id") == runID, row.text("kind") == kind,
+                  row.text("request_digest") == digest else {
+                throw StateStoreError.invalidInput("execution journal intent mismatch")
+            }
+        case "execution-started":
+            try exact(["executionId", "requestDigest", "observedAt"])
+            try applyExecutionStarted(
+                id: id, runID: runID, requestDigest: digest,
+                observedAt: try string("observedAt"))
+        case "execution-result":
+            let required: Set<String> = [
+                "executionId", "requestDigest", "state", "reason", "observedAt",
+                "exitCode", "signal",
+            ]
+            try exact(required)
+            guard let reason = ExecutionReason(rawValue: try string("reason")) else {
+                throw StateStoreError.invalidInput("execution journal reason")
+            }
+            guard reason != .lost else {
+                throw StateStoreError.invalidInput("worker cannot assert execution loss")
+            }
+            func optionalInt32(_ key: String) throws -> Int32? {
+                let value = try string(key)
+                if value == "null" { return nil }
+                guard let parsed = Int32(value) else {
+                    throw StateStoreError.invalidInput("execution journal \(key)")
+                }
+                return parsed
+            }
+            let evidence = ExecutionResultEvidence(
+                reason: reason, exitCode: try optionalInt32("exitCode"),
+                signal: try optionalInt32("signal"), observedAt: try string("observedAt"),
+                idempotencyExpiresAt: try Self.retentionExpiry(after: receivedAt))
+            let expectedState = [ExecutionReason.exited, .signaled].contains(reason)
+                ? ExecutionState.completed : .failed
+            guard try string("state") == expectedState.rawValue else {
+                throw StateStoreError.invalidInput("execution journal state")
+            }
+            try applyExecutionResult(
+                id: id, runID: runID, requestDigest: digest, evidence: evidence)
+        default: break
+        }
+    }
+
+    private func applyExecutionStarted(
+        id: String, runID: String?, requestDigest: String, observedAt: String
+    ) throws {
+        guard let row = try database.rows(
+            """
+            SELECT e.run_id,e.operation_id,e.state,e.started_at,i.request_digest
+            FROM executions e JOIN execution_intents i ON i.execution_id=e.id
+            WHERE e.id=?;
+            """, [.text(id)]).first,
+              runID == nil || row.text("run_id") == runID,
+              row.text("request_digest") == requestDigest,
+              let stateRaw = row.text("state"), let state = ExecutionState(rawValue: stateRaw),
+              let operationID = row.text("operation_id") else {
+            throw StateStoreError.invalidInput("execution start identity")
+        }
+        if state == .running {
+            guard row.text("started_at") == observedAt else {
+                throw StateStoreError.invalidInput("conflicting execution start evidence")
+            }
+            return
+        }
+        guard state == .pending else {
+            throw StateStoreError.invalidInput("terminal execution cannot start")
+        }
+        try database.execute(
+            "UPDATE executions SET state='running',started_at=? WHERE id=?;",
+            [.text(observedAt), .text(id)])
+        try database.execute(
+            """
+            UPDATE operations SET state='running',checkpoint='execution-started'
+            WHERE id=? AND state='pending';
+            """, [.text(operationID)])
+    }
+
+    private func applyExecutionResult(
+        id: String, runID: String?, requestDigest: String,
+        evidence: ExecutionResultEvidence, allowLost: Bool = false
+    ) throws {
+        guard allowLost || evidence.reason != .lost else {
+            throw StateStoreError.invalidInput(
+                "lost requires confirmed run termination")
+        }
+        let guestObserved = [ExecutionReason.exited, .signaled].contains(evidence.reason)
+        guard (evidence.reason == .exited) == (evidence.exitCode != nil),
+              (evidence.reason == .signaled) == (evidence.signal != nil),
+              evidence.exitCode == nil || evidence.signal == nil else {
+            throw StateStoreError.invalidInput("execution result fields")
+        }
+        let destination: ExecutionState = guestObserved ? .completed : .failed
+        guard let row = try database.rows(
+            """
+            SELECT e.run_id,e.operation_id,e.state,e.reason,e.exit_code,e.signal,
+                   e.finished_at,i.request_digest
+            FROM executions e JOIN execution_intents i ON i.execution_id=e.id
+            WHERE e.id=?;
+            """, [.text(id)]).first,
+              runID == nil || row.text("run_id") == runID,
+              row.text("request_digest") == requestDigest,
+              let stateRaw = row.text("state"), let state = ExecutionState(rawValue: stateRaw),
+              let operationID = row.text("operation_id") else {
+            throw StateStoreError.invalidInput("execution result identity")
+        }
+        if [.completed, .failed].contains(state) {
+            guard state == destination, row.text("reason") == evidence.reason.rawValue,
+                  row.integer("exit_code") == evidence.exitCode.map(Int64.init),
+                  row.integer("signal") == evidence.signal.map(Int64.init),
+                  row.text("finished_at") == evidence.observedAt else {
+                throw StateStoreError.invalidInput("conflicting execution result evidence")
+            }
+            return
+        }
+        let keyCount = try database.scalarInt(
+            "SELECT count(*) FROM idempotency_keys WHERE operation_id=?;",
+            [.text(operationID)])
+        guard keyCount == 0 || evidence.idempotencyExpiresAt != nil else {
+            throw StateStoreError.invalidInput(
+                "terminal idempotent execution requires retention expiry")
+        }
+        try database.execute(
+            """
+            UPDATE executions SET state=?,reason=?,exit_code=?,signal=?,finished_at=?
+            WHERE id=? AND state IN ('pending','running');
+            """, [.text(destination.rawValue), .text(evidence.reason.rawValue),
+                   evidence.exitCode.map { .integer(Int64($0)) } ?? .null,
+                   evidence.signal.map { .integer(Int64($0)) } ?? .null,
+                   .text(evidence.observedAt), .text(id)])
+        let resultNode = JSONNode.object([
+            "executionId": .string(id), "state": .string(destination.rawValue),
+            "reason": .string(evidence.reason.rawValue),
+            "exitCode": evidence.exitCode.map { .integer(Int64($0)) } ?? .null,
+            "signal": evidence.signal.map { .integer(Int64($0)) } ?? .null,
+        ])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let result = String(decoding: try encoder.encode(resultNode), as: UTF8.self)
+        try database.execute(
+            """
+            UPDATE operations SET state=?,checkpoint='execution-result',result_json=?,
+                error_code=?,completed_at=? WHERE id=? AND state IN ('pending','running');
+            """, [.text(guestObserved ? OperationState.succeeded.rawValue
+                                      : OperationState.failed.rawValue),
+                   .text(result), guestObserved ? .null : .text(evidence.reason.rawValue),
+                   .text(evidence.observedAt), .text(operationID)])
+        if let expiry = evidence.idempotencyExpiresAt {
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                [.text(expiry), .text(operationID)])
+        }
+    }
+
+    private static func retentionExpiry(after value: String) throws -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let parsed = parser.date(from: value) ?? {
+            parser.formatOptions = [.withInternetDateTime]
+            return parser.date(from: value)
+        }()
+        guard let parsed else {
+            throw StateStoreError.invalidInput("execution journal timestamp")
+        }
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return parser.string(from: parsed.addingTimeInterval(24 * 60 * 60))
+    }
+
+    private static func isCanonicalUUID(_ value: String) -> Bool {
+        guard let parsed = UUID(uuidString: value) else { return false }
+        return parsed.uuidString.lowercased() == value
+    }
+
     public func inspect() throws -> StateStoreInspection {
         let foreignRows = try database.rows("PRAGMA foreign_key_check;")
         return StateStoreInspection(
@@ -2194,9 +2645,6 @@ public actor StateStore {
             }
             return
         }
-        guard version == 0 else {
-            throw StateStoreError.migrationFailed("no migration from schema \(version)")
-        }
         if preexisting {
             try FileManager.default.createDirectory(
                 at: backupDirectory, withIntermediateDirectories: true,
@@ -2205,29 +2653,39 @@ public actor StateStore {
             try FileManager.default.setAttributes(
                 [.posixPermissions: 0o700], ofItemAtPath: backupDirectory.path)
             let backup = backupDirectory.appendingPathComponent(
-                "pre-v1-\(UUID().uuidString.lowercased()).sqlite3")
+                "pre-v\(version + 1)-\(UUID().uuidString.lowercased()).sqlite3")
             try database.backup(to: backup)
             guard chmod(backup.path, 0o600) == 0 else {
                 throw StateStoreError.sqlite(code: errno, message: "secure backup permissions")
             }
             try syncDirectory(backupDirectory)
         }
-        let existingTables = try database.scalarInt(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")
-        guard existingTables == 0 else {
-            throw StateStoreError.migrationFailed("unversioned database contains unknown tables")
-        }
-        guard let schemaURL = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
-            throw StateStoreError.migrationFailed("bundled state-v1.sql missing")
-        }
-        let source = try String(contentsOf: schemaURL, encoding: .utf8)
-        let migration = source.split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("PRAGMA ") }
-            .joined(separator: "\n")
-        try database.transaction {
-            try database.executeScript(migration)
-            if testing.faultPoint == .afterMigrationDDLBeforeCommit { Darwin._exit(86) }
-            try database.executeScript("PRAGMA user_version = 1;")
+        var current = version
+        while current < supportedSchemaVersion {
+            let next = current + 1
+            if current == 0 {
+                let existingTables = try database.scalarInt(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")
+                guard existingTables == 0 else {
+                    throw StateStoreError.migrationFailed(
+                        "unversioned database contains unknown tables")
+                }
+            }
+            guard let migrationURL = Bundle.module.url(
+                forResource: "state-v\(next)", withExtension: "sql") else {
+                throw StateStoreError.migrationFailed(
+                    "bundled state-v\(next).sql missing")
+            }
+            let source = try String(contentsOf: migrationURL, encoding: .utf8)
+            let migration = source.split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("PRAGMA ") }
+                .joined(separator: "\n")
+            try database.transaction {
+                try database.executeScript(migration)
+                if testing.faultPoint == .afterMigrationDDLBeforeCommit { Darwin._exit(86) }
+                try database.executeScript("PRAGMA user_version = \(next);")
+            }
+            current = next
         }
         guard try database.scalarText("PRAGMA integrity_check;") == "ok",
               try database.rows("PRAGMA foreign_key_check;").isEmpty else {

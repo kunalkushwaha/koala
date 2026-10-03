@@ -19,6 +19,7 @@ public final class WorkerJournal: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes: Int
     private var sequence: UInt64
+    private var recoveredRecords: [WorkerJournalRecord]
 
     public init(url: URL, runID: String, workerID: String, limit: Int = 4 << 20) throws {
         guard limit > 0 else { throw WorkerError.invalidPlan("journal limit") }
@@ -26,11 +27,12 @@ public final class WorkerJournal: @unchecked Sendable {
         guard opened >= 0 else { throw WorkerError.backend("open journal: \(errno)") }
         descriptor = opened
         self.runID = runID; self.workerID = workerID; self.limit = limit
-        self.bytes = 0; self.sequence = 0
+        self.bytes = 0; self.sequence = 0; self.recoveredRecords = []
         do {
             let recovered = try Self.recover(
                 descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
             bytes = recovered.bytes; sequence = recovered.sequence
+            recoveredRecords = recovered.records
         } catch {
             close(descriptor); throw error
         }
@@ -47,11 +49,12 @@ public final class WorkerJournal: @unchecked Sendable {
         guard copied >= 0 else { throw WorkerError.backend("duplicate journal: \(errno)") }
         descriptor = copied
         self.runID = runID; self.workerID = workerID; self.limit = limit
-        self.bytes = 0; self.sequence = 0
+        self.bytes = 0; self.sequence = 0; self.recoveredRecords = []
         do {
             let recovered = try Self.recover(
                 descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
             bytes = recovered.bytes; sequence = recovered.sequence
+            recoveredRecords = recovered.records
         } catch {
             close(descriptor); throw error
         }
@@ -61,9 +64,11 @@ public final class WorkerJournal: @unchecked Sendable {
 
     public var highWater: UInt64 { lock.withLock { sequence } }
 
+    public var records: [WorkerJournalRecord] { lock.withLock { recoveredRecords } }
+
     private static func recover(
         descriptor: Int32, runID: String, workerID: String, limit: Int
-    ) throws -> (bytes: Int, sequence: UInt64) {
+    ) throws -> (bytes: Int, sequence: UInt64, records: [WorkerJournalRecord]) {
         var statValue = stat()
         guard fstat(descriptor, &statValue) == 0,
               (statValue.st_mode & S_IFMT) == S_IFREG,
@@ -96,6 +101,7 @@ public final class WorkerJournal: @unchecked Sendable {
         }
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         var prior: UInt64 = 0
+        var records: [WorkerJournalRecord] = []
         for line in existing.split(separator: 0x0a) {
             let record = try decoder.decode(WorkerJournalRecord.self, from: Data(line))
             guard record.runId == runID, record.workerInstanceId == workerID,
@@ -103,8 +109,9 @@ public final class WorkerJournal: @unchecked Sendable {
                 throw WorkerError.invalidPlan("invalid journal prefix")
             }
             prior = record.sequence
+            records.append(record)
         }
-        return (bytes, prior)
+        return (bytes, prior, records)
     }
 
     @discardableResult public func append(
@@ -137,6 +144,7 @@ public final class WorkerJournal: @unchecked Sendable {
                 throw WorkerError.backend("fsync journal: \(errno)")
             }
             bytes += data.count; sequence = record.sequence
+            recoveredRecords.append(record)
             return record
         }
     }

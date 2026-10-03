@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KoalaAPI
 import KoalaConfiguration
 import KoalaCore
 import KoalaManager
@@ -64,19 +65,21 @@ public struct ExecutionView: Codable, Equatable, Sendable {
     }
 }
 
-public actor ExecutionService {
+public actor ExecutionService: LocalWebSocketAttaching {
     private let store: StateStore
     private let lifecycle: LifecycleManager
     private let metadata: any ImageProcessMetadataProviding
     private let worker: any WorkerExecutionCommunicating
+    private let streams: any WorkerStreamConnecting
 
     public init(
         store: StateStore, lifecycle: LifecycleManager,
         metadata: any ImageProcessMetadataProviding,
-        worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient()
+        worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient(),
+        streams: any WorkerStreamConnecting = UnixWorkerStreamClient()
     ) {
         self.store = store; self.lifecycle = lifecycle
-        self.metadata = metadata; self.worker = worker
+        self.metadata = metadata; self.worker = worker; self.streams = streams
     }
 
     public func create(
@@ -156,6 +159,69 @@ public actor ExecutionService {
         do { return Self.view(try await store.execution(id: id)) }
         catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
         catch { throw ExecutionServiceError.resourceExhausted }
+    }
+
+    public func attach(_ request: APIRequest) async -> LocalWebSocketAttachResult {
+        let parts = request.path.split(separator: "/")
+        guard request.method == "GET", parts.count == 4,
+              parts[0] == "v1", parts[1] == "executions",
+              parts[3] == "attach",
+              request.query.keys.allSatisfy({ ["runId", "cursor", "write"].contains($0) }),
+              request.query.keys.contains("runId"),
+              request.query.keys.contains("write"),
+              let writeText = request.query["write"],
+              writeText == "true" || writeText == "false" else {
+            return Self.attachFailure(
+                status: 400, code: "INVALID_ARGUMENT",
+                message: "The attach request is invalid.", request: request)
+        }
+        let executionID = String(parts[2])
+        let runID = request.query["runId"]!
+        let cursor: UInt64?
+        if let raw = request.query["cursor"] {
+            guard let parsed = UInt64(raw) else {
+                return Self.attachFailure(
+                    status: 400, code: "INVALID_ARGUMENT",
+                    message: "The attach cursor is invalid.", request: request)
+            }
+            cursor = parsed
+        } else {
+            cursor = nil
+        }
+        do {
+            let execution = try await store.execution(id: executionID)
+            guard execution.runID == runID else {
+                return Self.attachFailure(
+                    status: 409, code: "STALE_RUN",
+                    message: "The requested execution run is no longer current.",
+                    request: request)
+            }
+            let session = try await lifecycle.withReadyWorker(
+                vmID: execution.vmID, runID: runID
+            ) { [streams] _, _, handle in
+                try await streams.connect(
+                    handle, executionID: executionID,
+                    afterSequence: cursor, wantsWrite: writeText == "true")
+            }
+            return .accepted(session)
+        } catch StateStoreError.notFound {
+            return Self.attachFailure(
+                status: 404, code: "NOT_FOUND",
+                message: "The requested execution was not found.", request: request)
+        } catch {
+            return Self.attachFailure(
+                status: 409, code: "STREAM_UNAVAILABLE",
+                message: "The execution stream cannot be attached.",
+                request: request)
+        }
+    }
+
+    private static func attachFailure(
+        status: Int, code: String, message: String, request: APIRequest
+    ) -> LocalWebSocketAttachResult {
+        .rejected(.failure(
+            status: status, code: code, message: message, retryable: status == 409,
+            requestID: request.requestID))
     }
 
     static func persist(

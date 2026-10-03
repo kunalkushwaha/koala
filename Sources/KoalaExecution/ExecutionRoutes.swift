@@ -37,6 +37,14 @@ public enum ExecutionRoutes {
                         headers: ["X-Request-ID": request.requestID])
                 } catch { return map(error, request) }
             },
+            APIRoute(
+                method: "GET", pathPattern: "/v1/executions/{id}/attach"
+            ) { request in
+                .failure(
+                    status: 400, code: "INVALID_ARGUMENT",
+                    message: "A valid WebSocket upgrade is required.",
+                    retryable: false, requestID: request.requestID)
+            },
         ]
     }
 

@@ -25,7 +25,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-swift test --scratch-path "$BUILD" 2>&1 | tee "$EVIDENCE/swift-test.txt"
+swift test --no-parallel --scratch-path "$BUILD" 2>&1 | tee "$EVIDENCE/swift-test.txt"
 swift build --product koala-api-fixture --scratch-path "$BUILD" \
   > "$EVIDENCE/swift-build.txt" 2>&1
 BIN="$BUILD/arm64-apple-macosx/debug/koala-api-fixture"

@@ -1,5 +1,9 @@
 import Darwin
 import Foundation
+@preconcurrency import NIOCore
+@preconcurrency import NIOHTTP1
+@preconcurrency import NIOPosix
+@preconcurrency import NIOWebSocket
 
 public final class LocalAPIServer: @unchecked Sendable {
     public static let maximumHeaderBytes = 64 * 1024
@@ -10,344 +14,225 @@ public final class LocalAPIServer: @unchecked Sendable {
     public let maximumActiveConnections: Int
 
     private let router: APIRouter
+    private let webSockets: (any LocalWebSocketAttaching)?
     private let stateLock = NSLock()
-    private let acceptQueue = DispatchQueue(label: "dev.koala.local-api.accept")
-    private var listener: Int32 = -1
-    private var running = false
+    private let admission: ConnectionAdmission
+    private let upgrades = UpgradeReservations()
+    private var group: MultiThreadedEventLoopGroup?
+    private var channel: Channel?
     private var starting = false
-    private var activeConnections = 0
     private var socketIdentity: (device: dev_t, inode: ino_t)?
 
     public init(
         socketURL: URL, expectedUID: uid_t = geteuid(), maximumActiveConnections: Int = 32,
-        router: APIRouter
+        router: APIRouter, webSockets: (any LocalWebSocketAttaching)? = nil
     ) {
         self.socketURL = socketURL
         self.expectedUID = expectedUID
         self.maximumActiveConnections = maximumActiveConnections
         self.router = router
+        self.webSockets = webSockets
+        self.admission = ConnectionAdmission(limit: maximumActiveConnections)
     }
 
     public func start() throws {
         stateLock.lock()
-        guard !running, !starting else {
+        guard channel == nil, !starting else {
             stateLock.unlock()
-            throw APIProtocolFailure(
-                status: 500, code: "INTERNAL", message: "Server already running.",
-                retryable: false)
+            throw failure("Server already running.")
         }
         starting = true
         stateLock.unlock()
-        var didStart = false
+        var completed = false
         defer {
-            if !didStart {
-                stateLock.lock()
-                starting = false
-                stateLock.unlock()
-            }
+            if !completed { stateLock.withLock { starting = false } }
         }
         guard maximumActiveConnections > 0 else {
-            throw APIProtocolFailure(
-                status: 500, code: "INTERNAL", message: "Invalid connection budget.",
-                retryable: false)
+            throw failure("Invalid connection budget.")
         }
         let directory = socketURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         try requireOwnedDirectory(directory)
-        guard chmod(directory.path, 0o700) == 0 else { throw posix("chmod runtime directory") }
+        guard chmod(directory.path, 0o700) == 0 else {
+            throw posix("chmod runtime directory")
+        }
         try removeOwnedStaleSocket()
 
-        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { throw posix("create unix socket") }
+        let eventLoops = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         do {
-            var noSignal: Int32 = 1
-            guard setsockopt(
-                descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
-                socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0 else {
-                throw posix("configure unix socket")
+            let bound = try ServerBootstrap(group: eventLoops)
+                .serverChannelOption(.backlog, value: Int32(maximumActiveConnections))
+                .childChannelInitializer { [self] child in configure(child) }
+                .bind(unixDomainSocketPath: socketURL.path).wait()
+            guard chmod(socketURL.path, 0o600) == 0 else {
+                throw posix("chmod unix socket")
             }
-            var address = try unixAddress(path: socketURL.path)
-            let addressLength = socklen_t(MemoryLayout<sockaddr_un>.size)
-            let bound = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(descriptor, $0, addressLength)
-                }
+            var information = stat()
+            guard lstat(socketURL.path, &information) == 0,
+                  (information.st_mode & S_IFMT) == S_IFSOCK else {
+                throw posix("inspect bound unix socket")
             }
-            guard bound == 0 else { throw posix("bind unix socket") }
-            guard chmod(socketURL.path, 0o600) == 0 else { throw posix("chmod unix socket") }
-            guard listen(descriptor, Int32(maximumActiveConnections)) == 0 else {
-                throw posix("listen unix socket")
+            stateLock.withLock {
+                group = eventLoops
+                channel = bound
+                starting = false
+                socketIdentity = (information.st_dev, information.st_ino)
             }
+            completed = true
         } catch {
-            close(descriptor)
-            unlink(socketURL.path)
+            try? eventLoops.syncShutdownGracefully()
+            _ = unlink(socketURL.path)
             throw error
         }
-        var information = stat()
-        guard lstat(socketURL.path, &information) == 0,
-              (information.st_mode & S_IFMT) == S_IFSOCK else {
-            close(descriptor)
-            unlink(socketURL.path)
-            throw posix("inspect bound unix socket")
-        }
-        let identity = (device: information.st_dev, inode: information.st_ino)
-        stateLock.lock()
-        listener = descriptor
-        running = true
-        starting = false
-        socketIdentity = identity
-        stateLock.unlock()
-        didStart = true
-        acceptQueue.async { [weak self] in self?.acceptLoop() }
     }
 
     public func stop() {
-        stateLock.lock()
-        let descriptor = listener
-        let identity = socketIdentity
-        listener = -1
-        running = false
-        socketIdentity = nil
-        stateLock.unlock()
-        if descriptor >= 0 {
-            shutdown(descriptor, SHUT_RDWR)
-            close(descriptor)
-        }
-        if descriptor >= 0, let identity { unlinkSocket(matching: identity) }
+        let stopped: (Channel?, MultiThreadedEventLoopGroup?, (dev_t, ino_t)?) =
+            stateLock.withLock {
+                let value = (channel, group, socketIdentity.map { ($0.device, $0.inode) })
+                channel = nil
+                group = nil
+                socketIdentity = nil
+                starting = false
+                return value
+            }
+        if let channel = stopped.0 { try? channel.close().wait() }
+        if let group = stopped.1 { try? group.syncShutdownGracefully() }
+        if let identity = stopped.2 { unlinkSocket(matching: identity) }
     }
 
     deinit { stop() }
 
-    private func acceptLoop() {
-        while true {
-            stateLock.lock()
-            let shouldRun = running
-            let descriptor = listener
-            stateLock.unlock()
-            guard shouldRun, descriptor >= 0 else { return }
-            var pollDescriptor = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            let polled = poll(&pollDescriptor, 1, 100)
-            if polled < 0 {
-                if errno == EINTR { continue }
-                return
-            }
-            guard polled > 0, pollDescriptor.revents & Int16(POLLIN) != 0 else { continue }
-            let connection = accept(descriptor, nil, nil)
-            guard connection >= 0 else {
-                if errno == EINTR { continue }
-                continue
-            }
-            configureTimeouts(connection)
-            var peerUID: uid_t = 0
-            var peerGID: gid_t = 0
-            guard getpeereid(connection, &peerUID, &peerGID) == 0,
-                  peerUID == expectedUID else {
-                let response = APIResponse.failure(
+    private func configure(_ channel: Channel) -> EventLoopFuture<Void> {
+        do {
+            let uid = try channel.pipeline.syncOperations
+                .withUnsafeTransportIfAvailable(of: CInt.self) { descriptor -> uid_t in
+                    var uid: uid_t = 0
+                    var gid: gid_t = 0
+                    guard getpeereid(descriptor, &uid, &gid) == 0 else {
+                        throw POSIXError(.EPERM)
+                    }
+                    return uid
+                }
+            guard let uid else { throw POSIXError(.ENOTSUP) }
+            guard uid == expectedUID else {
+                return configureHTTP(channel, peerUID: uid, fixedResponse: .failure(
                     status: 403, code: "UNAUTHORIZED_PEER",
                     message: "The local peer is not authorized.", retryable: false,
-                    requestID: UUID().uuidString.lowercased())
-                write(response, to: connection)
-                close(connection)
-                continue
+                    requestID: UUID().uuidString.lowercased()))
             }
-            guard admitConnection() else {
-                let response = APIResponse.failure(
+            guard admission.admit(ObjectIdentifier(channel)) else {
+                return configureHTTP(channel, peerUID: uid, fixedResponse: .failure(
                     status: 429, code: "RESOURCE_EXHAUSTED",
                     message: "The local API connection budget is exhausted.", retryable: true,
-                    requestID: UUID().uuidString.lowercased())
-                write(response, to: connection)
-                close(connection)
-                continue
+                    requestID: UUID().uuidString.lowercased()))
             }
-            Task.detached { [weak self] in
-                guard let self else { close(connection); return }
-                defer {
-                    close(connection)
-                    self.releaseConnection()
+            return channel.pipeline.addHandler(ConnectionReleaseHandler(
+                id: ObjectIdentifier(channel), admission: admission, upgrades: upgrades))
+                .flatMap {
+                    guard self.upgrades.begin(channel) else {
+                        return channel.eventLoop.makeFailedFuture(POSIXError(.ECONNABORTED))
+                    }
+                    return self.configureHTTP(channel, peerUID: uid, fixedResponse: nil)
                 }
+        } catch {
+            return channel.eventLoop.makeFailedFuture(error)
+        }
+    }
+
+    private func configureHTTP(
+        _ channel: Channel, peerUID: uid_t, fixedResponse: APIResponse?
+    ) -> EventLoopFuture<Void> {
+        let upgrader = NIOWebSocketServerUpgrader(
+            maxFrameSize: 256 * 1024,
+            shouldUpgrade: { [self] channel, head in
+                guard fixedResponse == nil, webSockets != nil else {
+                    return channel.eventLoop.makeSucceededFuture(nil)
+                }
+                guard targetsAttach(head) else {
+                    return channel.eventLoop.makeSucceededFuture(nil)
+                }
+                guard validUpgradeHead(head) else {
+                    upgrades.reject(channel, response: .failure(
+                        status: 400, code: "INVALID_ARGUMENT",
+                        message: "The WebSocket upgrade is invalid.", retryable: false,
+                        requestID: UUID().uuidString.lowercased()))
+                    return channel.eventLoop.makeSucceededFuture(nil)
+                }
+                let request: APIRequest
                 do {
-                    let request = try self.readRequest(from: connection, peerUID: peerUID)
-                    let response = await self.router.route(request)
-                    self.write(response, to: connection)
-                } catch let failure as APIProtocolFailure {
-                    self.write(.failure(
-                        status: failure.status, code: failure.code, message: failure.message,
-                        retryable: failure.retryable,
-                        requestID: UUID().uuidString.lowercased()), to: connection)
+                    request = try RequestBuilder.make(
+                        head: head, body: Data(), peerUID: peerUID)
                 } catch {
-                    self.write(.failure(
-                        status: 500, code: "INTERNAL",
-                        message: "The request could not be completed.", retryable: false,
-                        requestID: UUID().uuidString.lowercased()), to: connection)
+                    upgrades.reject(channel, response: Self.protocolResponse(error))
+                    return channel.eventLoop.makeSucceededFuture(nil)
                 }
-            }
+                return channel.eventLoop.makeFutureWithTask { [self] in
+                    guard let webSockets else { return nil }
+                    switch await webSockets.attach(request) {
+                    case .accepted(let session):
+                        guard upgrades.accept(channel, session: session) else {
+                            await session.detach()
+                            return nil
+                        }
+                        return HTTPHeaders()
+                    case .rejected(let response):
+                        upgrades.reject(channel, response: response)
+                        return nil
+                    }
+                }
+            },
+            upgradePipelineHandler: { [self] channel, _ in
+                guard let session = upgrades.takeSession(channel) else {
+                    return channel.eventLoop.makeFailedFuture(POSIXError(.EPROTO))
+                }
+                return channel.pipeline.removeHandler(name: "koala-http")
+                    .flatMap {
+                        channel.pipeline.addHandler(
+                            WebSocketSessionHandler(session: session))
+                    }
+            })
+        var limits = NIOHTTPDecoderLimitConfiguration()
+        limits.maxHeaderFieldSize = Self.maximumHeaderBytes
+        limits.maxHeaderListSize = Self.maximumHeaderBytes
+        limits.maxHeaderFieldCount = 256
+        return channel.pipeline.configureHTTPServerPipeline(
+            withPipeliningAssistance: false,
+            withServerUpgrade: ([upgrader], { _ in }),
+            withErrorHandling: false,
+            withDecoderLimitConfiguration: limits
+        ).flatMap {
+            channel.pipeline.addHandler(HTTPRequestHandler(
+                router: self.router, peerUID: peerUID,
+                fixedResponse: fixedResponse, upgrades: self.upgrades),
+                name: "koala-http")
         }
     }
 
-    private func admitConnection() -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        guard activeConnections < maximumActiveConnections else { return false }
-        activeConnections += 1
+    private func validUpgradeHead(_ head: HTTPRequestHead) -> Bool {
+        return head.method == .GET
+            && head.version == .http1_1
+            && head.headers["sec-websocket-extensions"].isEmpty
+            && head.headers["sec-websocket-protocol"].isEmpty
+            && validWebSocketKey(head.headers["sec-websocket-key"])
+            && head.headers["sec-websocket-version"] == ["13"]
+    }
+
+    private func targetsAttach(_ head: HTTPRequestHead) -> Bool {
+        let path = URLComponents(string: "http://koala.invalid\(head.uri)")?.path
+        let parts = path?.split(separator: "/")
+        return parts?.count == 4 && parts?[0] == "v1"
+            && parts?[1] == "executions" && parts?[3] == "attach"
+    }
+
+    private func validWebSocketKey(_ values: [String]) -> Bool {
+        guard values.count == 1,
+              let bytes = Data(base64Encoded: values[0]), bytes.count == 16 else {
+            return false
+        }
         return true
-    }
-
-    private func releaseConnection() {
-        stateLock.lock()
-        activeConnections = max(0, activeConnections - 1)
-        stateLock.unlock()
-    }
-
-    private func readRequest(from descriptor: Int32, peerUID: uid_t) throws -> APIRequest {
-        var data = Data()
-        let separator = Data("\r\n\r\n".utf8)
-        var headerRange: Range<Data.Index>?
-        while headerRange == nil {
-            guard data.count <= Self.maximumHeaderBytes else { throw headerTooLarge() }
-            data.append(try receive(descriptor, maximum: 16 * 1024))
-            headerRange = data.range(of: separator)
-        }
-        guard let headerRange else { throw malformed() }
-        guard headerRange.lowerBound <= Self.maximumHeaderBytes else { throw headerTooLarge() }
-        let headerData = data[..<headerRange.lowerBound]
-        guard let headerText = String(data: headerData, encoding: .utf8) else { throw malformed() }
-        let lines = headerText.components(separatedBy: "\r\n")
-        guard let first = lines.first else { throw malformed() }
-        let requestLine = first.split(separator: " ", omittingEmptySubsequences: false)
-        guard requestLine.count == 3, requestLine[2] == "HTTP/1.1" else { throw malformed() }
-        let method = String(requestLine[0])
-        let target = String(requestLine[1])
-        guard ["GET", "POST", "PUT", "DELETE"].contains(method),
-              target.first == "/", !target.contains("#") else { throw malformed() }
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { throw malformed() }
-            let name = line[..<colon].lowercased()
-            let value = line[line.index(after: colon)...]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard validHeaderName(name), validHeaderValue(value), headers[name] == nil else {
-                throw malformed()
-            }
-            headers[name] = value
-        }
-        guard headers["transfer-encoding"] == nil else {
-            throw APIProtocolFailure(
-                status: 400, code: "INVALID_ARGUMENT",
-                message: "Transfer-Encoding is not supported.", retryable: false)
-        }
-        if let encoding = headers["content-encoding"], encoding.lowercased() != "identity" {
-            throw APIProtocolFailure(
-                status: 400, code: "INVALID_ARGUMENT",
-                message: "Content compression is not supported.", retryable: false)
-        }
-        let contentLength: Int
-        if let raw = headers["content-length"] {
-            guard let parsed = Int(raw), parsed >= 0 else { throw malformed() }
-            contentLength = parsed
-        } else {
-            contentLength = 0
-        }
-        guard contentLength <= Self.maximumControlBodyBytes else {
-            throw APIProtocolFailure(
-                status: 413, code: "PAYLOAD_TOO_LARGE",
-                message: "The control request body exceeds 1 MiB.", retryable: false)
-        }
-        let bodyStart = headerRange.upperBound
-        var body = Data(data[bodyStart...])
-        guard body.count <= contentLength else {
-            throw APIProtocolFailure(
-                status: 400, code: "INVALID_ARGUMENT",
-                message: "HTTP request pipelining is not supported.", retryable: false)
-        }
-        while body.count < contentLength {
-            body.append(try receive(descriptor, maximum: min(16 * 1024, contentLength - body.count)))
-        }
-        guard let components = URLComponents(string: "http://koala.invalid\(target)"),
-              let path = components.url?.path else { throw malformed() }
-        var query: [String: String] = [:]
-        for item in components.queryItems ?? [] {
-            guard query[item.name] == nil else { throw malformed() }
-            query[item.name] = item.value ?? ""
-        }
-        return APIRequest(
-            method: method, path: path, query: query, headers: headers, body: body,
-            peerUID: UInt32(peerUID))
-    }
-
-    private func receive(_ descriptor: Int32, maximum: Int) throws -> Data {
-        var buffer = [UInt8](repeating: 0, count: maximum)
-        while true {
-            let count = Darwin.recv(descriptor, &buffer, maximum, 0)
-            if count > 0 { return Data(buffer.prefix(count)) }
-            if count == 0 {
-                throw APIProtocolFailure(
-                    status: 400, code: "INVALID_ARGUMENT",
-                    message: "The HTTP request ended unexpectedly.", retryable: false)
-            }
-            if errno == EINTR { continue }
-            throw posix("read unix socket")
-        }
-    }
-
-    private func write(_ response: APIResponse, to descriptor: Int32) {
-        let reason: String
-        switch response.status {
-        case 200: reason = "OK"
-        case 201: reason = "Created"
-        case 202: reason = "Accepted"
-        case 204: reason = "No Content"
-        case 400: reason = "Bad Request"
-        case 403: reason = "Forbidden"
-        case 404: reason = "Not Found"
-        case 409: reason = "Conflict"
-        case 412: reason = "Precondition Failed"
-        case 413: reason = "Payload Too Large"
-        case 429: reason = "Too Many Requests"
-        default: reason = "Internal Server Error"
-        }
-        var headers = response.headers
-        headers["Content-Length"] = String(response.body.count)
-        headers["Connection"] = "close"
-        var head = "HTTP/1.1 \(response.status) \(reason)\r\n"
-        for (name, value) in headers.sorted(by: { $0.key.lowercased() < $1.key.lowercased() }) {
-            guard !name.contains("\r"), !name.contains("\n"),
-                  !value.contains("\r"), !value.contains("\n") else { continue }
-            head += "\(name): \(value)\r\n"
-        }
-        head += "\r\n"
-        sendAll(Data(head.utf8) + response.body, to: descriptor)
-    }
-
-    private func sendAll(_ data: Data, to descriptor: Int32) {
-        data.withUnsafeBytes { bytes in
-            guard let base = bytes.baseAddress else { return }
-            var offset = 0
-            while offset < bytes.count {
-                let count = Darwin.send(descriptor, base.advanced(by: offset), bytes.count - offset, 0)
-                if count < 0 {
-                    if errno == EINTR { continue }
-                    return
-                }
-                if count == 0 { return }
-                offset += count
-            }
-        }
-    }
-
-    private func configureTimeouts(_ descriptor: Int32) {
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
-        _ = setsockopt(
-            descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
-            socklen_t(MemoryLayout.size(ofValue: timeout)))
-        _ = setsockopt(
-            descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout,
-            socklen_t(MemoryLayout.size(ofValue: timeout)))
-        var noSignal: Int32 = 1
-        _ = setsockopt(
-            descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
-            socklen_t(MemoryLayout.size(ofValue: noSignal)))
     }
 
     private func removeOwnedStaleSocket() throws {
@@ -358,9 +243,7 @@ public final class LocalAPIServer: @unchecked Sendable {
         }
         guard (information.st_mode & S_IFMT) == S_IFSOCK,
               information.st_uid == geteuid() else {
-            throw APIProtocolFailure(
-                status: 500, code: "INTERNAL",
-                message: "The configured socket path is not an owned socket.", retryable: false)
+            throw failure("The configured socket path is not an owned socket.")
         }
         let probe = socket(AF_UNIX, SOCK_STREAM, 0)
         guard probe >= 0 else { throw posix("probe unix socket") }
@@ -368,22 +251,20 @@ public final class LocalAPIServer: @unchecked Sendable {
         var address = try unixAddress(path: socketURL.path)
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                Darwin.connect(
+                    probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         if connected == 0 {
-            throw APIProtocolFailure(
-                status: 500, code: "INTERNAL",
-                message: "The configured Unix socket is already active.", retryable: false)
+            throw failure("The configured Unix socket is already active.")
         }
         let connectError = errno
         guard connectError == ECONNREFUSED || connectError == ENOENT else {
-            throw APIProtocolFailure(
-                status: 500, code: "INTERNAL",
-                message: "The configured Unix socket cannot be safely replaced.", retryable: false)
+            throw failure("The configured Unix socket cannot be safely replaced.")
         }
-        if connectError == ENOENT { return }
-        unlinkSocket(matching: (information.st_dev, information.st_ino))
+        if connectError != ENOENT {
+            unlinkSocket(matching: (information.st_dev, information.st_ino))
+        }
     }
 
     private func unlinkSocket(matching identity: (device: dev_t, inode: ino_t)) {
@@ -400,9 +281,7 @@ public final class LocalAPIServer: @unchecked Sendable {
         guard lstat(url.path, &information) == 0,
               (information.st_mode & S_IFMT) == S_IFDIR,
               information.st_uid == geteuid() else {
-            throw APIProtocolFailure(
-                status: 500, code: "INTERNAL",
-                message: "The runtime path must be an owned directory.", retryable: false)
+            throw failure("The runtime path must be an owned directory.")
         }
     }
 
@@ -410,9 +289,7 @@ public final class LocalAPIServer: @unchecked Sendable {
         let bytes = Array(path.utf8) + [0]
         let capacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
         guard bytes.count <= capacity else {
-            throw APIProtocolFailure(
-                status: 500, code: "INTERNAL",
-                message: "The Unix socket path is too long.", retryable: false)
+            throw failure("The Unix socket path is too long.")
         }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -425,33 +302,524 @@ public final class LocalAPIServer: @unchecked Sendable {
         return address
     }
 
-    private func malformed() -> APIProtocolFailure {
+    private func failure(_ message: String) -> APIProtocolFailure {
+        APIProtocolFailure(
+            status: 500, code: "INTERNAL", message: message, retryable: false)
+    }
+
+    private func posix(_ action: String) -> APIProtocolFailure {
+        failure("\(action) failed (errno \(errno)).")
+    }
+
+    fileprivate static func protocolResponse(_ error: Error) -> APIResponse {
+        if let failure = error as? APIProtocolFailure {
+            return .failure(
+                status: failure.status, code: failure.code, message: failure.message,
+                retryable: failure.retryable,
+                requestID: UUID().uuidString.lowercased())
+        }
+        return .failure(
+            status: 400, code: "INVALID_ARGUMENT",
+            message: "The HTTP request is malformed.", retryable: false,
+            requestID: UUID().uuidString.lowercased())
+    }
+}
+
+private final class ConnectionAdmission: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var ids: Set<ObjectIdentifier> = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func admit(_ id: ObjectIdentifier) -> Bool {
+        lock.withLock {
+            guard ids.count < limit else { return false }
+            ids.insert(id)
+            return true
+        }
+    }
+
+    func release(_ id: ObjectIdentifier) {
+        lock.withLock { _ = ids.remove(id) }
+    }
+}
+
+private final class UpgradeReservations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open: Set<ObjectIdentifier> = []
+    private var earlyClosed: Set<ObjectIdentifier> = []
+    private var sessions: [ObjectIdentifier: any LocalWebSocketSession] = [:]
+    private var rejections: [ObjectIdentifier: APIResponse] = [:]
+
+    func begin(_ channel: Channel) -> Bool {
+        lock.withLock {
+            let id = ObjectIdentifier(channel)
+            guard earlyClosed.remove(id) == nil else { return false }
+            open.insert(id)
+            return true
+        }
+    }
+
+    func accept(_ channel: Channel, session: any LocalWebSocketSession) -> Bool {
+        lock.withLock {
+            let id = ObjectIdentifier(channel)
+            guard open.contains(id) else { return false }
+            sessions[id] = session
+            return true
+        }
+    }
+
+    func reject(_ channel: Channel, response: APIResponse) {
+        lock.withLock {
+            let id = ObjectIdentifier(channel)
+            guard open.contains(id) else { return }
+            rejections[id] = response
+        }
+    }
+
+    func takeSession(_ channel: Channel) -> (any LocalWebSocketSession)? {
+        lock.withLock { sessions.removeValue(forKey: ObjectIdentifier(channel)) }
+    }
+
+    func takeRejection(_ channel: Channel) -> APIResponse? {
+        lock.withLock { rejections.removeValue(forKey: ObjectIdentifier(channel)) }
+    }
+
+    func discard(_ channel: Channel) -> (any LocalWebSocketSession)? {
+        lock.withLock {
+            let id = ObjectIdentifier(channel)
+            if open.remove(id) == nil { earlyClosed.insert(id) }
+            rejections.removeValue(forKey: id)
+            return sessions.removeValue(forKey: id)
+        }
+    }
+}
+
+private final class ConnectionReleaseHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = Any
+    private let id: ObjectIdentifier
+    private let admission: ConnectionAdmission
+    private let upgrades: UpgradeReservations
+
+    init(
+        id: ObjectIdentifier, admission: ConnectionAdmission,
+        upgrades: UpgradeReservations
+    ) {
+        self.id = id
+        self.admission = admission
+        self.upgrades = upgrades
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        context.fireChannelRead(data)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        admission.release(id)
+        if let session = upgrades.discard(context.channel) {
+            Task { await session.detach() }
+        }
+        context.fireChannelInactive()
+    }
+}
+
+private final class HTTPRequestHandler:
+    ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable
+{
+    typealias InboundIn = HTTPServerRequestPart
+    typealias OutboundOut = HTTPServerResponsePart
+
+    private let router: APIRouter
+    private let peerUID: uid_t
+    private let fixedResponse: APIResponse?
+    private let upgrades: UpgradeReservations
+    private var head: HTTPRequestHead?
+    private var body = Data()
+    private var failed = false
+    private var responded = false
+
+    init(
+        router: APIRouter, peerUID: uid_t, fixedResponse: APIResponse?,
+        upgrades: UpgradeReservations
+    ) {
+        self.router = router
+        self.peerUID = peerUID
+        self.fixedResponse = fixedResponse
+        self.upgrades = upgrades
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        switch unwrapInboundIn(data) {
+        case .head(let value):
+            guard head == nil else { failed = true; return }
+            head = value
+        case .body(var buffer):
+            guard !failed,
+                  body.count + buffer.readableBytes
+                    <= LocalAPIServer.maximumControlBodyBytes else {
+                failed = true
+                return
+            }
+            if let bytes = buffer.readBytes(length: buffer.readableBytes) {
+                body.append(contentsOf: bytes)
+            }
+        case .end:
+            respond(context)
+        }
+    }
+
+    private func respond(_ context: ChannelHandlerContext) {
+        guard !responded else { return }
+        responded = true
+        let response: EventLoopFuture<APIResponse>
+        if let fixedResponse {
+            response = context.eventLoop.makeSucceededFuture(fixedResponse)
+        } else if failed || head == nil {
+            response = context.eventLoop.makeSucceededFuture(.failure(
+                status: failed ? 413 : 400,
+                code: failed ? "PAYLOAD_TOO_LARGE" : "INVALID_ARGUMENT",
+                message: failed
+                    ? "The control request body exceeds 1 MiB."
+                    : "The HTTP request is malformed.",
+                retryable: false, requestID: UUID().uuidString.lowercased()))
+        } else if let rejected = upgrades.takeRejection(context.channel) {
+            response = context.eventLoop.makeSucceededFuture(rejected)
+        } else {
+            let current = head!
+            let bytes = body
+            response = context.eventLoop.makeFutureWithTask { [router, peerUID] in
+                do {
+                    return await router.route(try RequestBuilder.make(
+                        head: current, body: bytes, peerUID: peerUID))
+                } catch {
+                    return LocalAPIServer.protocolResponse(error)
+                }
+            }
+        }
+        let eventContext = EventLoopContext(context)
+        response.whenComplete { [weak self, eventContext] result in
+            guard let self else { return }
+            let value = (try? result.get()) ?? .failure(
+                status: 500, code: "INTERNAL",
+                message: "The request could not be completed.", retryable: false,
+                requestID: UUID().uuidString.lowercased())
+            self.write(value, context: eventContext.value)
+        }
+    }
+
+    private func write(_ response: APIResponse, context: ChannelHandlerContext) {
+        var headers = HTTPHeaders()
+        for (name, value) in response.headers {
+            headers.add(name: name, value: value)
+        }
+        headers.replaceOrAdd(
+            name: "content-length", value: String(response.body.count))
+        headers.replaceOrAdd(name: "connection", value: "close")
+        context.write(wrapOutboundOut(.head(.init(
+            version: .http1_1,
+            status: HTTPResponseStatus(statusCode: response.status),
+            headers: headers))), promise: nil)
+        if !response.body.isEmpty {
+            var buffer = context.channel.allocator.buffer(
+                capacity: response.body.count)
+            buffer.writeBytes(response.body)
+            context.write(
+                wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
+        }
+        let eventContext = EventLoopContext(context)
+        context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete {
+            [eventContext] _ in
+            eventContext.value.close(promise: nil)
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if let upgrade = error as? NIOWebSocketUpgradeError,
+           upgrade == .unsupportedWebSocketTarget {
+            return
+        }
+        if let upgrade = error as? NIOWebSocketUpgradeError,
+           upgrade == .invalidUpgradeHeader, !responded {
+            responded = true
+            write(.failure(
+                status: 400, code: "INVALID_ARGUMENT",
+                message: "The WebSocket upgrade is invalid.", retryable: false,
+                requestID: UUID().uuidString.lowercased()), context: context)
+            return
+        }
+        context.close(promise: nil)
+    }
+}
+
+private enum RequestBuilder {
+    static func make(
+        head: HTTPRequestHead, body: Data, peerUID: uid_t
+    ) throws -> APIRequest {
+        guard [HTTPMethod.GET, .POST, .PUT, .DELETE].contains(head.method),
+              head.version == .http1_1, head.uri.first == "/",
+              !head.uri.contains("#") else { throw malformed() }
+        var headers: [String: String] = [:]
+        for (name, value) in head.headers {
+            let key = name.lowercased()
+            guard headers[key] == nil else { throw malformed() }
+            headers[key] = value
+        }
+        guard headers["transfer-encoding"] == nil else {
+            throw APIProtocolFailure(
+                status: 400, code: "INVALID_ARGUMENT",
+                message: "Transfer-Encoding is not supported.", retryable: false)
+        }
+        if let encoding = headers["content-encoding"],
+           encoding.lowercased() != "identity" {
+            throw APIProtocolFailure(
+                status: 400, code: "INVALID_ARGUMENT",
+                message: "Content compression is not supported.", retryable: false)
+        }
+        guard body.count <= LocalAPIServer.maximumControlBodyBytes else {
+            throw APIProtocolFailure(
+                status: 413, code: "PAYLOAD_TOO_LARGE",
+                message: "The control request body exceeds 1 MiB.", retryable: false)
+        }
+        let components = URLComponents(
+            string: "http://koala.invalid\(head.uri)")
+        guard let path = components?.url?.path else { throw malformed() }
+        var query: [String: String] = [:]
+        for item in components?.queryItems ?? [] {
+            guard query[item.name] == nil else { throw malformed() }
+            query[item.name] = item.value ?? ""
+        }
+        return APIRequest(
+            method: head.method.rawValue, path: path, query: query,
+            headers: headers, body: body, peerUID: UInt32(peerUID))
+    }
+
+    private static func malformed() -> APIProtocolFailure {
         APIProtocolFailure(
             status: 400, code: "INVALID_ARGUMENT",
             message: "The HTTP request is malformed.", retryable: false)
     }
+}
 
-    private func validHeaderName(_ name: String) -> Bool {
-        let token = Set("!#$%&'*+-.^_`|~".utf8)
-        return !name.isEmpty && name.utf8.allSatisfy {
-            (0x30...0x39).contains($0) || (0x41...0x5a).contains($0)
-                || (0x61...0x7a).contains($0) || token.contains($0)
+private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = WebSocketFrame
+    typealias OutboundOut = WebSocketFrame
+
+    private let session: any LocalWebSocketSession
+    private var detached = false
+    private var pollTask: RepeatedTask?
+    private var pollInFlight = false
+    private var pendingOperations = 0
+    private var unwritableSince: NIODeadline?
+    private var closing = false
+
+    init(session: any LocalWebSocketSession) { self.session = session }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        run(context) { try await self.session.attached() }
+        let eventContext = EventLoopContext(context)
+        pollTask = context.eventLoop.scheduleRepeatedTask(
+            initialDelay: .milliseconds(20), delay: .milliseconds(20)
+        ) { [weak self, eventContext] _ in
+            let context = eventContext.value
+            guard let self, context.channel.isActive else { return }
+            guard context.channel.isWritable else {
+                if let since = self.unwritableSince {
+                    if NIODeadline.now() - since >= .seconds(5) {
+                        self.close(context, code: .policyViolation, force: true)
+                    }
+                } else {
+                    self.unwritableSince = .now()
+                }
+                return
+            }
+            self.unwritableSince = nil
+            guard !self.pollInFlight else { return }
+            self.pollInFlight = true
+            self.runMany(context, completion: { self.pollInFlight = false }) {
+                try await self.session.poll()
+            }
         }
     }
 
-    private func validHeaderValue(_ value: String) -> Bool {
-        value.utf8.allSatisfy { $0 == 0x09 || ($0 >= 0x20 && $0 != 0x7f) }
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !closing else { return }
+        let frame = unwrapInboundIn(data)
+        guard frame.maskKey != nil, frame.fin,
+              !frame.rsv1, !frame.rsv2, !frame.rsv3 else {
+            close(context, code: .protocolError)
+            return
+        }
+        switch frame.opcode {
+        case .binary:
+            let bytes = Data(buffer: frame.unmaskedData)
+            guard bytes.count <= (64 << 10) + 1 else {
+                close(context, code: .messageTooLarge)
+                return
+            }
+            runMany(context) {
+                try await self.session.receive(.binary(bytes))
+            }
+        case .text:
+            let bytes = Data(buffer: frame.unmaskedData)
+            guard bytes.count <= 256 << 10,
+                  String(data: bytes, encoding: .utf8) != nil else {
+                close(context, code: .dataInconsistentWithMessage)
+                return
+            }
+            runMany(context) {
+                try await self.session.receive(.text(bytes))
+            }
+        case .ping:
+            let payload = frame.unmaskedData
+            guard payload.readableBytes <= 125 else {
+                close(context, code: .protocolError)
+                return
+            }
+            context.writeAndFlush(wrapOutboundOut(.init(
+                fin: true, opcode: .pong, data: payload)), promise: nil)
+        case .pong:
+            break
+        case .connectionClose:
+            let payload = frame.unmaskedData
+            guard Self.validClosePayload(payload) else {
+                close(context, code: .protocolError)
+                return
+            }
+            closing = true
+            context.writeAndFlush(wrapOutboundOut(.init(
+                fin: true, opcode: .connectionClose, data: payload)))
+                .whenComplete { [eventContext = EventLoopContext(context)] _ in
+                    eventContext.value.close(promise: nil)
+                }
+        default:
+            close(context, code: .protocolError)
+        }
     }
 
-    private func headerTooLarge() -> APIProtocolFailure {
-        APIProtocolFailure(
-            status: 413, code: "PAYLOAD_TOO_LARGE",
-            message: "The HTTP request headers exceed 64 KiB.", retryable: false)
+    private func run(
+        _ context: ChannelHandlerContext,
+        operation: @escaping @Sendable () async throws -> LocalWebSocketOutbound
+    ) {
+        let eventContext = EventLoopContext(context)
+        context.eventLoop.makeFutureWithTask(operation).whenComplete {
+            [weak self, eventContext] result in
+            guard let self else { return }
+            let context = eventContext.value
+            switch result {
+            case .success(let output):
+                self.write(output, context: context)
+                context.flush()
+            case .failure:
+                self.close(context, code: .unexpectedServerError)
+            }
+        }
     }
 
-    private func posix(_ action: String) -> APIProtocolFailure {
-        APIProtocolFailure(
-            status: 500, code: "INTERNAL", message: "\(action) failed (errno \(errno)).",
-            retryable: false)
+    private func runMany(
+        _ context: ChannelHandlerContext,
+        completion: @escaping @Sendable () -> Void = {},
+        operation: @escaping @Sendable () async throws -> [LocalWebSocketOutbound]
+    ) {
+        guard pendingOperations < 16 else {
+            close(context, code: .policyViolation)
+            return
+        }
+        pendingOperations += 1
+        let eventContext = EventLoopContext(context)
+        context.eventLoop.makeFutureWithTask(operation).whenComplete {
+            [weak self, eventContext] result in
+            guard let self else { return }
+            let context = eventContext.value
+            self.pendingOperations -= 1
+            completion()
+            switch result {
+            case .success(let outputs):
+                outputs.forEach { self.write($0, context: context) }
+                context.flush()
+            case .failure:
+                self.close(context, code: .unexpectedServerError)
+            }
+        }
+    }
+
+    private func write(
+        _ output: LocalWebSocketOutbound, context: ChannelHandlerContext
+    ) {
+        let opcode: WebSocketOpcode
+        let data: Data
+        switch output {
+        case .binary(let value): opcode = .binary; data = value
+        case .text(let value): opcode = .text; data = value
+        }
+        var buffer = context.channel.allocator.buffer(capacity: data.count)
+        buffer.writeBytes(data)
+        context.write(wrapOutboundOut(.init(
+            fin: true, opcode: opcode, data: buffer)), promise: nil)
+    }
+
+    private func close(
+        _ context: ChannelHandlerContext, code: WebSocketErrorCode,
+        force: Bool = false
+    ) {
+        guard !closing else { return }
+        closing = true
+        var buffer = context.channel.allocator.buffer(capacity: 2)
+        buffer.write(webSocketErrorCode: code)
+        let frame = wrapOutboundOut(WebSocketFrame(
+            fin: true, opcode: .connectionClose, data: buffer))
+        if force {
+            context.writeAndFlush(frame, promise: nil)
+            context.close(promise: nil)
+        } else {
+            let eventContext = EventLoopContext(context)
+            context.writeAndFlush(frame)
+                .whenComplete { [eventContext] _ in
+                    eventContext.value.close(promise: nil)
+                }
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        detach()
+        context.fireChannelInactive()
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) { detach() }
+
+    private func detach() {
+        guard !detached else { return }
+        detached = true
+        pollTask?.cancel()
+        Task { await session.detach() }
+    }
+
+    private static func validClosePayload(_ payload: ByteBuffer) -> Bool {
+        if payload.readableBytes == 0 { return true }
+        guard payload.readableBytes >= 2,
+              let code: UInt16 = payload.getInteger(at: payload.readerIndex),
+              (code == 1000 || (1001...1003).contains(code)
+                || (1007...1011).contains(code) || (3000...4999).contains(code)) else {
+            return false
+        }
+        let reasonStart = payload.readerIndex + 2
+        let reason = payload.getBytes(
+            at: reasonStart, length: payload.writerIndex - reasonStart) ?? []
+        return String(bytes: reason, encoding: .utf8) != nil
+    }
+}
+
+// NIO invokes these captures only on the context's event loop. The wrapper
+// records that confinement for Swift's sendability checker without exposing
+// the context outside this transport implementation.
+private struct EventLoopContext: @unchecked Sendable {
+    let value: ChannelHandlerContext
+    init(_ value: ChannelHandlerContext) { self.value = value }
+}
+
+private extension Data {
+    init(buffer: ByteBuffer) {
+        var copy = buffer
+        self.init(copy.readBytes(length: copy.readableBytes) ?? [])
     }
 }

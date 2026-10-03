@@ -171,14 +171,14 @@ public final class WorkerControlServer: @unchecked Sendable {
         }
     }
 
-    static func readFrame(_ descriptor: Int32) throws -> Data {
+    public static func readFrame(_ descriptor: Int32) throws -> Data {
         let header = try readExactly(4, from: descriptor)
         let count = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
         guard count > 0, count <= 1 << 20 else { throw WorkerError.authenticationFailed }
         return try readExactly(Int(count), from: descriptor)
     }
 
-    static func writeFrame(_ data: Data, to descriptor: Int32) throws {
+    public static func writeFrame(_ data: Data, to descriptor: Int32) throws {
         guard !data.isEmpty, data.count <= 1 << 20 else { throw WorkerError.authenticationFailed }
         let count = UInt32(data.count)
         var framed = Data([

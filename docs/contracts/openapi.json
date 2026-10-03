@@ -188,20 +188,51 @@
     "/v1/executions/{id}/attach": {
       "get": {
         "operationId": "get_v1_executions_id_attach",
-        "responses": {
-          "200": {
-            "description": "Success"
+        "parameters": [
+          {
+            "in": "query",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           },
-          "202": {
-            "description": "Accepted"
+          {
+            "in": "query",
+            "name": "write",
+            "required": true,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols"
           },
           "400": {
             "description": "Invalid request"
           },
+          "404": {
+            "description": "Execution not found"
+          },
           "409": {
             "description": "Conflict"
+          },
+          "429": {
+            "description": "Stream capacity exhausted"
           }
         },
+        "x-koala-stream-contract": "execution-stream-websocket.md",
         "x-koala-stream-schema": "websocket-v1"
       },
       "parameters": [

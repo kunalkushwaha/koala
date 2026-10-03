@@ -100,6 +100,26 @@ private actor TestExecutions: WorkerExecutionCommunicating {
 
 private enum TestExecutionError: Error { case receiptLost }
 
+private actor TestAttachSession: LocalWebSocketSession {
+    func attached() async throws -> LocalWebSocketOutbound { .text(Data()) }
+    func receive(_ message: LocalWebSocketInbound) async throws
+        -> [LocalWebSocketOutbound] { [] }
+    func poll() async throws -> [LocalWebSocketOutbound] { [] }
+    func detach() async {}
+}
+
+private actor TestStreams: WorkerStreamConnecting {
+    private(set) var connections: [(String, UInt64?, Bool)] = []
+    func connect(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        afterSequence: UInt64?, wantsWrite: Bool
+    ) async throws -> any LocalWebSocketSession {
+        connections.append((executionID, afterSequence, wantsWrite))
+        return TestAttachSession()
+    }
+    func count() -> Int { connections.count }
+}
+
 private struct ExecutionFixture {
     let root: URL
     let store: StateStore
@@ -308,6 +328,59 @@ private func status(
     #expect(json.keys.contains("signal"))
     #expect(json["signal"] is NSNull)
     #expect(json.keys.contains("deadlineAt"))
+}
+
+@Test func attachAuthorizesDurableExecutionAndCurrentRunBeforeReservation() async throws {
+    let worker = TestExecutions()
+    let streams = TestStreams()
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker, streams: streams)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let receipt = try await service.create(
+        vmID: vmID,
+        input: AdditionalExecutionInput(
+            runID: fixture.handle.runID, arguments: ["/bin/true"]),
+        idempotencyKey: nil)
+
+    let stale = await service.attach(APIRequest(
+        method: "GET", path: "/v1/executions/\(receipt.executionId)/attach",
+        query: ["runId": "stale", "write": "false"]))
+    guard case .rejected(let staleResponse) = stale else {
+        Issue.record("stale run was accepted")
+        return
+    }
+    #expect(staleResponse.status == 409)
+    #expect(await streams.count() == 0)
+
+    let invalid = await service.attach(APIRequest(
+        method: "GET", path: "/v1/executions/\(receipt.executionId)/attach",
+        query: [
+            "runId": fixture.handle.runID, "write": "true", "cursor": "invalid",
+        ]))
+    guard case .rejected(let invalidResponse) = invalid else {
+        Issue.record("invalid cursor was accepted")
+        return
+    }
+    #expect(invalidResponse.status == 400)
+    #expect(await streams.count() == 0)
+
+    let current = await service.attach(APIRequest(
+        method: "GET", path: "/v1/executions/\(receipt.executionId)/attach",
+        query: [
+            "runId": fixture.handle.runID, "write": "true", "cursor": "41",
+        ]))
+    guard case .accepted = current else {
+        Issue.record("current execution attach was rejected")
+        return
+    }
+    #expect(await streams.count() == 1)
+    #expect(await streams.connections.first?.0 == receipt.executionId)
+    #expect(await streams.connections.first?.1 == 41)
+    #expect(await streams.connections.first?.2 == true)
 }
 
 @Test func modeLifecycleStartsStopsAndSkipsPrimaryAsSpecified() async throws {

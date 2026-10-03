@@ -63,6 +63,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", exact: "2.103.0"),
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
     ],
     targets: [
@@ -75,7 +76,13 @@ let package = Package(
         ),
         .target(
             name: "KoalaAPI",
-            dependencies: ["KoalaCore"]
+            dependencies: [
+                "KoalaCore",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
+            ]
         ),
         .target(
             name: "KoalaConfiguration",
@@ -293,7 +300,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaManagerTests",
-            dependencies: ["KoalaCore", "KoalaManager"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaManager", "KoalaWorker"]
         ),
         .testTarget(
             name: "KoalaRuntimeTests",

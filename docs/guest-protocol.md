@@ -80,6 +80,13 @@ separate. PTY mode uses one merged output channel and the terminal flag. The
 status wrapper places the target in its own process group and forwards the four
 allowed signals to that group before persisting the target's exact result.
 
+For cancellation, the host identifies only the execution UUID. The worker sends
+TERM to that wrapper-owned group, waits the bounded host grace period, then sends
+KILL if no terminal observation arrived. Concurrent or replayed host requests
+share the execution identity and cannot select a guest PID. The worker journals
+the TERM/KILL sequence without argv or environment data; if control is
+unavailable, the manager stops the whole VM and waits for confirmed teardown.
+
 File-entry metadata permits relative names, regular files, directories and bounded safe relative symlinks. Reject absolute paths, `..`, unsupported special files, conflicting entries, oversized totals and checksum mismatch. For guest-to-host copies, the host CLI owns destination traversal and no-follow checks; guest validation is insufficient. Secrets, when explicitly granted, use bounded memory-only setup streams and guest tmpfs destinations, excluded from replay journals and protocol logs. Broker-only guests receive no such streams.
 
 ## Reconnection and failure

@@ -428,6 +428,7 @@ public struct ExecutionAcceptance: Sendable {
     public let canonicalRequest: Data
     public let requestDigest: String
     public let createdAt: String
+    public let deadlineAt: String?
     public let readyGuestChannel: Bool
     public let idempotencyScope: String?
     public let idempotencyKey: String?
@@ -435,15 +436,60 @@ public struct ExecutionAcceptance: Sendable {
     public init(
         id: String, vmID: String, runID: String, operationID: String,
         kind: ExecutionKind, canonicalRequest: Data, requestDigest: String,
-        createdAt: String, readyGuestChannel: Bool,
+        createdAt: String, deadlineAt: String? = nil, readyGuestChannel: Bool,
         idempotencyScope: String? = nil, idempotencyKey: String? = nil
     ) {
         self.id = id; self.vmID = vmID; self.runID = runID
         self.operationID = operationID; self.kind = kind
         self.canonicalRequest = canonicalRequest; self.requestDigest = requestDigest
-        self.createdAt = createdAt; self.readyGuestChannel = readyGuestChannel
+        self.createdAt = createdAt; self.deadlineAt = deadlineAt
+        self.readyGuestChannel = readyGuestChannel
         self.idempotencyScope = idempotencyScope; self.idempotencyKey = idempotencyKey
     }
+}
+
+public enum ExecutionEnforcementCheckpoint: String, Codable, Sendable {
+    case accepted
+    case termSent = "term-sent"
+    case killSent = "kill-sent"
+    case vmStopping = "vm-stopping"
+    case completed
+}
+
+public struct ExecutionEnforcementSnapshot: Codable, Equatable, Sendable {
+    public let executionID: String
+    public let operationID: String
+    public let reason: ExecutionReason
+    public let checkpoint: ExecutionEnforcementCheckpoint
+    public let requestedAt: String
+    public let completedAt: String?
+}
+
+public struct ExecutionEnforcementAcceptance: Sendable {
+    public let executionID: String
+    public let operationID: String
+    public let reason: ExecutionReason
+    public let requestedAt: String
+    public let idempotencyScope: String?
+    public let idempotencyKey: String?
+    public let requestDigest: String?
+
+    public init(
+        executionID: String, operationID: String, reason: ExecutionReason,
+        requestedAt: String, idempotencyScope: String? = nil,
+        idempotencyKey: String? = nil, requestDigest: String? = nil
+    ) {
+        self.executionID = executionID; self.operationID = operationID
+        self.reason = reason; self.requestedAt = requestedAt
+        self.idempotencyScope = idempotencyScope; self.idempotencyKey = idempotencyKey
+        self.requestDigest = requestDigest
+    }
+}
+
+public struct ExecutionEnforcementAcceptanceResult: Sendable {
+    public let enforcement: ExecutionEnforcementSnapshot
+    public let operation: OperationSnapshot
+    public let replayed: Bool
 }
 
 public struct ExecutionSnapshot: Codable, Equatable, Sendable {

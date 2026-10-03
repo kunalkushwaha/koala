@@ -75,6 +75,7 @@ let package = Package(
             resources: [
                 .copy("Resources/state-v1.sql"),
                 .copy("Resources/state-v2.sql"),
+                .copy("Resources/state-v3.sql"),
             ]
         ),
         .target(

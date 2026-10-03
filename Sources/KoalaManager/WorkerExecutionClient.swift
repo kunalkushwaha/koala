@@ -24,6 +24,16 @@ public struct UnixWorkerExecutionClient: WorkerExecutionCommunicating, Sendable 
             kind: kind, requestDigest: requestDigest, spec: nil)
     }
 
+    public func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        try await request(
+            operation: "execution-cancel", handle: handle,
+            executionID: executionID, kind: kind,
+            requestDigest: requestDigest, spec: nil)
+    }
+
     private func request(
         operation: String, handle: ManagedWorkerHandle, executionID: String,
         kind: WorkerExecutionKind, requestDigest: String, spec: WorkerExecutionSpec?

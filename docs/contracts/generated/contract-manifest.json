@@ -11,6 +11,16 @@
       "sizeBytes": 1886
     },
     {
+      "path": "state-v2.sql",
+      "sha256": "184543b710e094a5369542652c3fde38a9822d9c4c63794fe7f70791134b7b6f",
+      "sizeBytes": 545
+    },
+    {
+      "path": "state-v3.sql",
+      "sha256": "57985a84354101370359fff5c5b42468adb698a1046ec4b5826181871808680e",
+      "sizeBytes": 626
+    },
+    {
       "path": "state.sql",
       "sha256": "bc915142532ae32b2199f44a5f4fc321ee34fb0b987520b2c69671e9d56b0192",
       "sizeBytes": 8121
@@ -57,8 +67,8 @@
     },
     {
       "path": "schemas/worker-execution.schema.json",
-      "sha256": "8aacde43522b065dfae353fc3c1f83430e1df9b34d68b9070a5c480493ac2836",
-      "sizeBytes": 5580
+      "sha256": "39b303a9f7e7c422ad01e9ec449378cf3a7f5c01f5f06306b81e24cc3ca97cd2",
+      "sizeBytes": 5612
     },
     {
       "path": "schemas/worker-ipc.schema.json",
@@ -191,6 +201,6 @@
       "sizeBytes": 832
     }
   ],
-  "generatorVersion": 3,
+  "generatorVersion": 4,
   "schemaVersion": 1
 }

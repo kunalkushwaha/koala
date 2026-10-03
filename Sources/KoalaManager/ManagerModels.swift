@@ -91,6 +91,19 @@ public protocol WorkerExecutionCommunicating: Sendable {
         _ handle: ManagedWorkerHandle, executionID: String,
         kind: WorkerExecutionKind, requestDigest: String
     ) async throws -> WorkerExecutionStatus
+    func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus
+}
+
+public extension WorkerExecutionCommunicating {
+    func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        throw ManagerError.control("execution cancellation unavailable")
+    }
 }
 
 public protocol WorkerJournalReading: Sendable {

@@ -6,21 +6,31 @@ import Testing
 private actor ExecutionBackendProbe: GuestExecutionBackend {
     var starts = 0
     var queries = 0
+    var cancellations = 0
     var startObservation: GuestExecutionObservation
     var queryObservation: GuestExecutionObservation
     let startDelayNanoseconds: UInt64
     let queryDelayNanoseconds: UInt64
+    let cancellation: GuestExecutionCancellationResult
+    let cancellationDelayNanoseconds: UInt64
 
     init(
         start: GuestExecutionObservation = .running(
             observedAt: "2027-01-01T00:00:01.000Z"),
         query: GuestExecutionObservation = .unknown,
         startDelayNanoseconds: UInt64 = 0,
-        queryDelayNanoseconds: UInt64 = 0
+        queryDelayNanoseconds: UInt64 = 0,
+        cancellation: GuestExecutionCancellationResult = .init(
+            observation: .signaled(
+                signal: 15, observedAt: "2027-01-01T00:00:03.000Z"),
+            killSent: false),
+        cancellationDelayNanoseconds: UInt64 = 0
     ) {
         startObservation = start; queryObservation = query
         self.startDelayNanoseconds = startDelayNanoseconds
         self.queryDelayNanoseconds = queryDelayNanoseconds
+        self.cancellation = cancellation
+        self.cancellationDelayNanoseconds = cancellationDelayNanoseconds
     }
 
     func start(
@@ -40,7 +50,18 @@ private actor ExecutionBackendProbe: GuestExecutionBackend {
         queries += 1; return queryObservation
     }
 
+    func cancel(
+        executionID: String, graceNanoseconds: UInt64
+    ) async throws -> GuestExecutionCancellationResult {
+        cancellations += 1
+        if cancellationDelayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: cancellationDelayNanoseconds)
+        }
+        return cancellation
+    }
+
     func counts() -> (Int, Int) { (starts, queries) }
+    func cancellationCount() -> Int { cancellations }
 }
 
 private actor ImmediateStreamingBackend: GuestExecutionBackend {
@@ -180,6 +201,40 @@ private actor ImmediateStreamingBackend: GuestExecutionBackend {
     #expect(await recoveredBackend.counts() == (0, 1))
 }
 
+@Test func concurrentCancellationIssuesOneTermKillSequenceAndOneResult() async throws {
+    let (root, journal) = try executionJournal("cancel-dedup")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backend = ExecutionBackendProbe(
+        cancellation: .init(
+            observation: .signaled(
+                signal: 9, observedAt: "2027-01-01T00:00:05.000Z"),
+            killSent: true),
+        cancellationDelayNanoseconds: 30_000_000)
+    let engine = try WorkerExecutionEngine(
+        journal: journal, backend: backend,
+        cancellationGraceNanoseconds: 1)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/sleep", "100"])
+    let digest = try spec.digest()
+    _ = try await engine.start(
+        executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    try await withThrowingTaskGroup(of: WorkerExecutionStatus.self) { group in
+        for _ in 0..<16 {
+            group.addTask {
+                try await engine.cancel(executionID: id, requestDigest: digest)
+            }
+        }
+        for try await result in group {
+            #expect(result.state == .completed)
+            #expect(result.reason == .signaled && result.signal == 9)
+        }
+    }
+    #expect(await backend.cancellationCount() == 1)
+    #expect(journal.records.filter { $0.kind == "execution-cancel-term" }.count == 1)
+    #expect(journal.records.filter { $0.kind == "execution-cancel-kill" }.count == 1)
+    #expect(journal.records.filter { $0.kind == "execution-result" }.count == 1)
+}
+
 private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
     let root = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(
         "kw1-\(name)-\(UUID().uuidString.prefix(8).lowercased())")
@@ -316,6 +371,18 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
         WorkerExecutionResponse.self, from: queryResponseData)
     #expect(authenticator.verifyExecutionResponse(queryResponse, nonce: queryNonce))
     #expect(queryResponse.status.state == .running)
+    let cancelNonce = String(repeating: "f", count: 32)
+    let cancel = WorkerExecutionRequest(
+        operation: "execution-cancel", runId: "run-execution", executionId: id,
+        kind: .exec, requestDigest: digest, nonce: cancelNonce,
+        proof: authenticator.executionProof(
+            operation: "execution-cancel", executionID: id,
+            kind: .exec, requestDigest: digest, nonce: cancelNonce), spec: nil)
+    let cancelResponseData = try await endpoint.handle(encoder.encode(cancel))
+    let cancelResponse = try JSONDecoder().decode(
+        WorkerExecutionResponse.self, from: cancelResponseData)
+    #expect(authenticator.verifyExecutionResponse(cancelResponse, nonce: cancelNonce))
+    #expect(cancelResponse.status.reason == .signaled)
     let tamperedNonce = String(repeating: "e", count: 32)
     let tamperedKind = WorkerExecutionRequest(
         operation: "execution-query", runId: "run-execution", executionId: id,

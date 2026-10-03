@@ -37,14 +37,16 @@ private struct ExecutionStateFixture {
         id: String = UUID().uuidString.lowercased(),
         operationID: String = UUID().uuidString.lowercased(),
         kind: ExecutionKind = .exec, marker: String = "one",
-        ready: Bool = true, idempotencyKey: String? = nil
+        ready: Bool = true, idempotencyKey: String? = nil,
+        deadlineAt: String? = nil
     ) -> ExecutionAcceptance {
         let canonical = Data("{\"argv\":[\"/bin/echo\",\"\(marker)\"]}".utf8)
         return ExecutionAcceptance(
             id: id, vmID: vmID, runID: runID, operationID: operationID,
             kind: kind, canonicalRequest: canonical,
             requestDigest: Self.digest(canonical),
-            createdAt: "2027-01-01T00:00:04.000Z", readyGuestChannel: ready,
+            createdAt: "2027-01-01T00:00:04.000Z", deadlineAt: deadlineAt,
+            readyGuestChannel: ready,
             idempotencyScope: idempotencyKey.map { _ in "execution:\(vmID)" },
             idempotencyKey: idempotencyKey)
     }
@@ -197,7 +199,86 @@ private struct ExecutionStateFixture {
         repository.appendingPathComponent("docs/contracts/state-v2.sql")))
     let fixture = try await ExecutionStateFixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    #expect(try await fixture.store.inspect().schemaVersion == 2)
+    #expect(try await fixture.store.inspect().schemaVersion == 3)
+}
+
+@Test func stateV3MigrationMatchesContractAndPersistsImmutableDeadline() async throws {
+    let file = URL(fileURLWithPath: #filePath)
+    let repository = file.deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+    #expect(try StateStore.bundledMigrationData(version: 3) == Data(contentsOf:
+        repository.appendingPathComponent("docs/contracts/state-v3.sql")))
+    let fixture = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let first = fixture.acceptance(
+        idempotencyKey: "deadline",
+        deadlineAt: "2027-01-01T00:01:04.000Z")
+    let accepted = try await fixture.store.beginExecution(first)
+    let replayed = try await fixture.store.beginExecution(fixture.acceptance(
+        idempotencyKey: "deadline",
+        deadlineAt: "2027-01-01T01:00:04.000Z"))
+    #expect(accepted.execution.deadlineAt == "2027-01-01T00:01:04.000Z")
+    #expect(replayed.replayed)
+    #expect(replayed.execution.id == accepted.execution.id)
+    #expect(replayed.execution.deadlineAt == accepted.execution.deadlineAt)
+    #expect(try await fixture.store.nonterminalExecutionsWithDeadlines().map(\.id)
+        == [accepted.execution.id])
+}
+
+@Test func enforcementFirstReasonWinsAndPreservesGuestSignalEvidence() async throws {
+    let fixture = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let request = fixture.acceptance(idempotencyKey: "work")
+    _ = try await fixture.store.beginExecution(request)
+    let cancelID = "11111111-1111-4111-8111-111111111111"
+    let accepted = try await fixture.store.beginExecutionEnforcement(
+        ExecutionEnforcementAcceptance(
+            executionID: request.id, operationID: cancelID,
+            reason: .cancelled, requestedAt: "2027-01-01T00:00:05.000Z",
+            idempotencyScope: "execution-cancel:\(request.id)",
+            idempotencyKey: "cancel", requestDigest: String(repeating: "a", count: 64)))
+    #expect(!accepted.replayed && accepted.enforcement.checkpoint == .accepted)
+    let timeoutReplay = try await fixture.store.beginExecutionEnforcement(
+        ExecutionEnforcementAcceptance(
+            executionID: request.id,
+            operationID: "22222222-2222-4222-8222-222222222222",
+            reason: .timedOut, requestedAt: "2027-01-01T00:00:06.000Z"))
+    #expect(timeoutReplay.replayed)
+    #expect(timeoutReplay.enforcement.reason == .cancelled)
+    #expect(timeoutReplay.operation.id == cancelID)
+    _ = try await fixture.store.advanceExecutionEnforcement(
+        executionID: request.id, checkpoint: .termSent)
+    await #expect(throws: StateStoreError.self) {
+        try await fixture.store.advanceExecutionEnforcement(
+            executionID: request.id, checkpoint: .accepted)
+    }
+    _ = try await fixture.store.finishExecution(
+        id: request.id, requestDigest: request.requestDigest,
+        evidence: ExecutionResultEvidence(
+            reason: .signaled, signal: 15,
+            observedAt: "2027-01-01T00:00:07.000Z",
+            idempotencyExpiresAt: "2027-01-02T00:00:07.000Z"))
+    let pending = try await fixture.store.execution(id: request.id)
+    #expect(pending.state == .pending)
+    #expect(pending.exitCode == nil && pending.signal == nil)
+    await #expect(throws: StateStoreError.self) {
+        try await fixture.store.finishExecution(
+            id: request.id, requestDigest: request.requestDigest,
+            evidence: ExecutionResultEvidence(
+                reason: .signaled, signal: 9,
+                observedAt: "2027-01-01T00:00:07.000Z",
+                idempotencyExpiresAt: "2027-01-02T00:00:07.000Z"))
+    }
+    let completed = try await fixture.store.completeExecutionEnforcement(
+        executionID: request.id, requestDigest: request.requestDigest,
+        observedAt: "2027-01-01T00:00:08.000Z",
+        vmStopped: false, idempotencyExpiresAt: "2027-01-02T00:00:08.000Z")
+    #expect(completed.state == .failed && completed.reason == .cancelled)
+    #expect(completed.exitCode == nil && completed.signal == 15)
+    #expect(!completed.vmStoppedForEnforcement)
+    #expect(try await fixture.store.executionEnforcement(executionID: request.id)?.checkpoint
+        == .completed)
+    #expect(try await fixture.store.operation(id: cancelID).state == .succeeded)
 }
 
 @Test func existingStateV1MigratesWithBackupAndPrimaryIndex() async throws {
@@ -220,6 +301,6 @@ private struct ExecutionStateFixture {
     }
     let store = try StateStore(root: root)
     let inspection = try await store.inspect()
-    #expect(inspection.schemaVersion == 2 && inspection.backupCount == 1)
+    #expect(inspection.schemaVersion == 3 && inspection.backupCount == 1)
     #expect(inspection.integrityCheck == "ok" && inspection.foreignKeyViolationCount == 0)
 }

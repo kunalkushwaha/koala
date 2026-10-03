@@ -21,6 +21,15 @@ private struct RawMigration: Codable {
     let intentTableCount: Int
 }
 
+private struct EnforcementInspection: Codable {
+    let deadlineAt: String?
+    let replayPreservedDeadline: Bool
+    let reason: String?
+    let observedSignal: Int32?
+    let checkpoint: String?
+    let operationState: String?
+}
+
 private struct Report: Codable {
     let schemaVersion: Int
     let beforeCrashExit: Int32
@@ -32,6 +41,7 @@ private struct Report: Codable {
     let migratedVersion: Int
     let migrationBackupCount: Int
     let migrationIntegrity: String
+    let enforcement: EnforcementInspection
 }
 
 private func canonicalRequest() -> Data {
@@ -42,13 +52,46 @@ private func digest(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
-private func acceptance() -> ExecutionAcceptance {
+private func acceptance(deadlineAt: String? = nil) -> ExecutionAcceptance {
     let request = canonicalRequest()
     return ExecutionAcceptance(
         id: executionID, vmID: vmID, runID: runID, operationID: operationID,
         kind: .primary, canonicalRequest: request, requestDigest: digest(request),
-        createdAt: "2027-01-01T00:00:04.000Z", readyGuestChannel: true,
+        createdAt: "2027-01-01T00:00:04.000Z", deadlineAt: deadlineAt,
+        readyGuestChannel: true,
         idempotencyScope: "execution:\(vmID)", idempotencyKey: "w01a-key")
+}
+
+private func exerciseEnforcement(_ root: URL) async throws -> EnforcementInspection {
+    let store = try StateStore(root: root)
+    let deadline = "2027-01-01T00:01:04.000Z"
+    _ = try await store.beginExecution(acceptance(deadlineAt: deadline))
+    let replay = try await store.beginExecution(
+        acceptance(deadlineAt: "2027-01-01T01:00:04.000Z"))
+    let enforcementID = "44444444-4444-4444-8444-444444444444"
+    _ = try await store.beginExecutionEnforcement(ExecutionEnforcementAcceptance(
+        executionID: executionID, operationID: enforcementID,
+        reason: .cancelled, requestedAt: "2027-01-01T00:00:05.000Z"))
+    _ = try await store.advanceExecutionEnforcement(
+        executionID: executionID, checkpoint: .termSent)
+    _ = try await store.finishExecution(
+        id: executionID, requestDigest: digest(canonicalRequest()),
+        evidence: ExecutionResultEvidence(
+            reason: .signaled, signal: 15,
+            observedAt: "2027-01-01T00:00:06.000Z",
+            idempotencyExpiresAt: "2027-01-02T00:00:06.000Z"))
+    let result = try await store.completeExecutionEnforcement(
+        executionID: executionID, requestDigest: digest(canonicalRequest()),
+        observedAt: "2027-01-01T00:00:07.000Z", observedSignal: 15,
+        vmStopped: false, idempotencyExpiresAt: "2027-01-02T00:00:07.000Z")
+    let enforcement = try await store.executionEnforcement(executionID: executionID)
+    let operation = try await store.operation(id: enforcementID)
+    return EnforcementInspection(
+        deadlineAt: result.deadlineAt,
+        replayPreservedDeadline: replay.execution.deadlineAt == deadline,
+        reason: result.reason?.rawValue, observedSignal: result.signal,
+        checkpoint: enforcement?.checkpoint.rawValue,
+        operationState: operation.state.rawValue)
 }
 
 private func prepare(_ root: URL) async throws {
@@ -150,8 +193,10 @@ private func suite(_ root: URL) async throws -> Report {
     let beforeRoot = root.appendingPathComponent("before")
     let afterRoot = root.appendingPathComponent("after")
     let migrationRoot = root.appendingPathComponent("migration")
+    let enforcementRoot = root.appendingPathComponent("enforcement")
     guard try child(["prepare", beforeRoot.path]) == 0,
           try child(["prepare", afterRoot.path]) == 0,
+          try child(["prepare", enforcementRoot.path]) == 0,
           try child(["make-v1", migrationRoot.path]) == 0 else {
         throw StateStoreError.invalidInput("fixture preparation")
     }
@@ -168,7 +213,8 @@ private func suite(_ root: URL) async throws -> Report {
         migrationCrashExit: migrationExit, migrationAfterCrash: migrationAfterCrash,
         migratedVersion: migrationInspection.schemaVersion,
         migrationBackupCount: migrationInspection.backupCount,
-        migrationIntegrity: migrationInspection.integrityCheck)
+        migrationIntegrity: migrationInspection.integrityCheck,
+        enforcement: try await exerciseEnforcement(enforcementRoot))
 }
 
 private func write<T: Encodable>(_ value: T, to url: URL? = nil) throws {

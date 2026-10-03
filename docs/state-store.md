@@ -15,6 +15,7 @@ calls or guest RPC within a transaction.
 | `runs` | One boot attempt, recorded boot generation, owner instance, observed network-spec acknowledgement, termination evidence |
 | `operations` | Durable imperative request, safe progress checkpoint, resource/result IDs and terminal error |
 | `executions` | Primary/exec command result independent of VM cleanup; observed code and host enforcement reason |
+| `execution_enforcements` | First-writer cancellation/timeout reason, operation identity and restart-safe escalation checkpoint |
 | `artifacts`, `artifact_refs` | Verified content and explicit GC roots, including prior runtime rollback references |
 | `disks`, `disk_attachments`, `leases` | Storage identity, logical capacity, durable references and exclusive live-use leases |
 | `reservations` | Active RAM, preparation bytes and disk-growth headroom; amount and accounting kind remain separate |
@@ -43,13 +44,17 @@ Disk-pressure recovery must still be able to record teardown and cleanup. Reserv
 
 Schema migrations run with exclusive manager ownership and a verified backup, and must preserve compatibility with any surviving worker journals. Refuse an unsupported downgrade. Schema constraints enforce identity and basic uniqueness; manager transactions enforce lifecycle transitions, immutable spec content, foreign artifact references, retention, and cleanup ordering. The feasibility suite must exercise these cross-table invariants and crashes after every durable checkpoint.
 
-## Version 1 implementation
+## Installed schema migrations
 
 `KoalaCore.StateStore` implements this contract as an actor that owns the only
 SQLite connection. It exposes typed lifecycle mutations and read snapshots; the
 SQLite handle and unrestricted SQL remain internal. The version-1 migration is
 bundled as `state-v1.sql`, and tests require it to remain byte-identical to the
-frozen contract in this directory.
+frozen contract in this directory. Additive `state-v2.sql` stores durable
+execution intents. Additive `state-v3.sql` separates guest-observed terminal
+evidence from a winning host cancellation/timeout reason and stores enforcement
+operations and checkpoints. The generated contract manifest covers all three
+files.
 
 The store root is an owned directory with mode `0700`. The database, manager
 lock, emergency reserve and migration backups use mode `0600`; symbolic links in

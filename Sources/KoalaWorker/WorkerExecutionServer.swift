@@ -46,6 +46,10 @@ public actor WorkerExecutionEndpoint {
             status = try await engine.query(
                 executionID: request.executionId,
                 requestDigest: request.requestDigest)
+        case "execution-cancel":
+            status = try await engine.cancel(
+                executionID: request.executionId,
+                requestDigest: request.requestDigest)
         default: throw WorkerError.authenticationFailed
         }
         let proof = authenticator.executionResponseProof(

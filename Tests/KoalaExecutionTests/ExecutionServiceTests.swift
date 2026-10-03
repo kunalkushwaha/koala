@@ -56,17 +56,21 @@ private actor TestExecutions: WorkerExecutionCommunicating {
     let initialExit: Int32?
     let queryState: WorkerExecutionState
     let loseStartReceipt: Bool
+    let cancelUnavailable: Bool
     private(set) var starts = 0
     private(set) var queries = 0
+    private(set) var cancellations = 0
 
     init(
         initial: WorkerExecutionState = .completed,
         reason: WorkerExecutionReason? = .exited, exit: Int32? = 7,
-        query: WorkerExecutionState? = nil, loseStartReceipt: Bool = false
+        query: WorkerExecutionState? = nil, loseStartReceipt: Bool = false,
+        cancelUnavailable: Bool = false
     ) {
         self.initial = initial; self.initialReason = reason; self.initialExit = exit
         self.queryState = query ?? initial
         self.loseStartReceipt = loseStartReceipt
+        self.cancelUnavailable = cancelUnavailable
     }
 
     func start(
@@ -95,10 +99,30 @@ private actor TestExecutions: WorkerExecutionCommunicating {
             reason: reason, exit: queryState == .completed ? 0 : nil)
     }
 
+    func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        cancellations += 1
+        if cancelUnavailable { throw TestExecutionError.receiptLost }
+        return status(
+            executionID, kind: kind, digest: requestDigest, state: .completed,
+            reason: .signaled, exit: nil, signal: 15)
+    }
+
     func counts() -> (Int, Int) { (starts, queries) }
+    func cancellationCount() -> Int { cancellations }
 }
 
 private enum TestExecutionError: Error { case receiptLost }
+
+private actor TestExecutionClock: ExecutionTimeSource {
+    private var value: Date
+    init(_ value: Date) { self.value = value }
+    func now() async -> Date { value }
+    func sleep(until deadline: Date) async throws { throw CancellationError() }
+    func set(_ value: Date) { self.value = value }
+}
 
 private actor TestAttachSession: LocalWebSocketSession {
     func attached() async throws -> LocalWebSocketOutbound { .text(Data()) }
@@ -130,16 +154,18 @@ private struct ExecutionFixture {
     static func make(
         mode: VMMode, executions: TestExecutions,
         installPrimary: Bool = false, imageUser: String? = "1000",
+        primaryTimeoutSeconds: Int? = nil,
         id: String = UUID().uuidString.lowercased()
     ) async throws -> ExecutionFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-w01b-\(id)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let store = try StateStore(root: root.appendingPathComponent("state"))
         let vmID = "vm-\(id.prefix(8))"
+        let timeoutJSON = primaryTimeoutSeconds.map { ",\"timeoutSeconds\":\($0)" } ?? ""
         let normalized = try ConfigurationParser.validateVMSpec(Data("""
         {"name":"\(vmID)","mode":"\(mode.rawValue)","profile":"lean",
         "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
-        "process":{"entrypoint":["/bin/app"],"arguments":["serve"]}}
+        "process":{"entrypoint":["/bin/app"],"arguments":["serve"]\(timeoutJSON)}}
         """.utf8)).canonicalData
         let createID = "create-\(id)"
         _ = try await store.createVM(VMCreation(
@@ -206,11 +232,12 @@ private func controlResponse(
 
 private func status(
     _ id: String, kind: WorkerExecutionKind, digest: String,
-    state: WorkerExecutionState, reason: WorkerExecutionReason?, exit: Int32?
+    state: WorkerExecutionState, reason: WorkerExecutionReason?, exit: Int32?,
+    signal: Int32? = nil
 ) -> WorkerExecutionStatus {
     WorkerExecutionStatus(
         executionId: id, requestDigest: digest, kind: kind, state: state,
-        reason: reason, exitCode: exit, signal: nil,
+        reason: reason, exitCode: exit, signal: signal,
         observedAt: state == .pending ? nil : observed, lastJournalSequence: 2)
 }
 
@@ -294,10 +321,204 @@ private func status(
         try await service.create(
             vmID: vmID,
             input: AdditionalExecutionInput(
-                runID: fixture.handle.runID, arguments: ["true"], timeoutSeconds: 1),
+                runID: fixture.handle.runID, arguments: ["true"], timeoutSeconds: 0),
             idempotencyKey: nil)
     }
     #expect(await worker.counts().0 == 0)
+}
+
+@Test func deadlineIsImmutableAcrossRetryAndExpiresAfterResumeRescan() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let clock = TestExecutionClock(base)
+    let enforcer = ExecutionEnforcer(
+        store: fixture.store, lifecycle: fixture.manager,
+        worker: worker, time: clock)
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())),
+        worker: worker, enforcer: enforcer)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let input = AdditionalExecutionInput(
+        runID: fixture.handle.runID, arguments: ["sleep", "100"],
+        timeoutSeconds: 60)
+    let first = try await service.create(
+        vmID: vmID, input: input, idempotencyKey: "deadline",
+        now: base,
+        executionID: "11111111-1111-4111-8111-111111111111",
+        operationID: "22222222-2222-4222-8222-222222222222")
+    let initialDeadline = try #require(
+        try await service.get(id: first.executionId).deadlineAt)
+    let replay = try await service.create(
+        vmID: vmID, input: input, idempotencyKey: "deadline",
+        now: base.addingTimeInterval(3_600))
+    #expect(replay.replayed && replay.executionId == first.executionId)
+    #expect(try await service.get(id: first.executionId).deadlineAt == initialDeadline)
+
+    await clock.set(base.addingTimeInterval(61))
+    try await enforcer.notifyResumeOrWallClockChange()
+    for _ in 0..<100 {
+        if try await service.get(id: first.executionId).state == "failed" { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let expired = try await service.get(id: first.executionId)
+    #expect(expired.state == "failed" && expired.reason == "timed_out")
+    #expect(expired.signal == 15 && !expired.vmStoppedForEnforcement)
+    #expect(await worker.cancellationCount() == 1)
+}
+
+@Test func alreadyDueAdmissionEnforcesAfterLifecycleLockIsReleased() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let clock = TestExecutionClock(base.addingTimeInterval(2))
+    let enforcer = ExecutionEnforcer(
+        store: fixture.store, lifecycle: fixture.manager,
+        worker: worker, time: clock)
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())),
+        worker: worker, enforcer: enforcer)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let execution = try await service.create(
+        vmID: vmID,
+        input: AdditionalExecutionInput(
+            runID: fixture.handle.runID, arguments: ["sleep", "100"],
+            timeoutSeconds: 1),
+        idempotencyKey: nil, now: base)
+    for _ in 0..<100 {
+        if try await service.get(id: execution.executionId).state == "failed" { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(try await service.get(id: execution.executionId).reason == "timed_out")
+    #expect(await worker.cancellationCount() == 1)
+}
+
+@Test func cancelWinsDeadlineRaceAndReplaysOneDurableOperation() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let clock = TestExecutionClock(base)
+    let enforcer = ExecutionEnforcer(
+        store: fixture.store, lifecycle: fixture.manager,
+        worker: worker, time: clock)
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())),
+        worker: worker, enforcer: enforcer)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let execution = try await service.create(
+        vmID: vmID,
+        input: AdditionalExecutionInput(
+            runID: fixture.handle.runID, arguments: ["sleep", "100"],
+            timeoutSeconds: 60),
+        idempotencyKey: nil, now: base)
+    let cancellation = try await service.cancel(
+        id: execution.executionId, idempotencyKey: "cancel")
+    let replay = try await service.cancel(
+        id: execution.executionId, idempotencyKey: "cancel")
+    #expect(replay.replayed && replay.operationId == cancellation.operationId)
+    await clock.set(base.addingTimeInterval(61))
+    try await enforcer.notifyResumeOrWallClockChange()
+    for _ in 0..<100 {
+        if try await service.get(id: execution.executionId).state == "failed" { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let result = try await service.get(id: execution.executionId)
+    #expect(result.reason == "cancelled" && result.signal == 15)
+    #expect(await worker.cancellationCount() == 1)
+}
+
+@Test func pendingEnforcementResumesAfterManagerRestartAndUnavailableGuestStopsVM() async throws {
+    let worker = TestExecutions(
+        initial: .running, reason: nil, exit: nil, cancelUnavailable: true)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let execution = try await service.create(
+        vmID: vmID,
+        input: AdditionalExecutionInput(
+            runID: fixture.handle.runID, arguments: ["sleep", "100"]),
+        idempotencyKey: nil, now: base)
+    let intent = try await fixture.store.executionIntent(id: execution.executionId)
+    _ = try await fixture.store.beginExecutionEnforcement(
+        ExecutionEnforcementAcceptance(
+            executionID: execution.executionId,
+            operationID: "33333333-3333-4333-8333-333333333333",
+            reason: .cancelled,
+            requestedAt: ExecutionService.timestamp(base)))
+    #expect(intent.requestDigest.count == 64)
+
+    let restarted = ExecutionEnforcer(
+        store: fixture.store, lifecycle: fixture.manager,
+        worker: worker, time: TestExecutionClock(base))
+    try await restarted.start()
+    for _ in 0..<100 {
+        if try await fixture.store.execution(id: execution.executionId).state == .failed { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let result = try await fixture.store.execution(id: execution.executionId)
+    #expect(result.reason == .cancelled && result.exitCode == nil && result.signal == nil)
+    #expect(result.vmStoppedForEnforcement)
+    #expect(try await fixture.store.vm(id: vmID).observedState == .stopped)
+    #expect(try await fixture.store.executionEnforcement(
+        executionID: execution.executionId)?.checkpoint == .completed)
+    #expect(await worker.cancellationCount() == 1)
+}
+
+@Test func restartAfterKillOrStopCheckpointDoesNotResignalGuest() async throws {
+    for checkpoint in [
+        ExecutionEnforcementCheckpoint.killSent,
+        ExecutionEnforcementCheckpoint.vmStopping,
+    ] {
+        let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+        let fixture = try await ExecutionFixture.make(
+            mode: .environment, executions: worker)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let service = ExecutionService(
+            store: fixture.store, lifecycle: fixture.manager,
+            metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+                process: OCIProcessConfiguration())), worker: worker)
+        let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+        let execution = try await service.create(
+            vmID: vmID,
+            input: AdditionalExecutionInput(
+                runID: fixture.handle.runID, arguments: ["sleep", "100"]),
+            idempotencyKey: nil)
+        _ = try await fixture.store.beginExecutionEnforcement(
+            ExecutionEnforcementAcceptance(
+                executionID: execution.executionId,
+                operationID: UUID().uuidString.lowercased(),
+                reason: .cancelled,
+                requestedAt: ExecutionService.timestamp(Date())))
+        _ = try await fixture.store.advanceExecutionEnforcement(
+            executionID: execution.executionId, checkpoint: checkpoint)
+        let restarted = ExecutionEnforcer(
+            store: fixture.store, lifecycle: fixture.manager,
+            worker: worker, time: TestExecutionClock(Date()))
+        try await restarted.start()
+        for _ in 0..<100 {
+            if try await fixture.store.execution(id: execution.executionId).state == .failed {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(try await fixture.store.execution(id: execution.executionId).reason
+            == .cancelled)
+        #expect(await worker.cancellationCount() == 0)
+    }
 }
 
 @Test func routesRequireRunAndExposeExplicitNullResultFields() async throws {
@@ -328,6 +549,47 @@ private func status(
     #expect(json.keys.contains("signal"))
     #expect(json["signal"] is NSNull)
     #expect(json.keys.contains("deadlineAt"))
+}
+
+@Test func cancellationRouteReturnsReplayableOperationAndTerminalHostReason() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker)
+    let router = APIRouter(routes: ExecutionRoutes.make(service: service))
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let created = await router.route(APIRequest(
+        method: "POST", path: "/v1/vms/\(vmID)/executions",
+        headers: ["content-type": "application/json"],
+        body: Data("{\"runId\":\"\(fixture.handle.runID)\",\"arguments\":[\"sleep\",\"100\"]}".utf8)))
+    let execution = try JSONDecoder().decode(ExecutionReceipt.self, from: created.body)
+    let first = await router.route(APIRequest(
+        method: "POST", path: "/v1/executions/\(execution.executionId)/cancel",
+        headers: [
+            "content-type": "application/json",
+            "idempotency-key": "same-cancel",
+        ], body: Data("{}".utf8)))
+    let second = await router.route(APIRequest(
+        method: "POST", path: "/v1/executions/\(execution.executionId)/cancel",
+        headers: [
+            "content-type": "application/json",
+            "idempotency-key": "same-cancel",
+        ], body: Data("{}".utf8)))
+    #expect(first.status == 202 && second.status == 202)
+    let firstReceipt = try JSONDecoder().decode(
+        ExecutionCancellationReceipt.self, from: first.body)
+    let secondReceipt = try JSONDecoder().decode(
+        ExecutionCancellationReceipt.self, from: second.body)
+    #expect(firstReceipt.operationId == secondReceipt.operationId)
+    #expect(secondReceipt.replayed)
+    for _ in 0..<100 {
+        if try await service.get(id: execution.executionId).state == "failed" { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(try await service.get(id: execution.executionId).reason == "cancelled")
 }
 
 @Test func attachAuthorizesDurableExecutionAndCurrentRunBeforeReservation() async throws {
@@ -427,6 +689,18 @@ private func status(
         id: (try await environment.store.run(id: environment.handle.runID)).vmID)
     #expect(environmentVM.observedState == .running)
     #expect(await environmentWorker.counts().0 == 0)
+}
+
+@Test func primaryProcessTimeoutIsPersistedAsHostDeadline() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(
+        mode: .service, executions: worker, installPrimary: true,
+        primaryTimeoutSeconds: 60)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let primary = try #require(try await fixture.store.primaryExecution(runID: run.id))
+    #expect(primary.state == .running)
+    #expect(primary.deadlineAt != nil)
 }
 
 @Test func serviceWithoutPrimaryCoordinatorFailsClosed() async throws {

@@ -162,11 +162,31 @@ public enum GuestExecutionDispatchError: Error, Equatable, Sendable {
     case outcomeUnknown
 }
 
+public struct GuestExecutionCancellationResult: Sendable {
+    public let observation: GuestExecutionObservation
+    public let killSent: Bool
+
+    public init(observation: GuestExecutionObservation, killSent: Bool) {
+        self.observation = observation; self.killSent = killSent
+    }
+}
+
 public protocol GuestExecutionBackend: Sendable {
     func start(
         executionID: String, kind: WorkerExecutionKind, spec: WorkerExecutionSpec
     ) async throws -> GuestExecutionObservation
     func query(executionID: String) async throws -> GuestExecutionObservation
+    func cancel(
+        executionID: String, graceNanoseconds: UInt64
+    ) async throws -> GuestExecutionCancellationResult
+}
+
+public extension GuestExecutionBackend {
+    func cancel(
+        executionID: String, graceNanoseconds: UInt64
+    ) async throws -> GuestExecutionCancellationResult {
+        throw GuestExecutionDispatchError.outcomeUnknown
+    }
 }
 
 public protocol GuestExecutionStreamBinding: Sendable {
@@ -199,12 +219,18 @@ public actor WorkerExecutionEngine {
     private var entries: [String: Entry]
     private var finishedStreams: Set<String> = []
     private var observationTasks: [String: Task<Void, Never>] = [:]
+    private var cancellationTasks: [
+        String: Task<GuestExecutionCancellationResult, Error>
+    ] = [:]
+    private let cancellationGraceNanoseconds: UInt64
 
     public init(
         journal: WorkerJournal, backend: any GuestExecutionBackend,
-        streamHub: ExecutionStreamHub? = nil
+        streamHub: ExecutionStreamHub? = nil,
+        cancellationGraceNanoseconds: UInt64 = 2_000_000_000
     ) throws {
         self.journal = journal; self.backend = backend; self.streamHub = streamHub
+        self.cancellationGraceNanoseconds = cancellationGraceNanoseconds
         self.entries = try Self.recover(journal.records)
     }
 
@@ -263,6 +289,43 @@ public actor WorkerExecutionEngine {
             startObservation(executionID: executionID, requestDigest: requestDigest)
         }
         return result
+    }
+
+    public func cancel(
+        executionID: String, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        guard let entry = entries[executionID], entry.digest == requestDigest else {
+            throw WorkerError.invalidPlan("unknown execution identity")
+        }
+        if [.completed, .failed].contains(entry.state) { return status(entry) }
+        let task: Task<GuestExecutionCancellationResult, Error>
+        if let existing = cancellationTasks[executionID] { task = existing }
+        else {
+            try journal.append(
+                kind: "execution-cancel-term",
+                payload: ["executionId": executionID, "requestDigest": requestDigest],
+                durable: true)
+            let backend = self.backend
+            let journal = self.journal
+            let grace = cancellationGraceNanoseconds
+            task = Task {
+                let result = try await backend.cancel(
+                    executionID: executionID, graceNanoseconds: grace)
+                if result.killSent {
+                    try journal.append(
+                        kind: "execution-cancel-kill",
+                        payload: [
+                            "executionId": executionID,
+                            "requestDigest": requestDigest,
+                        ], durable: true)
+                }
+                return result
+            }
+            cancellationTasks[executionID] = task
+        }
+        defer { cancellationTasks.removeValue(forKey: executionID) }
+        let cancellation = try await task.value
+        return try await apply(cancellation.observation, to: entry)
     }
 
     private func startObservation(executionID: String, requestDigest: String) {

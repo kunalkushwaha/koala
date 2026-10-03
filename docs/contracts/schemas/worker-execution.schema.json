@@ -20,7 +20,8 @@
         "operation": {
           "enum": [
             "execution-start",
-            "execution-query"
+            "execution-query",
+            "execution-cancel"
           ]
         },
         "proof": {

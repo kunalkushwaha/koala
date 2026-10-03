@@ -66,7 +66,7 @@ def main() -> int:
     checks.require(report["migrationVersionAfterCrash"] == 0
                    and report["migrationTablesAfterCrash"] == 0,
                    "interrupted migration did not roll back")
-    checks.require(report["migratedVersion"] == 2 and report["migrationBackupCount"] == 2,
+    checks.require(report["migratedVersion"] == 3 and report["migrationBackupCount"] == 2,
                    "migration recovery/backup count wrong")
     checks.require(report["unsupportedDowngradeExit"] == 74,
                    "newer schema was not rejected")

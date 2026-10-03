@@ -70,12 +70,11 @@ private func process(_ json: String) throws -> VMProcess {
             image: OCIProcessConfiguration(user: "nobody"),
             request: AdditionalExecutionInput(runID: "run", arguments: ["true"]))
     }
-    #expect(throws: ProcessResolutionError.deadlineUnavailable) {
-        try ProcessResolver.additional(
-            image: OCIProcessConfiguration(),
-            request: AdditionalExecutionInput(
-                runID: "run", arguments: ["true"], timeoutSeconds: 1))
-    }
+    let deadlineResolved = try ProcessResolver.additional(
+        image: OCIProcessConfiguration(),
+        request: AdditionalExecutionInput(
+            runID: "run", arguments: ["true"], timeoutSeconds: 1))
+    #expect(deadlineResolved.argv == ["true"])
     #expect(throws: ProcessResolutionError.tooManyArguments) {
         try ProcessResolver.primary(
             image: OCIProcessConfiguration(

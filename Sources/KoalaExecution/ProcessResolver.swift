@@ -106,32 +106,27 @@ public enum ProcessResolver {
             cwd: overrides.workingDirectory ?? nonempty(image.workingDirectory) ?? "/",
             user: overrides.user ?? nonempty(image.user),
             terminal: overrides.terminal ?? false, users: users,
-            timeout: overrides.timeout, maximumArguments: maximumArguments)
+            maximumArguments: maximumArguments)
     }
 
     public static func additional(
         image: OCIProcessConfiguration, request: AdditionalExecutionInput,
         users: GuestPasswdDatabase? = nil
     ) throws -> WorkerExecutionSpec {
-        guard request.timeoutSeconds == nil else {
-            throw ProcessResolutionError.deadlineUnavailable
-        }
         var environment = try imageEnvironment(image.environment)
         for (key, value) in request.environment { environment[key] = value }
         return try resolved(
             argv: request.arguments, environment: environment,
             cwd: request.workingDirectory ?? nonempty(image.workingDirectory) ?? "/",
             user: request.user ?? nonempty(image.user), terminal: request.terminal,
-            users: users, timeout: .unlimited,
-            maximumArguments: maximumArguments)
+            users: users, maximumArguments: maximumArguments)
     }
 
     private static func resolved(
         argv: [String], environment: [String: String], cwd: String,
         user: String?, terminal: Bool, users: GuestPasswdDatabase?,
-        timeout: ExecutionTimeout, maximumArguments: Int
+        maximumArguments: Int
     ) throws -> WorkerExecutionSpec {
-        if case .seconds = timeout { throw ProcessResolutionError.deadlineUnavailable }
         guard !argv.isEmpty else { throw ProcessResolutionError.emptyCommand }
         guard argv.count <= maximumArguments else {
             throw ProcessResolutionError.tooManyArguments

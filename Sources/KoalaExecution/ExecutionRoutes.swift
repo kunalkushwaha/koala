@@ -38,6 +38,23 @@ public enum ExecutionRoutes {
                 } catch { return map(error, request) }
             },
             APIRoute(
+                method: "POST", pathPattern: "/v1/executions/{id}/cancel",
+                bodyPolicy: .json(allowedTopLevelKeys: []),
+                allowsIdempotencyKey: true
+            ) { request in
+                guard let id = request.pathParameters["id"] else {
+                    return invalid(request)
+                }
+                do {
+                    let receipt = try await service.cancel(
+                        id: id, idempotencyKey: request.headers["idempotency-key"])
+                    return .json(status: 202, receipt, headers: [
+                        "Location": "/v1/operations/\(receipt.operationId)",
+                        "X-Request-ID": request.requestID,
+                    ])
+                } catch { return map(error, request) }
+            },
+            APIRoute(
                 method: "GET", pathPattern: "/v1/executions/{id}/attach"
             ) { request in
                 .failure(
@@ -63,7 +80,8 @@ public enum ExecutionRoutes {
         do { value = try JSONDecoder().decode(RequestBody.self, from: data) }
         catch { throw ExecutionServiceError.invalidArgument }
         guard !value.runId.isEmpty, value.runId.utf8.count <= 128,
-              !value.arguments.isEmpty else {
+              !value.arguments.isEmpty,
+              value.timeoutSeconds.map({ (1...604_800).contains($0) }) ?? true else {
             throw ExecutionServiceError.invalidArgument
         }
         return AdditionalExecutionInput(

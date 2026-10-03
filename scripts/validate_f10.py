@@ -382,10 +382,10 @@ def main() -> int:
                        and {"packet-socket", "network-lifecycle", "auth-secret"}
                        <= set(worker["descriptors"]), "F09 worker topology missing")
         manifest = load(contracts / "generated/contract-manifest.json")
-        checks.require(manifest["generatorVersion"] == 3
+        checks.require(manifest["generatorVersion"] == 4
                        and any(item["path"] == "performance-budgets.json"
                                for item in manifest["files"]),
-                       "F11 budget contract is absent from generator version 3")
+                       "F11 budget contract is absent from generator version 4")
         checks.require(len(manifest["files"]) >= 33, "contract manifest is incomplete")
         report = {
             "schemaVersion": 1,

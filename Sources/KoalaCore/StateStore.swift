@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 2
+    public static let supportedSchemaVersion = 3
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
@@ -13,8 +13,9 @@ public actor StateStore {
     }
 
     @_spi(Testing) public static func bundledMigrationData(version: Int) throws -> Data {
-        guard version == 2,
-              let url = Bundle.module.url(forResource: "state-v2", withExtension: "sql") else {
+        guard (2...3).contains(version),
+              let url = Bundle.module.url(
+                forResource: "state-v\(version)", withExtension: "sql") else {
             throw StateStoreError.migrationFailed("bundled migration missing")
         }
         return try Data(contentsOf: url)
@@ -1000,7 +1001,8 @@ public actor StateStore {
             request.id, request.vmID, request.runID ?? "", request.kind, request.createdAt,
         ])
         guard request.kind == "stop" || request.kind == "cancel-start"
-                || request.kind == "pressure-stop" else {
+                || request.kind == "pressure-stop"
+                || request.kind == "execution-enforcement" else {
             throw StateStoreError.invalidInput("unsupported stop operation kind")
         }
         return try database.transaction {
@@ -1046,7 +1048,10 @@ public actor StateStore {
                 states: [.starting, .running, .degraded, .stopping])
             try requireOperation(
                 id: operationID, vmID: identity.vmID, runID: runID,
-                kinds: ["start", "stop", "cancel-start", "pressure-stop", "reconcile"],
+                kinds: [
+                    "start", "stop", "cancel-start", "pressure-stop",
+                    "execution-enforcement", "reconcile",
+                ],
                 states: [.pending, .running])
             try database.execute(
                 "UPDATE vms SET observed_state='TerminationUnknown' WHERE id=?;",
@@ -1667,10 +1672,11 @@ public actor StateStore {
             try database.execute(
                 """
                 INSERT INTO executions
-                  (id,vm_id,run_id,operation_id,kind,state)
-                VALUES (?,?,?,?,?,'pending');
+                  (id,vm_id,run_id,operation_id,kind,state,deadline_at)
+                VALUES (?,?,?,?,?,'pending',?);
                 """, [.text(request.id), .text(request.vmID), .text(request.runID),
-                       .text(request.operationID), .text(request.kind.rawValue)])
+                       .text(request.operationID), .text(request.kind.rawValue),
+                       optional(request.deadlineAt)])
             try database.execute(
                 """
                 INSERT INTO execution_intents
@@ -1795,6 +1801,232 @@ public actor StateStore {
             }
     }
 
+    public func nonterminalExecutionsWithDeadlines() throws -> [ExecutionSnapshot] {
+        try database.rows(
+            """
+            SELECT id FROM executions
+            WHERE state IN ('pending','running') AND deadline_at IS NOT NULL
+            ORDER BY deadline_at,id;
+            """).map { row in
+                guard let id = row.text("id") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid execution row")
+                }
+                return try executionSnapshot(id: id)
+            }
+    }
+
+    public func beginExecutionEnforcement(
+        _ request: ExecutionEnforcementAcceptance
+    ) throws -> ExecutionEnforcementAcceptanceResult {
+        try requireNonempty([
+            request.executionID, request.operationID, request.requestedAt,
+        ])
+        guard [.timedOut, .cancelled].contains(request.reason),
+              Self.isCanonicalUUID(request.operationID),
+              (request.idempotencyScope == nil) == (request.idempotencyKey == nil),
+              (request.idempotencyKey == nil) == (request.requestDigest == nil) else {
+            throw StateStoreError.invalidInput("execution enforcement identity")
+        }
+        return try database.transaction {
+            if let existing = try enforcementSnapshot(executionID: request.executionID) {
+                return ExecutionEnforcementAcceptanceResult(
+                    enforcement: existing,
+                    operation: try operationSnapshot(id: existing.operationID),
+                    replayed: true)
+            }
+            if let scope = request.idempotencyScope, let key = request.idempotencyKey,
+               let digest = request.requestDigest,
+               let row = try database.rows(
+                "SELECT request_digest,operation_id FROM idempotency_keys WHERE scope=? AND key=?;",
+                [.text(scope), .text(key)]).first {
+                guard row.text("request_digest") == digest,
+                      let operationID = row.text("operation_id"),
+                      let existing = try enforcementSnapshot(operationID: operationID),
+                      existing.executionID == request.executionID else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                return ExecutionEnforcementAcceptanceResult(
+                    enforcement: existing,
+                    operation: try operationSnapshot(id: operationID), replayed: true)
+            }
+            let execution = try executionSnapshot(id: request.executionID)
+            guard [.pending, .running].contains(execution.state) else {
+                throw StateStoreError.invalidState("execution is terminal")
+            }
+            let result = try CanonicalJSON.objectString(Data(
+                "{\"executionId\":\"\(request.executionID)\"}".utf8))
+            try database.execute(
+                """
+                INSERT INTO operations
+                  (id,vm_id,run_id,kind,state,checkpoint,result_json,created_at)
+                VALUES (?,?,?,?, 'pending','accepted',?,?);
+                """, [.text(request.operationID), .text(execution.vmID),
+                       .text(execution.runID),
+                       .text(request.reason == .cancelled
+                            ? "execution-cancel" : "execution-timeout"),
+                       .text(result), .text(request.requestedAt)])
+            try database.execute(
+                """
+                INSERT INTO execution_enforcements
+                  (execution_id,operation_id,reason,checkpoint,requested_at)
+                VALUES (?,?,?,'accepted',?);
+                """, [.text(request.executionID), .text(request.operationID),
+                       .text(request.reason.rawValue), .text(request.requestedAt)])
+            if let scope = request.idempotencyScope, let key = request.idempotencyKey,
+               let digest = request.requestDigest {
+                try database.execute(
+                    """
+                    INSERT INTO idempotency_keys
+                      (scope,key,request_digest,operation_id,expires_at)
+                    VALUES (?,?,?,?,NULL);
+                    """, [.text(scope), .text(key), .text(digest),
+                           .text(request.operationID)])
+            }
+            let enforcement = try enforcementSnapshotRequired(
+                executionID: request.executionID)
+            return ExecutionEnforcementAcceptanceResult(
+                enforcement: enforcement,
+                operation: try operationSnapshot(id: request.operationID), replayed: false)
+        }
+    }
+
+    public func executionEnforcement(
+        executionID: String
+    ) throws -> ExecutionEnforcementSnapshot? {
+        try enforcementSnapshot(executionID: executionID)
+    }
+
+    public func pendingExecutionEnforcements() throws -> [ExecutionEnforcementSnapshot] {
+        try database.rows(
+            """
+            SELECT execution_id FROM execution_enforcements
+            WHERE checkpoint<>'completed' ORDER BY requested_at,execution_id;
+            """).map { row in
+                guard let id = row.text("execution_id") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid enforcement row")
+                }
+                return try enforcementSnapshotRequired(executionID: id)
+            }
+    }
+
+    public func advanceExecutionEnforcement(
+        executionID: String, checkpoint: ExecutionEnforcementCheckpoint
+    ) throws -> ExecutionEnforcementSnapshot {
+        let current = try enforcementSnapshotRequired(executionID: executionID)
+        let order: [ExecutionEnforcementCheckpoint] = [
+            .accepted, .termSent, .killSent, .vmStopping, .completed,
+        ]
+        guard let from = order.firstIndex(of: current.checkpoint),
+              let to = order.firstIndex(of: checkpoint), to >= from else {
+            throw StateStoreError.invalidInput("execution enforcement checkpoint")
+        }
+        if to == from { return current }
+        guard checkpoint != .completed else {
+            throw StateStoreError.invalidInput("complete enforcement with result")
+        }
+        try database.execute(
+            """
+            UPDATE execution_enforcements SET checkpoint=?
+            WHERE execution_id=? AND checkpoint=?;
+            """, [.text(checkpoint.rawValue), .text(executionID),
+                   .text(current.checkpoint.rawValue)])
+        try database.execute(
+            "UPDATE operations SET state='running',checkpoint=? WHERE id=? AND state IN ('pending','running');",
+            [.text(checkpoint.rawValue), .text(current.operationID)])
+        return try enforcementSnapshotRequired(executionID: executionID)
+    }
+
+    public func completeExecutionEnforcement(
+        executionID: String, requestDigest: String, observedAt: String,
+        observedExitCode: Int32? = nil, observedSignal: Int32? = nil,
+        vmStopped: Bool, idempotencyExpiresAt: String
+    ) throws -> ExecutionSnapshot {
+        try requireNonempty([executionID, requestDigest, observedAt, idempotencyExpiresAt])
+        guard observedExitCode == nil || observedSignal == nil else {
+            throw StateStoreError.invalidInput("execution enforcement observation")
+        }
+        return try database.transaction {
+            let enforcement = try enforcementSnapshotRequired(executionID: executionID)
+            guard let row = try database.rows(
+                """
+                SELECT e.state,e.observed_exit_code,e.observed_signal,
+                       i.request_digest,e.operation_id
+                FROM executions e JOIN execution_intents i ON i.execution_id=e.id
+                WHERE e.id=?;
+                """, [.text(executionID)]).first,
+                  row.text("request_digest") == requestDigest,
+                  let stateRaw = row.text("state"),
+                  let state = ExecutionState(rawValue: stateRaw),
+                  let executionOperationID = row.text("operation_id") else {
+                throw StateStoreError.invalidInput("execution enforcement result identity")
+            }
+            let storedExit = try row.integer("observed_exit_code").map { value in
+                guard let converted = Int32(exactly: value) else {
+                    throw StateStoreError.sqlite(
+                        code: 20, message: "invalid observed execution exit code")
+                }
+                return converted
+            }
+            let storedSignal = try row.integer("observed_signal").map { value in
+                guard let converted = Int32(exactly: value) else {
+                    throw StateStoreError.sqlite(
+                        code: 20, message: "invalid observed execution signal")
+                }
+                return converted
+            }
+            guard storedExit == nil || observedExitCode == nil || storedExit == observedExitCode,
+                  storedSignal == nil || observedSignal == nil || storedSignal == observedSignal else {
+                throw StateStoreError.invalidInput("conflicting enforcement observation")
+            }
+            let finalExit = observedExitCode ?? storedExit
+            let finalSignal = observedSignal ?? storedSignal
+            guard finalExit == nil || finalSignal == nil else {
+                throw StateStoreError.invalidInput("execution enforcement observation")
+            }
+            if [.completed, .failed].contains(state) {
+                let existing = try executionSnapshot(id: executionID)
+                guard existing.reason == enforcement.reason else {
+                    throw StateStoreError.invalidState("guest result won enforcement race")
+                }
+                return existing
+            }
+            try database.execute(
+                """
+                UPDATE executions SET state='failed',reason=?,exit_code=NULL,signal=NULL,
+                    observed_exit_code=?,observed_signal=?,finished_at=?,
+                    vm_stopped_for_enforcement=? WHERE id=?;
+                """, [.text(enforcement.reason.rawValue),
+                       finalExit.map { .integer(Int64($0)) } ?? .null,
+                       finalSignal.map { .integer(Int64($0)) } ?? .null,
+                       .text(observedAt), .integer(vmStopped ? 1 : 0),
+                       .text(executionID)])
+            let result = try CanonicalJSON.objectString(Data(
+                "{\"executionId\":\"\(executionID)\",\"reason\":\"\(enforcement.reason.rawValue)\",\"state\":\"failed\",\"vmStoppedForEnforcement\":\(vmStopped)}".utf8))
+            try database.execute(
+                """
+                UPDATE operations SET state='failed',checkpoint='execution-result',
+                    result_json=?,error_code=?,completed_at=?
+                WHERE id=? AND state IN ('pending','running');
+                """, [.text(result), .text(enforcement.reason.rawValue),
+                       .text(observedAt), .text(executionOperationID)])
+            try database.execute(
+                """
+                UPDATE execution_enforcements SET checkpoint='completed',completed_at=?
+                WHERE execution_id=?;
+                """, [.text(observedAt), .text(executionID)])
+            try database.execute(
+                """
+                UPDATE operations SET state='succeeded',checkpoint='completed',
+                    result_json=?,completed_at=? WHERE id=? AND state IN ('pending','running');
+                """, [.text(result), .text(observedAt), .text(enforcement.operationID)])
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id IN (?,?);",
+                [.text(idempotencyExpiresAt), .text(enforcement.operationID),
+                 .text(executionOperationID)])
+            return try executionSnapshot(id: executionID)
+        }
+    }
+
     public func pruneWorkerEvents(runID: String, through sequence: Int64) throws -> Int32 {
         guard let highWater = try database.rows(
             "SELECT last_ingested_sequence FROM runs WHERE id=?;", [.text(runID)])
@@ -1872,7 +2104,10 @@ public actor StateStore {
                 states: [.starting, .running, .degraded, .stopping, .terminationUnknown])
             try requireOperation(
                 id: operationID, vmID: identity.vmID, runID: runID,
-                kinds: ["start", "stop", "cancel-start", "pressure-stop", "reconcile"],
+                kinds: [
+                    "start", "stop", "cancel-start", "pressure-stop",
+                    "execution-enforcement", "reconcile",
+                ],
                 states: [.pending, .running])
             guard let modeRaw = try database.rows(
                 "SELECT mode FROM vms WHERE id=?;", [.text(identity.vmID)])
@@ -2151,7 +2386,11 @@ public actor StateStore {
     private func executionSnapshot(id: String) throws -> ExecutionSnapshot {
         guard let row = try database.rows(
             """
-            SELECT id,vm_id,run_id,operation_id,kind,state,reason,exit_code,signal,
+            SELECT id,vm_id,run_id,operation_id,kind,state,reason,
+                   CASE WHEN reason IN ('timed_out','cancelled','lost')
+                        THEN observed_exit_code ELSE exit_code END AS result_exit_code,
+                   CASE WHEN reason IN ('timed_out','cancelled','lost')
+                        THEN observed_signal ELSE signal END AS result_signal,
                    deadline_at,started_at,finished_at,logs_truncated,
                    vm_stopped_for_enforcement
             FROM executions WHERE id=?;
@@ -2171,13 +2410,13 @@ public actor StateStore {
             }
             reason = parsed
         } else { reason = nil }
-        let exitCode = try row.integer("exit_code").map {
+        let exitCode = try row.integer("result_exit_code").map {
             guard let value = Int32(exactly: $0) else {
                 throw StateStoreError.sqlite(code: 20, message: "invalid execution exit code")
             }
             return value
         }
-        let signal = try row.integer("signal").map {
+        let signal = try row.integer("result_signal").map {
             guard let value = Int32(exactly: $0) else {
                 throw StateStoreError.sqlite(code: 20, message: "invalid execution signal")
             }
@@ -2189,6 +2428,43 @@ public actor StateStore {
             signal: signal, deadlineAt: row.text("deadline_at"),
             startedAt: row.text("started_at"), finishedAt: row.text("finished_at"),
             logsTruncated: logs == 1, vmStoppedForEnforcement: stopped == 1)
+    }
+
+    private func enforcementSnapshot(
+        executionID: String? = nil, operationID: String? = nil
+    ) throws -> ExecutionEnforcementSnapshot? {
+        guard (executionID == nil) != (operationID == nil) else {
+            throw StateStoreError.invalidInput("execution enforcement lookup")
+        }
+        let column = executionID != nil ? "execution_id" : "operation_id"
+        let value = executionID ?? operationID!
+        guard let row = try database.rows(
+            """
+            SELECT execution_id,operation_id,reason,checkpoint,requested_at,completed_at
+            FROM execution_enforcements WHERE \(column)=?;
+            """, [.text(value)]).first else { return nil }
+        guard let id = row.text("execution_id"),
+              let operation = row.text("operation_id"),
+              let reasonRaw = row.text("reason"),
+              let reason = ExecutionReason(rawValue: reasonRaw),
+              let checkpointRaw = row.text("checkpoint"),
+              let checkpoint = ExecutionEnforcementCheckpoint(rawValue: checkpointRaw),
+              let requestedAt = row.text("requested_at") else {
+            throw StateStoreError.sqlite(code: 20, message: "invalid enforcement row")
+        }
+        return ExecutionEnforcementSnapshot(
+            executionID: id, operationID: operation, reason: reason,
+            checkpoint: checkpoint, requestedAt: requestedAt,
+            completedAt: row.text("completed_at"))
+    }
+
+    private func enforcementSnapshotRequired(
+        executionID: String
+    ) throws -> ExecutionEnforcementSnapshot {
+        guard let value = try enforcementSnapshot(executionID: executionID) else {
+            throw StateStoreError.notFound("execution enforcement \(executionID)")
+        }
+        return value
     }
 
     private func applyExecutionEvent(
@@ -2320,7 +2596,7 @@ public actor StateStore {
         guard let row = try database.rows(
             """
             SELECT e.run_id,e.operation_id,e.state,e.reason,e.exit_code,e.signal,
-                   e.finished_at,i.request_digest
+                   e.observed_exit_code,e.observed_signal,e.finished_at,i.request_digest
             FROM executions e JOIN execution_intents i ON i.execution_id=e.id
             WHERE e.id=?;
             """, [.text(id)]).first,
@@ -2329,6 +2605,29 @@ public actor StateStore {
               let stateRaw = row.text("state"), let state = ExecutionState(rawValue: stateRaw),
               let operationID = row.text("operation_id") else {
             throw StateStoreError.invalidInput("execution result identity")
+        }
+        if try database.scalarInt(
+            "SELECT count(*) FROM execution_enforcements WHERE execution_id=? AND checkpoint<>'completed';",
+            [.text(id)]) == 1 {
+            let existingExit = row.integer("observed_exit_code")
+            let existingSignal = row.integer("observed_signal")
+            guard existingExit == nil || evidence.exitCode == nil
+                    || existingExit == evidence.exitCode.map(Int64.init),
+                  existingSignal == nil || evidence.signal == nil
+                    || existingSignal == evidence.signal.map(Int64.init),
+                  !(existingExit != nil && evidence.signal != nil),
+                  !(existingSignal != nil && evidence.exitCode != nil) else {
+                throw StateStoreError.invalidInput("conflicting enforcement observation")
+            }
+            try database.execute(
+                """
+                UPDATE executions SET
+                    observed_exit_code=COALESCE(observed_exit_code,?),
+                    observed_signal=COALESCE(observed_signal,?) WHERE id=?;
+                """, [evidence.exitCode.map { .integer(Int64($0)) } ?? .null,
+                       evidence.signal.map { .integer(Int64($0)) } ?? .null,
+                       .text(id)])
+            return
         }
         if [.completed, .failed].contains(state) {
             guard state == destination, row.text("reason") == evidence.reason.rawValue,

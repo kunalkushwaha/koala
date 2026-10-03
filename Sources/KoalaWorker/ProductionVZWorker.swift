@@ -247,6 +247,35 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         guestProcesses[executionID]?.observation ?? .unknown
     }
 
+    public func cancel(
+        executionID: String, graceNanoseconds: UInt64
+    ) async throws -> GuestExecutionCancellationResult {
+        guard let process = guestProcesses[executionID]?.process else {
+            return GuestExecutionCancellationResult(
+                observation: guestProcesses[executionID]?.observation ?? .unknown,
+                killSent: false)
+        }
+        try await process.kill(.term)
+        if graceNanoseconds > 0 { try? await Task.sleep(nanoseconds: graceNanoseconds) }
+        if let observation = guestProcesses[executionID]?.observation,
+           Self.isTerminal(observation) {
+            return GuestExecutionCancellationResult(
+                observation: observation, killSent: false)
+        }
+        try await process.kill(.kill)
+        for _ in 0..<100 {
+            if let observation = guestProcesses[executionID]?.observation,
+               Self.isTerminal(observation) {
+                return GuestExecutionCancellationResult(
+                    observation: observation, killSent: true)
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return GuestExecutionCancellationResult(
+            observation: guestProcesses[executionID]?.observation ?? .unknown,
+            killSent: true)
+    }
+
     public func writeInput(executionID: String, bytes: Data) async throws {
         guard let record = guestProcesses[executionID], record.process != nil else {
             throw ExecutionStreamFailure.invalidExecution
@@ -500,6 +529,13 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             return .startFailed(observedAt: observedAt)
         default:
             throw WorkerError.backend("invalid guest execution result")
+        }
+    }
+
+    private static func isTerminal(_ observation: GuestExecutionObservation) -> Bool {
+        switch observation {
+        case .exited, .signaled, .startFailed: true
+        case .unknown, .running: false
         }
     }
 

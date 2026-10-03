@@ -71,15 +71,19 @@ public actor ExecutionService: LocalWebSocketAttaching {
     private let metadata: any ImageProcessMetadataProviding
     private let worker: any WorkerExecutionCommunicating
     private let streams: any WorkerStreamConnecting
+    private let enforcer: ExecutionEnforcer
 
     public init(
         store: StateStore, lifecycle: LifecycleManager,
         metadata: any ImageProcessMetadataProviding,
         worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient(),
-        streams: any WorkerStreamConnecting = UnixWorkerStreamClient()
+        streams: any WorkerStreamConnecting = UnixWorkerStreamClient(),
+        enforcer: ExecutionEnforcer? = nil
     ) {
         self.store = store; self.lifecycle = lifecycle
         self.metadata = metadata; self.worker = worker; self.streams = streams
+        self.enforcer = enforcer ?? ExecutionEnforcer(
+            store: store, lifecycle: lifecycle, worker: worker)
     }
 
     public func create(
@@ -91,8 +95,12 @@ public actor ExecutionService: LocalWebSocketAttaching {
         guard !vmID.isEmpty, !input.runID.isEmpty else {
             throw ExecutionServiceError.invalidArgument
         }
+        if let timeout = input.timeoutSeconds, !(1...604_800).contains(timeout) {
+            throw ExecutionServiceError.invalidArgument
+        }
         do {
-            return try await lifecycle.withReadyWorker(
+            try await enforcer.rescan()
+            let receipt = try await lifecycle.withReadyWorker(
                 vmID: vmID, runID: input.runID
             ) { [store, metadata, worker] vm, run, handle in
                 if vm.mode == .job {
@@ -111,11 +119,15 @@ public actor ExecutionService: LocalWebSocketAttaching {
                 let canonical = try resolved.canonicalData()
                 let digest = try resolved.digest()
                 let timestamp = Self.timestamp(now)
+                let deadline = input.timeoutSeconds.map {
+                    Self.timestamp(now.addingTimeInterval(TimeInterval($0)))
+                }
                 let accepted = try await store.beginExecution(ExecutionAcceptance(
                     id: executionID, vmID: vm.id, runID: run.id,
                     operationID: operationID, kind: .exec,
                     canonicalRequest: canonical, requestDigest: digest,
-                    createdAt: timestamp, readyGuestChannel: true,
+                    createdAt: timestamp, deadlineAt: deadline,
+                    readyGuestChannel: true,
                     idempotencyScope: idempotencyKey.map { _ in "execution:\(vm.id)" },
                     idempotencyKey: idempotencyKey))
                 if accepted.execution.state == .pending || accepted.execution.state == .running {
@@ -144,6 +156,8 @@ public actor ExecutionService: LocalWebSocketAttaching {
                     executionId: current.id, state: current.state.rawValue,
                     replayed: accepted.replayed)
             }
+            try await enforcer.rescan()
+            return receipt
         } catch let error as ExecutionServiceError { throw error }
         catch StateStoreError.idempotencyConflict {
             throw ExecutionServiceError.idempotencyConflict
@@ -153,6 +167,17 @@ public actor ExecutionService: LocalWebSocketAttaching {
         catch is ManagerError { throw ExecutionServiceError.guestUnavailable }
         catch is ConfigurationError { throw ExecutionServiceError.invalidArgument }
         catch { throw ExecutionServiceError.resourceExhausted }
+    }
+
+    public func cancel(
+        id: String, idempotencyKey: String?
+    ) async throws -> ExecutionCancellationReceipt {
+        do { return try await enforcer.cancel(executionID: id, idempotencyKey: idempotencyKey) }
+        catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
+        catch StateStoreError.invalidState { throw ExecutionServiceError.invalidState }
+        catch StateStoreError.idempotencyConflict {
+            throw ExecutionServiceError.idempotencyConflict
+        } catch { throw ExecutionServiceError.resourceExhausted }
     }
 
     public func get(id: String) async throws -> ExecutionView {
@@ -291,12 +316,20 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
             return try await queryPrimary(vm: vm, run: run, handle: handle)
         }
         let resolved: WorkerExecutionSpec
+        let deadlineAt: String?
         do {
             let parsed = try ConfigurationParser.validateVMSpec(
                 Data(spec.normalizedJSON.utf8)).spec
             let image = try await metadata.metadata(for: parsed)
             resolved = try ProcessResolver.primary(
                 image: image.process, overrides: parsed.process, users: image.users)
+            switch parsed.process.timeout {
+            case .omitted, .unlimited:
+                deadlineAt = nil
+            case .seconds(let seconds):
+                deadlineAt = ExecutionService.timestamp(
+                    Date().addingTimeInterval(TimeInterval(seconds)))
+            }
         } catch {
             return .definitelyNotStarted
         }
@@ -307,7 +340,8 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
             id: executionID, vmID: vm.id, runID: run.id,
             operationID: operationID, kind: .primary,
             canonicalRequest: try resolved.canonicalData(), requestDigest: digest,
-            createdAt: ExecutionService.timestamp(Date()), readyGuestChannel: true))
+            createdAt: ExecutionService.timestamp(Date()), deadlineAt: deadlineAt,
+            readyGuestChannel: true))
         let status: WorkerExecutionStatus
         do {
             status = accepted.replayed

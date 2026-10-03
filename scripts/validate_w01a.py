@@ -35,15 +35,15 @@ def main() -> None:
     require(report["migrationCrashExit"] == 86, "v2 migration crash reached fault point")
     require(report["migrationAfterCrash"] == {"version": 1, "intentTableCount": 0},
             "v2 migration crash rolled back DDL and version")
-    require(report["migratedVersion"] == 2, "v1 store recovered to schema v2")
+    require(report["migratedVersion"] == 3, "v1 store recovered through schema v3")
     require(report["migrationBackupCount"] == 2,
             "each v1 migration attempt retained an integrity-checked backup")
     require(report["migrationIntegrity"] == "ok", "migrated database passed integrity check")
 
     after = sqlite3.connect(root / "fixture/after/state.sqlite3")
     try:
-        require(after.execute("pragma user_version").fetchone()[0] == 2,
-                "accepted database uses schema v2")
+        require(after.execute("pragma user_version").fetchone()[0] == 3,
+                "accepted database uses current schema v3")
         require(after.execute("pragma integrity_check").fetchone()[0] == "ok",
                 "accepted database integrity passed")
         require(not after.execute("pragma foreign_key_check").fetchall(),
@@ -75,10 +75,14 @@ def main() -> None:
     contract_v1 = repository / "docs/contracts/state.sql"
     source_v2 = repository / "Sources/KoalaCore/Resources/state-v2.sql"
     contract_v2 = repository / "docs/contracts/state-v2.sql"
+    source_v3 = repository / "Sources/KoalaCore/Resources/state-v3.sql"
+    contract_v3 = repository / "docs/contracts/state-v3.sql"
     require(source_v1.read_bytes() == contract_v1.read_bytes(),
             "frozen v1 schema remains byte-identical")
     require(source_v2.read_bytes() == contract_v2.read_bytes(),
             "v2 migration resource matches documented contract")
+    require(source_v3.read_bytes() == contract_v3.read_bytes(),
+            "v3 migration resource matches documented contract")
     execution_schema = json.loads(
         (repository / "docs/contracts/schemas/worker-execution.schema.json").read_text())
     request = execution_schema["$defs"]["ExecutionRequest"]

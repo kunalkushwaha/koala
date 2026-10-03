@@ -107,6 +107,22 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
     }
 }
 
+@Test func executionEnginePersistsAsynchronousGuestStartFailure() async throws {
+    let observed = "2027-01-01T00:00:01.000Z"
+    let (root, journal) = try executionJournal("async-start-failed")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backend = ExecutionBackendProbe(start: .startFailed(observedAt: observed))
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/missing"])
+    let result = try await engine.start(
+        executionID: id, kind: .exec,
+        requestDigest: try spec.digest(), spec: spec)
+    #expect(result.state == .failed)
+    #expect(result.reason == .startFailed)
+    #expect(result.exitCode == nil && result.signal == nil)
+}
+
 @Test func executionEngineRecoversIntentAndQueriesWithoutReplay() async throws {
     let (root, journal) = try executionJournal("recover")
     defer { try? FileManager.default.removeItem(at: root) }

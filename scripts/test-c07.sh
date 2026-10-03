@@ -16,7 +16,12 @@ chmod 700 "$EVIDENCE" "$WORK"
 export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/c07/clang-module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/c07/swiftpm-module-cache"
 
-swift test --scratch-path "$BUILD" 2>&1 | tee "$EVIDENCE/swift-test.txt"
+TEST_CONCURRENCY=()
+if [ "${KOALA_TEST_SERIAL:-0}" = "1" ]; then
+  TEST_CONCURRENCY=(--no-parallel)
+fi
+swift test --scratch-path "$BUILD" "${TEST_CONCURRENCY[@]}" 2>&1 | \
+  tee "$EVIDENCE/swift-test.txt"
 swift build --product koala-worker-fixture --scratch-path "$BUILD" \
   >"$EVIDENCE/swift-build-fixture.txt" 2>&1
 cp "$BUILD/arm64-apple-macosx/debug/koala-worker-fixture" "$BIN/koala-worker-fixture"

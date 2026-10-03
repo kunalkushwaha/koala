@@ -6,6 +6,8 @@ COPY koala-subreaper.c /tmp/koala-subreaper.c
 RUN cc -O2 -Wall -Wextra -Werror -o /koala-subreaper /tmp/koala-subreaper.c
 COPY koala-host-exec.c /tmp/koala-host-exec.c
 RUN cc -O2 -Wall -Wextra -Werror -o /koala-host-exec /tmp/koala-host-exec.c
+COPY koala-exec-status.c /tmp/koala-exec-status.c
+RUN cc -static -O2 -Wall -Wextra -Werror -o /koala-exec-status /tmp/koala-exec-status.c
 RUN set -eux; \
     /koala-host-exec server & server=$!; \
     for attempt in 1 2 3 4 5; do test -S /run/koala-host-exec.sock && break; sleep 0.1; done; \
@@ -20,6 +22,20 @@ RUN set -eux; \
     /koala-host-exec client \
       'dd if=/dev/zero of=/tmp/broker-large bs=1M count=3 status=none; stat -c %s /tmp/broker-large' \
       | grep -qx 3145728; \
+    install -m 0755 /koala-exec-status /usr/local/sbin/koala-exec-status; \
+    /koala-host-exec client-v2 11111111-1111-4111-8111-111111111111 \
+      0 0 /tmp 1 3 MARK=structured /bin/bash -c \
+      'test "$MARK" = structured; test "$PWD" = /tmp; exit 137'; \
+    grep -qx 'v1 exit 137' \
+      /var/lib/koala/executions/11111111-1111-4111-8111-111111111111.result; \
+    /koala-host-exec client-v2 22222222-2222-4222-8222-222222222222 \
+      0 0 / 0 3 /bin/bash -c 'kill -9 $$'; \
+    grep -qx 'v1 signal 9' \
+      /var/lib/koala/executions/22222222-2222-4222-8222-222222222222.result; \
+    /koala-host-exec client-v2 33333333-3333-4333-8333-333333333333 \
+      0 0 / 0 1 /definitely-missing; \
+    grep -qx 'v1 start_failed 2' \
+      /var/lib/koala/executions/33333333-3333-4333-8333-333333333333.result; \
     kill "$server"; \
     wait "$server" 2>/dev/null || true
 
@@ -71,6 +87,7 @@ COPY vminitd /sbin/vminitd
 COPY vmexec /sbin/vmexec
 COPY --from=subreaper-builder /koala-subreaper /usr/local/sbin/koala-subreaper
 COPY --from=subreaper-builder /koala-host-exec /usr/local/sbin/koala-host-exec
+COPY --from=subreaper-builder /koala-exec-status /usr/local/sbin/koala-exec-status
 COPY koala-agent-wrapper /usr/local/sbin/koala-agent-wrapper
 COPY koala-host-exec.service /etc/systemd/system/koala-host-exec.service
 COPY koala-guest-agent.service /etc/systemd/system/koala-guest-agent.service
@@ -84,7 +101,8 @@ COPY containerd.toml /etc/containerd/config.toml
 
 RUN set -eux; \
     chmod 0755 /sbin/vminitd /sbin/vmexec /usr/local/sbin/koala-subreaper \
-      /usr/local/sbin/koala-host-exec /usr/local/sbin/koala-agent-wrapper; \
+      /usr/local/sbin/koala-host-exec /usr/local/sbin/koala-exec-status \
+      /usr/local/sbin/koala-agent-wrapper; \
     systemctl enable koala-host-exec.service koala-guest-agent.service koala-network.service \
       var-lib-docker.mount var-lib-containerd.mount \
       containerd.service docker.service; \

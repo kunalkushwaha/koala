@@ -307,6 +307,54 @@ private actor AbsentBackend: VirtualMachineBackend {
     }
 }
 
+@Test func productionExecutionMappingIsStructuredBoundedAndSignalSafe() throws {
+    let observed = "2027-01-01T00:00:01.000Z"
+    let id = "11111111-1111-4111-8111-111111111111"
+    let spec = WorkerExecutionSpec(
+        argv: ["/usr/bin/printf", "$(id)"],
+        environment: ["Z": "last", "A": "first"], cwd: "/work",
+        user: "1001:1002")
+    let lean = try ContainerizationVZBackend.executionConfiguration(
+        executionID: id, profile: .lean, spec: spec)
+    #expect(lean.arguments == [
+        "/usr/local/sbin/koala-exec-status", "run", id, "1001", "1002", "/work",
+        "2", "2", "A=first", "Z=last", "/usr/bin/printf", "$(id)",
+    ])
+    let full = try ContainerizationVZBackend.executionConfiguration(
+        executionID: id, profile: .full, spec: spec)
+    #expect(full.arguments.prefix(5) == [
+        "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v2",
+    ])
+    #expect(full.arguments.suffix(2) == ["/usr/bin/printf", "$(id)"])
+    #expect(try ContainerizationVZBackend.parseGuestResult(
+        Data("v1 exit 137\n".utf8), observedAt: observed) ==
+        .exited(code: 137, observedAt: observed))
+    #expect(try ContainerizationVZBackend.parseGuestResult(
+        Data("v1 signal 9\n".utf8), observedAt: observed) ==
+        .signaled(signal: 9, observedAt: observed))
+    #expect(try ContainerizationVZBackend.parseGuestResult(
+        Data("v1 start_failed 2\n".utf8), observedAt: observed) ==
+        .startFailed(observedAt: observed))
+    #expect(throws: WorkerError.self) {
+        try ContainerizationVZBackend.parseGuestResult(
+            Data("v1 signal 137\n".utf8), observedAt: observed)
+    }
+    #expect(throws: WorkerError.self) {
+        try ContainerizationVZBackend.parseGuestResult(
+            Data("v1 exit 0 trailing\n".utf8), observedAt: observed)
+    }
+    #expect(throws: WorkerError.self) {
+        try ContainerizationVZBackend.executionConfiguration(
+            executionID: id, profile: .lean,
+            spec: WorkerExecutionSpec(argv: ["/bin/true"], user: "root"))
+    }
+    #expect(throws: WorkerError.self) {
+        try ContainerizationVZBackend.executionConfiguration(
+            executionID: id, profile: .lean,
+            spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
+    }
+}
+
 @Test func backendRejectsFileIdentityReplacementBeforeVZConstruction() async throws {
     let kernel = try temporary("identity-kernel")
     let initial = kernel.deletingLastPathComponent().appendingPathComponent("identity-init")

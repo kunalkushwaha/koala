@@ -154,6 +154,7 @@ public enum GuestExecutionObservation: Equatable, Sendable {
     case running(observedAt: String)
     case exited(code: Int32, observedAt: String)
     case signaled(signal: Int32, observedAt: String)
+    case startFailed(observedAt: String)
 }
 
 public enum GuestExecutionDispatchError: Error, Equatable, Sendable {
@@ -277,6 +278,10 @@ public actor WorkerExecutionEngine {
             return try recordResult(
                 entry, state: .completed, reason: .signaled,
                 exitCode: nil, signal: signal, observedAt: observedAt)
+        case .startFailed(let observedAt):
+            return try recordResult(
+                entry, state: .failed, reason: .startFailed,
+                exitCode: nil, signal: nil, observedAt: observedAt)
         }
     }
 

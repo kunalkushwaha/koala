@@ -44,6 +44,32 @@ Reserve a control queue independent of data credit so shutdown/cancel is always 
 
 `ExecExited` contains execution UUID, observed exit code or signal, and agent timestamps. Host records its own receive time and enforcement reason. Missing results become `lost`, never fabricated exit codes. Guest deduplication improves benign recovery but is not trusted to prove a compromised guest's actions. The worker durably records start intent before sending it and result before acknowledging ingestion. Host receipt of `Prepared` establishes guest-control readiness; service-specific health checks are separate.
 
+### Pinned v0.1 execution-status mapping
+
+The Containerization 0.47.0 adapter uses a runtime-installed
+`koala-exec-status` wrapper because upstream sandbox v3 reports a single integer
+after process termination and does not preserve the distinction between exit
+`128+n` and signal `n`. The worker passes execution UUID, numeric UID/GID, cwd,
+environment count, argv count, environment entries and argv as separate process
+arguments. It never constructs a shell command. The wrapper clears the inherited
+environment, applies the requested identity and cwd, calls `execvpe`, observes
+`waitpid`, and atomically writes exactly one bounded root-owned record:
+
+```text
+v1 exit <0..255>
+v1 signal <1..64>
+v1 start_failed <positive errno>
+```
+
+Records live at `/var/lib/koala/executions/<execution-uuid>.result` on the
+writable guest filesystem. The lean adapter invokes the wrapper through the
+vminitd-managed container. The full adapter sends the same fields over the F08
+root-only Unix broker using 32-bit big-endian field counts and lengths; the
+systemd-side broker invokes the wrapper without a shell. Each field is at most
+64 KiB, the request is at most 1 MiB and at most 1,024 fields are accepted. The
+legacy F08 shell request remains a feasibility-only path and is not used by
+Koala execution APIs.
+
 File-entry metadata permits relative names, regular files, directories and bounded safe relative symlinks. Reject absolute paths, `..`, unsupported special files, conflicting entries, oversized totals and checksum mismatch. For guest-to-host copies, the host CLI owns destination traversal and no-follow checks; guest validation is insufficient. Secrets, when explicitly granted, use bounded memory-only setup streams and guest tmpfs destinations, excluded from replay journals and protocol logs. Broker-only guests receive no such streams.
 
 ## Reconnection and failure

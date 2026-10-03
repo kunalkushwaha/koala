@@ -1,4 +1,5 @@
 import Containerization
+import ContainerizationError
 import ContainerizationExtras
 import Darwin
 import Foundation
@@ -111,9 +112,16 @@ private final class WorkerInterface: Interface, VZInterface, @unchecked Sendable
     }
 }
 
-public actor ContainerizationVZBackend: VirtualMachineBackend {
+public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBackend {
+    private struct GuestProcessRecord: Sendable {
+        var process: LinuxProcess?
+        var observation: GuestExecutionObservation
+    }
+
     private var container: LinuxContainer?
     private var virtualMachine: (any VirtualMachineInstance)?
+    private var profile: WorkerProfile?
+    private var guestProcesses: [String: GuestProcessRecord] = [:]
 
     public init() {}
 
@@ -161,12 +169,93 @@ public actor ContainerizationVZBackend: VirtualMachineBackend {
             }
         }
         container = value
+        profile = plan.profile
         do {
             try await value.create(); try await value.start()
             virtualMachine = try await value.withVirtualMachineInstance { $0 }
         } catch {
-            try? await value.stop(); container = nil; virtualMachine = nil
+            try? await value.stop(); container = nil; virtualMachine = nil; profile = nil
             throw WorkerError.backend("boot: \(error)")
+        }
+    }
+
+    public func start(
+        executionID: String, kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> GuestExecutionObservation {
+        guard let container, let profile else {
+            throw GuestExecutionDispatchError.definitelyNotStarted
+        }
+        guard guestProcesses[executionID] == nil else {
+            return try await query(executionID: executionID)
+        }
+        let configuration: LinuxProcessConfiguration
+        do {
+            configuration = try Self.executionConfiguration(
+                executionID: executionID, profile: profile, spec: spec)
+        } catch {
+            throw GuestExecutionDispatchError.definitelyNotStarted
+        }
+        let process: LinuxProcess
+        do {
+            process = try await container.exec(executionID, configuration: configuration)
+        } catch {
+            throw GuestExecutionDispatchError.definitelyNotStarted
+        }
+        do {
+            try await process.start()
+        } catch let error as ContainerizationError
+            where error.code == .invalidArgument || error.code == .notFound {
+            try? await process.delete()
+            throw GuestExecutionDispatchError.definitelyNotStarted
+        } catch {
+            guestProcesses[executionID] = GuestProcessRecord(
+                process: process, observation: .unknown)
+            Task { await self.observeExit(executionID: executionID, process: process) }
+            Self.writeDiagnostic("execution start outcome unknown: \(error)")
+            throw GuestExecutionDispatchError.outcomeUnknown
+        }
+        let running = GuestExecutionObservation.running(observedAt: Self.timestamp(Date()))
+        guestProcesses[executionID] = GuestProcessRecord(
+            process: process, observation: running)
+        Task { await self.observeExit(executionID: executionID, process: process) }
+        return running
+    }
+
+    public func query(executionID: String) async throws -> GuestExecutionObservation {
+        guestProcesses[executionID]?.observation ?? .unknown
+    }
+
+    @_spi(Testing) public func readGuestFile(
+        _ path: String, limit: Int = 4096
+    ) async throws -> Data {
+        guard let container, let profile, path.hasPrefix("/"),
+              path.utf8.count <= 4096, !path.contains("\0"),
+              (1...(1 << 20)).contains(limit) else {
+            throw WorkerError.invalidPlan("guest evidence path or bound")
+        }
+        let output = BoundedExecutionResultWriter(limit: limit)
+        let process = try await container.exec("read-\(UUID().uuidString.lowercased())") { config in
+            switch profile {
+            case .lean:
+                config.arguments = ["/bin/cat", path]
+            case .full:
+                config.arguments = [
+                    "/bin/busybox", "chroot", "/host", "/bin/cat", path,
+                ]
+            }
+            config.stdout = output
+        }
+        do {
+            try await process.start()
+            let status = try await process.wait(timeoutInSeconds: 5)
+            try await process.delete()
+            guard status.exitCode == 0 else {
+                throw WorkerError.backend("guest evidence read exit \(status.exitCode)")
+            }
+            return output.data
+        } catch {
+            try? await process.delete()
+            throw error
         }
     }
 
@@ -287,6 +376,127 @@ public actor ContainerizationVZBackend: VirtualMachineBackend {
             } catch { throw WorkerError.invalidPlan("disk attachment: \(error)") }
         }
     }
+
+    static func executionConfiguration(
+        executionID: String, profile: WorkerProfile, spec: WorkerExecutionSpec
+    ) throws -> LinuxProcessConfiguration {
+        guard UUID(uuidString: executionID)?.uuidString.lowercased() == executionID,
+              !spec.terminal else {
+            throw WorkerError.invalidPlan("execution wrapper identity or terminal")
+        }
+        let user = try numericUser(spec.user)
+        let environment = spec.environment.keys.sorted().map {
+            "\($0)=\(spec.environment[$0]!)"
+        }
+        let payload = [
+            executionID, String(user.uid), String(user.gid), spec.cwd ?? "/",
+            String(environment.count), String(spec.argv.count),
+        ] + environment + spec.argv
+        let arguments: [String]
+        switch profile {
+        case .lean:
+            arguments = ["/usr/local/sbin/koala-exec-status", "run"] + payload
+        case .full:
+            arguments = [
+                "/bin/busybox", "chroot", "/host",
+                "/usr/local/sbin/koala-host-exec", "client-v2",
+            ] + payload
+        }
+        return LinuxProcessConfiguration(
+            arguments: arguments,
+            environmentVariables: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+            workingDirectory: "/", user: .init(),
+            capabilities: .defaultOCICapabilities, terminal: false)
+    }
+
+    static func parseGuestResult(
+        _ data: Data, observedAt: String
+    ) throws -> GuestExecutionObservation {
+        guard data.count <= 4096, let value = String(data: data, encoding: .utf8),
+              value.last == "\n" else {
+            throw WorkerError.backend("invalid guest execution result")
+        }
+        let fields = value.dropLast().split(separator: " ", omittingEmptySubsequences: false)
+        guard fields.count == 3, fields[0] == "v1", let code = Int32(fields[2]) else {
+            throw WorkerError.backend("invalid guest execution result")
+        }
+        switch fields[1] {
+        case "exit" where (0...255).contains(code):
+            return .exited(code: code, observedAt: observedAt)
+        case "signal" where (1...64).contains(code):
+            return .signaled(signal: code, observedAt: observedAt)
+        case "start_failed" where code > 0:
+            return .startFailed(observedAt: observedAt)
+        default:
+            throw WorkerError.backend("invalid guest execution result")
+        }
+    }
+
+    private func observeExit(executionID: String, process: LinuxProcess) async {
+        do {
+            let exit = try await process.wait()
+            let result = try await readGuestFile(
+                "/var/lib/koala/executions/\(executionID).result")
+            let observation = try Self.parseGuestResult(
+                result, observedAt: Self.timestamp(exit.exitedAt))
+            if var record = guestProcesses[executionID] {
+                record.observation = observation
+                record.process = nil
+                guestProcesses[executionID] = record
+            }
+            try? await process.delete()
+        } catch {
+            // Keep the last proven state. Run termination reconciliation owns loss.
+            try? await process.delete()
+            if var record = guestProcesses[executionID] {
+                record.process = nil
+                guestProcesses[executionID] = record
+            }
+        }
+    }
+
+    private static func numericUser(_ value: String?) throws -> (uid: UInt32, gid: UInt32) {
+        guard let value, !value.isEmpty else { return (0, 0) }
+        let fields = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...2).contains(fields.count), let uid = UInt32(fields[0]),
+              let gid = fields.count == 2 ? UInt32(fields[1]) : 0 else {
+            throw WorkerError.invalidPlan("execution user")
+        }
+        return (uid, gid)
+    }
+
+    private static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    private static func writeDiagnostic(_ value: String) {
+        let normalized = value.replacingOccurrences(of: "\n", with: " ")
+        let bounded = String(normalized.prefix(1024)) + "\n"
+        try? FileHandle.standardError.write(contentsOf: Data(bounded.utf8))
+    }
+}
+
+private final class BoundedExecutionResultWriter: Writer, @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var storage = Data()
+
+    init(limit: Int) { self.limit = limit }
+
+    var data: Data { lock.withLock { storage } }
+
+    func write(_ data: Data) throws {
+        try lock.withLock {
+            guard storage.count <= limit - data.count else {
+                throw WorkerError.backend("guest execution result is oversized")
+            }
+            storage.append(data)
+        }
+    }
+
+    func close() throws {}
 }
 
 public actor ProductionVZWorker {
@@ -309,7 +519,7 @@ public actor ProductionVZWorker {
         inheritedJournalDescriptor: Int32? = nil,
         inheritedSerialDescriptor: Int32? = nil,
         backend: any VirtualMachineBackend = ContainerizationVZBackend(),
-        executionBackend: any GuestExecutionBackend = UnavailableGuestExecutionBackend()
+        executionBackend: (any GuestExecutionBackend)? = nil
     ) throws {
         try Self.validate(bootstrap: bootstrap, plan: plan)
         self.bootstrap = bootstrap; self.plan = plan; self.backend = backend
@@ -327,8 +537,11 @@ public actor ProductionVZWorker {
                 workerID: bootstrap.workerInstanceId)
         }
         journal = workerJournal
+        let selectedExecutionBackend = executionBackend
+            ?? (backend as? any GuestExecutionBackend)
+            ?? UnavailableGuestExecutionBackend()
         executionEngine = try WorkerExecutionEngine(
-            journal: workerJournal, backend: executionBackend)
+            journal: workerJournal, backend: selectedExecutionBackend)
     }
 
     public func start(network: WorkerNetworkAttachment? = nil) async throws -> WorkerObservation {

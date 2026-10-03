@@ -34,6 +34,36 @@
       "Error": {
         "$ref": "schemas/common.schema.json#/$defs/Error"
       },
+      "NamedSecretMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "byteCount": {
+            "maximum": 65536,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "updatedAt",
+          "byteCount"
+        ],
+        "type": "object"
+      },
       "VMResponse": {
         "$ref": "schemas/public-api.schema.json#/$defs/VMResponse"
       },
@@ -593,17 +623,14 @@
       "delete": {
         "operationId": "delete_v1_secrets_name",
         "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "202": {
-            "description": "Accepted"
+          "204": {
+            "description": "Future availability removed; also returned when already absent"
           },
           "400": {
-            "description": "Invalid request"
+            "description": "Invalid name or query"
           },
-          "409": {
-            "description": "Conflict"
+          "500": {
+            "description": "Secret store unavailable"
           }
         }
       },
@@ -611,16 +638,23 @@
         "operationId": "get_v1_secrets_name",
         "responses": {
           "200": {
-            "description": "Success"
-          },
-          "202": {
-            "description": "Accepted"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamedSecretMetadata"
+                }
+              }
+            },
+            "description": "Named-secret metadata; value bytes and digests are never returned"
           },
           "400": {
-            "description": "Invalid request"
+            "description": "Invalid name or query"
           },
-          "409": {
-            "description": "Conflict"
+          "404": {
+            "description": "Named secret does not exist"
+          },
+          "500": {
+            "description": "Secret store unavailable"
           }
         }
       },
@@ -630,6 +664,8 @@
           "name": "name",
           "required": true,
           "schema": {
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
             "type": "string"
           }
         }
@@ -641,6 +677,8 @@
             "application/octet-stream": {
               "schema": {
                 "format": "binary",
+                "maxLength": 65536,
+                "minLength": 1,
                 "type": "string"
               }
             }
@@ -649,16 +687,23 @@
         },
         "responses": {
           "200": {
-            "description": "Success"
-          },
-          "202": {
-            "description": "Accepted"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamedSecretMetadata"
+                }
+              }
+            },
+            "description": "Named-secret metadata; value bytes and digests are never returned"
           },
           "400": {
-            "description": "Invalid request"
+            "description": "Invalid name, query, headers, or content type"
           },
-          "409": {
-            "description": "Conflict"
+          "413": {
+            "description": "Secret value is empty or exceeds 64 KiB"
+          },
+          "500": {
+            "description": "Secret store unavailable"
           }
         }
       }

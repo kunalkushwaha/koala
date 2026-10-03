@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "KoalaAPI", targets: ["KoalaAPI"]),
         .library(name: "KoalaConfiguration", targets: ["KoalaConfiguration"]),
         .library(name: "KoalaRuntimeBundle", targets: ["KoalaRuntimeBundle"]),
+        .library(name: "KoalaSecrets", targets: ["KoalaSecrets"]),
         .library(name: "KoalaImage", targets: ["KoalaImage"]),
         .library(name: "KoalaStorage", targets: ["KoalaStorage"]),
         .library(name: "KoalaNetwork", targets: ["KoalaNetwork"]),
@@ -25,6 +26,7 @@ let package = Package(
         .executable(
             name: "koala-runtime-bundle-fixture",
             targets: ["KoalaRuntimeBundleFixture"]),
+        .executable(name: "koala-secrets-fixture", targets: ["KoalaSecretsFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
         .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
@@ -58,6 +60,11 @@ let package = Package(
         .target(
             name: "KoalaRuntimeBundle",
             dependencies: ["KoalaCore"]
+        ),
+        .target(
+            name: "KoalaSecrets",
+            dependencies: ["KoalaAPI"],
+            linkerSettings: [.linkedFramework("Security")]
         ),
         .target(
             name: "KoalaImage",
@@ -116,6 +123,11 @@ let package = Package(
             dependencies: ["KoalaRuntimeBundle"]
         ),
         .executableTarget(
+            name: "KoalaSecretsFixture",
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaSecrets"],
+            linkerSettings: [.linkedFramework("Security")]
+        ),
+        .executableTarget(
             name: "KoalaImageFixture",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage"],
             linkerSettings: [.linkedFramework("Security")]
@@ -168,6 +180,11 @@ let package = Package(
         .testTarget(
             name: "KoalaRuntimeBundleTests",
             dependencies: ["KoalaCore", "KoalaRuntimeBundle"]
+        ),
+        .testTarget(
+            name: "KoalaSecretsTests",
+            dependencies: ["KoalaAPI", "KoalaImage", "KoalaSecrets"],
+            linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(
             name: "KoalaImageTests",

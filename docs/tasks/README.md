@@ -1,6 +1,6 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08, C09A–C09B, C10A and W07A are Complete**; phase 1 is closed and phase 2 is underway.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01–C08, C09A–C09B, C10A, W06A and W07A are Complete**; phase 1 is closed and phase 2 is underway.
 
 Next: design and complete **C09C — production launchd and worker-process
 recovery**, the final bounded child of [C09 — manager lifecycle and crash
@@ -101,7 +101,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W05A](W05A.md) | Share grant authorization and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |
 | [W05B](W05B.md) | Production VirtioFS shares and hostile-link proof | [W05A](W05A.md), [C07](C07.md) |
 | [W06](W06.md) | Explicit guest secrets and host credential isolation | [C03](C03.md), [W01](W01.md) |
-| [W06A](W06A.md) | Named-secret Keychain store and metadata API | [C03](C03.md), [C02](C02.md), [W01](W01.md) |
+| [W06A](W06A.md) | Named-secret Keychain store and metadata API | [C03](C03.md), [C02](C02.md) |
 | [W06B](W06B.md) | Memory-only secret resolution and guest delivery | [W06A](W06A.md), [C09](C09.md), [W01](W01.md) |
 | [W06C](W06C.md) | Real secret isolation and zero-secret guest proof | [W06B](W06B.md), [W01C](W01C.md), [F09](F09.md) |
 | [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md), [W02B](W02B.md) |

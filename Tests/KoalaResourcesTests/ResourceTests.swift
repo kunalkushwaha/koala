@@ -290,7 +290,10 @@ private func run(
     let start = ContinuousClock.now
     let report = try await controller.inspectPressure(expectedFilesystemDevice: 7)
     let elapsed = start.duration(to: .now)
-    #expect(elapsed < .milliseconds(150))
+    // The result below proves the 20 ms deadline won over the responder's
+    // 250 ms result. Keep only a generous wall-clock liveness ceiling here:
+    // a full package run can deschedule both racing tasks under host load.
+    #expect(elapsed < .seconds(1))
     #expect(report.actions.first?.result == .terminationUncertain)
     #expect(try await store.resourceReservations().runs.count == 1)
 }

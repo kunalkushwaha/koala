@@ -1735,6 +1735,16 @@ public actor StateStore {
             [.text(digest), .text(ownerKind.rawValue), .text(ownerID)])
     }
 
+    @discardableResult
+    public func removeArtifactReferences(
+        ownerKind: ArtifactOwnerKind, ownerID: String
+    ) throws -> Int32 {
+        try requireNonempty([ownerID])
+        return try database.execute(
+            "DELETE FROM artifact_refs WHERE owner_kind=? AND owner_id=?;",
+            [.text(ownerKind.rawValue), .text(ownerID)])
+    }
+
     public func protectedArtifactDigests() throws -> Set<String> {
         let rows = try database.rows(
             """
@@ -2662,6 +2672,13 @@ public actor StateStore {
                 """, [.text(vmID)]) == 1 else {
                 throw StateStoreError.constraint("cleanup intent is not removing")
             }
+            try database.execute(
+                """
+                DELETE FROM artifact_refs
+                WHERE owner_kind='vm_spec' AND owner_id IN (
+                  SELECT vm_id || ':' || generation FROM vm_specs WHERE vm_id=?
+                );
+                """, [.text(vmID)])
             try finishOperation(
                 id: operationID, state: .succeeded,
                 checkpoint: "deleted", completedAt: completedAt)

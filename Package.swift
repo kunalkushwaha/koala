@@ -20,6 +20,7 @@ let package = Package(
         .library(name: "KoalaManager", targets: ["KoalaManager"]),
         .library(name: "KoalaRuntime", targets: ["KoalaRuntime"]),
         .library(name: "KoalaRuntimeUpdate", targets: ["KoalaRuntimeUpdate"]),
+        .library(name: "KoalaExecution", targets: ["KoalaExecution"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -130,6 +131,13 @@ let package = Package(
         .target(
             name: "KoalaRuntimeUpdate",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle"]
+        ),
+        .target(
+            name: "KoalaExecution",
+            dependencies: [
+                "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
+                "KoalaManager", "KoalaWorker",
+            ]
         ),
         .executableTarget(
             name: "KoalaHarness",
@@ -279,6 +287,13 @@ let package = Package(
         .testTarget(
             name: "KoalaRuntimeUpdateTests",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaRuntimeUpdate"]
+        ),
+        .testTarget(
+            name: "KoalaExecutionTests",
+            dependencies: [
+                "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
+                "KoalaImage", "KoalaManager", "KoalaResources", "KoalaWorker",
+            ]
         ),
     ]
 )

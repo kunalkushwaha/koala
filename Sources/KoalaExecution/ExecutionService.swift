@@ -1,0 +1,297 @@
+import CryptoKit
+import Foundation
+import KoalaConfiguration
+import KoalaCore
+import KoalaManager
+import KoalaWorker
+
+public enum ExecutionServiceError: Error, Equatable, Sendable {
+    case invalidArgument
+    case invalidState
+    case conflict
+    case guestUnavailable
+    case startFailed
+    case resourceExhausted
+    case idempotencyConflict
+    case notFound
+}
+
+public struct ExecutionReceipt: Codable, Equatable, Sendable {
+    public let operationId: String
+    public let executionId: String
+    public let state: String
+    public let replayed: Bool
+}
+
+public struct ExecutionView: Codable, Equatable, Sendable {
+    public let executionId: String
+    public let vmId: String
+    public let runId: String
+    public let operationId: String
+    public let kind: String
+    public let state: String
+    public let reason: String?
+    public let exitCode: Int32?
+    public let signal: Int32?
+    public let deadlineAt: String?
+    public let startedAt: String?
+    public let finishedAt: String?
+    public let logsTruncated: Bool
+    public let vmStoppedForEnforcement: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case executionId, vmId, runId, operationId, kind, state, reason
+        case exitCode, signal, deadlineAt, startedAt, finishedAt
+        case logsTruncated, vmStoppedForEnforcement
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(executionId, forKey: .executionId)
+        try values.encode(vmId, forKey: .vmId)
+        try values.encode(runId, forKey: .runId)
+        try values.encode(operationId, forKey: .operationId)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(state, forKey: .state)
+        try values.encode(reason, forKey: .reason)
+        try values.encode(exitCode, forKey: .exitCode)
+        try values.encode(signal, forKey: .signal)
+        try values.encode(deadlineAt, forKey: .deadlineAt)
+        try values.encode(startedAt, forKey: .startedAt)
+        try values.encode(finishedAt, forKey: .finishedAt)
+        try values.encode(logsTruncated, forKey: .logsTruncated)
+        try values.encode(vmStoppedForEnforcement, forKey: .vmStoppedForEnforcement)
+    }
+}
+
+public actor ExecutionService {
+    private let store: StateStore
+    private let lifecycle: LifecycleManager
+    private let metadata: any ImageProcessMetadataProviding
+    private let worker: any WorkerExecutionCommunicating
+
+    public init(
+        store: StateStore, lifecycle: LifecycleManager,
+        metadata: any ImageProcessMetadataProviding,
+        worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient()
+    ) {
+        self.store = store; self.lifecycle = lifecycle
+        self.metadata = metadata; self.worker = worker
+    }
+
+    public func create(
+        vmID: String, input: AdditionalExecutionInput,
+        idempotencyKey: String?, now: Date = Date(),
+        executionID: String = UUID().uuidString.lowercased(),
+        operationID: String = UUID().uuidString.lowercased()
+    ) async throws -> ExecutionReceipt {
+        guard !vmID.isEmpty, !input.runID.isEmpty else {
+            throw ExecutionServiceError.invalidArgument
+        }
+        do {
+            return try await lifecycle.withReadyWorker(
+                vmID: vmID, runID: input.runID
+            ) { [store, metadata, worker] vm, run, handle in
+                if vm.mode == .job {
+                    guard try await store.primaryExecution(runID: run.id)?.state == .running
+                    else { throw ExecutionServiceError.invalidState }
+                }
+                let specSnapshot = try await store.currentSpec(vmID: vm.id)
+                let spec = try ConfigurationParser.validateVMSpec(
+                    Data(specSnapshot.normalizedJSON.utf8)).spec
+                let image = try await metadata.metadata(for: spec)
+                let resolved: WorkerExecutionSpec
+                do {
+                    resolved = try ProcessResolver.additional(
+                        image: image.process, request: input, users: image.users)
+                } catch { throw ExecutionServiceError.invalidArgument }
+                let canonical = try resolved.canonicalData()
+                let digest = try resolved.digest()
+                let timestamp = Self.timestamp(now)
+                let accepted = try await store.beginExecution(ExecutionAcceptance(
+                    id: executionID, vmID: vm.id, runID: run.id,
+                    operationID: operationID, kind: .exec,
+                    canonicalRequest: canonical, requestDigest: digest,
+                    createdAt: timestamp, readyGuestChannel: true,
+                    idempotencyScope: idempotencyKey.map { _ in "execution:\(vm.id)" },
+                    idempotencyKey: idempotencyKey))
+                if accepted.execution.state == .pending || accepted.execution.state == .running {
+                    let status: WorkerExecutionStatus?
+                    do {
+                        status = accepted.replayed
+                            ? try await worker.query(
+                                handle, executionID: accepted.execution.id,
+                                kind: .exec, requestDigest: digest)
+                            : try await worker.start(
+                                handle, executionID: accepted.execution.id,
+                                kind: .exec, spec: resolved)
+                    } catch {
+                        // Acceptance is durable. A lost transport receipt is reconciled by W01A.
+                        status = nil
+                    }
+                    if let status {
+                        _ = try await Self.persist(
+                            status, store: store, now: now,
+                            keyed: idempotencyKey != nil)
+                    }
+                }
+                let current = try await store.execution(id: accepted.execution.id)
+                return ExecutionReceipt(
+                    operationId: accepted.operation.id,
+                    executionId: current.id, state: current.state.rawValue,
+                    replayed: accepted.replayed)
+            }
+        } catch let error as ExecutionServiceError { throw error }
+        catch StateStoreError.idempotencyConflict {
+            throw ExecutionServiceError.idempotencyConflict
+        } catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
+        catch StateStoreError.invalidState { throw ExecutionServiceError.invalidState }
+        catch ManagerError.operationInProgress { throw ExecutionServiceError.conflict }
+        catch is ManagerError { throw ExecutionServiceError.guestUnavailable }
+        catch is ConfigurationError { throw ExecutionServiceError.invalidArgument }
+        catch { throw ExecutionServiceError.resourceExhausted }
+    }
+
+    public func get(id: String) async throws -> ExecutionView {
+        do { return Self.view(try await store.execution(id: id)) }
+        catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
+        catch { throw ExecutionServiceError.resourceExhausted }
+    }
+
+    static func persist(
+        _ status: WorkerExecutionStatus, store: StateStore,
+        now: Date, keyed: Bool
+    ) async throws -> ExecutionSnapshot {
+        switch status.state {
+        case .pending:
+            return try await store.execution(id: status.executionId)
+        case .running:
+            guard let observed = status.observedAt else {
+                throw ExecutionServiceError.guestUnavailable
+            }
+            return try await store.markExecutionRunning(
+                id: status.executionId, requestDigest: status.requestDigest,
+                observedAt: observed)
+        case .completed, .failed:
+            guard let reason = status.reason.flatMap({ ExecutionReason(rawValue: $0.rawValue) }),
+                  let observed = status.observedAt else {
+                throw ExecutionServiceError.guestUnavailable
+            }
+            let expiry = keyed ? Self.timestamp(now.addingTimeInterval(86_400)) : nil
+            return try await store.finishExecution(
+                id: status.executionId, requestDigest: status.requestDigest,
+                evidence: ExecutionResultEvidence(
+                    reason: reason, exitCode: status.exitCode,
+                    signal: status.signal, observedAt: observed,
+                    idempotencyExpiresAt: expiry))
+        }
+    }
+
+    private static func view(_ value: ExecutionSnapshot) -> ExecutionView {
+        ExecutionView(
+            executionId: value.id, vmId: value.vmID, runId: value.runID,
+            operationId: value.operationID, kind: value.kind.rawValue,
+            state: value.state.rawValue, reason: value.reason?.rawValue,
+            exitCode: value.exitCode, signal: value.signal,
+            deadlineAt: value.deadlineAt, startedAt: value.startedAt,
+            finishedAt: value.finishedAt, logsTruncated: value.logsTruncated,
+            vmStoppedForEnforcement: value.vmStoppedForEnforcement)
+    }
+
+    static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+}
+
+public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
+    private let store: StateStore
+    private let metadata: any ImageProcessMetadataProviding
+    private let worker: any WorkerExecutionCommunicating
+
+    public init(
+        store: StateStore, metadata: any ImageProcessMetadataProviding,
+        worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient()
+    ) {
+        self.store = store; self.metadata = metadata; self.worker = worker
+    }
+
+    public func startPrimary(
+        vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+        handle: ManagedWorkerHandle
+    ) async throws -> PrimaryExecutionOutcome {
+        if try await store.primaryExecution(runID: run.id) != nil {
+            return try await queryPrimary(vm: vm, run: run, handle: handle)
+        }
+        let resolved: WorkerExecutionSpec
+        do {
+            let parsed = try ConfigurationParser.validateVMSpec(
+                Data(spec.normalizedJSON.utf8)).spec
+            let image = try await metadata.metadata(for: parsed)
+            resolved = try ProcessResolver.primary(
+                image: image.process, overrides: parsed.process, users: image.users)
+        } catch {
+            return .definitelyNotStarted
+        }
+        let executionID = Self.stableUUID("primary-execution:\(run.id)")
+        let operationID = Self.stableUUID("primary-operation:\(run.id)")
+        let digest = try resolved.digest()
+        let accepted = try await store.beginExecution(ExecutionAcceptance(
+            id: executionID, vmID: vm.id, runID: run.id,
+            operationID: operationID, kind: .primary,
+            canonicalRequest: try resolved.canonicalData(), requestDigest: digest,
+            createdAt: ExecutionService.timestamp(Date()), readyGuestChannel: true))
+        let status: WorkerExecutionStatus
+        do {
+            status = accepted.replayed
+                ? try await worker.query(
+                    handle, executionID: executionID, kind: .primary,
+                    requestDigest: digest)
+                : try await worker.start(
+                    handle, executionID: executionID, kind: .primary, spec: resolved)
+        } catch { return .uncertain }
+        _ = try await ExecutionService.persist(
+            status, store: store, now: Date(), keyed: false)
+        return Self.outcome(status)
+    }
+
+    public func queryPrimary(
+        vm: VMSnapshot, run: RunSnapshot, handle: ManagedWorkerHandle
+    ) async throws -> PrimaryExecutionOutcome {
+        guard let execution = try await store.primaryExecution(runID: run.id) else {
+            return .definitelyNotStarted
+        }
+        if execution.state == .completed { return .terminal }
+        if execution.state == .failed {
+            return execution.reason == .startFailed ? .definitelyNotStarted : .terminal
+        }
+        let intent = try await store.executionIntent(id: execution.id)
+        let status: WorkerExecutionStatus
+        do {
+            status = try await worker.query(
+                handle, executionID: execution.id, kind: .primary,
+                requestDigest: intent.requestDigest)
+        } catch { return .uncertain }
+        _ = try await ExecutionService.persist(
+            status, store: store, now: Date(), keyed: false)
+        return Self.outcome(status)
+    }
+
+    private static func outcome(_ status: WorkerExecutionStatus) -> PrimaryExecutionOutcome {
+        switch status.state {
+        case .pending: .uncertain
+        case .running: .running
+        case .completed: .terminal
+        case .failed: status.reason == .startFailed ? .definitelyNotStarted : .terminal
+        }
+    }
+
+    private static func stableUUID(_ input: String) -> String {
+        var bytes = Array(SHA256.hash(data: Data(input.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x50
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        return "\(hex.prefix(8))-\(hex.dropFirst(8).prefix(4))-\(hex.dropFirst(12).prefix(4))-\(hex.dropFirst(16).prefix(4))-\(hex.dropFirst(20))"
+    }
+}

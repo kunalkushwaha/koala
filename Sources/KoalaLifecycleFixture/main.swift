@@ -216,6 +216,21 @@ private func prepare(arguments: [String]) async throws {
     try writeStandardOutput(configuration)
 }
 
+private struct LifecycleFixturePrimary: PrimaryExecutionLaunching {
+    func startPrimary(
+        vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+        handle: ManagedWorkerHandle
+    ) async throws -> PrimaryExecutionOutcome {
+        .running
+    }
+
+    func queryPrimary(
+        vm: VMSnapshot, run: RunSnapshot, handle: ManagedWorkerHandle
+    ) async throws -> PrimaryExecutionOutcome {
+        .running
+    }
+}
+
 private func runManager(root: URL) async throws {
     let configuration = try FixtureFiles.read(
         FixtureConfiguration.self, FixtureFiles.configuration(root))
@@ -238,7 +253,9 @@ private func runManager(root: URL) async throws {
     let admission = try ResourceAdmissionController(
         store: store, root: stateRoot,
         sampler: DarwinResourceSampler(), responder: responder)
-    let manager = LifecycleManager(store: store, admission: admission, runtime: runtime)
+    let manager = LifecycleManager(
+        store: store, admission: admission, runtime: runtime,
+        primary: LifecycleFixturePrimary())
     responder.install(manager)
     let recovered = await manager.recover()
     var started = false

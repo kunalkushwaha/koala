@@ -95,6 +95,24 @@ public protocol WorkerJournalReading: Sendable {
     ) throws -> [WorkerEventInput]
 }
 
+public enum PrimaryExecutionOutcome: Equatable, Sendable {
+    case running
+    case terminal
+    case definitelyNotStarted
+    case uncertain
+}
+
+public protocol PrimaryExecutionLaunching: Sendable {
+    func startPrimary(
+        vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+        handle: ManagedWorkerHandle
+    ) async throws -> PrimaryExecutionOutcome
+
+    func queryPrimary(
+        vm: VMSnapshot, run: RunSnapshot, handle: ManagedWorkerHandle
+    ) async throws -> PrimaryExecutionOutcome
+}
+
 public struct ManagerStartRequest: Sendable {
     public let run: RunCreation
     public let expectedFilesystemDevice: UInt64
@@ -130,9 +148,15 @@ public struct RecoveryResult: Sendable, Equatable {
 public struct ManagerConfiguration: Sendable, Equatable {
     public let readinessAttempts: Int
     public let readinessPollNanoseconds: UInt64
+    public let primaryPollNanoseconds: UInt64
 
-    public init(readinessAttempts: Int = 100, readinessPollNanoseconds: UInt64 = 100_000_000) {
+    public init(
+        readinessAttempts: Int = 100,
+        readinessPollNanoseconds: UInt64 = 100_000_000,
+        primaryPollNanoseconds: UInt64 = 250_000_000
+    ) {
         self.readinessAttempts = readinessAttempts
         self.readinessPollNanoseconds = readinessPollNanoseconds
+        self.primaryPollNanoseconds = primaryPollNanoseconds
     }
 }

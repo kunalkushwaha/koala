@@ -1,0 +1,19 @@
+{
+  "instance": {
+    "arguments": [
+      "/usr/bin/env",
+      "sh",
+      "-c",
+      "printf '%s\\n' \"$MESSAGE\""
+    ],
+    "environment": {
+      "MESSAGE": "hello"
+    },
+    "runId": "run-01J8Y3P7M8WQK4R6N2T5V9X0AB",
+    "terminal": false,
+    "timeoutSeconds": null,
+    "user": "1000:1000",
+    "workingDirectory": "/workspace"
+  },
+  "schema": "https://koala.dev/contracts/v1/public-api.schema.json#/$defs/ExecutionRequest"
+}

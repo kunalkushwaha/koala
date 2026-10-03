@@ -1652,9 +1652,11 @@ public actor StateStore {
             guard request.readyGuestChannel else {
                 throw StateStoreError.invalidState("guest channel is not ready")
             }
+            let allowedStates: Set<VMObservedState> = request.kind == .primary
+                ? [.starting, .running, .degraded] : [.running, .degraded]
             _ = try requireLiveRun(
                 runID: request.runID, vmID: request.vmID,
-                states: [.running, .degraded])
+                states: allowedStates)
             try database.execute(
                 """
                 INSERT INTO operations
@@ -1756,6 +1758,13 @@ public actor StateStore {
 
     public func execution(id: String) throws -> ExecutionSnapshot {
         try executionSnapshot(id: id)
+    }
+
+    public func primaryExecution(runID: String) throws -> ExecutionSnapshot? {
+        guard let id = try database.rows(
+            "SELECT id FROM executions WHERE run_id=? AND kind='primary' LIMIT 1;",
+            [.text(runID)]).first?.text("id") else { return nil }
+        return try executionSnapshot(id: id)
     }
 
     public func executionIntent(id: String) throws -> ExecutionIntentSnapshot {

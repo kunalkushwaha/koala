@@ -3,52 +3,117 @@
     "ExecutionRequest": {
       "additionalProperties": false,
       "properties": {
-        "executionId": {"format": "uuid", "type": "string"},
-        "kind": {"enum": ["primary", "exec"]},
-        "nonce": {"pattern": "^[0-9a-f]{32,128}$", "type": "string"},
-        "operation": {"enum": ["execution-start", "execution-query"]},
-        "proof": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
-        "requestDigest": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
+        "executionId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "primary",
+            "exec"
+          ]
+        },
+        "nonce": {
+          "pattern": "^[0-9a-f]{32,128}$",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "execution-start",
+            "execution-query"
+          ]
+        },
+        "proof": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "requestDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "runId": {
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
           "type": "string"
         },
-        "schemaVersion": {"const": 1},
-        "spec": {"$ref": "#/$defs/ExecutionSpec"},
-        "type": {"const": "execution-request"}
+        "schemaVersion": {
+          "const": 1
+        },
+        "spec": {
+          "$ref": "#/$defs/ExecutionSpec"
+        },
+        "type": {
+          "const": "execution-request"
+        }
       },
       "required": [
-        "schemaVersion", "type", "operation", "runId", "executionId", "kind",
-        "requestDigest", "nonce", "proof", "spec"
+        "schemaVersion",
+        "type",
+        "operation",
+        "runId",
+        "executionId",
+        "kind",
+        "requestDigest",
+        "nonce",
+        "proof",
+        "spec"
       ],
       "type": "object"
     },
     "ExecutionResponse": {
       "additionalProperties": false,
       "properties": {
-        "nonce": {"pattern": "^[0-9a-f]{32,128}$", "type": "string"},
-        "proof": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
+        "nonce": {
+          "pattern": "^[0-9a-f]{32,128}$",
+          "type": "string"
+        },
+        "proof": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "protocol": {
           "additionalProperties": false,
-          "properties": {"major": {"const": 1}, "minor": {"minimum": 1, "type": "integer"}},
-          "required": ["major", "minor"],
+          "properties": {
+            "major": {
+              "const": 1
+            },
+            "minor": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "major",
+            "minor"
+          ],
           "type": "object"
         },
         "runId": {
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
           "type": "string"
         },
-        "schemaVersion": {"const": 1},
-        "status": {"$ref": "#/$defs/ExecutionStatus"},
-        "type": {"const": "execution-response"},
+        "schemaVersion": {
+          "const": 1
+        },
+        "status": {
+          "$ref": "#/$defs/ExecutionStatus"
+        },
+        "type": {
+          "const": "execution-response"
+        },
         "workerInstanceId": {
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
           "type": "string"
         }
       },
       "required": [
-        "schemaVersion", "type", "runId", "workerInstanceId", "nonce", "proof",
-        "protocol", "status"
+        "schemaVersion",
+        "type",
+        "runId",
+        "workerInstanceId",
+        "nonce",
+        "proof",
+        "protocol",
+        "status"
       ],
       "type": "object"
     },
@@ -56,42 +121,133 @@
       "additionalProperties": false,
       "properties": {
         "argv": {
-          "items": {"maxLength": 4096, "minLength": 1, "type": "string"},
+          "items": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\u0000]+$",
+            "type": "string"
+          },
           "maxItems": 256,
           "minItems": 1,
           "type": "array"
         },
-        "cwd": {"maxLength": 4096, "pattern": "^/", "type": ["string", "null"]},
+        "cwd": {
+          "maxLength": 4096,
+          "pattern": "^/[^\\u0000]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "environment": {
-          "additionalProperties": {"maxLength": 16384, "type": "string"},
+          "additionalProperties": {
+            "maxLength": 16384,
+            "pattern": "^[^\\u0000]*$",
+            "type": "string"
+          },
           "maxProperties": 256,
-          "propertyNames": {"maxLength": 256, "minLength": 1},
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^=\\u0000]+$"
+          },
           "type": "object"
         },
-        "terminal": {"type": "boolean"},
-        "user": {"maxLength": 256, "minLength": 1, "type": ["string", "null"]}
+        "terminal": {
+          "type": "boolean"
+        },
+        "user": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       },
-      "required": ["argv", "environment", "cwd", "user", "terminal"],
-      "type": ["object", "null"]
+      "required": [
+        "argv",
+        "environment",
+        "cwd",
+        "user",
+        "terminal"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "ExecutionStatus": {
       "additionalProperties": false,
       "properties": {
-        "executionId": {"format": "uuid", "type": "string"},
-        "exitCode": {"type": ["integer", "null"]},
-        "kind": {"enum": ["primary", "exec"]},
-        "lastJournalSequence": {"minimum": 0, "type": "integer"},
-        "observedAt": {"format": "date-time", "type": ["string", "null"]},
-        "reason": {
-          "enum": ["exited", "signaled", "timed_out", "cancelled", "lost", "start_failed", null]
+        "executionId": {
+          "format": "uuid",
+          "type": "string"
         },
-        "requestDigest": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
-        "signal": {"type": ["integer", "null"]},
-        "state": {"enum": ["pending", "running", "completed", "failed"]}
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "primary",
+            "exec"
+          ]
+        },
+        "lastJournalSequence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "observedAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "exited",
+            "signaled",
+            "timed_out",
+            "cancelled",
+            "lost",
+            "start_failed",
+            null
+          ]
+        },
+        "requestDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "signal": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "running",
+            "completed",
+            "failed"
+          ]
+        }
       },
       "required": [
-        "executionId", "requestDigest", "kind", "state", "reason", "exitCode",
-        "signal", "observedAt", "lastJournalSequence"
+        "executionId",
+        "requestDigest",
+        "kind",
+        "state",
+        "reason",
+        "exitCode",
+        "signal",
+        "observedAt",
+        "lastJournalSequence"
       ],
       "type": "object"
     }

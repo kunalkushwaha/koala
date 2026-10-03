@@ -1,0 +1,403 @@
+import Foundation
+import KoalaAPI
+import KoalaConfiguration
+import KoalaCore
+@testable import KoalaExecution
+import KoalaManager
+import KoalaResources
+import KoalaWorker
+import Testing
+
+private let observed = "2026-10-03T07:00:00.000Z"
+
+private struct TestSampler: HostResourceSampling {
+    func sample(root: URL, pressure: MemoryPressureSignal) throws -> HostResourceSample {
+        HostResourceSample(
+            sampledAt: Date(), physicalMemoryBytes: 100_000,
+            availableMemoryBytes: 90_000, memoryPressure: pressure,
+            filesystemCapacityBytes: 100_000,
+            filesystemAvailableBytes: 90_000, filesystemDevice: 9)
+    }
+}
+
+private actor TestRuntime: WorkerRuntimeManaging {
+    let handle: ManagedWorkerHandle
+    init(_ handle: ManagedWorkerHandle) { self.handle = handle }
+    func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle { handle }
+    func locate(_ recovery: RecoveryRunSnapshot) async -> WorkerLookupResult { .found(handle) }
+}
+
+private struct TestControl: WorkerControlCommunicating {
+    func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        controlResponse(handle, .ready)
+    }
+    func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        controlResponse(handle, .stopped)
+    }
+}
+
+private struct TestJournal: WorkerJournalReading {
+    func events(
+        from handle: ManagedWorkerHandle, after sequence: Int64, through highWater: Int64
+    ) throws -> [WorkerEventInput] {
+        [(Int64(1), "starting"), (Int64(2), "ready")].compactMap { item in
+            let (number, kind) = item
+            guard number > sequence, number <= highWater else { return nil }
+            return WorkerEventInput(
+                sequence: number, type: kind, metadata: Data("{}".utf8),
+                receivedAt: observed)
+        }
+    }
+}
+
+private actor TestExecutions: WorkerExecutionCommunicating {
+    let initial: WorkerExecutionState
+    let initialReason: WorkerExecutionReason?
+    let initialExit: Int32?
+    let queryState: WorkerExecutionState
+    let loseStartReceipt: Bool
+    private(set) var starts = 0
+    private(set) var queries = 0
+
+    init(
+        initial: WorkerExecutionState = .completed,
+        reason: WorkerExecutionReason? = .exited, exit: Int32? = 7,
+        query: WorkerExecutionState? = nil, loseStartReceipt: Bool = false
+    ) {
+        self.initial = initial; self.initialReason = reason; self.initialExit = exit
+        self.queryState = query ?? initial
+        self.loseStartReceipt = loseStartReceipt
+    }
+
+    func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus {
+        starts += 1
+        if loseStartReceipt { throw TestExecutionError.receiptLost }
+        return status(
+            executionID, kind: kind, digest: try spec.digest(), state: initial,
+            reason: initialReason, exit: initialExit)
+    }
+
+    func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        queries += 1
+        let reason: WorkerExecutionReason? = switch queryState {
+        case .completed: .exited
+        case .failed: .startFailed
+        case .pending, .running: nil
+        }
+        return status(
+            executionID, kind: kind, digest: requestDigest, state: queryState,
+            reason: reason, exit: queryState == .completed ? 0 : nil)
+    }
+
+    func counts() -> (Int, Int) { (starts, queries) }
+}
+
+private enum TestExecutionError: Error { case receiptLost }
+
+private struct ExecutionFixture {
+    let root: URL
+    let store: StateStore
+    let manager: LifecycleManager
+    let handle: ManagedWorkerHandle
+    let primary: PrimaryExecutionCoordinator?
+
+    static func make(
+        mode: VMMode, executions: TestExecutions,
+        installPrimary: Bool = false, imageUser: String? = "1000",
+        id: String = UUID().uuidString.lowercased()
+    ) async throws -> ExecutionFixture {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-w01b-\(id)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try StateStore(root: root.appendingPathComponent("state"))
+        let vmID = "vm-\(id.prefix(8))"
+        let normalized = try ConfigurationParser.validateVMSpec(Data("""
+        {"name":"\(vmID)","mode":"\(mode.rawValue)","profile":"lean",
+        "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+        "process":{"entrypoint":["/bin/app"],"arguments":["serve"]}}
+        """.utf8)).canonicalData
+        let createID = "create-\(id)"
+        _ = try await store.createVM(VMCreation(
+            id: vmID, name: vmID, mode: mode,
+            cleanupPolicy: mode == .job ? .remove : .retain,
+            normalizedSpec: normalized, imageDigest: "sha256:image",
+            runtimeDigest: "sha256:runtime", profileID: "lean-v1",
+            operationID: createID, createdAt: observed))
+        _ = try await store.completeCreation(
+            vmID: vmID, operationID: createID, completedAt: observed)
+        let runID = "run-\(id)"
+        let workerID = "worker-\(id)"
+        let handle = ManagedWorkerHandle(
+            runID: runID, workerInstanceID: workerID, pid: 101,
+            processStartIdentity: "101:1",
+            controlSocket: root.appendingPathComponent("control.sock"),
+            journal: root.appendingPathComponent("journal.jsonl"),
+            reconnectSecret: Data(repeating: 4, count: 32))
+        let admission = try ResourceAdmissionController(
+            store: store, root: root, sampler: TestSampler(), budget: ResourceBudget(
+                minimumHostMemoryReserveBytes: 0, hostMemoryReservePercent: 0,
+                minimumDiskReserveBytes: 0, diskReservePercent: 0,
+                leanOverheadBytes: 10, fullOverheadBytes: 20,
+                jobGrowthBytes: 10, persistentGrowthBytes: 20,
+                maximumConcurrentStarts: 2, maximumConcurrentPreparations: 1,
+                sampleMaximumAgeSeconds: 10, pressureStopConcurrency: 1,
+                pressureStopDeadlineSeconds: 1))
+        let metadata = FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration(
+                entrypoint: ["/image"], arguments: ["ignored"],
+                environment: ["IMAGE=yes"], workingDirectory: "/work", user: imageUser)))
+        let coordinator: PrimaryExecutionCoordinator? = installPrimary
+            ? PrimaryExecutionCoordinator(store: store, metadata: metadata, worker: executions)
+            : nil
+        let manager = LifecycleManager(
+            store: store, admission: admission, runtime: TestRuntime(handle),
+            control: TestControl(), journal: TestJournal(), primary: coordinator,
+            configuration: ManagerConfiguration(
+                readinessAttempts: 2, readinessPollNanoseconds: 1,
+                primaryPollNanoseconds: 1_000_000))
+        _ = try await manager.start(ManagerStartRequest(
+            run: RunCreation(
+                id: runID, vmID: vmID, operationID: "start-\(id)",
+                ownerInstanceID: workerID, createdAt: observed,
+                leases: [], reservations: [
+                    RunReservation(id: "guest-\(id)", kind: .guestMemory, bytes: 100),
+                    RunReservation(id: "overhead-\(id)", kind: .hostOverhead, bytes: 10),
+                    RunReservation(id: "growth-\(id)", kind: .diskGrowth, bytes: 10),
+                ]), expectedFilesystemDevice: 9))
+        return ExecutionFixture(
+            root: root, store: store, manager: manager, handle: handle,
+            primary: coordinator)
+    }
+}
+
+private func controlResponse(
+    _ handle: ManagedWorkerHandle, _ phase: WorkerControlPhase
+) -> WorkerControlResponse {
+    WorkerControlResponse(
+        runId: handle.runID, workerInstanceId: handle.workerInstanceID,
+        nonce: String(repeating: "a", count: 64), proof: String(repeating: "b", count: 64),
+        phase: phase, lastJournalSequence: 2, helperStatus: .ready)
+}
+
+private func status(
+    _ id: String, kind: WorkerExecutionKind, digest: String,
+    state: WorkerExecutionState, reason: WorkerExecutionReason?, exit: Int32?
+) -> WorkerExecutionStatus {
+    WorkerExecutionStatus(
+        executionId: id, requestDigest: digest, kind: kind, state: state,
+        reason: reason, exitCode: exit, signal: nil,
+        observedAt: state == .pending ? nil : observed, lastJournalSequence: 2)
+}
+
+@Test func servicePersistsNonzeroExitAndReplaysWithoutSecondStart() async throws {
+    let worker = TestExecutions()
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let metadata = FixedImageProcessMetadataProvider(ImageProcessMetadata(
+        process: OCIProcessConfiguration(environment: ["IMAGE=yes"], workingDirectory: "/")))
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: metadata, worker: worker)
+    let input = AdditionalExecutionInput(
+        runID: fixture.handle.runID, arguments: ["/bin/false"])
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let first = try await service.create(
+        vmID: vmID,
+        input: input, idempotencyKey: "same",
+        executionID: "11111111-1111-4111-8111-111111111111",
+        operationID: "22222222-2222-4222-8222-222222222222")
+    let replay = try await service.create(
+        vmID: vmID, input: input, idempotencyKey: "same",
+        executionID: "33333333-3333-4333-8333-333333333333",
+        operationID: "44444444-4444-4444-8444-444444444444")
+    #expect(first.executionId == replay.executionId)
+    #expect(replay.replayed)
+    #expect(await worker.counts().0 == 1)
+    let view = try await service.get(id: first.executionId)
+    #expect(view.state == "completed")
+    #expect(view.reason == "exited")
+    #expect(view.exitCode == 7)
+    #expect(view.signal == nil)
+    await #expect(throws: ExecutionServiceError.idempotencyConflict) {
+        try await service.create(
+            vmID: vmID,
+            input: AdditionalExecutionInput(
+                runID: fixture.handle.runID, arguments: ["/bin/true"]),
+            idempotencyKey: "same")
+    }
+}
+
+@Test func lostStartReceiptReturnsDurableIDsAndRetryQueriesSameExecution() async throws {
+    let worker = TestExecutions(query: .completed, loseStartReceipt: true)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let input = AdditionalExecutionInput(
+        runID: fixture.handle.runID, arguments: ["/bin/true"])
+    let first = try await service.create(
+        vmID: vmID, input: input, idempotencyKey: "lost",
+        executionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        operationID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    #expect(first.state == "pending")
+    let retry = try await service.create(
+        vmID: vmID, input: input, idempotencyKey: "lost")
+    #expect(retry.executionId == first.executionId)
+    #expect(retry.state == "completed")
+    #expect(await worker.counts() == (1, 1))
+}
+
+@Test func staleRunAndInvalidDeadlineFailBeforeGuestDispatch() async throws {
+    let worker = TestExecutions()
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    await #expect(throws: ExecutionServiceError.guestUnavailable) {
+        try await service.create(
+            vmID: vmID,
+            input: AdditionalExecutionInput(runID: "stale", arguments: ["true"]),
+            idempotencyKey: nil)
+    }
+    await #expect(throws: ExecutionServiceError.invalidArgument) {
+        try await service.create(
+            vmID: vmID,
+            input: AdditionalExecutionInput(
+                runID: fixture.handle.runID, arguments: ["true"], timeoutSeconds: 1),
+            idempotencyKey: nil)
+    }
+    #expect(await worker.counts().0 == 0)
+}
+
+@Test func routesRequireRunAndExposeExplicitNullResultFields() async throws {
+    let worker = TestExecutions()
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration())), worker: worker)
+    let router = APIRouter(routes: ExecutionRoutes.make(service: service))
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let invalid = await router.route(APIRequest(
+        method: "POST", path: "/v1/vms/\(vmID)/executions",
+        headers: ["content-type": "application/json"],
+        body: Data("{\"arguments\":[\"true\"]}".utf8)))
+    #expect(invalid.status == 400)
+    let accepted = await router.route(APIRequest(
+        method: "POST", path: "/v1/vms/\(vmID)/executions",
+        headers: ["content-type": "application/json"],
+        body: Data("{\"runId\":\"\(fixture.handle.runID)\",\"arguments\":[\"true\"]}".utf8)))
+    #expect(accepted.status == 202)
+    let receipt = try JSONDecoder().decode(ExecutionReceipt.self, from: accepted.body)
+    let result = await router.route(APIRequest(
+        method: "GET", path: "/v1/executions/\(receipt.executionId)"))
+    #expect(result.status == 200)
+    let json = try #require(JSONSerialization.jsonObject(with: result.body) as? [String: Any])
+    #expect(json.keys.contains("signal"))
+    #expect(json["signal"] is NSNull)
+    #expect(json.keys.contains("deadlineAt"))
+}
+
+@Test func modeLifecycleStartsStopsAndSkipsPrimaryAsSpecified() async throws {
+    let fast = TestExecutions()
+    let job = try await ExecutionFixture.make(
+        mode: .job, executions: fast, installPrimary: true)
+    defer { try? FileManager.default.removeItem(at: job.root) }
+    let jobVM = try await job.store.vm(id: (try await job.store.run(id: job.handle.runID)).vmID)
+    #expect(jobVM.observedState == .deleting)
+    #expect(await fast.counts().0 == 1)
+    let jobRun = try await job.store.run(id: job.handle.runID)
+    let jobSpec = try await job.store.currentSpec(vmID: jobRun.vmID)
+    let jobPrimary = try #require(job.primary)
+    #expect(try await jobPrimary.startPrimary(
+        vm: jobVM, run: jobRun, spec: jobSpec, handle: job.handle) == .terminal)
+    #expect(await fast.counts().0 == 1)
+
+    let failedWorker = TestExecutions(initial: .failed, reason: .startFailed, exit: nil)
+    let failed = try await ExecutionFixture.make(
+        mode: .service, executions: failedWorker, installPrimary: true)
+    defer { try? FileManager.default.removeItem(at: failed.root) }
+    let failedVM = try await failed.store.vm(
+        id: (try await failed.store.run(id: failed.handle.runID)).vmID)
+    #expect(failedVM.observedState == .failed)
+
+    let invalidProcessWorker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let invalidProcess = try await ExecutionFixture.make(
+        mode: .service, executions: invalidProcessWorker,
+        installPrimary: true, imageUser: "missing")
+    defer { try? FileManager.default.removeItem(at: invalidProcess.root) }
+    let invalidProcessRun = try await invalidProcess.store.run(id: invalidProcess.handle.runID)
+    let invalidProcessVM = try await invalidProcess.store.vm(id: invalidProcessRun.vmID)
+    let invalidProcessOperation = try await invalidProcess.store.operation(
+        id: invalidProcessRun.id.replacingOccurrences(of: "run-", with: "start-"))
+    #expect(invalidProcessVM.observedState == .failed)
+    #expect(invalidProcessOperation.errorCode == "EXEC_START_FAILED")
+    #expect(await invalidProcessWorker.counts().0 == 0)
+
+    let environmentWorker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let environment = try await ExecutionFixture.make(
+        mode: .environment, executions: environmentWorker, installPrimary: true)
+    defer { try? FileManager.default.removeItem(at: environment.root) }
+    let environmentVM = try await environment.store.vm(
+        id: (try await environment.store.run(id: environment.handle.runID)).vmID)
+    #expect(environmentVM.observedState == .running)
+    #expect(await environmentWorker.counts().0 == 0)
+}
+
+@Test func serviceWithoutPrimaryCoordinatorFailsClosed() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(
+        mode: .service, executions: worker, installPrimary: false)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let vm = try await fixture.store.vm(id: run.vmID)
+    let operation = try await fixture.store.operation(
+        id: run.id.replacingOccurrences(of: "run-", with: "start-"))
+    #expect(vm.observedState == .failed)
+    #expect(run.terminationConfirmedAt != nil)
+    #expect(operation.state == .failed)
+    #expect(operation.errorCode == "EXEC_START_FAILED")
+    #expect(await worker.counts().0 == 0)
+}
+
+@Test func runningServicePrimaryIsMonitoredToTerminalStop() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil, query: .completed)
+    let fixture = try await ExecutionFixture.make(
+        mode: .service, executions: worker, installPrimary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    for _ in 0..<100 {
+        if try await fixture.store.vm(id: vmID).observedState == .stopped { break }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    #expect(try await fixture.store.vm(id: vmID).observedState == .stopped)
+    #expect(await worker.counts().1 >= 1)
+}
+
+@Test func monitoredPrimaryStartFailureFailsServiceVM() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil, query: .failed)
+    let fixture = try await ExecutionFixture.make(
+        mode: .service, executions: worker, installPrimary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    for _ in 0..<100 {
+        if try await fixture.store.vm(id: run.vmID).observedState == .failed { break }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    #expect(try await fixture.store.vm(id: run.vmID).observedState == .failed)
+    let primary = try #require(try await fixture.store.primaryExecution(runID: run.id))
+    #expect(try await fixture.store.execution(id: primary.id).reason == .startFailed)
+    #expect(await worker.counts().1 >= 1)
+}

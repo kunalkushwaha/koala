@@ -2,8 +2,8 @@
   "files": [
     {
       "path": "openapi.json",
-      "sha256": "a38531d862d9e5233a192a3099849da0e43151c0c8eb875692f2d5ad72b63be2",
-      "sizeBytes": 27675
+      "sha256": "acf6cc8a8009a92c2b51f6d8f9a55e766585cee2e3284bc6a6aec99fc42674d8",
+      "sizeBytes": 29137
     },
     {
       "path": "performance-budgets.json",
@@ -42,8 +42,8 @@
     },
     {
       "path": "schemas/public-api.schema.json",
-      "sha256": "a2183730423c143274838e33774935bd9bb8f73ef9f8846f099d7d0adf5e289a",
-      "sizeBytes": 3938
+      "sha256": "64bea8ee49c2ad7f5cb5225e94ad6c252a6bd9ce4feaab60e7cf5aba7f213fef",
+      "sizeBytes": 4661
     },
     {
       "path": "schemas/runtime-manifest.schema.json",
@@ -52,13 +52,23 @@
     },
     {
       "path": "schemas/vm-spec.schema.json",
-      "sha256": "972b148af998a5abb8f025f15a0435670fa3b1db2b7284e1ab6b4d7687dbf4a3",
-      "sizeBytes": 11301
+      "sha256": "02966f0a1c2de6d1ec3b559e127d86d0c3bd2a2832884500f8571d7b701d7d49",
+      "sizeBytes": 11709
+    },
+    {
+      "path": "schemas/worker-execution.schema.json",
+      "sha256": "8aacde43522b065dfae353fc3c1f83430e1df9b34d68b9070a5c480493ac2836",
+      "sizeBytes": 5580
     },
     {
       "path": "schemas/worker-ipc.schema.json",
       "sha256": "f24df5107b36e70f1cd82531c1f2561c0e8e0045947cefe91f5699a4c0107264",
       "sizeBytes": 5723
+    },
+    {
+      "path": "fixtures/api/invalid/execution-missing-run.json",
+      "sha256": "120efd1e88a2b585599173b6dbbfa1d1ab9ad75da79fbe209be9368ddf233cf8",
+      "sizeBytes": 224
     },
     {
       "path": "fixtures/api/invalid/legacy-mode.json",
@@ -69,6 +79,11 @@
       "path": "fixtures/api/invalid/peer-grant.json",
       "sha256": "bf83fe6c9d09b84c0bcc28c984e2eca7fe2bec7daf2c9640cddf4544b98ae5ce",
       "sizeBytes": 880
+    },
+    {
+      "path": "fixtures/api/valid/execution.json",
+      "sha256": "9c3e2425bddc1a9b3895ac6622059ce305a9fe9bdc994591f1b13cd7c09ee53a",
+      "sizeBytes": 438
     },
     {
       "path": "fixtures/api/valid/omission-empty.json",

@@ -9,18 +9,22 @@ public actor LifecycleManager {
     private let runtime: any WorkerRuntimeManaging
     private let control: any WorkerControlCommunicating
     private let journal: any WorkerJournalReading
+    private let primary: (any PrimaryExecutionLaunching)?
     private let configuration: ManagerConfiguration
     private var busyVMs: Set<String> = []
+    private var monitoredPrimaryRuns: Set<String> = []
 
     public init(
         store: StateStore, admission: ResourceAdmissionController,
         runtime: any WorkerRuntimeManaging,
         control: any WorkerControlCommunicating = UnixWorkerControlClient(),
         journal: any WorkerJournalReading = StrictWorkerJournalReader(),
+        primary: (any PrimaryExecutionLaunching)? = nil,
         configuration: ManagerConfiguration = ManagerConfiguration()
     ) {
         self.store = store; self.admission = admission; self.runtime = runtime
-        self.control = control; self.journal = journal; self.configuration = configuration
+        self.control = control; self.journal = journal; self.primary = primary
+        self.configuration = configuration
     }
 
     public func start(_ request: ManagerStartRequest) async throws -> VMSnapshot {
@@ -70,9 +74,8 @@ public actor LifecycleManager {
                 try await ingest(handle: handle, response: response)
                 switch response.phase {
                 case .ready:
-                    return try await store.markRunReady(
-                        runID: run.id, ownerInstanceID: run.ownerInstanceID,
-                        completedAt: Self.timestamp())
+                    return try await finishStart(
+                        vm: vm, run: run, spec: spec, handle: handle)
                 case .stopped:
                     return try await confirm(
                         run: run, operationID: request.run.operationID,
@@ -109,6 +112,33 @@ public actor LifecycleManager {
         try enter(request.vmID)
         defer { leave(request.vmID) }
         return try await stopLocked(request)
+    }
+
+    public func withReadyWorker<T: Sendable>(
+        vmID: String, runID: String,
+        _ body: @Sendable (VMSnapshot, RunSnapshot, ManagedWorkerHandle) async throws -> T
+    ) async throws -> T {
+        try enter(vmID)
+        defer { leave(vmID) }
+        guard let item = try await store.recoveryInventory().first(where: {
+            $0.vm.id == vmID && $0.run.id == runID
+        }), [.running, .degraded].contains(item.vm.observedState) else {
+            throw ManagerError.invalidIdentity("run is not current and available")
+        }
+        switch await runtime.locate(item) {
+        case .found(let handle):
+            try validate(handle: handle, run: item.run, requireProcessMatch: true)
+            let response = try await control.status(handle)
+            try await ingest(handle: handle, response: response)
+            guard response.phase == .ready || response.phase == .degraded else {
+                throw ManagerError.control("guest channel is unavailable")
+            }
+            return try await body(item.vm, item.run, handle)
+        case .confirmedAbsent:
+            throw ManagerError.control("worker is absent")
+        case .uncertain:
+            throw ManagerError.control("worker identity is uncertain")
+        }
     }
 
     public func recover() async -> [RecoveryResult] {
@@ -213,7 +243,7 @@ public actor LifecycleManager {
                 try validate(handle: handle, run: item.run, requireProcessMatch: true)
                 let response = try await control.status(handle)
                 try await ingest(handle: handle, response: response)
-                return try await apply(response: response, to: item)
+                return try await apply(response: response, to: item, handle: handle)
             } catch {
                 return try await reconcileUncertain(
                     item, detail: String(describing: error))
@@ -231,29 +261,46 @@ public actor LifecycleManager {
     }
 
     private func apply(
-        response: WorkerControlResponse, to item: RecoveryRunSnapshot
+        response: WorkerControlResponse, to item: RecoveryRunSnapshot,
+        handle: ManagedWorkerHandle
     ) async throws -> VMSnapshot {
         switch (item.vm.observedState, response.phase) {
         case (.starting, .ready):
-            return try await store.markRunReady(
-                runID: item.run.id, ownerInstanceID: item.run.ownerInstanceID,
-                completedAt: Self.timestamp())
-        case (.running, .ready), (.degraded, .degraded), (.starting, .starting),
-             (.stopping, .stopping):
+            let spec = try await store.currentSpec(vmID: item.vm.id)
+            return try await finishStart(
+                vm: item.vm, run: item.run, spec: spec, handle: handle)
+        case (.running, .ready), (.degraded, .degraded):
+            if item.vm.mode != .environment, primary != nil {
+                schedulePrimaryMonitor(vmID: item.vm.id, runID: item.run.id)
+            }
+            return try await store.vm(id: item.vm.id)
+        case (.starting, .starting), (.stopping, .stopping):
             return try await store.vm(id: item.vm.id)
         case (.running, .degraded):
-            return try await store.markRunDegraded(
+            let degraded = try await store.markRunDegraded(
                 runID: item.run.id, ownerInstanceID: item.run.ownerInstanceID)
+            if item.vm.mode != .environment, primary != nil {
+                schedulePrimaryMonitor(vmID: item.vm.id, runID: item.run.id)
+            }
+            return degraded
         case (.degraded, .ready):
-            return try await store.markRunRecovered(
+            let recovered = try await store.markRunRecovered(
                 runID: item.run.id, ownerInstanceID: item.run.ownerInstanceID)
+            if item.vm.mode != .environment, primary != nil {
+                schedulePrimaryMonitor(vmID: item.vm.id, runID: item.run.id)
+            }
+            return recovered
         case (.terminationUnknown, .ready), (.terminationUnknown, .degraded):
             let operation = try await reconciliationOperation(for: item)
-            return try await store.markRunReattached(
+            let reattached = try await store.markRunReattached(
                 runID: item.run.id, ownerInstanceID: item.run.ownerInstanceID,
                 operationID: operation.id,
                 observedState: response.phase == .ready ? .running : .degraded,
                 completedAt: Self.timestamp())
+            if item.vm.mode != .environment, primary != nil {
+                schedulePrimaryMonitor(vmID: item.vm.id, runID: item.run.id)
+            }
+            return reattached
         case (_, .stopped):
             let operation = try await reconciliationOperation(for: item)
             let stopped = item.vm.observedState == .stopping
@@ -278,6 +325,151 @@ public actor LifecycleManager {
         return try await makeUnknown(
             run: item.run, operationID: operation.id,
             code: "RECOVERY_UNCERTAIN", detail: detail)
+    }
+
+    private func finishStart(
+        vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+        handle: ManagedWorkerHandle
+    ) async throws -> VMSnapshot {
+        guard vm.mode != .environment else {
+            return try await store.markRunReady(
+                runID: run.id, ownerInstanceID: run.ownerInstanceID,
+                completedAt: Self.timestamp())
+        }
+        guard let primary else {
+            return try await failPrimaryStart(run: run, handle: handle)
+        }
+        let outcome: PrimaryExecutionOutcome
+        do {
+            outcome = try await primary.startPrimary(
+                vm: vm, run: run, spec: spec, handle: handle)
+        } catch {
+            return try await makeUnknown(
+                run: run, operationID: try await startOperationID(runID: run.id),
+                code: "PRIMARY_OUTCOME_UNKNOWN")
+        }
+        switch outcome {
+        case .running:
+            let ready = try await store.markRunReady(
+                runID: run.id, ownerInstanceID: run.ownerInstanceID,
+                completedAt: Self.timestamp())
+            schedulePrimaryMonitor(vmID: vm.id, runID: run.id)
+            return ready
+        case .terminal:
+            _ = try await store.markRunReady(
+                runID: run.id, ownerInstanceID: run.ownerInstanceID,
+                completedAt: Self.timestamp())
+            return try await stopForPrimaryTerminal(
+                vmID: vm.id, runID: run.id, knownHandle: handle)
+        case .definitelyNotStarted:
+            return try await failPrimaryStart(run: run, handle: handle)
+        case .uncertain:
+            return try await makeUnknown(
+                run: run, operationID: try await startOperationID(runID: run.id),
+                code: "PRIMARY_OUTCOME_UNKNOWN")
+        }
+    }
+
+    private func failPrimaryStart(
+        run: RunSnapshot, handle: ManagedWorkerHandle
+    ) async throws -> VMSnapshot {
+        let operationID = try await startOperationID(runID: run.id)
+        do {
+            let response = try await control.stop(handle)
+            try await ingest(handle: handle, response: response)
+            guard response.phase == .stopped else {
+                return try await makeUnknown(
+                    run: run, operationID: operationID,
+                    code: "PRIMARY_START_STOP_UNKNOWN")
+            }
+            return try await confirm(
+                run: run, operationID: operationID,
+                evidence: Self.evidence(source: "primary-start", response: response),
+                disposition: .failed, failureCode: "EXEC_START_FAILED")
+        } catch {
+            return try await makeUnknown(
+                run: run, operationID: operationID,
+                code: "PRIMARY_START_STOP_UNKNOWN")
+        }
+    }
+
+    private func monitorPrimary(vmID: String, runID: String) async {
+        defer { monitoredPrimaryRuns.remove(runID) }
+        guard let primary else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: configuration.primaryPollNanoseconds)
+            do {
+                try enter(vmID)
+                defer { leave(vmID) }
+                guard let item = try await store.recoveryInventory().first(where: {
+                    $0.vm.id == vmID && $0.run.id == runID
+                }), [.running, .degraded].contains(item.vm.observedState) else { return }
+                guard case .found(let handle) = await runtime.locate(item) else { return }
+                try validate(handle: handle, run: item.run, requireProcessMatch: true)
+                let outcome = try await primary.queryPrimary(
+                    vm: item.vm, run: item.run, handle: handle)
+                if outcome == .terminal {
+                    _ = try await stopForPrimaryTerminal(
+                        vmID: vmID, runID: runID, knownHandle: handle)
+                    return
+                }
+                if outcome == .definitelyNotStarted {
+                    _ = try await stopForPrimaryFailure(
+                        vmID: vmID, runID: runID, knownHandle: handle)
+                    return
+                }
+            } catch ManagerError.operationInProgress {
+                continue
+            } catch {
+                continue
+            }
+        }
+    }
+
+    private func schedulePrimaryMonitor(vmID: String, runID: String) {
+        guard monitoredPrimaryRuns.insert(runID).inserted else { return }
+        Task { await self.monitorPrimary(vmID: vmID, runID: runID) }
+    }
+
+    private func stopForPrimaryTerminal(
+        vmID: String, runID: String, knownHandle: ManagedWorkerHandle
+    ) async throws -> VMSnapshot {
+        let operationID = UUID().uuidString.lowercased()
+        _ = try await store.beginStop(LifecycleOperationRequest(
+            id: operationID, vmID: vmID, runID: runID,
+            kind: "stop", createdAt: Self.timestamp()))
+        guard let item = try await store.recoveryInventory().first(where: {
+            $0.vm.id == vmID && $0.run.id == runID
+        }) else { throw ManagerError.invalidIdentity("primary run disappeared") }
+        return try await resolveStop(
+            item: item, operationID: operationID, knownHandle: knownHandle)
+    }
+
+    private func stopForPrimaryFailure(
+        vmID: String, runID: String, knownHandle: ManagedWorkerHandle
+    ) async throws -> VMSnapshot {
+        let operationID = UUID().uuidString.lowercased()
+        _ = try await store.beginStop(LifecycleOperationRequest(
+            id: operationID, vmID: vmID, runID: runID,
+            kind: "stop", createdAt: Self.timestamp()))
+        let run = try await store.run(id: runID)
+        do {
+            let response = try await control.stop(knownHandle)
+            try await ingest(handle: knownHandle, response: response)
+            guard response.phase == .stopped else {
+                return try await makeUnknown(
+                    run: run, operationID: operationID,
+                    code: "PRIMARY_START_STOP_UNKNOWN")
+            }
+            return try await confirm(
+                run: run, operationID: operationID,
+                evidence: Self.evidence(source: "primary-monitor", response: response),
+                disposition: .failed, failureCode: "EXEC_START_FAILED")
+        } catch {
+            return try await makeUnknown(
+                run: run, operationID: operationID,
+                code: "PRIMARY_START_STOP_UNKNOWN")
+        }
     }
 
     private func reconciliationOperation(

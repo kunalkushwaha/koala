@@ -194,17 +194,30 @@ public enum ConfigurationParser {
         let process = try object(
             node, pointer: pointer, required: [],
             optional: ["entrypoint", "arguments", "environment", "workingDirectory", "user", "terminal", "timeoutSeconds"], code: "INVALID_SPEC")
-        if let value = process["entrypoint"] { try stringArray(value, pointer: pointer + "/entrypoint", maximumItems: 64, maximumLength: 4096) }
-        if let value = process["arguments"] { try stringArray(value, pointer: pointer + "/arguments", maximumItems: 4096, maximumLength: 4096) }
+        if let value = process["entrypoint"] { try stringArray(value, pointer: pointer + "/entrypoint", maximumItems: 64, maximumLength: 4096, minimumLength: 1, rejectNUL: true) }
+        if let value = process["arguments"] { try stringArray(value, pointer: pointer + "/arguments", maximumItems: 256, maximumLength: 4096, minimumLength: 1, rejectNUL: true) }
         if let value = process["environment"] {
             let environment = try object(value, pointer: pointer + "/environment", required: [], optional: nil, code: "INVALID_SPEC")
-            guard environment.count <= 1024 else { throw issue(pointer + "/environment", "Environment has too many entries.") }
+            guard environment.count <= 256 else { throw issue(pointer + "/environment", "Environment has too many entries.") }
             for key in environment.keys.sorted() {
-                _ = try boundedString(environment[key], pointer: pointer + "/environment/" + escape(key), minimum: 0, maximum: 65_536)
+                guard !key.isEmpty, key.utf8.count <= 256,
+                      !key.contains("="), !key.contains("\0") else {
+                    throw issue(pointer + "/environment/" + escape(key), "Environment key is invalid.")
+                }
+                let value = try boundedString(environment[key], pointer: pointer + "/environment/" + escape(key), minimum: 0, maximum: 16_384)
+                guard !value.contains("\0") else {
+                    throw issue(pointer + "/environment/" + escape(key), "Environment value is invalid.")
+                }
             }
         }
-        if let value = process["workingDirectory"] { _ = try boundedString(value, pointer: pointer + "/workingDirectory", minimum: 1, maximum: 4096) }
-        if let value = process["user"] { _ = try boundedString(value, pointer: pointer + "/user", minimum: 1, maximum: 128) }
+        if let value = process["workingDirectory"] {
+            let parsed = try boundedString(value, pointer: pointer + "/workingDirectory", minimum: 1, maximum: 4096)
+            guard !parsed.contains("\0") else { throw issue(pointer + "/workingDirectory", "Working directory is invalid.") }
+        }
+        if let value = process["user"] {
+            let parsed = try boundedString(value, pointer: pointer + "/user", minimum: 1, maximum: 256)
+            guard !parsed.contains("\0") else { throw issue(pointer + "/user", "User is invalid.") }
+        }
         if let value = process["terminal"] { _ = try boolean(value, pointer: pointer + "/terminal") }
         if let value = process["timeoutSeconds"], value != .null {
             _ = try integer(value, pointer: pointer + "/timeoutSeconds", range: 1...604_800, code: "INVALID_SPEC")
@@ -547,10 +560,16 @@ public enum ConfigurationParser {
     }
 
     private static func stringArray(
-        _ node: JSONNode, pointer: String, maximumItems: Int, maximumLength: Int
+        _ node: JSONNode, pointer: String, maximumItems: Int, maximumLength: Int,
+        minimumLength: Int = 0, rejectNUL: Bool = false
     ) throws {
         for (index, value) in try array(node, pointer: pointer, maximum: maximumItems).enumerated() {
-            _ = try boundedString(value, pointer: pointer + "/\(index)", minimum: 0, maximum: maximumLength)
+            let parsed = try boundedString(
+                value, pointer: pointer + "/\(index)",
+                minimum: minimumLength, maximum: maximumLength)
+            if rejectNUL, parsed.contains("\0") {
+                throw issue(pointer + "/\(index)", "String contains NUL.")
+            }
         }
     }
 

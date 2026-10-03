@@ -161,6 +161,23 @@ public actor ContentStore {
             }.sorted { $0.reference < $1.reference }
     }
 
+    public func configurationData(
+        for image: ResolvedImage, maximumBytes: Int = 1_048_576
+    ) async throws -> Data {
+        let record = try await state.artifact(digest: image.configDigest)
+        guard record.kind == "oci-config", record.logicalBytes >= 0,
+              record.logicalBytes <= Int64(maximumBytes) else {
+            throw ImageError.contentUnavailable(image.configDigest)
+        }
+        let descriptor = OCIDescriptor(
+            mediaType: OCIMediaType.config, digest: image.configDigest,
+            size: record.logicalBytes)
+        let url = try await readyURL(descriptor: descriptor)
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        guard data.count <= maximumBytes else { throw ImageError.responseTooLarge }
+        return data
+    }
+
     private static func validate(_ descriptor: OCIDescriptor) throws {
         guard OCIReference.validDigest(descriptor.digest), descriptor.size >= 0 else {
             throw ImageError.invalidDescriptor

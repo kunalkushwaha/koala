@@ -1,0 +1,245 @@
+import Darwin
+import Foundation
+import KoalaAPI
+import KoalaClient
+import KoalaConfiguration
+import KoalaCore
+import KoalaExecution
+import KoalaImage
+import KoalaJobs
+import KoalaManager
+import KoalaResources
+import KoalaRuntime
+import KoalaRuntimeBundle
+import KoalaRuntimeUpdate
+import KoalaSecrets
+import KoalaStorage
+import KoalaTransfer
+import KoalaWorker
+
+// `koala-manager` (C11): one process composing every manager service behind
+// the public API on the user-private socket. The same signed executable is
+// the per-VM worker (`koala-manager worker --run-dir PATH`).
+
+func log(_ message: String) {
+    FileHandle.standardError.write(Data("[koala-manager] \(message)\n".utf8))
+}
+
+struct Manager {
+    let configuration: DaemonConfiguration
+    let executable: URL
+
+    func run() async throws -> Never {
+        let c = configuration
+        let url = { (path: String) in URL(fileURLWithPath: path, isDirectory: true) }
+        for path in [c.storageRoot, c.runtimeRoot, c.artifactRoot, c.imageRoot, c.scratchRoot] {
+            try FileManager.default.createDirectory(
+                atPath: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+
+        // State first: the store takes the exclusive manager lock.
+        let state = try StateStore(root: url(c.stateRoot), managerID: "koala-manager")
+        let storage = try DiskStorageService(root: url(c.storageRoot), state: state)
+
+        // Images.
+        let credentials = CredentialUploadService(store: KeychainCredentialStore())
+        let content = try ContentStore(root: url(c.imageRoot), state: state)
+        let preparation = try ImagePreparationService(
+            imageRoot: url(c.imageRoot), state: state, content: content,
+            extractorExecutable: URL(fileURLWithPath: c.imageExtractor))
+        let images = ImagePullService(
+            http: RegistryHTTPClient(), content: content, credentials: credentials,
+            preparer: preparation)
+
+        // Runtime artifacts, trusted only through configured keys (R01).
+        var keys: [String: Data] = [:]
+        for (id, value) in c.runtimeTrustKeys {
+            guard let key = Data(base64Encoded: value) else {
+                throw DaemonError.configuration("trust key \(id)")
+            }
+            keys[id] = key
+        }
+        let trust = try RuntimeTrustStore(keys: keys)
+        let bundles = try RuntimeBundleStore(root: url(c.artifactRoot), trustStore: trust)
+        let catalogs = try CatalogEntryStore(root: url(c.artifactRoot), trustStore: trust)
+        let fullCapabilities = RuntimeHostCapabilities(
+            profileFamily: .full,
+            additionalArtifactRoles: ["control-base-filesystem", "control-writable-template"])
+        let planResolver = try RuntimeBundleLaunchPlanResolver(
+            state: state, bundles: bundles, storage: storage,
+            policies: [
+                "lean": RuntimeResolverProfilePolicy(
+                    profile: .lean, capabilities: RuntimeHostCapabilities(profileFamily: .lean),
+                    bootTimeoutSeconds: 30),
+                "full": RuntimeResolverProfilePolicy(
+                    profile: .full, capabilities: fullCapabilities, bootTimeoutSeconds: 120),
+            ],
+            scratchRoot: url(c.scratchRoot), preparedImageRoot: url(c.imageRoot))
+        let runtime = try ProductionWorkerRuntime(
+            configuration: ProductionWorkerRuntimeConfiguration(
+                runtimeRoot: url(c.runtimeRoot), executable: executable,
+                codeIdentifier: c.workerCodeIdentifier),
+            resolver: planResolver)
+
+        // Resources, lifecycle, executions.
+        let responder = LifecyclePressureResponder()
+        let admission = try ResourceAdmissionController(
+            store: state, root: url(c.storageRoot), sampler: DarwinResourceSampler(),
+            responder: responder, budget: .production)
+        let metadata = ContentStoreImageProcessMetadataProvider(content: content)
+        let cleanup = JobCleanupCoordinator(store: state, storage: storage)
+        let named = NamedSecretService(store: KeychainNamedSecretStore())
+        let lifecycle = LifecycleManager(
+            store: state, admission: admission, runtime: runtime,
+            primary: PrimaryExecutionCoordinator(store: state, metadata: metadata),
+            cleanup: cleanup,
+            secrets: NamedGuestSecretResolver { try await named.load(name: $0).value })
+        responder.install(lifecycle)
+        let enforcer = ExecutionEnforcer(store: state, lifecycle: lifecycle)
+        let executions = ExecutionService(
+            store: state, lifecycle: lifecycle, metadata: metadata, enforcer: enforcer)
+
+        // Jobs and VMs share the artifact steps; resolvers per mode family.
+        var status = stat()
+        guard lstat(c.storageRoot, &status) == 0 else { throw DaemonError.configuration("storage root") }
+        let koalaRoots = [c.stateRoot, c.storageRoot, c.runtimeRoot, c.artifactRoot,
+                          c.imageRoot, c.scratchRoot].map(url)
+        func resolver(_ modes: Set<VMConfigurationMode>) throws -> CompositeArtifactResolver {
+            CompositeArtifactResolver(
+                oci: c.defaultRuntimeDigests.isEmpty ? nil : try OCIProductionJobArtifactResolver(
+                    state: state, images: images, bundles: bundles,
+                    defaultRuntimeDigests: c.defaultRuntimeDigests,
+                    storageRoot: url(c.storageRoot), modes: modes),
+                catalog: c.catalogDigests.isEmpty ? nil : try CatalogProductionJobArtifactResolver(
+                    state: state, catalogs: catalogs, bundles: bundles,
+                    catalogDigests: c.catalogDigests,
+                    runtimeDigestsByFamily: c.runtimeDigestsByFamily,
+                    storageRoot: url(c.storageRoot), modes: modes))
+        }
+        func components(_ modes: Set<VMConfigurationMode>) throws -> LocalProductionJobComponents {
+            LocalProductionJobComponents(
+                state: state, artifacts: try resolver(modes), admission: admission,
+                storage: storage, lifecycle: lifecycle, executionEnforcer: enforcer,
+                cleanup: cleanup, budget: .production, koalaRoots: koalaRoots)
+        }
+        let coordinator = JobOrchestrationCoordinator(
+            store: state, backend: ProductionJobBackend(store: state, components: try components([.job])))
+        let operations = OperationService(store: state, cancellationObserver: coordinator)
+        let jobs = JobService(store: state, coordinator: coordinator)
+        let definitions = VMDefinitionService(
+            state: state, operations: operations,
+            components: try components([.environment, .service]), cleanup: cleanup,
+            diagnostics: { log($0) })
+        let vmLifecycle = try VMLifecycleService(
+            state: state, operations: operations, lifecycle: lifecycle, budget: .production,
+            storageRoot: url(c.storageRoot), diagnostics: { log($0) })
+        let transfers = FileTransferServer(
+            store: state, channels: WorkerTransferChannelOpener.lifecycle(lifecycle))
+        let runtimeUpdates = RuntimeUpdateService(
+            state: state, bundles: bundles,
+            capabilities: RuntimeHostCapabilityCatalog(values: [
+                "lean": RuntimeHostCapabilities(profileFamily: .lean), "full": fullCapabilities,
+            ]))
+
+        // Recovery, in a fixed order, before anything is served.
+        try await storage.reconcile()
+        let recovered = await lifecycle.recover()
+        log("recovered \(recovered.count) live runs")
+        _ = try await transfers.recover()
+        _ = await runtimeUpdates.recover(now: Date())
+        try await enforcer.start()
+        try await cleanup.start()
+        try await definitions.recover()
+        try await vmLifecycle.recover()
+        try await coordinator.start()
+
+        let routes = VMRoutes.make(service: definitions, lifecycle: vmLifecycle)
+            + JobRoutes.routes(service: jobs)
+            + ExecutionRoutes.make(service: executions)
+            + transfers.routes
+            + VolumeRoutes.make(storage: storage, operations: operations)
+            + ImageControlRoutes.make(uploads: credentials, images: images, operations: operations,
+                                      preparation: preparation)
+            + NamedSecretRoutes.make(service: named)
+            + RuntimeUpdateRoutes.make(service: runtimeUpdates)
+        let connections = c.maximumActiveConnections ?? 32
+        let api = ControlAPI(
+            operations: operations,
+            system: SystemInformation(serverBuild: "koala-manager", maximumActiveConnections: connections),
+            additionalRoutes: routes)
+        let socket = c.socket.map { URL(fileURLWithPath: $0) } ?? KoalaPaths.defaultSocket
+        let server = LocalAPIServer(
+            socketURL: socket, maximumActiveConnections: connections, router: api.router,
+            webSockets: RoutingWebSocketAttacher([
+                "v1/executions": executions, "v1/file-transfers": transfers.streams,
+            ]))
+        try server.start()
+        log("serving \(socket.path)")
+
+        // Execution results are read from live workers into the ledger.
+        Task.detached {
+            while true {
+                for item in (try? await state.recoveryInventory()) ?? [] where item.vm.observedState == .running {
+                    _ = try? await lifecycle.withReadyWorker(vmID: item.vm.id, runID: item.run.id) {
+                        _, _, handle in try await ExecutionReconciler(store: state).reconcile(handle)
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        // Memory pressure and periodic resource inspection.
+        let monitor = DarwinMemoryPressureMonitor { signal in
+            Task { await admission.noteMemoryPressure(signal) }
+        }
+        let device = UInt64(status.st_dev)
+        Task.detached {
+            while true {
+                _ = try? await admission.inspectPressure(expectedFilesystemDevice: device)
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+
+        // SIGTERM: stop serving and exit; workers keep their VMs and the next
+        // manager re-adopts them.
+        let terminated = DispatchSemaphore(value: 0)
+        let term = installTermination { terminated.signal() }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async { terminated.wait(); continuation.resume() }
+        }
+        log("terminating")
+        server.stop()
+        _ = monitor; _ = term
+        exit(0)
+    }
+}
+
+nonisolated func installTermination(_ handler: @escaping @Sendable () -> Void) -> DispatchSourceSignal {
+    signal(SIGTERM, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+    source.setEventHandler(handler: handler)
+    source.activate()
+    return source
+}
+
+@main
+struct KoalaManagerDaemon {
+    static func main() async {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        do {
+            if arguments.count == 3, arguments[0] == "worker", arguments[1] == "--run-dir" {
+                try await ProductionWorkerProcess.run(
+                    runDirectory: URL(fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL)
+                exit(0)
+            }
+            guard arguments.count == 2, arguments[0] == "--config",
+                  let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
+                throw DaemonError.usage
+            }
+            try await Manager(configuration: try DaemonConfiguration.load(arguments[1]),
+                              executable: executable).run()
+        } catch {
+            log("\(error)")
+            exit(error is DaemonError ? 2 : 1)
+        }
+    }
+}

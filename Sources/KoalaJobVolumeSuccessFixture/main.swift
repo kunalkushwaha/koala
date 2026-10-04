@@ -2029,6 +2029,40 @@ private struct Runner {
         while true { try await Task.sleep(for: .seconds(3_600)); _ = server }
     }
 
+    /// C11: trusted runtime/catalog artifacts registered in a fresh state
+    /// root, and a `koala-manager` configuration naming them. The store is
+    /// released before returning, so the manager can take its lock.
+    func prepareManager(config: URL, socket: URL, extractor: URL) async throws {
+        try FileManager.default.createDirectory(
+            at: output, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let artifactRoot = output.appendingPathComponent("artifacts")
+        let factory = try ArtifactFactory(
+            root: artifactRoot, f02: f02, f08: f08, busybox: busybox, helper: helper)
+        let stateRoot = output.appendingPathComponent("state")
+        do {
+            let state = try StateStore(root: stateRoot, managerID: "c11-prepare")
+            if !factory.reopened { try await factory.register(in: state) }
+        }
+        let object: [String: Any] = [
+            "schemaVersion": 1,
+            "stateRoot": stateRoot.path,
+            "storageRoot": output.appendingPathComponent("storage").path,
+            "runtimeRoot": runtimeRoot.path,
+            "artifactRoot": artifactRoot.path,
+            "imageRoot": output.appendingPathComponent("images").path,
+            "scratchRoot": output.appendingPathComponent("scratch").path,
+            "socket": socket.path,
+            "workerCodeIdentifier": "dev.koala.manager",
+            "imageExtractor": extractor.path,
+            "runtimeTrustKeys": [factory.keyID: factory.key.publicKey.rawRepresentation.base64EncodedString()],
+            "defaultRuntimeDigests": ["lean": factory.leanRuntimeDigest],
+            "catalogDigests": ["fixture-full": factory.catalogDigest],
+            "runtimeDigestsByFamily": [factory.fullFamily: factory.fullRuntimeDigest],
+        ]
+        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .prettyPrinted])
+            .write(to: config)
+    }
+
     /// W05B1: real lean and full guests against RO/RW VirtioFS shares.
     func runShareMatrix() async throws -> ShareMatrixReport {
         let environment = try await environment()
@@ -3474,6 +3508,23 @@ private struct KoalaJobVolumeSuccessFixture {
                     runtimeRoot: URL(
                         fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
                     .serveVMAPI(socket: URL(fileURLWithPath: arguments[8]))
+            case "prepare-manager":
+                guard arguments.count == 11 else {
+                    throw FixtureError.invalid(
+                        "prepare-manager OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT CONFIG SOCKET EXTRACTOR")
+                }
+                try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .prepareManager(config: URL(fileURLWithPath: arguments[8]),
+                                    socket: URL(fileURLWithPath: arguments[9]),
+                                    extractor: URL(fileURLWithPath: arguments[10]))
             case "share-matrix":
                 guard arguments.count == 8 else {
                     throw FixtureError.invalid(

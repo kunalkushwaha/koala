@@ -24,6 +24,7 @@ let package = Package(
         .library(name: "KoalaJobs", targets: ["KoalaJobs"]),
         .library(name: "KoalaClient", targets: ["KoalaClient"]),
         .executable(name: "koala", targets: ["KoalaCLI"]),
+        .executable(name: "koala-manager", targets: ["KoalaManagerDaemon"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -203,6 +204,15 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
+            ]
+        ),
+        .executableTarget(
+            name: "KoalaManagerDaemon",
+            dependencies: [
+                "KoalaAPI", "KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
+                "KoalaImage", "KoalaJobs", "KoalaManager", "KoalaResources", "KoalaRuntime",
+                "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSecrets", "KoalaStorage",
+                "KoalaTransfer", "KoalaWorker",
             ]
         ),
         .executableTarget(

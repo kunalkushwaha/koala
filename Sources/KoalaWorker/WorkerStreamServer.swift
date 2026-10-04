@@ -233,6 +233,7 @@ public final class WorkerStreamServer: @unchecked Sendable {
     private let listener: Int32
     private let expectedUID: uid_t
     private let endpoint: WorkerStreamEndpoint
+    private let transfers: WorkerTransferEndpoint?
     private let hub: ExecutionStreamHub
     private let lock = NSLock()
     private var activeSessions = 0
@@ -241,7 +242,7 @@ public final class WorkerStreamServer: @unchecked Sendable {
     public init(
         inheritedListener: Int32, expectedUID: uid_t = geteuid(),
         endpoint: WorkerStreamEndpoint, hub: ExecutionStreamHub,
-        maximumSessions: Int = 64
+        transfers: WorkerTransferEndpoint? = nil, maximumSessions: Int = 64
     ) throws {
         guard inheritedListener >= 3, maximumSessions > 0 else {
             throw WorkerError.invalidBootstrap("stream listener")
@@ -253,7 +254,8 @@ public final class WorkerStreamServer: @unchecked Sendable {
             throw WorkerError.invalidBootstrap("stream listener is not a stream socket")
         }
         self.listener = inheritedListener; self.expectedUID = expectedUID
-        self.endpoint = endpoint; self.hub = hub; self.maximumSessions = maximumSessions
+        self.endpoint = endpoint; self.hub = hub; self.transfers = transfers
+        self.maximumSessions = maximumSessions
     }
 
     public func serveOne() async throws {
@@ -270,6 +272,21 @@ public final class WorkerStreamServer: @unchecked Sendable {
             }
             do {
                 let body = try await Self.readFrame(connection)
+                if Self.isTransferAttach(body) {
+                    guard let transfers else { return }
+                    let (request, response) = try await transfers.attach(body)
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                    do {
+                        try await Self.writeFrame(try encoder.encode(response), to: connection)
+                        try Self.clearTimeouts(connection)
+                    } catch {
+                        await transfers.release(request.transferId)
+                        return
+                    }
+                    await transfers.relay(request, link: SocketTransferLink(descriptor: connection))
+                    return
+                }
                 let (response, attachment) = try await endpoint.attach(body)
                 subscriberID = attachment.subscriberID
                 let encoder = JSONEncoder()
@@ -314,6 +331,13 @@ public final class WorkerStreamServer: @unchecked Sendable {
             case .detach: return
             }
         }
+    }
+
+    /// The first frame's `type` selects a transfer session; anything else is
+    /// handled as an execution stream attach.
+    private static func isTransferAttach(_ body: Data) -> Bool {
+        struct Kind: Decodable { let type: String }
+        return (try? JSONDecoder().decode(Kind.self, from: body))?.type == "transfer-attach"
     }
 
     private func acknowledge(_ operation: UInt8, on connection: Int32) async throws {

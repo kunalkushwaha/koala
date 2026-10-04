@@ -61,8 +61,14 @@ public enum ProductionWorkerProcess {
         let streamEndpoint = WorkerStreamEndpoint(
             runID: bootstrap.runId, workerInstanceID: bootstrap.workerInstanceId,
             authenticator: authenticator, hub: worker.streamHub)
+        let transferEndpoint = worker.transferBackend.map {
+            WorkerTransferEndpoint(
+                runID: bootstrap.runId, workerInstanceID: bootstrap.workerInstanceId,
+                authenticator: authenticator, backend: $0)
+        }
         let streamServer = try WorkerStreamServer(
-            inheritedListener: 10, endpoint: streamEndpoint, hub: worker.streamHub)
+            inheritedListener: 10, endpoint: streamEndpoint, hub: worker.streamHub,
+            transfers: transferEndpoint)
         let completion = WorkerProcessCompletion()
         let activity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep,

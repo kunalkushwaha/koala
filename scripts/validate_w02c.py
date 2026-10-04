@@ -57,8 +57,11 @@ require(
 )
 require("client-v3" in (root / "Experiments/F08/Guest/koala-host-exec.c").read_text(),
         "broker v3 missing")
-require("SCM_RIGHTS" in (root / "docs/guest-protocol.md").read_text(),
-        "broker v3 contract missing")
+# Since 173cfa5 the full adapter enters /host and runs the wrapper directly;
+# broker v3 remains only for readiness, shutdown and the feasibility transcript.
+protocol = (root / "docs/guest-protocol.md").read_text()
+require("`/host`" in protocol and "invokes the same wrapper directly" in protocol,
+        "full execution adapter contract missing")
 checks += 4
 
 result = {"schemaVersion": 1, "status": "ok", "checks": checks, "profiles": sorted(profiles)}

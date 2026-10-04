@@ -163,8 +163,13 @@ public final class WorkerControlServer: @unchecked Sendable {
                           peerUID == expectedUID else {
                         close(connection); throw WorkerError.authenticationFailed
                     }
+                    // Set explicitly rather than relying on inheritance from the
+                    // listener: a write to a departed peer must fail, not kill the worker.
+                    var noSignal: Int32 = 1
                     var timeout = timeval(tv_sec: 5, tv_usec: 0)
-                    guard setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                    guard setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
+                                     socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0,
+                          setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                                      socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
                           setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout,
                                      socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else {

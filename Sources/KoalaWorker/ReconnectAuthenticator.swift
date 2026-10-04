@@ -215,6 +215,56 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
             "\(attachment.mode.rawValue)\n\(attachment.writer ? 1 : 0)"
     }
 
+    // MARK: Transfer attach
+
+    public func transferAttachProof(_ request: WorkerTransferAttachRequest) -> String {
+        Self.hex(HMAC<SHA256>.authenticationCode(
+            for: Data(Self.transferAttachValue(runID: runID, request).utf8), using: secret))
+    }
+
+    public func authenticateTransferAttach(_ request: WorkerTransferAttachRequest) throws {
+        guard let proofBytes = Self.decodeHex(request.proof),
+              request.schemaVersion == 1, request.type == "transfer-attach",
+              request.runId == runID,
+              (32...128).contains(request.nonce.utf8.count),
+              request.nonce.utf8.allSatisfy({
+                  (48...57).contains($0) || (97...102).contains($0)
+              }),
+              HMAC<SHA256>.isValidAuthenticationCode(
+                proofBytes, authenticating: Data(Self.transferAttachValue(
+                    runID: runID, request).utf8), using: secret) else {
+            throw WorkerError.authenticationFailed
+        }
+        try reserveNonce(request.nonce)
+    }
+
+    public func transferAttachResponseProof(
+        nonce: String, workerInstanceID: String, transferID: String
+    ) -> String {
+        let value = "transfer-v1\nresponse\n\(runID)\n\(nonce)\n\(workerInstanceID)\n\(transferID)"
+        return Self.hex(HMAC<SHA256>.authenticationCode(for: Data(value.utf8), using: secret))
+    }
+
+    public func verifyTransferAttachResponse(
+        _ response: WorkerTransferAttachResponse, nonce: String
+    ) -> Bool {
+        guard response.schemaVersion == 1, response.type == "transfer-attached",
+              response.runId == runID, response.nonce == nonce,
+              let proof = Self.decodeHex(response.proof) else { return false }
+        let value = "transfer-v1\nresponse\n\(runID)\n\(nonce)\n" +
+            "\(response.workerInstanceId)\n\(response.transferId)"
+        return HMAC<SHA256>.isValidAuthenticationCode(
+            proof, authenticating: Data(value.utf8), using: secret)
+    }
+
+    private static func transferAttachValue(
+        runID: String, _ request: WorkerTransferAttachRequest
+    ) -> String {
+        "transfer-v1\nattach\n\(runID)\n\(request.transferId)\n\(request.direction)\n" +
+            "\(request.guestPath)\n\(request.replacement)\n\(request.maxEntries)\n" +
+            "\(request.maxTotalBytes)\n\(request.maxEntryBytes)\n\(request.nonce)"
+    }
+
     private func reserveNonce(_ nonce: String) throws {
         try lock.withLock {
             guard !used.contains(nonce) else { throw WorkerError.replayedNonce }

@@ -113,7 +113,7 @@ private final class WorkerInterface: Interface, VZInterface, @unchecked Sendable
 }
 
 public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBackend,
-    GuestExecutionStreamBinding, ExecutionStreamControlling {
+    GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend {
     private struct GuestProcessRecord: Sendable {
         var process: LinuxProcess?
         let input: GuestExecutionInput
@@ -414,6 +414,76 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             try? await process.delete()
             throw error
         }
+    }
+
+    // MARK: Guest transfer agent
+
+    /// The `koala-transfer` command, located like `koala-exec-status`.
+    static func transferAgentCommand(
+        profile: WorkerProfile, controlFilesystemMounted: Bool
+    ) -> [String] {
+        switch profile {
+        case .lean:
+            return [controlFilesystemMounted
+                ? "/run/koala-control/usr/local/sbin/koala-transfer"
+                : "/usr/local/sbin/koala-transfer"]
+        case .full:
+            return ["/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-transfer"]
+        }
+    }
+
+    public func startTransferAgent(arguments: [String]) async throws -> any GuestTransferProcess {
+        guard let container, let profile else { throw WorkerError.invalidPhase("backend absent") }
+        let input = TransferAgentInput()
+        let killer = TransferStallKiller()
+        let output = TransferAgentOutput { killer.fire() }
+        let command = Self.transferAgentCommand(
+            profile: profile, controlFilesystemMounted: controlFilesystemMounted)
+        let process = try await container.exec("transfer-\(UUID().uuidString.lowercased())") {
+            config in
+            config.arguments = command + arguments
+            config.stdin = input
+            config.stdout = output
+            config.stderr = TransferAgentDiagnostics()
+        }
+        do { try await process.start() } catch {
+            try? await process.delete()
+            throw error
+        }
+        let wrapper = ContainerizationTransferProcess(
+            process: process, input: input, output: output)
+        killer.arm { await wrapper.kill() }
+        Task { await wrapper.monitor() }
+        return wrapper
+    }
+
+    public func runTransferAgent(arguments: [String]) async throws -> Int32 {
+        guard let container, let profile else { throw WorkerError.invalidPhase("backend absent") }
+        let command = Self.transferAgentCommand(
+            profile: profile, controlFilesystemMounted: controlFilesystemMounted)
+        let process = try await container.exec("transfer-\(UUID().uuidString.lowercased())") {
+            config in
+            config.arguments = command + arguments
+            config.stdout = TransferAgentDiagnostics()
+            config.stderr = TransferAgentDiagnostics()
+        }
+        do {
+            try await process.start()
+            let status = try await process.wait(timeoutInSeconds: 30)
+            try? await process.delete()
+            return status.exitCode
+        } catch {
+            try? await process.delete()
+            throw error
+        }
+    }
+
+    public func readTransferRecord(transferID: String) async throws -> Data? {
+        guard UUID(uuidString: transferID)?.uuidString.lowercased() == transferID else {
+            throw WorkerError.invalidPlan("transfer identity")
+        }
+        return try? await readGuestFile(
+            "\(WorkerTransferEndpoint.stateDirectory)/\(transferID).committed", limit: 256)
     }
 
     public func verifyReadiness(profile: WorkerProfile, timeoutSeconds: Int) async throws {
@@ -760,6 +830,8 @@ public actor ProductionVZWorker {
     private let streamBinding: (any GuestExecutionStreamBinding)?
     private let journal: WorkerJournal
     public nonisolated let executionEngine: WorkerExecutionEngine
+    /// Runs the guest transfer agent; nil when the backend has none.
+    public nonisolated let transferBackend: (any GuestTransferBackend)?
     public nonisolated let streamHub: ExecutionStreamHub
     private let serial = BoundedSerialRing()
     private let serialMirror: BoundedSerialFileMirror?
@@ -776,10 +848,12 @@ public actor ProductionVZWorker {
         inheritedSerialDescriptor: Int32? = nil,
         backend: any VirtualMachineBackend = ContainerizationVZBackend(),
         executionBackend: (any GuestExecutionBackend)? = nil,
-        streamController: (any ExecutionStreamControlling)? = nil
+        streamController: (any ExecutionStreamControlling)? = nil,
+        transferBackend: (any GuestTransferBackend)? = nil
     ) throws {
         try Self.validate(bootstrap: bootstrap, plan: plan)
         self.bootstrap = bootstrap; self.plan = plan; self.backend = backend
+        self.transferBackend = transferBackend ?? (backend as? any GuestTransferBackend)
         serialMirror = inheritedSerialDescriptor.map {
             BoundedSerialFileMirror(descriptor: $0)
         }

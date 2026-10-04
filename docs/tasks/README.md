@@ -1,6 +1,6 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04A1, W04A2A, W05 (W05A1–W05A2, W05B1–W05B2), W06A and W07A are Complete**; phases 1 and 2 are closed. Gaps found along the way are tracked as [C09D](C09D.md) and [C09E](C09E.md).
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04A1, W04A2A, W04A2B1, W05 (W05A1–W05A2, W05B1–W05B2), W06A and W07A are Complete**; phases 1 and 2 are closed. Gaps found along the way are tracked as [C09D](C09D.md) and [C09E](C09E.md).
 
 Next: **W04A** (durable file transfers), **W06B** (secret delivery), **W07B** (CLI), **W08A** (logs/audit) and **S01A** (network policy) are ready; they lead to W09, S01–S04 and the release phase.
 Every task follows
@@ -123,6 +123,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W04A2](W04A2.md) | Guest transfer agent and worker channel | [W04A1](W04A1.md), [W02C](W02C.md) |
 | [W04A2A](W04A2A.md) | Guest transfer agent | [W04A1](W04A1.md) |
 | [W04A2B](W04A2B.md) | Worker transfer channel and wiring | [W04A2A](W04A2A.md), [W02C](W02C.md) |
+| [W04A2B1](W04A2B1.md) | Worker transfer relay and manager channel | [W04A2A](W04A2A.md), [W02C](W02C.md) |
+| [W04A2B2](W04A2B2.md) | Client transfer stream, route and startup wiring | [W04A2B1](W04A2B1.md) |
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |
 | [W05](W05.md) | Explicit VirtioFS directory grants | [C09](C09.md), [W01](W01.md) |
 | [W05A](W05A.md) | Share grant authorization and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |

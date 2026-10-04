@@ -28,6 +28,27 @@ public enum TerminalText {
     }
 }
 
+public enum FlagSpec {
+    /// The VM spec described by `create` flags (validated by the caller).
+    public static func make(_ command: ParsedCommand) -> [String: Any] {
+        var spec: [String: Any] = ["name": command.arguments[0], "mode": command.mode ?? "environment"]
+        // `--image catalog:NAME` is the documented spelling of `--catalog NAME`.
+        let catalog = command.catalog
+            ?? command.image.flatMap { $0.hasPrefix("catalog:") ? String($0.dropFirst(8)) : nil }
+        if let catalog {
+            spec["image"] = ["kind": "catalog", "reference": catalog, "platform": "linux/arm64"]
+        } else if let image = command.image {
+            spec["image"] = ["kind": "oci", "reference": image, "platform": "linux/arm64"]
+        }
+        if let profile = command.profile { spec["profile"] = profile }
+        if command.cpus != nil || command.memoryMiB != nil || command.diskMiB != nil {
+            spec["resources"] = ["vcpus": command.cpus ?? 1, "memoryMiB": command.memoryMiB ?? 512,
+                                 "diskMiB": command.diskMiB ?? 1024]
+        }
+        return spec
+    }
+}
+
 public enum NameResolution: Equatable, Sendable {
     case resolved(String)
     case notFound
@@ -60,6 +81,14 @@ public struct ParsedCommand: Equatable, Sendable {
     public var bundle: String?
     public var rollback = false
     public var registryLogin: String?
+    /// Flag-based creation (W07C).
+    public var image: String?
+    public var catalog: String?
+    public var profile: String?
+    public var mode: String?
+    public var cpus: Int?
+    public var memoryMiB: Int?
+    public var diskMiB: Int?
 }
 
 public enum CLIUsageError: Error, Equatable {
@@ -100,6 +129,19 @@ public enum CLIArguments {
             case "--bundle": command.bundle = try next()
             case "--rollback": command.rollback = true
             case "--registry-login": command.registryLogin = try next()
+            case "--image": command.image = try next()
+            case "--catalog": command.catalog = try next()
+            case "--profile": command.profile = try next()
+            case "--mode": command.mode = try next()
+            case "--cpus", "--memory", "--disk":
+                guard let number = Int(try next()), number > 0 else {
+                    throw CLIUsageError.invalid("\(value) takes a positive integer")
+                }
+                switch value {
+                case "--cpus": command.cpus = number
+                case "--memory": command.memoryMiB = number
+                default: command.diskMiB = number
+                }
             case "--":
                 positional += arguments[(index + 1)...]; index = arguments.count; continue
             default:
@@ -123,8 +165,14 @@ public enum CLIArguments {
             guard condition else { throw CLIUsageError.invalid(message) }
         }
         switch verb {
-        case "create", "config-validate":
-            try require(count == 0 && command.file != nil, "\(verb.replacingOccurrences(of: "-", with: " ")) -f FILE")
+        case "create":
+            let flags = command.image != nil || command.catalog != nil
+            try require((count == 0 && command.file != nil && !flags)
+                         || (count == 1 && command.file == nil && (command.image != nil) != (command.catalog != nil)),
+                         "create -f FILE | create NAME (--image REF | --catalog NAME) [--profile P] " +
+                         "[--mode M] [--cpus N] [--memory MiB] [--disk MiB]")
+        case "config-validate":
+            try require(count == 0 && command.file != nil, "config validate -f FILE")
         case "list", "system-info", "system-start", "system-stop", "image-list", "image-prune":
             try require(count == 0, "\(verb.replacingOccurrences(of: "-", with: " ")) takes no argument")
         case "image-pull":
@@ -138,6 +186,10 @@ public enum CLIArguments {
         try require(!command.stopVMs || verb == "system-stop", "--stop-vms applies to system stop")
         try require(!command.export || verb == "inspect", "--export applies to inspect")
         try require(!command.rollback || verb == "runtime-update", "--rollback applies to runtime update")
+        let creationFlags: [Any?] = [command.image, command.catalog, command.profile, command.mode,
+                                     command.cpus, command.memoryMiB, command.diskMiB]
+        try require(verb == "create" || creationFlags.allSatisfy { $0 == nil },
+                    "image, profile, mode and resource flags apply to create")
         try require(command.registryLogin == nil || verb == "image-pull", "--registry-login applies to image pull")
         return command
     }

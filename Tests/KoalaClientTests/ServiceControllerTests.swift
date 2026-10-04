@@ -32,9 +32,11 @@ private func binary(_ directory: URL, _ name: String, identifier: String?) throw
     return output
 }
 
-private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t = 0o644) throws {
-    let data = try PropertyListSerialization.data(
-        fromPropertyList: ["Label": label, "ProgramArguments": arguments], format: .xml, options: 0)
+private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t = 0o644,
+                   abandon: Bool? = true) throws {
+    var object: [String: Any] = ["Label": label, "ProgramArguments": arguments]
+    if let abandon { object["AbandonProcessGroup"] = abandon }
+    let data = try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
     try data.write(to: url)
     chmod(url.path, mode)
 }
@@ -78,6 +80,12 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     try plist(real, label: "dev.koala.manager", arguments: good)
     try FileManager.default.createSymbolicLink(at: path, withDestinationURL: real)
     #expect(throws: ServiceControlError.self) { try controller().kickstart() }
+    // launchd must not kill the workers when the manager exits.
+    for abandon in [false, nil] as [Bool?] {
+        try FileManager.default.removeItem(at: path)
+        try plist(path, label: "dev.koala.manager", arguments: good, abandon: abandon)
+        #expect(throws: ServiceControlError.self) { try controller().kickstart() }
+    }
     #expect(calls.all.isEmpty, "no launchctl call after a failed verification")
 
     try FileManager.default.removeItem(at: path)
@@ -101,6 +109,24 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     for bad in [["system"], ["system", "reboot"], ["stop", "vm", "--stop-vms"], ["list", "--export"],
                 ["runtime", "update", "vm"], ["image", "pull"], ["config", "validate"],
                 ["image", "list", "--registry-login", "x"], ["start", "vm", "--rollback"]] {
+        #expect(throws: CLIUsageError.self, "\(bad)") { _ = try CLIArguments.parse(bad) }
+    }
+}
+
+@Test func createFlagsBuildTheSpec() throws {
+    let flags = try CLIArguments.parse(["create", "dev", "--image", "catalog:ubuntu", "--profile", "full"])
+    #expect(NSDictionary(dictionary: FlagSpec.make(flags)) == NSDictionary(dictionary: [
+        "name": "dev", "mode": "environment", "profile": "full",
+        "image": ["kind": "catalog", "reference": "ubuntu", "platform": "linux/arm64"]]))
+    let oci = try CLIArguments.parse(["create", "job1", "--image", "r.example/a:1", "--mode", "job",
+                                      "--cpus", "2", "--memory", "1024"])
+    #expect(NSDictionary(dictionary: FlagSpec.make(oci)) == NSDictionary(dictionary: [
+        "name": "job1", "mode": "job",
+        "image": ["kind": "oci", "reference": "r.example/a:1", "platform": "linux/arm64"],
+        "resources": ["vcpus": 2, "memoryMiB": 1024, "diskMiB": 1024]]))
+    for bad in [["create", "x"], ["create", "x", "--image", "a", "--catalog", "b"],
+                ["create", "-f", "a.json", "--image", "a"], ["create", "x", "--image", "a", "--cpus", "two"],
+                ["create", "--image", "a"]] {
         #expect(throws: CLIUsageError.self, "\(bad)") { _ = try CLIArguments.parse(bad) }
     }
 }

@@ -94,7 +94,8 @@ import plistlib, sys
 plist, manager, config, log = sys.argv[1:5]
 with open(plist, "wb") as handle:
     plistlib.dump({"Label": "dev.koala.manager", "ProgramArguments": [manager, "--config", config],
-                   "RunAtLoad": False, "KeepAlive": False, "StandardErrorPath": log}, handle)
+                   "RunAtLoad": False, "KeepAlive": False, "AbandonProcessGroup": True,
+                   "ProcessType": "Interactive", "StandardErrorPath": log}, handle)
 PY
 chmod 644 "$PLIST"
 launchctl bootstrap "gui/$(id -u)" "$PLIST"

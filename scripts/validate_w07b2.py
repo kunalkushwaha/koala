@@ -77,8 +77,12 @@ def main():
     interrupted = body("start-4-op")
     after = body("inspect-after-interrupt")["observedState"]
     consistent = (interrupted["state"] == "succeeded" and after == "Running") or (
-        interrupted["state"] == "failed" and after in ("Stopped", "Failed"))
+        interrupted["state"] == "failed" and after in ("Stopped", "Failed", "TerminationUnknown"))
     checks.require(consistent, f"interrupted start settled {interrupted} with VM {after}")
+    if after in ("Running", "TerminationUnknown"):
+        checks.require(body("stop-4-op")["state"] == "succeeded"
+                       and body("inspect-final")["observedState"] == "Stopped",
+                       f"an explicit stop resolves {after}")
 
     # Removal, volume survival, no residual workers or pending operations.
     checks.require(body("delete-op")["state"] == "succeeded", "VM removed")

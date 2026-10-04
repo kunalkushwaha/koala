@@ -154,14 +154,19 @@ struct Runner {
     }
 
     func create() async throws -> Int32 {
-        let path = command.file!
-        let data = path == "-"
-            ? FileHandle.standardInput.readDataToEndOfFile()
-            : try Data(contentsOf: URL(fileURLWithPath: path))
-        _ = try ConfigurationParser.validate(data)
-        guard let document = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let spec = document["spec"] else {
-            throw CLIUsageError.invalid("the file has no VM spec")
+        let spec: Any
+        if let path = command.file {
+            let data = path == "-"
+                ? FileHandle.standardInput.readDataToEndOfFile()
+                : try Data(contentsOf: URL(fileURLWithPath: path))
+            _ = try ConfigurationParser.validate(data)
+            guard let document = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let fileSpec = document["spec"] else {
+                throw CLIUsageError.invalid("the file has no VM spec")
+            }
+            spec = fileSpec
+        } else {
+            spec = FlagSpec.make(command)
         }
         let canonical = try ConfigurationParser.validateVMSpec(
             JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys])).canonicalData
@@ -293,6 +298,13 @@ struct Runner {
         }
     }
 
+    static func transient(_ error: KoalaClientError) -> Bool {
+        switch error {
+        case .unavailable, .uncertain, .timeout: return true
+        default: return false
+        }
+    }
+
     /// One idempotency key for all attempts. An uncertain outcome is retried
     /// with the same key, never resubmitted under a new one.
     func mutate(resource: String?,
@@ -331,7 +343,16 @@ struct Runner {
                 if command.json { emit(jsonText(receipt)) }
                 return 130
             }
-            let operation = try await client.operation(id: operationID)
+            // A manager restart or transport loss does not end the wait: the
+            // same operation is polled again until the deadline.
+            let operation: [String: Any]
+            do { operation = try await client.operation(id: operationID) }
+            catch let error as KoalaClientError where Self.transient(error) {
+                guard Date() < deadline else { throw error }
+                if !command.json { say("koala: manager unreachable; still waiting for \(TerminalText.escape(operationID))") }
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
             let state = operation["state"] as? String ?? ""
             if ["succeeded", "failed", "cancelled"].contains(state) {
                 if command.json { emit(jsonText(operation)) }

@@ -198,9 +198,27 @@ PREPARED_IMAGES = {
 }
 PREPARED_BLOBS = {}
 PREPARED_MANIFESTS = {}
-for _repo, _image in PREPARED_IMAGES.items():
-    PREPARED_BLOBS.update(_image["blobs"])
-    PREPARED_MANIFESTS[_image["manifest_desc"]["digest"]] = _image["manifest"]
+
+
+def register_prepared():
+    for _repo, _image in PREPARED_IMAGES.items():
+        PREPARED_BLOBS.update(_image["blobs"])
+        PREPARED_MANIFESTS[_image["manifest_desc"]["digest"]] = _image["manifest"]
+
+
+def add_busybox(path):
+    """W07C: `tools/busybox` carries a static busybox as /bin/sh."""
+    PREPARED_IMAGES["tools/busybox"] = prepared_image([tar([
+        {"name": "bin", "kind": "dir", "mode": 0o755},
+        {"name": "bin/busybox", "body": Path(path).read_bytes(), "mode": 0o755},
+        {"name": "bin/sh", "kind": "symlink", "target": "busybox"},
+        {"name": "etc", "kind": "dir", "mode": 0o755},
+        {"name": "etc/passwd", "body": b"root:x:0:0:root:/root:/bin/sh\n"},
+        {"name": "tmp", "kind": "dir", "mode": 0o1777},
+    ])])
+
+
+register_prepared()
 
 
 class State:
@@ -326,7 +344,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cert", required=True); parser.add_argument("--key", required=True)
     parser.add_argument("--ready", required=True); parser.add_argument("--audit", required=True)
+    parser.add_argument("--busybox")
     args = parser.parse_args()
+    if args.busybox:
+        add_busybox(args.busybox)
+        register_prepared()
     state = State(Path(args.audit)); state.audit.write_text("")
     registry = server(Handler, state, args.cert, args.key)
     content = server(ContentHandler, state, args.cert, args.key)

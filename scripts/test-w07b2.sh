@@ -120,7 +120,9 @@ rm -f "$OUT/ready"
 serve
 wait_op start-4-op "$(field start-4 '["operationId"]')"
 call inspect-after-interrupt GET "/v1/vms/$VM"
-if [[ "$(field inspect-after-interrupt '["observedState"]')" == Running ]]; then
+# Running is stopped; TerminationUnknown (manager died before the worker's
+# control channel existed) is resolved by an explicit stop (W07C).
+if [[ "$(field inspect-after-interrupt '["observedState"]')" =~ ^(Running|TerminationUnknown)$ ]]; then
   call stop-4 POST "/v1/vms/$VM/stop" '{}'
   wait_op stop-4-op "$(field stop-4 '["operationId"]')"
 fi

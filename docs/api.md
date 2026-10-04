@@ -303,7 +303,7 @@ File transfers begin with an explicit host-authorized direction and guest path. 
 
 ## CLI proposal
 
-Examples show intended syntax; they are not executable in the current documentation-only workspace.
+Examples show intended syntax. Implemented so far (W07): `system info|start|stop [--stop-vms]`, `config validate -f FILE`, `create -f FILE` or `create NAME (--image REF | --image catalog:NAME | --catalog NAME) [--profile P] [--mode M] [--cpus N] [--memory MiB] [--disk MiB]`, `list`, `inspect [--json|--export]`, `start`, `stop`, `rm`, `image pull|list|prune` and `runtime update VM --bundle DIGEST [--rollback]`. Mutations accept `--wait [--timeout S]`; a wait survives a manager restart by polling the same operation until its deadline. Partial resource flags take 1 vCPU, 512 MiB and 1024 MiB disk for the unspecified values. The remaining commands below (`run`, `exec`, `logs`, `cp`, `volume`, `stats`, `console`) are later tasks.
 
 ```sh
 # Inspect support and install/start the user service through the setup flow.

@@ -61,6 +61,10 @@ public struct KoalaServiceController: Sendable {
               arguments[0].hasPrefix("/"), arguments[1] == "--config", arguments[2].hasPrefix("/") else {
             throw ServiceControlError.untrusted("the job arguments are not [executable, --config, path]")
         }
+        // Workers outlive a manager exit only if launchd leaves the group.
+        guard object["AbandonProcessGroup"] as? Bool == true else {
+            throw ServiceControlError.untrusted("the job does not set AbandonProcessGroup")
+        }
         try Self.verifyExecutable(arguments[0], identifier: expectedIdentifier)
         return KoalaServiceInstallation(executable: arguments[0], configuration: arguments[2])
     }

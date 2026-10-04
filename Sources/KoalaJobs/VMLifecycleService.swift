@@ -132,7 +132,8 @@ public actor VMLifecycleService {
                 }
                 return try await satisfied(receipt, result: ["vmId": id, "state": vm.observedState.rawValue])
             }
-            guard [.running, .degraded].contains(vm.observedState) else {
+            // A TerminationUnknown run is resolved by an explicit stop.
+            guard [.running, .degraded, .terminationUnknown].contains(vm.observedState) else {
                 throw StateStoreError.invalidState("vm \(id) is \(vm.observedState.rawValue)")
             }
             let operationID = receipt.operationId
@@ -173,22 +174,49 @@ public actor VMLifecycleService {
     // MARK: Recovery
 
     /// Startup, after `LifecycleManager.recover()`: requests whose background
-    /// work was interrupted are settled by the VM's actual state.
+    /// work was interrupted are settled by the VM's actual state. A VM still
+    /// Starting/Stopping is being resumed by the lifecycle manager, so its
+    /// request settles when that transition is decided.
     public func recover() async throws {
         for operation in try await state.nonterminalOperations(kinds: ["vm.start", "vm.stop"]) {
             guard let vmID = operation.vmID else { continue }
             let observed = try? await state.vm(id: vmID).observedState
-            let wanted: VMObservedState = operation.kind == "vm.start" ? .running : .stopped
-            if observed == wanted {
-                try? await operations.complete(
-                    id: operation.id, state: .succeeded,
-                    checkpoint: operation.kind == "vm.start" ? "vm-running" : "vm-stopped",
-                    resultJSON: try? Self.result(["vmId": vmID, "state": wanted.rawValue]))
+            if observed == .starting || observed == .stopping {
+                Task { await self.settleWhenDecided(operation) }
             } else {
-                try? await operations.complete(
-                    id: operation.id, state: .failed, checkpoint: "interrupted",
-                    errorCode: "VM_OPERATION_INTERRUPTED")
+                await settle(operation, observed: observed)
             }
+        }
+    }
+
+    func settleWhenDecided(_ operation: OperationSnapshot,
+                           pollNanoseconds: UInt64 = 500_000_000) async {
+        guard let vmID = operation.vmID else { return }
+        while true {
+            let observed = try? await state.vm(id: vmID).observedState
+            if observed != .starting && observed != .stopping {
+                await settle(operation, observed: observed)
+                return
+            }
+            try? await Task.sleep(nanoseconds: pollNanoseconds)
+        }
+    }
+
+    private func settle(_ operation: OperationSnapshot, observed: VMObservedState?) async {
+        guard let vmID = operation.vmID else { return }
+        let wanted: VMObservedState = operation.kind == "vm.start" ? .running : .stopped
+        if observed == wanted {
+            let run = try? await currentRun(vmID)
+            var result: [String: Any] = ["vmId": vmID, "state": wanted.rawValue]
+            if wanted == .running, let run { result["runId"] = run.id }
+            try? await operations.complete(
+                id: operation.id, state: .succeeded,
+                checkpoint: operation.kind == "vm.start" ? "vm-running" : "vm-stopped",
+                resultJSON: try? Self.result(result))
+        } else {
+            try? await operations.complete(
+                id: operation.id, state: .failed, checkpoint: "interrupted",
+                errorCode: "VM_OPERATION_INTERRUPTED")
         }
     }
 

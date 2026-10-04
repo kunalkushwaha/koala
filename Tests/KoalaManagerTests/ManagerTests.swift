@@ -1002,3 +1002,68 @@ private func startWithSecrets(
     #expect(vm.observedState == .failed)
     #expect(try await value.store.operation(id: "start-teardown").errorCode == "BOOT_FAILED")
 }
+
+private func admitWithoutStart(_ value: Context, _ id: String) async throws {
+    _ = try await value.store.beginAdmittedRun(RunCreation(
+        id: "run-\(id)", vmID: id, operationID: "start-\(id)",
+        ownerInstanceID: "worker-\(id)", ownerPID: 4321,
+        ownerStartIdentity: "4321:1", createdAt: fixedTime,
+        leases: [], reservations: runRequest(id).reservations),
+        capacity: AdmissionCapacity(
+            physicalMemoryBytes: 10_000, memoryReserveBytes: 0,
+            filesystemCapacityBytes: 10_000, filesystemAvailableBytes: 9_000,
+            diskReserveBytes: 0))
+}
+
+private func settled(_ store: StateStore, _ id: String) async throws -> VMSnapshot {
+    for _ in 0..<500 {
+        let vm = try await store.vm(id: id)
+        if vm.observedState != .starting && vm.observedState != .stopping { return vm }
+        try await Task.sleep(nanoseconds: 2_000_000)
+    }
+    return try await store.vm(id: id)
+}
+
+// W07C: a manager that died while a worker booted resumes that boot.
+@Test func recoveryResumesABootStillInProgress() async throws {
+    let value = try await context("resume")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    try await admitWithoutStart(value, "resume")
+    let starting = response(run: value.handle.runID, worker: value.handle.workerInstanceID,
+                            phase: .starting, highWater: 1)
+    await value.control.setStatusSequence([starting])
+    let recovered = await value.manager.recover()
+    #expect(recovered.first?.state == .starting)
+    let vm = try await settled(value.store, "resume")
+    #expect(vm.observedState == .running)
+    #expect(try await value.store.operation(id: "start-resume").state == .succeeded)
+    #expect(await value.runtime.launchCount == 0)
+}
+
+@Test func aResumedBootThatFailsIsAConfirmedFailure() async throws {
+    let value = try await context("resume-fail", status: .stopped, statusHighWater: 3,
+                                  journalKinds: ["starting", "boot-failed", "stopped"])
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    try await admitWithoutStart(value, "resume-fail")
+    let starting = response(run: value.handle.runID, worker: value.handle.workerInstanceID,
+                            phase: .starting, highWater: 1)
+    await value.control.setStatusSequence([starting])
+    _ = await value.manager.recover()
+    let vm = try await settled(value.store, "resume-fail")
+    #expect(vm.observedState == .failed)
+    #expect(try await value.store.operation(id: "start-resume-fail").errorCode == "BOOT_FAILED")
+    #expect(try await value.store.run(id: "run-resume-fail").liveReservationBytes == 0)
+}
+
+// W07C: an explicit stop resolves TerminationUnknown through worker evidence.
+@Test func anExplicitStopResolvesTerminationUnknown() async throws {
+    let value = try await context("unknown-stop", status: .degraded)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    let uncertain = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("unknown-stop"), expectedFilesystemDevice: 7))
+    #expect(uncertain.observedState == .terminationUnknown)
+    let stopped = try await value.manager.stop(ManagerStopRequest(
+        vmID: "unknown-stop", runID: "run-unknown-stop", operationID: "stop-unknown-stop"))
+    #expect(stopped.observedState == .stopped)
+    #expect(try await value.store.run(id: "run-unknown-stop").liveReservationBytes == 0)
+}

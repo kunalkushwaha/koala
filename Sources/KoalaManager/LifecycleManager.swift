@@ -14,6 +14,8 @@ public actor LifecycleManager {
     private let configuration: ManagerConfiguration
     private var busyVMs: Set<String> = []
     private var monitoredPrimaryRuns: Set<String> = []
+    /// Recovered runs still booting or stopping, resumed after `recover()`.
+    private var interrupted: [RecoveryRunSnapshot] = []
     private let secrets: (any GuestSecretResolving)?
 
     public init(
@@ -98,34 +100,9 @@ public actor LifecycleManager {
             _ = try await store.bindRunProcessIdentity(
                 runID: run.id, ownerInstanceID: run.ownerInstanceID,
                 pid: handle.pid, startIdentity: handle.processStartIdentity)
-            for attempt in 0..<configuration.readinessAttempts {
-                try Task.checkCancellation()
-                let response = try await control.status(handle)
-                try await ingest(handle: handle, response: response)
-                switch response.phase {
-                case .ready:
-                    return try await finishStart(
-                        vm: vm, run: run, spec: spec, handle: handle)
-                case .stopped:
-                    return try await confirm(
-                        run: run, operationID: request.run.operationID,
-                        evidence: Self.evidence(source: "worker-control", response: response),
-                        disposition: .failed, failureCode: "BOOT_FAILED")
-                case .degraded:
-                    return try await makeUnknown(
-                        run: run, operationID: request.run.operationID,
-                        code: "BOOT_TERMINATION_UNCERTAIN")
-                case .starting, .stopping:
-                    // `stopping` during a start is a failed boot being torn
-                    // down; its confirmed `stopped` follows (or the timeout).
-                    if attempt + 1 < configuration.readinessAttempts {
-                        try await Task.sleep(
-                            nanoseconds: configuration.readinessPollNanoseconds)
-                    }
-                }
-            }
-            return try await makeUnknown(
-                run: run, operationID: request.run.operationID, code: "BOOT_TIMEOUT")
+            return try await awaitReadiness(
+                vm: vm, run: run, spec: spec, handle: handle,
+                operationID: request.run.operationID)
         } catch is CancellationError {
             try await cancelAdmittedStart(run: run, knownHandle: handle)
             throw CancellationError()
@@ -197,6 +174,9 @@ public actor LifecycleManager {
         if let live = try? await store.recoveryInventory() {
             await runtime.reconcileScratch(keeping: Set(live.map(\.run.id)))
         }
+        let resumed = interrupted
+        interrupted = []
+        for item in resumed { Task { await self.resumeInterrupted(item) } }
         return results
     }
 
@@ -312,6 +292,7 @@ public actor LifecycleManager {
             }
             return try await store.vm(id: item.vm.id)
         case (.starting, .starting), (.stopping, .stopping):
+            interrupted.append(item)
             return try await store.vm(id: item.vm.id)
         case (.running, .degraded):
             let degraded = try await store.markRunDegraded(
@@ -350,6 +331,74 @@ public actor LifecycleManager {
         default:
             return try await reconcileUncertain(
                 item, detail: "incompatible observed phases")
+        }
+    }
+
+    /// Polls a launched worker until its boot is decided.
+    private func awaitReadiness(
+        vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+        handle: ManagedWorkerHandle, operationID: String
+    ) async throws -> VMSnapshot {
+        for attempt in 0..<configuration.readinessAttempts {
+            try Task.checkCancellation()
+            let response = try await control.status(handle)
+            try await ingest(handle: handle, response: response)
+            switch response.phase {
+            case .ready:
+                return try await finishStart(
+                    vm: vm, run: run, spec: spec, handle: handle)
+            case .stopped:
+                return try await confirm(
+                    run: run, operationID: operationID,
+                    evidence: Self.evidence(source: "worker-control", response: response),
+                    disposition: .failed, failureCode: "BOOT_FAILED")
+            case .degraded:
+                return try await makeUnknown(
+                    run: run, operationID: operationID,
+                    code: "BOOT_TERMINATION_UNCERTAIN")
+            case .starting, .stopping:
+                // `stopping` during a start is a failed boot being torn
+                // down; its confirmed `stopped` follows (or the timeout).
+                if attempt + 1 < configuration.readinessAttempts {
+                    try await Task.sleep(
+                        nanoseconds: configuration.readinessPollNanoseconds)
+                }
+            }
+        }
+        return try await makeUnknown(
+            run: run, operationID: operationID, code: "BOOT_TIMEOUT")
+    }
+
+    /// A worker found still booting or stopping at recovery is driven to a
+    /// decision in the background, exactly as the interrupted request would
+    /// have been; callers observe the VM leaving Starting/Stopping.
+    private func resumeInterrupted(_ item: RecoveryRunSnapshot) async {
+        guard (try? enter(item.vm.id)) != nil else { return }
+        defer { leave(item.vm.id) }
+        guard let current = try? await store.recoveryInventory().first(where: {
+            $0.run.id == item.run.id
+        }), let operation = current.activeOperation else { return }
+        if current.vm.observedState == .stopping {
+            _ = try? await resolveStop(
+                item: current, operationID: operation.id,
+                markNonterminalExecutionsLost: operation.kind == "pressure-stop")
+            return
+        }
+        guard current.vm.observedState == .starting else { return }
+        do {
+            guard case .found(let handle) = await runtime.locate(current) else {
+                _ = try await reconcile(current)
+                return
+            }
+            try validate(handle: handle, run: current.run, requireProcessMatch: true)
+            let spec = try await store.currentSpec(vmID: current.vm.id)
+            _ = try await awaitReadiness(
+                vm: current.vm, run: current.run, spec: spec, handle: handle,
+                operationID: operation.id)
+        } catch {
+            _ = try? await makeUnknown(
+                run: current.run, operationID: operation.id,
+                code: "WORKER_CONTROL_UNKNOWN", detail: String(describing: error))
         }
     }
 

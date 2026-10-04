@@ -673,6 +673,27 @@ private final class ArtifactFactory {
             preparedImage: preparedImage)))
     }
 
+    /// W07C: a compatible alternate full runtime and one whose kernel cannot
+    /// boot, both signed by the fixture key and recorded in `state`.
+    func publishFullUpdateRuntimes(in state: StateStore) async throws
+        -> (update: String, failed: String) {
+        let update = "sha256:" + String(repeating: "b", count: 64)
+        let failed = "sha256:" + String(repeating: "c", count: 64)
+        let junk = root.appendingPathComponent("junk-kernel")
+        if !FileManager.default.fileExists(atPath: junk.path) {
+            try Self.file(junk, Data((0..<65_536).map { UInt8(truncatingIfNeeded: $0 &* 131) }))
+        }
+        _ = try publishRuntime(profile: .full, digest: update)
+        _ = try publishRuntime(profile: .full, digest: failed, kernel: junk)
+        for digest in [update, failed] {
+            try await state.recordArtifact(ArtifactRecord(
+                digest: digest, kind: "runtime-bundle",
+                relativePath: "bundles/sha256/\(digest.dropFirst(7))",
+                logicalBytes: 1, verifiedAt: observedAt))
+        }
+        return (update, failed)
+    }
+
     var trust: RuntimeTrustStore {
         get throws { try RuntimeTrustStore(keys: [keyID: key.publicKey.rawRepresentation]) }
     }
@@ -730,7 +751,7 @@ private final class ArtifactFactory {
     }
 
     private func publishRuntime(
-        profile: WorkerProfile, digest: String
+        profile: WorkerProfile, digest: String, kernel: URL? = nil
     ) throws -> (rootDigest: String?, packageLockSHA256: String?) {
         let bundle = root.appendingPathComponent("bundles/sha256/\(digest.dropFirst(7))")
         try Self.directory(bundle); try Self.directory(bundle.appendingPathComponent("blobs"))
@@ -741,7 +762,7 @@ private final class ArtifactFactory {
             ("init-filesystem", f02.appendingPathComponent("init.ext4")),
             ("base-filesystem", try makeLeanControl()),
         ] : [
-            ("kernel", f08.appendingPathComponent("vmlinux.container")),
+            ("kernel", kernel ?? f08.appendingPathComponent("vmlinux.container")),
             ("root-filesystem", f08.appendingPathComponent("root-8192.ext4")),
             ("package-lock", f08.appendingPathComponent("package-lock.txt")),
             ("control-base-filesystem", f02.appendingPathComponent("base.ext4")),
@@ -2039,9 +2060,20 @@ private struct Runner {
         let factory = try ArtifactFactory(
             root: artifactRoot, f02: f02, f08: f08, busybox: busybox, helper: helper)
         let stateRoot = output.appendingPathComponent("state")
+        var extra: (update: String, failed: String)?
         do {
             let state = try StateStore(root: stateRoot, managerID: "c11-prepare")
-            if !factory.reopened { try await factory.register(in: state) }
+            if !factory.reopened {
+                try await factory.register(in: state)
+                extra = try await factory.publishFullUpdateRuntimes(in: state)
+            }
+        }
+        if let extra {
+            try JSONSerialization.data(withJSONObject: [
+                "fullInitial": factory.fullRuntimeDigest, "fullUpdate": extra.update,
+                "fullFailed": extra.failed, "leanInitial": factory.leanRuntimeDigest,
+            ], options: [.sortedKeys]).write(to: config.deletingLastPathComponent()
+                .appendingPathComponent("runtimes.json"))
         }
         let object: [String: Any] = [
             "schemaVersion": 1,

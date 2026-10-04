@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import KoalaConfiguration
 @_spi(Testing) import KoalaNetwork
 
 private struct SuiteReport: Codable {
@@ -29,6 +30,13 @@ private struct SuiteReport: Codable {
             if arguments.contains("--production") {
                 try maliciousHelper(); return
             }
+            if arguments.count == 3, arguments[0] == "compiled" {
+                let report = try await compiled(helper: URL(fileURLWithPath: arguments[1]),
+                                                work: URL(fileURLWithPath: arguments[2]))
+                FileHandle.standardOutput.write(
+                    try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
+                return
+            }
             guard arguments.count == 3, arguments[0] == "suite" else { usage() }
             let report = try await suite(
                 helper: URL(fileURLWithPath: arguments[1]),
@@ -53,6 +61,54 @@ private struct SuiteReport: Codable {
             grants: [NetworkGrant(protocolName: .tcp, address: "127.0.0.1", port: 443)],
             aliases: [], quotas: NetworkQuotas(
                 maxFlows: flows, maxPendingDials: pendingDials))
+    }
+
+    /// S01A2: compiled activations are accepted and activated by the real
+    /// helper; a refused policy fails in the compiler before any helper runs.
+    private static func compiled(helper: URL, work: URL) async throws -> [String: Any] {
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let provider = try DedicatedNetworkSessionProvider(
+            helper: helper, diagnosticsRoot: work.appendingPathComponent("diagnostics"),
+            limits: NetworkProviderLimits(
+                maxSessions: 1, maxAggregateFlows: 8, maxAggregatePendingDials: 4,
+                maxAggregateSocketBytes: 32 << 20, maxAggregateDescriptors: 10))
+        let routes = NetworkRouteSnapshot(
+            routeRevision: 3, prohibitedPrefixes: ["192.168.1.0/24"],
+            protectedPrefixes: ["192.168.127.0/24", "10.88.0.0/16"], hostPrefixes: ["192.168.1.5/32"])
+        let cases: [(String, VMNetwork)] = [
+            ("grants-internet-off", VMNetwork(internet: false, allow: [
+                .hostService(address: "127.0.0.1", protocolName: "tcp", ports: [8080, 8443]),
+                .lan(cidr: "192.168.1.0/24", protocolName: "udp", ports: [5353]),
+                .hostService(address: "192.168.1.5", protocolName: "tcp", ports: [22]),
+            ], publish: [])),
+            ("internet-only", VMNetwork(internet: true, allow: [], publish: [])),
+            ("full-alias-range", VMNetwork(internet: true, allow: (1...254).map {
+                .hostService(address: "93.184.0.\($0)", protocolName: "tcp", ports: [443])
+            }, publish: [])),
+        ]
+        var results: [[String: Any]] = []
+        for (index, (name, network)) in cases.enumerated() {
+            let policy = try NetworkPolicyCompiler.compile(network, routes: routes)
+            let activation = policy.activation(
+                vmId: "vm-\(name)", runId: "run-\(name)", specGeneration: 1, routes: routes,
+                guest: NetworkEndpoint(ipv4: "192.168.127.2", mac: "5a:94:ef:e4:0c:ee"),
+                gateway: NetworkEndpoint(ipv4: "192.168.127.1", mac: "5a:94:ef:e4:0c:dd"),
+                quotas: NetworkQuotas(maxFlows: 4, maxPendingDials: 2))
+            let opened = try await provider.openSession(activation)
+            let active = try await provider.activate(opened.handle)
+            try await provider.closeSession(opened.handle)
+            results.append(["case": name, "index": index, "grants": activation.grants.count,
+                            "aliases": activation.aliases.count, "digest": policy.digest,
+                            "helperPhase": active.phase.rawValue, "helperPID": Int(active.helperPID)])
+        }
+        var refused: [String: Any] = [:]
+        do {
+            _ = try NetworkPolicyCompiler.compile(VMNetwork(internet: true, allow: [
+                .lan(cidr: "10.0.0.0/8", protocolName: "tcp", ports: [22])], publish: []), routes: routes)
+        } catch let error as NetworkPolicyError {
+            refused = ["pointer": error.pointer, "reason": error.reason]
+        }
+        return ["cases": results, "refused": refused]
     }
 
     private static func suite(helper: URL, work: URL) async throws -> SuiteReport {

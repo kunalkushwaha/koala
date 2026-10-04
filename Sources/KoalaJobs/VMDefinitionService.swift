@@ -2,6 +2,7 @@ import Foundation
 import KoalaAPI
 import KoalaConfiguration
 import KoalaCore
+import KoalaNetwork
 import KoalaRuntime
 
 // W07B1: the public VM definition API — create, list, inspect, stopped-only
@@ -35,6 +36,26 @@ public struct VMDetailView: Sendable {
     public let spec: Data
     public let etag: String
 
+    /// S01A2: the host-service aliases the guest will see, derived from the
+    /// spec alone; a policy the compiler refuses is reported instead.
+    func network(_ specObject: [String: Any]) -> [String: Any] {
+        guard let network = (try? ConfigurationParser.validateVMSpec(spec))?.spec.network else {
+            return ["aliases": []]
+        }
+        do {
+            let compiled = try NetworkPolicyCompiler.compile(network, routes: NetworkRouteSnapshot(
+                routeRevision: 1, prohibitedPrefixes: [], protectedPrefixes: [], hostPrefixes: []))
+            return ["aliases": compiled.aliasViews.map {
+                ["name": $0.name, "guestAddress": $0.guestAddress, "finalAddress": $0.finalAddress,
+                 "grants": $0.grants] as [String: Any]
+            }]
+        } catch let error as NetworkPolicyError {
+            return ["aliases": [], "policyError": ["pointer": error.pointer, "reason": error.reason]]
+        } catch {
+            return ["aliases": []]
+        }
+    }
+
     public func json() throws -> Data {
         guard let specObject = try JSONSerialization.jsonObject(with: spec) as? [String: Any] else {
             throw StateStoreError.invalidInput("stored spec")
@@ -44,6 +65,7 @@ public struct VMDetailView: Sendable {
             "specGeneration": specGeneration, "cleanupPolicy": cleanupPolicy, "spec": specObject,
         ]
         object["currentRunId"] = currentRunId ?? NSNull()
+        object["network"] = network(specObject)
         return try JSONSerialization.data(
             withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }

@@ -372,6 +372,8 @@ VM identity comes from the private packet descriptor and run generation, not the
 
 Parse both IPv4 and IPv6 destinations from the start. If the backend only supports IPv4 forwarding, reject guest IPv6 frames at the host boundary and advertise no IPv6 route. `system info` discloses tested forwarding capabilities. TCP and UDP are the initial workload protocols; raw Ethernet bridging and general external ICMP forwarding are outside v0.1.
 
+Host-service grants receive controlled aliases in the reserved guest range `198.19.0.0/24`: the *n*-th distinct host-service address of a spec (in order of first appearance) is `host-n.koala.internal` at `198.19.0.n`, so a spec may name at most 254 host-service addresses. Aliases depend only on the spec, are shown by `inspect`, and translate to the granted final address, which the helper authorizes as usual. LAN grants create no alias.
+
 DNS goes through a bounded helper resolver. Private answers are not automatically usable; connection policy remains authoritative. When internet access is disabled, no external DNS recursion is permitted. Explicit host-service aliases may still resolve locally; peer-VM aliases are not provided. A configured host DNS server is an infrastructure exception restricted to DNS transactions, not a grant to connect to arbitrary ports on that server.
 
 Internet-enabled guests can communicate with internet services and can use an allowed remote relay. Koala cannot promise to prevent every indirect path to a private service that such a relay exposes. The policy enforces direct host-side connections; stronger application-level egress controls are separate future scope.

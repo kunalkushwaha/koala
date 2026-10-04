@@ -189,7 +189,10 @@ let package = Package(
             name: "KoalaTransferFixture",
             dependencies: ["KoalaTransfer", "KoalaCore"]
         ),
-        .target(name: "KoalaNetwork"),
+        .target(
+            name: "KoalaNetwork",
+            dependencies: ["KoalaConfiguration"]
+        ),
         .target(
             name: "KoalaWorker",
             dependencies: [
@@ -252,7 +255,7 @@ let package = Package(
             name: "KoalaJobs",
             dependencies: [
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
-                "KoalaExecution", "KoalaManager", "KoalaResources", "KoalaRuntime",
+                "KoalaExecution", "KoalaManager", "KoalaNetwork", "KoalaResources", "KoalaRuntime",
                 "KoalaRuntimeBundle", "KoalaStorage",
             ]
         ),
@@ -296,7 +299,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaNetworkFixture",
-            dependencies: ["KoalaNetwork"]
+            dependencies: ["KoalaNetwork", "KoalaConfiguration"]
         ),
         .executableTarget(
             name: "KoalaWorkerFixture",
@@ -478,7 +481,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaNetworkTests",
-            dependencies: ["KoalaNetwork"]
+            dependencies: ["KoalaNetwork", "KoalaConfiguration"]
         ),
         .testTarget(
             name: "KoalaWorkerTests",

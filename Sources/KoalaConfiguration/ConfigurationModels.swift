@@ -173,6 +173,10 @@ public struct VMNetwork: Codable, Equatable, Sendable {
     public let internet: Bool
     public let allow: [VMNetworkGrant]
     public let publish: [VMPublishedPort]
+
+    public init(internet: Bool, allow: [VMNetworkGrant], publish: [VMPublishedPort]) {
+        self.internet = internet; self.allow = allow; self.publish = publish
+    }
 }
 
 public enum VMNetworkGrant: Codable, Equatable, Sendable {

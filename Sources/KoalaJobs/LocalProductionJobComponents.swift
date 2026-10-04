@@ -531,6 +531,9 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
         vm: VMSnapshot, writableDisk: DiskSnapshot
     ) async throws -> JobExecutionObservation {
         if try await existingRun(id: intent.identity.runID) == nil {
+            // Deadlines that expired while the host slept are durably accepted
+            // before this job admits new guest work.
+            try await executionEnforcer.rescan()
             let profile: ResourceProfile = artifacts.profileID == "full" ? .full : .lean
             let leases = Self.runLeases(
                 runID: intent.identity.runID, writableDiskID: writableDisk.id,
@@ -563,7 +566,13 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
                 }
             }
         }
-        return try await executionObservation(intent)
+        let observation = try await executionObservation(intent)
+        if observation.phase == .active {
+            // Arms the primary's persisted deadline; rescan never duplicates a
+            // timer, and a failed attempt is retried by the next observation.
+            try? await executionEnforcer.rescan()
+        }
+        return observation
     }
 
     @_spi(Testing) public static func runLeases(

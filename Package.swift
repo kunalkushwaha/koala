@@ -170,7 +170,7 @@ let package = Package(
                 "KoalaCore", "KoalaManager", "KoalaResources", "KoalaRuntimeBundle",
                 "KoalaStorage", "KoalaWorker",
             ],
-            linkerSettings: [.linkedFramework("Security")]
+            linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("Security")]
         ),
         .target(
             name: "KoalaRuntimeUpdate",

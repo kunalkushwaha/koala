@@ -78,13 +78,31 @@ public actor DiskStorageService {
         let request = DiskCreation(
             id: id, kind: .writable, vmID: vmID,
             relativePath: "vms/\(vmID)/writable.ext4", capacityBytes: capacityBytes)
-        if (try? await state.disk(id: id)) == nil {
+        guard let existing = try? await state.disk(id: id) else {
             _ = try await state.beginDiskPreparation(
                 request, operationID: operationID, ownerInstanceID: state.managerID,
                 createdAt: Self.timestamp())
             try await checkpoint(operationID, .intentRecorded); checkpointHandler?(.intentRecorded)
+            return try await resumePreparation(id: id, template: template)
         }
-        return try await resumePreparation(id: id, template: template)
+        guard existing.state == .ready else {
+            return try await resumePreparation(id: id, template: template)
+        }
+        // Orchestration replays every stage while a job runs; an identical,
+        // ready disk is returned unchanged rather than re-prepared.
+        guard existing.kind == .writable, existing.vmID == vmID,
+              existing.relativePath == request.relativePath,
+              existing.capacityBytes == capacityBytes,
+              let recorded = existing.fileIdentity else {
+            throw StorageError.identityMismatch("writable disk replay \(id)")
+        }
+        let metrics = try DiskFilesystem.metrics(
+            root.appendingPathComponent(existing.relativePath),
+            expectedCapacity: capacityBytes)
+        guard metrics.fileIdentity == recorded else {
+            throw StorageError.identityMismatch("writable disk replay file \(id)")
+        }
+        return ManagedDiskResult(disk: existing, metrics: metrics, strategy: .existing)
     }
 
     public func deleteVolume(id: String, operationID: String) async throws {

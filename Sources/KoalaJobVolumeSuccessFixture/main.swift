@@ -325,6 +325,81 @@ private struct PressureFinalEvidence: Codable {
     let liveReservationBytes: Int64
 }
 
+private struct SleepReadyEvidence: Codable {
+    let schemaVersion: Int
+    let identity: JobIdentity
+    let deadlineAt: String
+    let timeoutSeconds: Int
+    let workerPID: Int32
+    let workerStartIdentity: String
+    let stateDatabasePath: String
+    let writableVolumeID: String
+    let writableVolumePath: String
+    let runtimeDirectory: String
+    let marker: String
+    let readyClock: HostPowerEvent
+}
+
+private struct SleepJobOutcome: Codable {
+    let identity: JobIdentity
+    let operationState: String
+    let operationErrorCode: String?
+    let checkpoint: String
+    let vmState: String
+    let cleanupState: String
+    let executionState: String
+    let executionReason: String?
+    let executionExitCode: Int32?
+    let terminationConfirmed: Bool
+    let privateDiskState: String
+    let privateDiskExists: Bool
+}
+
+private struct SleepFinalEvidence: Codable {
+    let schemaVersion: Int
+    let expired: SleepJobOutcome
+    let afterWake: SleepJobOutcome
+    let enforcement: ExecutionEnforcementSnapshot
+    let powerEvents: [HostPowerEvent]
+    let wakeRecoveryPasses: [WakeRecoveryPass]
+    let afterWakeTriggeredBy: HostPowerEvent
+    let writableVolumeState: String
+    let writableVolumeLiveLeases: Int64
+    let liveReservationBytes: Int64
+}
+
+/// Records real power events; the handler runs on the observer's queue and
+/// never blocks sleep acknowledgement.
+private final class PowerEventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let url: URL
+    private var events: [HostPowerEvent] = []
+    private var listeners: [@Sendable (HostPowerEvent) -> Void] = []
+
+    init(url: URL) { self.url = url }
+
+    func add(_ listener: @escaping @Sendable (HostPowerEvent) -> Void) {
+        lock.withLock { listeners.append(listener) }
+    }
+
+    func record(_ event: HostPowerEvent) {
+        let (snapshot, current) = lock.withLock {
+            events.append(event)
+            return (events, listeners)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if var data = try? encoder.encode(snapshot) {
+            data.append(0x0a)
+            try? data.write(to: url, options: .atomic)
+            _ = chmod(url.path, 0o600)
+        }
+        for listener in current { listener(event) }
+    }
+
+    func all() -> [HostPowerEvent] { lock.withLock { events } }
+}
+
 private final class DisruptionCapture {
     var workerPID: Int32?
     var workerStartIdentity: String?
@@ -1214,6 +1289,196 @@ private struct Runner {
         return final
     }
 
+    func runSleepDeadline(controlRoot: URL) async throws -> SleepFinalEvidence {
+        guard FileManager.default.fileExists(atPath: controlRoot.path),
+              chmod(controlRoot.path, 0o700) == 0 else { throw POSIXError(.EACCES) }
+        let timeoutSeconds = 30
+        let environment = try await environment()
+        try await environment.cleanup.start()
+        try await environment.enforcer.start()
+        let token = UUID().uuidString.lowercased()
+        let writable = try await createVolume(
+            name: "sleep-rw-\(token.prefix(8))",
+            state: environment.state, storage: environment.storage)
+        let marker = "koala-sleep-\(token.prefix(8))"
+        let expired = try await acceptSleepJob(
+            environment: environment, name: "sleep-expired-\(token.prefix(8))",
+            process: [
+                "entrypoint": ["/bin/sh", "-c"],
+                "arguments": [
+                    "echo \(marker) > /rw/result || exit 11; /bin/busybox sync; "
+                        + "exec /bin/busybox sleep 600",
+                ],
+                "timeoutSeconds": timeoutSeconds,
+            ],
+            volumes: [["name": writable.disk.name!, "destination": "/rw", "readOnly": false]])
+        let components = LocalProductionJobComponents(
+            state: environment.state, artifacts: environment.leanResolver,
+            admission: environment.admission, storage: environment.storage,
+            lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+            cleanup: environment.cleanup, budget: environment.budget)
+        let backend = ProductionJobBackend(store: environment.state, components: components)
+        let coordinator = JobOrchestrationCoordinator(store: environment.state, backend: backend)
+        let wakeRecovery = WakeRecoveryCoordinator(
+            deadlines: environment.enforcer, cleanup: environment.cleanup)
+        let recorder = PowerEventRecorder(
+            url: controlRoot.appendingPathComponent("power-events.json"))
+        recorder.add { wakeRecovery.observe($0) }
+        let observer = HostPowerObserver { recorder.record($0) }
+        try observer.start()
+        defer { observer.stop() }
+        await coordinator.schedule(operationID: expired.operationID)
+
+        var running: ExecutionSnapshot?
+        for _ in 0..<2_400 {
+            let intent = try await environment.state.jobIntent(
+                operationID: expired.operationID)
+            if intent.checkpoint == "execution-active",
+               let execution = try? await environment.state.execution(id: expired.executionID),
+               execution.state == .running {
+                running = execution
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard let running, let deadlineRaw = running.deadlineAt,
+              let deadline = Self.parseTimestamp(deadlineRaw) else {
+            throw FixtureError.timeout("sleep job running with deadline")
+        }
+        let process = try await environment.productionRuntime.inspect(runID: expired.runID)
+        let run = try await environment.state.run(id: expired.runID)
+        guard process.pid == run.ownerPID,
+              process.processStartIdentity == run.ownerStartIdentity else {
+            throw FixtureError.invalid("sleep worker identity")
+        }
+        let storageRoot = await environment.storage.root
+        let layout = try RuntimeLayout(root: runtimeRoot, runID: expired.runID)
+        try Self.write(SleepReadyEvidence(
+            schemaVersion: 1, identity: expired, deadlineAt: deadlineRaw,
+            timeoutSeconds: timeoutSeconds,
+            workerPID: process.pid, workerStartIdentity: process.processStartIdentity,
+            stateDatabasePath: environment.stateRoot.appendingPathComponent("state.sqlite3").path,
+            writableVolumeID: writable.disk.id,
+            writableVolumePath: storageRoot.appendingPathComponent(
+                writable.disk.relativePath).path,
+            runtimeDirectory: layout.directory.path, marker: marker,
+            readyClock: .capture(.hasPoweredOn)),
+            to: controlRoot.appendingPathComponent("sleep-ready.json"))
+
+        // The first wake after the deadline (full or dark) admits new guest work
+        // while wake recovery runs; job components must enforce the deadline first.
+        var afterWakeTrigger: HostPowerEvent?
+        let started = Date()
+        while afterWakeTrigger == nil {
+            afterWakeTrigger = recorder.all().first {
+                ($0.kind == .hasPoweredOn || $0.kind == .resumed) && $0.wallTime >= deadline
+            }
+            if afterWakeTrigger != nil { break }
+            guard Date().timeIntervalSince(started) < 3_600 else {
+                throw FixtureError.timeout("host wake after deadline")
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let afterWake = try await acceptSleepJob(
+            environment: environment, name: "sleep-after-wake-\(token.prefix(8))",
+            process: ["entrypoint": ["/bin/sh", "-c"], "arguments": ["exit 0"]],
+            volumes: [])
+        await coordinator.schedule(operationID: afterWake.operationID)
+        try Self.write(afterWakeTrigger!, to: controlRoot.appendingPathComponent("wake-observed.json"))
+
+        for _ in 0..<12_000 {
+            let first = try await environment.state.jobIntent(operationID: expired.operationID)
+            let second = try await environment.state.jobIntent(operationID: afterWake.operationID)
+            if first.state == "done" && second.state == "done" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await coordinator.waitUntilIdle()
+        await wakeRecovery.waitUntilIdle()
+        guard let enforcement = try await environment.state.executionEnforcement(
+            executionID: expired.executionID) else {
+            throw FixtureError.invalid("expired job has no enforcement")
+        }
+        let volume = try await environment.state.disk(id: writable.disk.id)
+        let reservations = try await environment.state.resourceReservations()
+        let final = SleepFinalEvidence(
+            schemaVersion: 1,
+            expired: try await sleepOutcome(expired, environment: environment),
+            afterWake: try await sleepOutcome(afterWake, environment: environment),
+            enforcement: enforcement, powerEvents: recorder.all(),
+            wakeRecoveryPasses: await wakeRecovery.completedPasses(),
+            afterWakeTriggeredBy: afterWakeTrigger!,
+            writableVolumeState: volume.state.rawValue,
+            writableVolumeLiveLeases: Int64(volume.liveLeaseCount),
+            liveReservationBytes: reservations.guestMemoryBytes
+                + reservations.hostOverheadBytes + reservations.preparationBytes
+                + reservations.diskGrowthBytes)
+        try Self.write(final, to: controlRoot.appendingPathComponent("sleep-final.json"))
+        guard final.expired.checkpoint == "cleanup-complete",
+              final.afterWake.checkpoint == "cleanup-complete" else {
+            throw FixtureError.timeout("sleep jobs did not converge")
+        }
+        return final
+    }
+
+    private func acceptSleepJob(
+        environment: FixtureEnvironment, name: String,
+        process: [String: Any], volumes: [[String: Any]]
+    ) async throws -> JobIdentity {
+        let object: [String: Any] = [
+            "name": name, "mode": "job", "profile": "lean",
+            "image": [
+                "kind": "oci", "reference": "fixture/lean", "platform": "linux/arm64",
+            ],
+            "runtime": ["bundleDigest": environment.leanRuntimeDigest],
+            "resources": ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256],
+            "process": process, "volumes": volumes,
+        ]
+        let parsed = try ConfigurationParser.validateVMSpec(JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
+        let identity = JobIdentity(
+            operationID: UUID().uuidString.lowercased(),
+            vmID: UUID().uuidString.lowercased(), runID: UUID().uuidString.lowercased(),
+            createOperationID: UUID().uuidString.lowercased(),
+            startOperationID: UUID().uuidString.lowercased(),
+            executionID: UUID().uuidString.lowercased(),
+            executionOperationID: UUID().uuidString.lowercased(),
+            writableDiskID: UUID().uuidString.lowercased())
+        _ = try await environment.state.acceptJob(JobAcceptance(
+            identity: identity, canonicalSpec: parsed.canonicalData,
+            requestDigest: "sha256:" + Self.hash(parsed.canonicalData),
+            resultJSON: Data("{\"state\":\"accepted\"}".utf8), createdAt: observedAt))
+        return identity
+    }
+
+    private func sleepOutcome(
+        _ identity: JobIdentity, environment: FixtureEnvironment
+    ) async throws -> SleepJobOutcome {
+        let intent = try await environment.state.jobIntent(operationID: identity.operationID)
+        let operation = try await environment.state.operation(id: identity.operationID)
+        let vm = try await environment.state.vm(id: identity.vmID)
+        let execution = try await environment.state.execution(id: identity.executionID)
+        let run = try await environment.state.run(id: identity.runID)
+        let disk = try await environment.state.disk(id: identity.writableDiskID)
+        let root = await environment.storage.root
+        return SleepJobOutcome(
+            identity: identity, operationState: operation.state.rawValue,
+            operationErrorCode: operation.errorCode, checkpoint: intent.checkpoint,
+            vmState: vm.observedState.rawValue, cleanupState: vm.cleanupState ?? "missing",
+            executionState: execution.state.rawValue,
+            executionReason: execution.reason?.rawValue,
+            executionExitCode: execution.exitCode,
+            terminationConfirmed: run.terminationConfirmedAt != nil,
+            privateDiskState: disk.state.rawValue,
+            privateDiskExists: FileManager.default.fileExists(
+                atPath: root.appendingPathComponent(disk.relativePath).path))
+    }
+
+    private static func parseTimestamp(_ value: String) -> Date? {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return parser.date(from: value)
+    }
+
     private static func waitForFile(_ url: URL) async throws {
         for _ in 0..<4_800 {
             if FileManager.default.fileExists(atPath: url.path) { return }
@@ -1931,6 +2196,26 @@ private struct KoalaJobVolumeSuccessFixture {
                     runtimeRoot: URL(
                         fileURLWithPath: arguments[8], isDirectory: true).standardizedFileURL)
                     .runPressure(controlRoot: URL(
+                        fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                var data = try encoder.encode(report); data.append(0x0a)
+                FileHandle.standardOutput.write(data)
+            case "sleep-deadline":
+                guard arguments.count == 9 else {
+                    throw FixtureError.invalid(
+                        "sleep-deadline OUTPUT CONTROL_ROOT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let report = try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[4], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[5]),
+                    helper: URL(fileURLWithPath: arguments[6]),
+                    executable: URL(fileURLWithPath: arguments[7]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[8], isDirectory: true).standardizedFileURL)
+                    .runSleepDeadline(controlRoot: URL(
                         fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL)
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

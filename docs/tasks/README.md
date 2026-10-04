@@ -1,9 +1,9 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3C, W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: design **W03C2C3D — actual sleep/wake deadline enforcement** under
-**[W03C2C3 — disruptive recovery and retention matrix](W03C2C3.md)**.
+Next: implement **[W05A — share grant authorization](W05A.md)**, then W05B, which
+unblocks W03C2C3E under **[W03C2C3](W03C2C3.md)**.
 W03C1, W03C2A, W03C2B, W03C2C1 and the complete
 [W03C2C2](W03C2C2.md) catalog, volume and controlled-outcome branch are
 Complete; W03C2 and the W03C parent remain open.
@@ -116,6 +116,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W03C2C3A](W03C2C3A.md) | Signed worker disruption and confirmed-loss recovery | [W03C2C2](W03C2C2.md), [W03B](W03B.md), [C09C](C09C.md), [W01C](W01C.md) |
 | [W03C2C3B](W03C2C3B.md) | Signed launchd manager replacement matrix | [W03C2C3A](W03C2C3A.md), [C09C](C09C.md), [W03C2C2B2A](W03C2C2B2A.md) |
 | [W03C2C3C](W03C2C3C.md) | Signed APFS pressure and cleanup ENOSPC recovery | [W03C2C3B](W03C2C3B.md), [C08](C08.md), [C09B](C09B.md), [W03B](W03B.md), [F05](F05.md) |
+| [W03C2C3D](W03C2C3D.md) | Actual host sleep/wake deadline enforcement | [W03C2C3C](W03C2C3C.md), [W03A](W03A.md), [W03B](W03B.md), [C09B](C09B.md), [W01C](W01C.md) |
 | [W04](W04.md) | Bounded guest file transfers | [W02](W02.md) |
 | [W04A](W04A.md) | Durable bounded file-transfer protocol | [W02](W02.md), [W01](W01.md) |
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |

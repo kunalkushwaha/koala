@@ -290,3 +290,52 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
     let empty = await router.route(APIRequest(method: "GET", path: "/v1/volumes"))
     #expect(try JSONDecoder().decode(VolumeList.self, from: empty.body).items.isEmpty)
 }
+
+@Test func readyWritableDiskReplayIsIdempotentAndIdentityChecked() async throws {
+    let base = try root("replay"); defer { try? FileManager.default.removeItem(at: base) }
+    let store = try StateStore(root: base.appendingPathComponent("state"))
+    let storageRoot = base.appendingPathComponent("storage")
+    let service = try DiskStorageService(root: storageRoot, state: store)
+    let vmID = UUID().uuidString.lowercased(), diskID = UUID().uuidString.lowercased()
+    try await vm(store, id: vmID, operationID: "vm-replay")
+    let first = try await service.createWritableDisk(
+        id: diskID, vmID: vmID, capacityBytes: capacity, operationID: "vm-replay")
+    let path = storageRoot.appendingPathComponent("vms/\(vmID)/writable.ext4")
+    // Guest-written data must survive the replay untouched.
+    let output = open(path.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+    let marker = [UInt8]("guest-data".utf8)
+    #expect(marker.withUnsafeBytes { pwrite(output, $0.baseAddress, $0.count, 4096) }
+        == marker.count)
+    close(output)
+
+    let replay = try await service.createWritableDisk(
+        id: diskID, vmID: vmID, capacityBytes: capacity, operationID: "vm-replay")
+    #expect(replay.strategy == .existing)
+    #expect(replay.disk == first.disk && replay.metrics.fileIdentity == first.metrics.fileIdentity)
+    let input = open(path.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    var observed = [UInt8](repeating: 0, count: marker.count)
+    #expect(observed.withUnsafeMutableBytes { pread(input, $0.baseAddress, $0.count, 4096) }
+        == marker.count)
+    close(input)
+    #expect(observed == marker)
+
+    await #expect(throws: StorageError.self) {
+        _ = try await service.createWritableDisk(
+            id: diskID, vmID: vmID, capacityBytes: capacity * 2, operationID: "vm-replay")
+    }
+    await #expect(throws: StorageError.self) {
+        _ = try await service.createWritableDisk(
+            id: diskID, vmID: UUID().uuidString.lowercased(), capacityBytes: capacity,
+            operationID: "vm-replay")
+    }
+    // A substituted file with a different identity is never adopted.
+    try FileManager.default.removeItem(at: path)
+    _ = FileManager.default.createFile(
+        atPath: path.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    let handle = try FileHandle(forWritingTo: path)
+    try handle.truncate(atOffset: UInt64(capacity)); try handle.close()
+    await #expect(throws: StorageError.self) {
+        _ = try await service.createWritableDisk(
+            id: diskID, vmID: vmID, capacityBytes: capacity, operationID: "vm-replay")
+    }
+}

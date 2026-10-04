@@ -41,6 +41,8 @@ public enum StorageError: Error, Equatable, Sendable, CustomStringConvertible {
 
 public enum DiskCreationStrategy: String, Codable, Sendable {
     case clone, sparseCopy = "sparse-copy", format
+    /// A replayed request found the identical disk already ready.
+    case existing
 }
 
 public enum StorageCheckpoint: String, Codable, Sendable {

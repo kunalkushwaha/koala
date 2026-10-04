@@ -643,6 +643,18 @@ public struct JobIntentSnapshot: Codable, Equatable, Sendable {
     public let cancelRequested: Bool
     public let createdAt: String
     public let updatedAt: String
+
+    public init(
+        identity: JobIdentity, canonicalSpecJSON: String, requestDigest: String,
+        state: String, checkpoint: String, retryAfter: String?, lastError: String?,
+        attemptCount: Int64, cancelRequested: Bool, createdAt: String, updatedAt: String
+    ) {
+        self.identity = identity; self.canonicalSpecJSON = canonicalSpecJSON
+        self.requestDigest = requestDigest; self.state = state; self.checkpoint = checkpoint
+        self.retryAfter = retryAfter; self.lastError = lastError
+        self.attemptCount = attemptCount; self.cancelRequested = cancelRequested
+        self.createdAt = createdAt; self.updatedAt = updatedAt
+    }
 }
 
 public struct JobAcceptanceResult: Sendable {

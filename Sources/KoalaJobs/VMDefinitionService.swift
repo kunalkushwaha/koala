@@ -1,0 +1,354 @@
+import Foundation
+import KoalaAPI
+import KoalaConfiguration
+import KoalaCore
+import KoalaRuntime
+
+// W07B1: the public VM definition API — create, list, inspect, stopped-only
+// spec replacement and removal of environment and service VMs. Creation
+// reuses the job path's artifact, share and storage steps.
+
+public struct VMSummaryView: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let mode: String
+    public let observedState: String
+    public let specGeneration: Int64
+    public let currentRunId: String?
+    public let activeOperationId: String?
+}
+
+public struct VMListView: Codable, Equatable, Sendable {
+    public let items: [VMSummaryView]
+    public let nextCursor: String?
+}
+
+/// `VMResponse` (public-api.schema.json): the spec is the normalized object.
+public struct VMDetailView: Sendable {
+    public let id: String
+    public let name: String
+    public let mode: String
+    public let observedState: String
+    public let specGeneration: Int64
+    public let currentRunId: String?
+    public let cleanupPolicy: String
+    public let spec: Data
+    public let etag: String
+
+    public func json() throws -> Data {
+        guard let specObject = try JSONSerialization.jsonObject(with: spec) as? [String: Any] else {
+            throw StateStoreError.invalidInput("stored spec")
+        }
+        var object: [String: Any] = [
+            "id": id, "name": name, "mode": mode, "observedState": observedState,
+            "specGeneration": specGeneration, "cleanupPolicy": cleanupPolicy, "spec": specObject,
+        ]
+        object["currentRunId"] = currentRunId ?? NSNull()
+        return try JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+}
+
+public enum VMDefinitionError: Error, Equatable, Sendable {
+    /// A spec replacement may not change these; runtime changes use
+    /// `POST /v1/vms/{id}/runtime-updates`.
+    case immutableField(String)
+    case preconditionFailed
+}
+
+public actor VMDefinitionService {
+    public static let createScope = "POST /v1/vms"
+    public static let maximumPageSize = 200
+
+    private let state: StateStore
+    private let operations: OperationService
+    private let components: LocalProductionJobComponents
+    private let cleanup: JobCleanupCoordinator
+    private let cursors: CursorCodec
+    private let removalPoll: Duration
+    /// Optional operator diagnostics for failed background work.
+    private let diagnostics: (@Sendable (String) -> Void)?
+
+    /// `components` must use resolvers configured for environment and service
+    /// modes; `cleanup` must be running (it performs removals).
+    public init(
+        state: StateStore, operations: OperationService,
+        components: LocalProductionJobComponents, cleanup: JobCleanupCoordinator,
+        cursors: CursorCodec = CursorCodec(), removalPoll: Duration = .milliseconds(200),
+        diagnostics: (@Sendable (String) -> Void)? = nil
+    ) {
+        self.state = state; self.operations = operations; self.components = components
+        self.cleanup = cleanup; self.cursors = cursors; self.removalPoll = removalPoll
+        self.diagnostics = diagnostics
+    }
+
+    // MARK: Create
+
+    public func create(_ request: APIRequest) async throws -> OperationReceipt {
+        let validated = try ConfigurationParser.validateVMSpec(request.body)
+        guard validated.spec.mode != .job else {
+            throw ConfigurationError(
+                code: "INVALID_SPEC", pointer: "/mode",
+                message: "Jobs are submitted with POST /v1/jobs.")
+        }
+        let receipt = try await operations.accept(
+            kind: "vm.create", scope: Self.createScope, request: request,
+            resourceID: UUID().uuidString.lowercased())
+        if !receipt.replayed, let vmID = receipt.resourceId {
+            let canonical = String(decoding: validated.canonicalData, as: UTF8.self)
+            let operationID = receipt.operationId
+            Task { await self.runCreate(operationID: operationID, vmID: vmID, spec: canonical) }
+        }
+        return receipt
+    }
+
+    func runCreate(operationID: String, vmID: String, spec: String) async {
+        func id() -> String { UUID().uuidString.lowercased() }
+        let now = Self.timestamp(Date())
+        let identity = JobIdentity(
+            operationID: operationID, vmID: vmID, runID: id(), createOperationID: id(),
+            startOperationID: id(), executionID: id(), executionOperationID: id(),
+            writableDiskID: id())
+        let intent = JobIntentSnapshot(
+            identity: identity, canonicalSpecJSON: spec, requestDigest: "", state: "running",
+            checkpoint: "accepted", retryAfter: nil, lastError: nil, attemptCount: 0,
+            cancelRequested: false, createdAt: now, updatedAt: now)
+        do {
+            // Preparation reservations require their operation to be running.
+            try await state.advanceOperation(
+                id: operationID, state: .running, checkpoint: "vm-creating")
+            let artifacts = try await components.resolveArtifacts(intent)
+            try await components.admitPreparation(intent, artifacts: artifacts)
+            let vm = try await components.ensureVM(intent, artifacts: artifacts)
+            _ = try await components.ensureStorage(intent, artifacts: artifacts, vm: vm)
+            try await operations.complete(
+                id: operationID, state: .succeeded, checkpoint: "vm-created",
+                resultJSON: try Self.result(["vmId": vmID]))
+        } catch {
+            diagnostics?("vm.create \(operationID) failed: \(error)")
+            await failCreate(operationID: operationID, vmID: vmID,
+                             createOperationID: identity.createOperationID,
+                             code: Self.code(error))
+        }
+    }
+
+    private func failCreate(operationID: String, vmID: String, createOperationID: String?,
+                            code: String) async {
+        let now = Self.timestamp(Date())
+        _ = try? await state.releaseOperationReservations(operationID: operationID, releasedAt: now)
+        if let createOperationID, let vm = try? await state.vm(id: vmID), vm.observedState == .creating {
+            _ = try? await state.failCreation(
+                vmID: vmID, operationID: createOperationID, errorCode: code, completedAt: now)
+        }
+        try? await operations.complete(
+            id: operationID, state: .failed, checkpoint: "vm-create-failed", errorCode: code)
+    }
+
+    /// Startup: creation interrupted by a manager stop fails explicitly (its
+    /// VM, if recorded, becomes `Failed` and can be removed); removal
+    /// interrupted by a stop resumes waiting for the cleanup coordinator.
+    public func recover() async throws {
+        let now = Self.timestamp(Date())
+        for operation in try await state.nonterminalOperations(kinds: ["vm.create"]) {
+            _ = try? await state.releaseOperationReservations(
+                operationID: operation.id, releasedAt: now)
+            try? await operations.complete(
+                id: operation.id, state: .failed, checkpoint: "vm-create-failed",
+                errorCode: "VM_CREATE_INTERRUPTED")
+        }
+        // The inner create of an interrupted environment/service VM; jobs are
+        // resumed by their own coordinator.
+        for operation in try await state.nonterminalOperations(kinds: ["create"]) {
+            guard let vmID = operation.vmID, let vm = try? await state.vm(id: vmID),
+                  vm.mode != .job, vm.observedState == .creating else { continue }
+            _ = try? await state.failCreation(
+                vmID: vmID, operationID: operation.id, errorCode: "VM_CREATE_INTERRUPTED",
+                completedAt: now)
+        }
+        for operation in try await state.nonterminalOperations(kinds: ["vm.remove"]) {
+            guard let vmID = operation.vmID else { continue }
+            await cleanup.notifyCleanup(vmID: vmID)
+            Task { await self.awaitRemoval(operationID: operation.id, vmID: vmID) }
+        }
+    }
+
+    // MARK: List and inspect
+
+    public func list(limit: Int?, cursor: String?) async throws -> VMListView {
+        let size = min(max(limit ?? 50, 1), Self.maximumPageSize)
+        var vms = try await state.vms().filter { $0.observedState != .deleted }
+        if let cursor {
+            let page = try cursors.decode(cursor)
+            guard let index = vms.firstIndex(where: { $0.id == page.lastID }) else {
+                throw StateStoreError.invalidInput("cursor")
+            }
+            vms = Array(vms[(index + 1)...])
+        }
+        let live = Dictionary(
+            try await state.recoveryInventory().map { ($0.vm.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let page = Array(vms.prefix(size))
+        let items = page.map { vm in
+            VMSummaryView(
+                id: vm.id, name: vm.name, mode: vm.mode.rawValue,
+                observedState: vm.observedState.rawValue,
+                specGeneration: vm.currentSpecGeneration,
+                currentRunId: live[vm.id]?.run.id,
+                activeOperationId: live[vm.id]?.activeOperation?.id)
+        }
+        let next = vms.count > size && !page.isEmpty
+            ? try cursors.encode(PageCursor(lastID: page.last!.id, limit: size)) : nil
+        return VMListView(items: items, nextCursor: next)
+    }
+
+    public func inspect(id: String) async throws -> VMDetailView {
+        let vm = try await state.vm(id: id)
+        guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
+        let spec = try await state.currentSpec(vmID: id)
+        let run = try await state.recoveryInventory().first { $0.vm.id == id }?.run.id
+        return VMDetailView(
+            id: vm.id, name: vm.name, mode: vm.mode.rawValue,
+            observedState: vm.observedState.rawValue, specGeneration: spec.generation,
+            currentRunId: run, cleanupPolicy: vm.cleanupPolicy.rawValue,
+            spec: Data(spec.normalizedJSON.utf8),
+            etag: VMGenerationETag.value(vmID: vm.id, generation: spec.generation))
+    }
+
+    // MARK: Spec replacement
+
+    /// Replaces a stopped VM's spec. The If-Match tag must name the current
+    /// generation; image, runtime, profile and mode are immutable here.
+    public func replaceSpec(id: String, request: APIRequest) async throws
+        -> (OperationReceipt, String?) {
+        let validated = try ConfigurationParser.validateVMSpec(request.body)
+        let receipt = try await operations.accept(
+            kind: "vm.spec", scope: "PUT /v1/vms/\(id)/spec", request: request,
+            resourceID: id, vmID: id)
+        if receipt.replayed { return (receipt, nil) }
+        do {
+            let vm = try await state.vm(id: id)
+            guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
+            let current = try await state.currentSpec(vmID: id)
+            guard request.headers["if-match"]
+                == VMGenerationETag.value(vmID: id, generation: current.generation) else {
+                throw VMDefinitionError.preconditionFailed
+            }
+            guard vm.observedState == .stopped else {
+                throw StateStoreError.invalidState("vm \(id) is not stopped")
+            }
+            let existing = try ConfigurationParser.validateVMSpec(
+                Data(current.normalizedJSON.utf8)).spec
+            let next = validated.spec
+            guard next.mode == existing.mode else { throw VMDefinitionError.immutableField("/mode") }
+            guard next.image.kind == existing.image.kind,
+                  next.image.reference == existing.image.reference,
+                  next.image.digest == nil || next.image.digest == current.imageDigest else {
+                throw VMDefinitionError.immutableField("/image")
+            }
+            guard next.runtime == nil || next.runtime?.bundleDigest == current.runtimeDigest else {
+                throw VMDefinitionError.immutableField("/runtime")
+            }
+            guard next.profile == nil || next.profile == existing.profile else {
+                throw VMDefinitionError.immutableField("/profile")
+            }
+            let canonical = try OCIProductionJobArtifactResolver.resolvedSpec(
+                validated.canonicalData, imageDigest: current.imageDigest,
+                runtimeDigest: current.runtimeDigest, profile: existing.profile,
+                resources: next.resources ?? existing.resources)
+            let parsed = try ConfigurationParser.validateVMSpec(canonical).spec
+            let grants = try await components.authorizeShares(parsed.shares)
+            let generation = try await state.replaceStoppedSpec(SpecAppend(
+                vmID: id, expectedGeneration: current.generation, normalizedSpec: canonical,
+                imageDigest: current.imageDigest, runtimeDigest: current.runtimeDigest,
+                profileID: current.profileID, createdAt: Self.timestamp(Date()),
+                shareGrants: grants))
+            try await operations.complete(
+                id: receipt.operationId, state: .succeeded, checkpoint: "spec-replaced",
+                resultJSON: try Self.result(["vmId": id, "specGeneration": generation]))
+            let done = OperationReceipt(
+                operationId: receipt.operationId, state: OperationState.succeeded.rawValue,
+                kind: receipt.kind, resourceId: id, replayed: false)
+            return (done, VMGenerationETag.value(vmID: id, generation: generation))
+        } catch {
+            try? await operations.complete(
+                id: receipt.operationId, state: .failed, checkpoint: "spec-replace-failed",
+                errorCode: Self.code(error))
+            throw error
+        }
+    }
+
+    // MARK: Removal
+
+    /// Removes a stopped or failed VM: its private disk is deleted and named
+    /// volumes are detached, never deleted. The cleanup coordinator performs
+    /// the removal under this request's remove operation.
+    public func remove(id: String, request: APIRequest) async throws -> OperationReceipt {
+        let vm = try await state.vm(id: id)
+        guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
+        if let tag = request.headers["if-match"] {
+            let current = try await state.currentSpec(vmID: id)
+            guard tag == VMGenerationETag.value(vmID: id, generation: current.generation) else {
+                throw VMDefinitionError.preconditionFailed
+            }
+        }
+        guard [.stopped, .failed].contains(vm.observedState) else {
+            throw StateStoreError.invalidState("vm \(id) cannot be removed while \(vm.observedState.rawValue)")
+        }
+        let receipt = try await operations.accept(
+            kind: "vm.remove", scope: "DELETE /v1/vms/\(id)", request: request,
+            resourceID: id, vmID: id)
+        if receipt.replayed { return receipt }
+        do {
+            _ = try await state.beginVMDeletion(LifecycleOperationRequest(
+                id: UUID().uuidString.lowercased(), vmID: id, kind: "remove",
+                createdAt: Self.timestamp(Date())))
+        } catch {
+            try? await operations.complete(
+                id: receipt.operationId, state: .failed, checkpoint: "vm-remove-failed",
+                errorCode: Self.code(error))
+            throw error
+        }
+        await cleanup.notifyCleanup(vmID: id)
+        let operationID = receipt.operationId
+        Task { await self.awaitRemoval(operationID: operationID, vmID: id) }
+        return receipt
+    }
+
+    func awaitRemoval(operationID: String, vmID: String) async {
+        while true {
+            if let vm = try? await state.vm(id: vmID), vm.observedState == .deleted {
+                try? await operations.complete(
+                    id: operationID, state: .succeeded, checkpoint: "vm-removed",
+                    resultJSON: try? Self.result(["vmId": vmID]))
+                return
+            }
+            try? await Task.sleep(for: removalPoll)
+        }
+    }
+
+    // MARK: Helpers
+
+    static func code(_ error: Error) -> String {
+        switch error {
+        case ProductionJobComponentError.definite(let code): return code
+        case ProductionJobComponentError.identityConflict: return "CONFLICT"
+        case VMDefinitionError.immutableField: return "INVALID_SPEC"
+        case VMDefinitionError.preconditionFailed, StateStoreError.generationConflict:
+            return "STALE_GENERATION"
+        case StateStoreError.invalidState: return "INVALID_STATE"
+        case StateStoreError.notFound: return "NOT_FOUND"
+        case is ConfigurationError: return "INVALID_SPEC"
+        default: return "VM_OPERATION_FAILED"
+        }
+    }
+
+    static func result(_ object: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter.string(from: date)
+    }
+}

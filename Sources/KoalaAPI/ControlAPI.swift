@@ -135,6 +135,11 @@ public struct ControlAPI: Sendable {
                 status: 409, code: "CONFLICT",
                 message: "The request conflicts with existing state.", retryable: false,
                 requestID: request.requestID)
+        case StateStoreError.invalidState:
+            return .failure(
+                status: 409, code: "INVALID_STATE",
+                message: "The resource's state does not permit this request.",
+                retryable: false, requestID: request.requestID)
         case StateStoreError.invalidInput:
             return invalid(request)
         default:

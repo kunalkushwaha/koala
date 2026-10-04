@@ -176,3 +176,14 @@ private func errorCode(_ response: APIResponse) throws -> String? {
     #expect(afterExpiry.operationId == "second")
     #expect(try await store.idempotencyKeyCount() == 1)
 }
+
+@Test func invalidStateMapsToConflictWithoutInternalText() throws {
+    let request = APIRequest(method: "DELETE", path: "/v1/vms/x", requestID: "req-1")
+    let response = ControlAPI.map(StateStoreError.invalidState("vm x cannot be removed while Running"),
+                                  request: request)
+    #expect(response.status == 409)
+    let body = String(decoding: response.body, as: UTF8.self)
+    #expect(body.contains("\"INVALID_STATE\"") && !body.contains("Running"))
+    // The shared generation tag keeps the runtime-update encoding.
+    #expect(VMGenerationETag.value(vmID: "vm-1", generation: 3).hasPrefix("\"k1."))
+}

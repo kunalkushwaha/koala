@@ -36,11 +36,17 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
     private let defaultRuntimeDigests: [String: String]
     private let expectedFilesystemDevice: UInt64
 
+    /// Spec modes this resolver serves: jobs, or environment/service VMs
+    /// created through `POST /v1/vms` (W07B1).
+    private let modes: Set<VMConfigurationMode>
+
     public init(
         state: StateStore, images: any ProductionJobImagePulling,
         bundles: RuntimeBundleStore,
-        defaultRuntimeDigests: [String: String], storageRoot: URL
+        defaultRuntimeDigests: [String: String], storageRoot: URL,
+        modes: Set<VMConfigurationMode> = [.job]
     ) throws {
+        self.modes = modes
         var status = stat()
         guard lstat(storageRoot.standardizedFileURL.path, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFDIR,
@@ -56,7 +62,7 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
         let accepted = try ConfigurationParser.validateVMSpec(
             Data(intent.canonicalSpecJSON.utf8))
         let spec = accepted.spec
-        guard spec.mode == .job else {
+        guard modes.contains(spec.mode) else {
             throw ProductionJobComponentError.identityConflict
         }
         try Self.validateMountSupport(spec)
@@ -208,12 +214,14 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
     private let catalogDigests: [String: String]
     private let runtimeDigestsByFamily: [String: String]
     private let expectedFilesystemDevice: UInt64
+    private let modes: Set<VMConfigurationMode>
 
     public init(
         state: StateStore, catalogs: CatalogEntryStore, bundles: RuntimeBundleStore,
         catalogDigests: [String: String], runtimeDigestsByFamily: [String: String],
-        storageRoot: URL
+        storageRoot: URL, modes: Set<VMConfigurationMode> = [.job]
     ) throws {
+        self.modes = modes
         var status = stat()
         guard lstat(storageRoot.standardizedFileURL.path, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFDIR,
@@ -231,7 +239,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
         let accepted = try ConfigurationParser.validateVMSpec(
             Data(intent.canonicalSpecJSON.utf8))
         let spec = accepted.spec
-        guard spec.mode == .job else { throw ProductionJobComponentError.identityConflict }
+        guard modes.contains(spec.mode) else { throw ProductionJobComponentError.identityConflict }
         try OCIProductionJobArtifactResolver.validateMountSupport(spec)
         let volumes = try await OCIProductionJobArtifactResolver.resolveVolumes(
             spec.volumes, state: state, vmID: intent.identity.vmID,
@@ -431,9 +439,13 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
             let parsed = try ConfigurationParser.validateVMSpec(
                 artifacts.canonicalSpec).spec
             let grants = try authorizeShares(parsed.shares)
+            // Jobs are removed after termination; environment and service
+            // VMs (POST /v1/vms) are retained until explicitly removed.
+            let mode = VMMode(rawValue: parsed.mode.rawValue) ?? .job
             vm = try await state.createVM(VMCreation(
-                id: intent.identity.vmID, name: parsed.name, mode: .job,
-                cleanupPolicy: .remove, normalizedSpec: artifacts.canonicalSpec,
+                id: intent.identity.vmID, name: parsed.name, mode: mode,
+                cleanupPolicy: mode == .job ? .remove : .retain,
+                normalizedSpec: artifacts.canonicalSpec,
                 imageDigest: artifacts.imageDigest,
                 runtimeDigest: artifacts.runtimeDigest,
                 profileID: artifacts.profileID,
@@ -445,8 +457,9 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
         return vm
     }
 
-    /// Authorizes host shares once, when the VM is created; start revalidates.
-    private func authorizeShares(_ shares: [VMShare]) throws -> [ShareGrantRecord] {
+    /// Authorizes host shares once, when the VM is created or its spec is
+    /// replaced; start revalidates.
+    func authorizeShares(_ shares: [VMShare]) throws -> [ShareGrantRecord] {
         guard !shares.isEmpty else { return [] }
         guard !koalaRoots.isEmpty else {
             throw ProductionJobComponentError.definite("JOB_CONFIGURATION_INVALID")

@@ -283,3 +283,33 @@ private struct CleanupFixture {
     #expect(try Data(contentsOf: sensitive) == Data("retain".utf8))
     #expect(try await fixture.store.disk(id: fixture.writableID).state == .ready)
 }
+
+@Test func explicitRemovalFinishesItsOwnRemoveOperation() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-w07b1-remove-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root.appendingPathComponent("state"))
+    let storage = try DiskStorageService(root: root.appendingPathComponent("storage"), state: store)
+    let vmID = "env-\(UUID().uuidString.lowercased())"
+    _ = try await store.createVM(VMCreation(
+        id: vmID, name: vmID, mode: .environment, cleanupPolicy: .retain,
+        normalizedSpec: Data("{}".utf8), imageDigest: "sha256:image",
+        runtimeDigest: "sha256:runtime", profileID: "lean-v1",
+        operationID: "create-env", createdAt: jobTimestamp))
+    _ = try await storage.createWritableDisk(
+        id: UUID().uuidString.lowercased(), vmID: vmID, capacityBytes: jobCapacity,
+        operationID: "create-env")
+    _ = try await store.completeCreation(vmID: vmID, operationID: "create-env", completedAt: jobTimestamp)
+    // DELETE /v1/vms/{id} records the removal under its own operation.
+    _ = try await store.beginVMDeletion(LifecycleOperationRequest(
+        id: "remove-requested", vmID: vmID, kind: "remove", createdAt: jobTimestamp))
+    let coordinator = JobCleanupCoordinator(store: store, storage: storage, time: CleanupTestClock())
+    await coordinator.processNow(vmID: vmID)
+    #expect(try await store.vm(id: vmID).observedState == .deleted)
+    #expect(try await store.operation(id: "remove-requested").state == .succeeded)
+    #expect(try await store.nonterminalOperations(kinds: ["remove"]).isEmpty)
+    await #expect(throws: StateStoreError.self) {
+        _ = try await store.operation(id: JobCleanupCoordinator.stableUUID("job-cleanup:\(vmID)"))
+    }
+}

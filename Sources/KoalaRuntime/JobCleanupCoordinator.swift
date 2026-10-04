@@ -97,7 +97,14 @@ public actor JobCleanupCoordinator: JobCleanupScheduling {
             }
             guard intent.state == "removing" else { return }
             let timestamp = Self.timestamp(now)
-            let operationID = Self.stableUUID("job-cleanup:\(vmID)")
+            // An explicit removal (DELETE /v1/vms/{id}) records its own
+            // remove operation on the intent; finish that one rather than
+            // starting a second.
+            var operationID = Self.stableUUID("job-cleanup:\(vmID)")
+            if let recorded = intent.operationID,
+               (try? await store.operation(id: recorded))?.kind == "remove" {
+                operationID = recorded
+            }
             _ = try await store.beginVMDeletion(LifecycleOperationRequest(
                 id: operationID, vmID: vmID, kind: "remove", createdAt: timestamp))
             guard let deleting = try await store.cleanupIntent(vmID: vmID) else {
@@ -195,7 +202,7 @@ public actor JobCleanupCoordinator: JobCleanupScheduling {
         return formatter.string(from: date)
     }
 
-    private static func stableUUID(_ value: String) -> String {
+    static func stableUUID(_ value: String) -> String {
         var bytes = Array(SHA256.hash(data: Data(value.utf8)).prefix(16))
         bytes[6] = (bytes[6] & 0x0f) | 0x50
         bytes[8] = (bytes[8] & 0x3f) | 0x80

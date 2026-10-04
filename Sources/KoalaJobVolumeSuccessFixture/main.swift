@@ -2,6 +2,7 @@ import ContainerizationEXT4
 import CryptoKit
 import Darwin
 import Foundation
+import KoalaAPI
 import KoalaConfiguration
 import KoalaCore
 import KoalaExecution
@@ -887,6 +888,8 @@ private struct FixtureEnvironment {
     let leanResolver: OCIProductionJobArtifactResolver
     let fullResolver: CatalogProductionJobArtifactResolver
     let leanRuntimeDigest: String
+    /// W07B1: the same lean artifacts for environment and service VMs.
+    let environmentResolver: OCIProductionJobArtifactResolver
 }
 
 private struct GatedProductionJobComponents: ProductionJobComponents {
@@ -1231,13 +1234,21 @@ private struct Runner {
             bundles: bundles, catalogDigests: ["fixture-full": factory.catalogDigest],
             runtimeDigestsByFamily: [factory.fullFamily: factory.fullRuntimeDigest],
             storageRoot: storageRoot)
+        let environmentResolver = try OCIProductionJobArtifactResolver(
+            state: state,
+            images: PreparedImagePuller(
+                expectedReference: "fixture/lean", image: factory.preparedImage,
+                state: state),
+            bundles: bundles, defaultRuntimeDigests: ["lean": factory.leanRuntimeDigest],
+            storageRoot: storageRoot, modes: [.environment, .service])
         return FixtureEnvironment(
             stateRoot: stateRoot, state: state, storage: storage,
             admission: admission, lifecycle: lifecycle,
             productionRuntime: productionRuntime, cleanup: cleanup,
             enforcer: ExecutionEnforcer(store: state, lifecycle: lifecycle),
             budget: budget, leanResolver: leanResolver, fullResolver: fullResolver,
-            leanRuntimeDigest: factory.leanRuntimeDigest)
+            leanRuntimeDigest: factory.leanRuntimeDigest,
+            environmentResolver: environmentResolver)
     }
 
     func prepareReplacement(boundary: ReplacementBoundary) async throws
@@ -1975,6 +1986,40 @@ private struct Runner {
             shareReadbackAfterRecover: try? Self.readNoFollow(sharePath + "/share-after-recover"))
         try Self.write(report, to: output.appendingPathComponent("share-lifecycle.json"))
         return report
+    }
+
+    /// W07B1: the VM definition API over a real Unix socket, with real
+    /// artifacts and storage; the harness drives it with curl. Runs until
+    /// terminated; writes `ready` once serving.
+    func serveVMAPI(socket: URL) async throws -> Never {
+        let environment = try await environment()
+        try await environment.cleanup.start()
+        let storageRoot = await environment.storage.root
+        let components = LocalProductionJobComponents(
+            state: environment.state, artifacts: environment.environmentResolver,
+            admission: environment.admission, storage: environment.storage,
+            lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+            cleanup: environment.cleanup, budget: environment.budget,
+            koalaRoots: [environment.stateRoot, storageRoot, runtimeRoot,
+                         output.appendingPathComponent("artifacts"),
+                         output.appendingPathComponent("scratch")])
+        let operations = OperationService(store: environment.state)
+        let service = VMDefinitionService(
+            state: environment.state, operations: operations, components: components,
+            cleanup: environment.cleanup,
+            diagnostics: { FileHandle.standardError.write(Data("[vm-api] \($0)\n".utf8)) })
+        try await service.recover()
+        let api = ControlAPI(
+            operations: operations,
+            system: SystemInformation(serverBuild: "w07b1-fixture", maximumActiveConnections: 8),
+            additionalRoutes: VMRoutes.make(service: service)
+                + VolumeRoutes.make(storage: environment.storage, operations: operations))
+        let server = LocalAPIServer(
+            socketURL: socket, expectedUID: getuid(), maximumActiveConnections: 8,
+            router: api.router)
+        try server.start()
+        try Data("ready\n".utf8).write(to: output.appendingPathComponent("ready"))
+        while true { try await Task.sleep(for: .seconds(3_600)); _ = server }
     }
 
     /// W05B1: real lean and full guests against RO/RW VirtioFS shares.
@@ -3407,6 +3452,21 @@ private struct KoalaJobVolumeSuccessFixture {
                     FileHandle.standardOutput.write(Data(
                         "\(step.name): \(step.outcome) [\(step.vmState)]\n".utf8))
                 }
+            case "vm-api":
+                guard arguments.count == 9 else {
+                    throw FixtureError.invalid(
+                        "vm-api OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT SOCKET")
+                }
+                try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .serveVMAPI(socket: URL(fileURLWithPath: arguments[8]))
             case "share-matrix":
                 guard arguments.count == 8 else {
                     throw FixtureError.invalid(

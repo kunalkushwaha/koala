@@ -384,7 +384,7 @@ let package = Package(
         .executableTarget(
             name: "KoalaJobVolumeSuccessFixture",
             dependencies: [
-                "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage",
+                "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage",
                 "KoalaJobs", "KoalaManager", "KoalaResources", "KoalaRuntime",
                 "KoalaRuntimeBundle", "KoalaSandboxSupport", "KoalaStorage", "KoalaWorker",
                 .product(name: "ContainerizationEXT4", package: "containerization"),

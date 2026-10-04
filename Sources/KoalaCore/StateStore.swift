@@ -3194,6 +3194,19 @@ public actor StateStore {
         try operationSnapshot(id: id)
     }
 
+    /// Operations of the given kinds that are still pending or running, in
+    /// creation order (startup recovery of API-driven work).
+    public func nonterminalOperations(kinds: [String]) throws -> [OperationSnapshot] {
+        guard !kinds.isEmpty else { return [] }
+        let marks = kinds.map { _ in "?" }.joined(separator: ",")
+        return try database.rows(
+            """
+            SELECT id FROM operations WHERE kind IN (\(marks))
+            AND state IN ('pending','running') ORDER BY created_at,id;
+            """, kinds.map { .text($0) }).compactMap { $0.text("id") }
+            .map { try operationSnapshot(id: $0) }
+    }
+
     private func operationSnapshot(id: String) throws -> OperationSnapshot {
         guard let row = try database.rows(
             """

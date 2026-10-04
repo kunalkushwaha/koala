@@ -280,6 +280,73 @@ case "flood":
         "streams": try await summary(state, spool),
     ], to: arguments[2])
 
+// W08A2: producers and the projector across a crash.
+case "producer-prepare":
+    let state = try store(paths)
+    try await ensureRun(state, vm: "vm-serial", run: "run-serial")
+    _ = try await state.markRunReady(runID: "run-serial", ownerInstanceID: "w-run-serial",
+                                     completedAt: "2027-01-01T00:00:03.000Z")
+    var serial = Data()
+    for counter in 0..<20 { serial += payload(1_000 + counter) }   // 600,000 bytes
+    try serial.write(to: paths.root.appendingPathComponent("serial.log"))
+    for index in 0..<7 {
+        let id = String(format: "00000000-0000-4000-8000-%012d", index)
+        _ = try await state.acceptOperation(OperationAcceptance(
+            id: id, kind: "image.pull", createdAt: "2027-01-01T00:00:0\(index).000Z"))
+        try await state.advanceOperation(id: id, state: .failed, checkpoint: "failed",
+                                         errorCode: "IMAGE_NOT_FOUND",
+                                         completedAt: "2027-01-01T00:01:0\(index).000Z")
+    }
+
+case "producer-crash", "producer-recover":
+    let crashing = arguments[0] == "producer-crash"
+    guard arguments.count == 3 else { fail("usage") }
+    let state = try store(paths)
+    var testing = LogSpoolTesting()
+    if crashing {
+        guard let point = LogFaultPoint(rawValue: arguments[2]) else { fail("point") }
+        testing.faultPoint = point
+    }
+    // Large enough that nothing is evicted: the stream must equal the file.
+    let roomy = try LogSpoolPolicy(
+        perRunBytes: 16 * segment, totalBytes: 32 * segment, segmentBytes: segment,
+        ingressBytes: 1 << 20, completedRetention: 86_400, auditRetention: 86_400, auditRateLimit: 60)
+    let (spool, _) = try await LogSpool.open(directory: paths.logs, index: state, policy: roomy,
+                                             testing: testing)
+    let serialURL = paths.root.appendingPathComponent("serial.log")
+    let ingestor = SerialLogIngestor(store: state, spool: spool, maximumBytesPerTick: 70_000) { _ in serialURL }
+    let projector = AuditProjector(store: state)
+    var rounds = 0
+    while true {
+        let projected = try await projector.tick(limit: 2)
+        let offered = try await ingestor.tick()
+        await spool.flush()
+        rounds += 1
+        if projected == 0 && offered == 0 { break }
+        if rounds > 1_000 { fail("did not converge") }
+    }
+    if crashing { fail("fault point was not reached") }
+    let streams = try await state.logStreams(runID: "run-serial")
+    var bytes = Data()
+    var gaps: [String] = []
+    for stream in streams {
+        for entry in try await spool.read(streamID: stream.id, from: 1, maxBytes: Int.max).entries {
+            switch entry {
+            case .record(_, _, let data): bytes += data
+            case .gap(_, _, let reason, _): gaps.append(reason.rawValue)
+            }
+        }
+    }
+    let audit = try await state.auditEvents(after: 0, limit: 1_000).events
+    write([
+        "streams": streams.count, "gaps": gaps,
+        "serialSHA256": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+        "serialBytes": bytes.count,
+        "fileSHA256": SHA256.hash(data: try Data(contentsOf: serialURL)).map { String(format: "%02x", $0) }.joined(),
+        "auditOperationIDs": audit.compactMap { $0.event.kind == .operationFailed ? $0.event.operationID : nil },
+        "auditKinds": audit.map(\.event.kind.rawValue),
+    ], to: arguments[2])
+
 default:
     fail("unknown mode \(arguments[0])")
 }

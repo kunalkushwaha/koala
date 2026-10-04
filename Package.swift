@@ -123,6 +123,7 @@ let package = Package(
                 .copy("Resources/state-v6.sql"),
                 .copy("Resources/state-v7.sql"),
                 .copy("Resources/state-v8.sql"),
+                .copy("Resources/state-v9.sql"),
             ]
         ),
         .target(
@@ -243,7 +244,7 @@ let package = Package(
             name: "KoalaExecution",
             dependencies: [
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
-                "KoalaManager", "KoalaWorker",
+                "KoalaLogs", "KoalaManager", "KoalaWorker",
             ]
         ),
         .target(

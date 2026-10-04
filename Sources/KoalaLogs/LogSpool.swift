@@ -19,12 +19,13 @@ public protocol LogIndexing: Sendable {
     func reserveLogSegment(streamID: String, fileName: String, at: String) async throws
         -> LogSegmentRecord
     func commitLogAppend(_ commit: LogAppendCommit) async throws -> LogStreamRecord
-    func recordLogGap(streamID: String, reason: LogGapReason, byteCount: Int64, at: String)
-        async throws -> LogGapRecord
+    func recordLogGap(streamID: String, reason: LogGapReason, byteCount: Int64, at: String,
+                      sourceCursor: Int64?) async throws -> LogGapRecord
     func evictOldestLogSegment(streamID: String, at: String) async throws -> LogSegmentRecord?
     func repairLogSegment(streamID: String, index: Int64, repair: LogSegmentRepair, at: String)
         async throws
     func removeLogStream(id: String, at: String) async throws -> [String]
+    func advanceLogSourceCursor(streamID: String, to cursor: Int64) async throws
     func logCleanupIntents() async throws -> [String]
     func completeLogCleanup(fileName: String) async throws
     func totalLogBytes() async throws -> Int64
@@ -183,9 +184,24 @@ public actor LogSpool {
     }
 
     /// Never waits: overflow is recorded as a drop for the stream.
+    /// `sourceCursor` is the producer position these bytes reach; offers at
+    /// or below the stream's committed cursor are skipped as duplicates. An
+    /// offer with a cursor is atomic only up to one record
+    /// (`LogRecordCodec.maximumPayloadBytes`); producers split larger output.
     @discardableResult
-    public nonisolated func offer(streamID: String, bytes: Data) -> Bool {
-        ingress.offer(streamID: streamID, bytes: bytes)
+    public nonisolated func offer(streamID: String, bytes: Data, sourceCursor: Int64? = nil) -> Bool {
+        ingress.offer(streamID: streamID, bytes: bytes, sourceCursor: sourceCursor)
+    }
+
+    /// Producer-side loss through `cursor`, kept in order with the output.
+    public nonisolated func sourceGap(streamID: String, through cursor: Int64) {
+        ingress.sourceGap(streamID: streamID, through: cursor)
+    }
+
+    /// The producer has seen everything through `cursor`; none of it is for
+    /// this stream.
+    public nonisolated func advance(streamID: String, to cursor: Int64) {
+        ingress.advance(streamID: streamID, to: cursor)
     }
 
     /// Writes everything queued. Errors for one stream do not stop others.
@@ -193,9 +209,14 @@ public actor LogSpool {
         if let stall = testing.flushStall { try? await Task.sleep(for: stall) }
         for (streamID, batch) in ingress.drain() {
             do { try await write(streamID: streamID, batch: batch) }
-            catch { _ = try? await index.recordLogGap(
-                streamID: streamID, reason: .dropped,
-                byteCount: Int64(batch.chunks.reduce(0) { $0 + $1.count }), at: timestamp()) }
+            catch {
+                // The index failed mid-batch. Whatever it did not commit is
+                // counted as dropped (best effort: the index may still fail).
+                _ = try? await index.recordLogGap(
+                    streamID: streamID, reason: .dropped,
+                    byteCount: Int64(batch.queuedBytes) + batch.droppedBytes, at: timestamp(),
+                    sourceCursor: nil)
+            }
         }
     }
 
@@ -219,63 +240,119 @@ public actor LogSpool {
         guard !stream.terminal else {
             // A terminal stream has no further sequences: late output is
             // counted in a (rate-limited) audit row instead of appended.
-            let late = Int64(batch.chunks.reduce(0) { $0 + $1.count }) + batch.droppedBytes
+            let late = Int64(batch.queuedBytes) + batch.droppedBytes
             if late > 0 { try await rateLimitedAudit(.logDropped, stream: stream, count: late) }
             return
         }
-        let payloads = batch.chunks.flatMap { chunk in
-            stride(from: 0, to: chunk.count, by: LogRecordCodec.maximumPayloadBytes).map {
-                chunk.subdata(in: (chunk.startIndex + $0)..<(chunk.startIndex + min(
-                    chunk.count, $0 + LogRecordCodec.maximumPayloadBytes)))
+        // Re-offered producer output at or below the committed cursor is a
+        // duplicate of committed (or explicitly lost) data.
+        // The running cursor also rejects a repeat inside this batch.
+        var runningCursor = stream.sourceCursor
+        let items = batch.items.filter {
+            let cursor: Int64? = switch $0 {
+            case .bytes(_, let cursor): cursor
+            case .sourceGap(let through): through
+            case .advance(let to): to
+            }
+            guard let cursor else { return true }
+            guard cursor > runningCursor else { return false }
+            runningCursor = cursor
+            return true
+        }
+        var records: [(payload: Data, cursor: Int64?)] = []
+        for case .bytes(let chunk, let cursor) in items {
+            for offset in stride(from: 0, to: chunk.count, by: LogRecordCodec.maximumPayloadBytes) {
+                let end = min(chunk.count, offset + LogRecordCodec.maximumPayloadBytes)
+                records.append((chunk.subdata(in: (chunk.startIndex + offset)..<(chunk.startIndex + end)),
+                                // Only a chunk's last record reaches its cursor.
+                                end == chunk.count ? cursor : nil))
             }
         }
-        let payloadBytes = Int64(payloads.reduce(0) { $0 + $1.count })
-        let fileBytes = payloadBytes + Int64(payloads.count * LogRecordCodec.headerBytes)
+        let payloadBytes = Int64(records.reduce(0) { $0 + $1.payload.count })
+        let fileBytes = payloadBytes + Int64(records.count * LogRecordCodec.headerBytes)
+        let batchCursor = ([batch.droppedCursor] + items.map {
+            switch $0 {
+            case .bytes(_, let cursor): cursor
+            case .sourceGap(let through): through
+            case .advance(let to): to
+            }
+        }).compactMap { $0 }.max()
 
         // The hard total bound is checked before any byte is written. A
         // refused batch and its ingress drops are one `quota` gap, so
         // consecutive refusals merge into a single row.
-        if !payloads.isEmpty, try await !makeRoom(fileBytes) {
+        if !records.isEmpty, try await !makeRoom(fileBytes) {
             let lost = payloadBytes + batch.droppedBytes
             _ = try await index.recordLogGap(streamID: streamID, reason: .quota,
-                                             byteCount: lost, at: timestamp())
+                                             byteCount: lost, at: timestamp(), sourceCursor: batchCursor)
             try await rateLimitedAudit(.logQuotaExhausted, stream: stream, count: lost)
             return
         }
+
+        var state = PendingWrite(stream: stream, segment: try await activeSegment(streamID))
+        var recordIndex = 0
+        for item in items {
+            switch item {
+            case .sourceGap(let through):
+                // Output before the loss is committed first, then the gap.
+                try await commitPending(&state)
+                _ = try await index.recordLogGap(streamID: streamID, reason: .missing, byteCount: 0,
+                                                 at: timestamp(), sourceCursor: through)
+                state.stream = try await index.logStream(id: streamID)
+            case .advance(let to):
+                try await commitPending(&state)
+                try await index.advanceLogSourceCursor(streamID: streamID, to: to)
+                state.stream = try await index.logStream(id: streamID)
+            case .bytes(let chunk, _):
+                let count = (chunk.count + LogRecordCodec.maximumPayloadBytes - 1)
+                    / LogRecordCodec.maximumPayloadBytes
+                for (payload, cursor) in records[recordIndex..<(recordIndex + count)] {
+                    let size = Int64(LogRecordCodec.headerBytes + payload.count)
+                    if state.segment == nil
+                        || state.segment!.committedBytes + Int64(state.bytes.count) + size > policy.segmentBytes {
+                        try await commitPending(&state)
+                        state.segment = try await rotate(streamID: streamID, rotating: state.segment != nil)
+                        state.stream = try await index.logStream(id: streamID)
+                    }
+                    state.bytes.append(LogRecordCodec.encode(
+                        channel: state.stream.channel,
+                        sequence: state.stream.nextSequence + state.records, payload: payload))
+                    state.records += 1
+                    state.payload += Int64(payload.count)
+                    if let cursor { state.cursor = max(state.cursor ?? 0, cursor) }
+                }
+                recordIndex += count
+            }
+        }
+        try await commitPending(&state)
+        stream = state.stream
+        // Ingress drops happened after the queued output; recording them last
+        // keeps the cursor from passing output that is not yet committed.
         if batch.droppedBytes > 0 {
             _ = try await index.recordLogGap(streamID: streamID, reason: .dropped,
-                                             byteCount: batch.droppedBytes, at: timestamp())
+                                             byteCount: batch.droppedBytes, at: timestamp(),
+                                             sourceCursor: batch.droppedCursor)
             try await rateLimitedAudit(.logDropped, stream: stream, count: batch.droppedBytes)
         }
-        guard !payloads.isEmpty else { return }
-        stream = try await index.logStream(id: streamID)
+        if !records.isEmpty { try await enforceRunBound(runID: stream.runID) }
+    }
 
-        var segment = try await activeSegment(streamID)
-        var pending = Data()
-        var pendingRecords: Int64 = 0
-        var pendingPayload: Int64 = 0
-        for payload in payloads {
-            let size = Int64(LogRecordCodec.headerBytes + payload.count)
-            if segment == nil || segment!.committedBytes + Int64(pending.count) + size > policy.segmentBytes {
-                if let current = segment, pendingRecords > 0 {
-                    stream = try await commit(stream: stream, segment: current, bytes: pending,
-                                              records: pendingRecords, payload: pendingPayload)
-                    pending = Data(); pendingRecords = 0; pendingPayload = 0
-                }
-                segment = try await rotate(streamID: streamID, rotating: segment != nil)
-                stream = try await index.logStream(id: streamID)
-            }
-            pending.append(LogRecordCodec.encode(
-                channel: stream.channel, sequence: stream.nextSequence + pendingRecords,
-                payload: payload))
-            pendingRecords += 1
-            pendingPayload += Int64(payload.count)
-        }
-        if let current = segment, pendingRecords > 0 {
-            stream = try await commit(stream: stream, segment: current, bytes: pending,
-                                      records: pendingRecords, payload: pendingPayload)
-        }
-        try await enforceRunBound(runID: stream.runID)
+    private struct PendingWrite {
+        var stream: LogStreamRecord
+        var segment: LogSegmentRecord?
+        var bytes = Data()
+        var records: Int64 = 0
+        var payload: Int64 = 0
+        var cursor: Int64?
+    }
+
+    private func commitPending(_ state: inout PendingWrite) async throws {
+        guard let current = state.segment, state.records > 0 else { return }
+        state.stream = try await commit(stream: state.stream, segment: current, bytes: state.bytes,
+                                        records: state.records, payload: state.payload,
+                                        sourceCursor: state.cursor)
+        state.segment = try await activeSegment(state.stream.id)
+        state.bytes = Data(); state.records = 0; state.payload = 0; state.cursor = nil
     }
 
     private func activeSegment(_ streamID: String) async throws -> LogSegmentRecord? {
@@ -299,13 +376,15 @@ public actor LogSpool {
     /// Writes at the committed end, fsyncs, then commits the range. A failed
     /// write leaves the committed length and becomes a `dropped` gap.
     private func commit(stream: LogStreamRecord, segment: LogSegmentRecord, bytes: Data,
-                        records: Int64, payload: Int64) async throws -> LogStreamRecord {
+                        records: Int64, payload: Int64,
+                        sourceCursor: Int64?) async throws -> LogStreamRecord {
         let current = try await index.logSegments(streamID: stream.id)
             .first { $0.index == segment.index } ?? segment
         let descriptor = Darwin.open(path(segment.fileName), O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
             _ = try await index.recordLogGap(streamID: stream.id, reason: .dropped,
-                                             byteCount: payload, at: timestamp())
+                                             byteCount: payload, at: timestamp(),
+                                             sourceCursor: sourceCursor)
             return try await index.logStream(id: stream.id)
         }
         defer { close(descriptor) }
@@ -323,13 +402,14 @@ public actor LogSpool {
         if failure != nil {
             _ = ftruncate(descriptor, off_t(current.committedBytes))
             _ = try await index.recordLogGap(streamID: stream.id, reason: .dropped,
-                                             byteCount: payload, at: timestamp())
+                                             byteCount: payload, at: timestamp(),
+                                             sourceCursor: sourceCursor)
             return try await index.logStream(id: stream.id)
         }
         crash(.afterFsync)
         let committed = try await index.commitLogAppend(LogAppendCommit(
             streamID: stream.id, segmentIndex: segment.index, records: records,
-            bytes: Int64(bytes.count), payloadBytes: payload))
+            bytes: Int64(bytes.count), payloadBytes: payload, sourceCursor: sourceCursor))
         crash(.afterCommit)
         return committed
     }

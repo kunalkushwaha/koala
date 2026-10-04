@@ -40,6 +40,9 @@ public struct LogStreamRecord: Equatable, Sendable {
     public let createdAt: String
     public let terminalAt: String?
     public let retainUntil: String?
+    /// The producer's committed position (worker frame sequence or serial
+    /// file offset).
+    public let sourceCursor: Int64
 }
 
 public struct LogSegmentRecord: Equatable, Sendable {
@@ -82,11 +85,14 @@ public struct LogAppendCommit: Sendable {
     public let records: Int64
     public let bytes: Int64
     public let payloadBytes: Int64
+    /// The highest producer cursor covered by these records.
+    public let sourceCursor: Int64?
 
     public init(streamID: String, segmentIndex: Int64, records: Int64, bytes: Int64,
-                payloadBytes: Int64) {
+                payloadBytes: Int64, sourceCursor: Int64? = nil) {
         self.streamID = streamID; self.segmentIndex = segmentIndex
         self.records = records; self.bytes = bytes; self.payloadBytes = payloadBytes
+        self.sourceCursor = sourceCursor
     }
 }
 
@@ -303,6 +309,7 @@ extension StateStore {
             try database.execute(
                 "UPDATE log_streams SET next_sequence=?, retained_bytes=retained_bytes+? WHERE id=?;",
                 [.integer(next), .integer(commit.bytes), .text(commit.streamID)])
+            try advanceSourceCursor(commit.streamID, commit.sourceCursor)
             return try logStreamRow(commit.streamID)
         }
     }
@@ -310,12 +317,14 @@ extension StateStore {
     /// Consumes one sequence for bytes that were never stored.
     @discardableResult
     public func recordLogGap(streamID: String, reason: LogGapReason, byteCount: Int64,
-                             at: String) throws -> LogGapRecord {
-        guard [.dropped, .quota].contains(reason), byteCount >= 0 else {
+                             at: String, sourceCursor: Int64? = nil) throws -> LogGapRecord {
+        guard [.dropped, .quota, .missing].contains(reason), byteCount >= 0 else {
             throw StateStoreError.invalidInput("log gap")
         }
         return try database.transaction {
             let stream = try logStreamRow(streamID)
+            guard !stream.terminal else { throw StateStoreError.invalidState("log stream is terminal") }
+            try advanceSourceCursor(streamID, sourceCursor)
             // A gap that is still the stream's newest entry absorbs further
             // drops of the same reason, so a stalled stream holds one row.
             // Its count is final once a later sequence exists.
@@ -539,7 +548,82 @@ extension StateStore {
         Int(try database.execute("DELETE FROM audit_events WHERE retain_until<=?;", [.text(before)]))
     }
 
+    // MARK: Producer and projection support
+
+    /// Advances the producer cursor without adding a sequence.
+    public func advanceLogSourceCursor(streamID: String, to cursor: Int64) throws {
+        try database.transaction {
+            guard !(try logStreamRow(streamID).terminal) else { return }
+            try advanceSourceCursor(streamID, cursor)
+        }
+    }
+
+    /// Every execution of a run, oldest first.
+    public func executions(runID: String) throws -> [ExecutionSnapshot] {
+        try database.rows("SELECT id FROM executions WHERE run_id=? ORDER BY rowid;", [.text(runID)])
+            .compactMap { $0.text("id") }.map { try execution(id: $0) }
+    }
+
+    public func auditCursor(name: String) throws -> String? {
+        try database.rows("SELECT position FROM audit_cursors WHERE name=?;", [.text(name)])
+            .first?.text("position")
+    }
+
+    /// Terminal operations after `(completedAt, id)`, in that order.
+    public func terminalOperations(after position: (String, String)?, limit: Int) throws
+        -> [OperationSnapshot] {
+        let (time, id) = position ?? ("", "")
+        return try database.rows(
+            """
+            SELECT id FROM operations
+            WHERE completed_at IS NOT NULL AND state IN ('succeeded','failed','cancelled')
+              AND (completed_at > ? OR (completed_at = ? AND id > ?))
+            ORDER BY completed_at, id LIMIT ?;
+            """, [.text(time), .text(time), .text(id), .integer(Int64(max(1, min(limit, 500))))])
+            .compactMap { $0.text("id") }.map { try operation(id: $0) }
+    }
+
+    /// Terminal executions after `(finishedAt, id)`, in that order.
+    public func terminalExecutions(after position: (String, String)?, limit: Int) throws
+        -> [ExecutionSnapshot] {
+        let (time, id) = position ?? ("", "")
+        return try database.rows(
+            """
+            SELECT id FROM executions
+            WHERE finished_at IS NOT NULL AND (finished_at > ? OR (finished_at = ? AND id > ?))
+            ORDER BY finished_at, id LIMIT ?;
+            """, [.text(time), .text(time), .text(id), .integer(Int64(max(1, min(limit, 500))))])
+            .compactMap { $0.text("id") }.map { try execution(id: $0) }
+    }
+
+    /// Inserts projected audit rows and advances the projection cursor in
+    /// one transaction, so each source row is projected exactly once.
+    public func projectAudit(
+        _ events: [(event: AuditEventInput, id: String)], cursorName: String, position: String,
+        at: String, retainUntil: String
+    ) throws {
+        try requireNonempty([cursorName, position, at, retainUntil])
+        try database.transaction {
+            for item in events {
+                _ = try recordAudit(item.event, id: item.id, at: at, retainUntil: retainUntil)
+            }
+            try database.execute(
+                """
+                INSERT INTO audit_cursors (name,position) VALUES (?,?)
+                ON CONFLICT(name) DO UPDATE SET position=excluded.position;
+                """, [.text(cursorName), .text(position)])
+        }
+    }
+
     // MARK: Helpers
+
+    private func advanceSourceCursor(_ streamID: String, _ cursor: Int64?) throws {
+        guard let cursor else { return }
+        guard cursor >= 0 else { throw StateStoreError.invalidInput("log source cursor") }
+        try database.execute(
+            "UPDATE log_streams SET source_cursor=max(source_cursor,?) WHERE id=?;",
+            [.integer(cursor), .text(streamID)])
+    }
 
     private func removeLeadingRange(streamID: String, through last: Int64, bytes: Int64,
                                     reason: LogGapReason, at: String) throws {
@@ -619,7 +703,7 @@ extension StateStore {
             channel: channel, nextSequence: next, firstRetainedSequence: first,
             retainedBytes: bytes, terminal: state == "terminal", truncated: truncated == 1,
             createdAt: createdAt, terminalAt: row.text("terminal_at"),
-            retainUntil: row.text("retain_until"))
+            retainUntil: row.text("retain_until"), sourceCursor: row.integer("source_cursor") ?? 0)
     }
 
     private func segmentRow(_ streamID: String, _ index: Int64) throws -> LogSegmentRecord {

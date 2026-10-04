@@ -166,7 +166,7 @@ private func gaps(_ result: LogReadResult) -> [(Int64, Int64, LogGapReason, Int6
         await spool.flush()
     }
     let merged = try await f.store.logGaps(streamID: stream.id)
-    #expect(merged.count == 2 && merged.last?.byteCount == 600_000, "\(merged)")
+    #expect(merged.count == 1 && merged.last?.byteCount == 2_500_000, "\(merged)")
 }
 
 @Test func perRunBoundEvictsOldestWithOneExactGap() async throws {
@@ -403,8 +403,10 @@ private final class FailingIndex: LogIndexing, @unchecked Sendable {
     func reserveLogSegment(streamID: String, fileName: String, at: String) async throws -> LogSegmentRecord {
         try await store.reserveLogSegment(streamID: streamID, fileName: fileName, at: at)
     }
-    func recordLogGap(streamID: String, reason: LogGapReason, byteCount: Int64, at: String) async throws -> LogGapRecord {
-        try await store.recordLogGap(streamID: streamID, reason: reason, byteCount: byteCount, at: at)
+    func recordLogGap(streamID: String, reason: LogGapReason, byteCount: Int64, at: String,
+                      sourceCursor: Int64?) async throws -> LogGapRecord {
+        try await store.recordLogGap(streamID: streamID, reason: reason, byteCount: byteCount, at: at,
+                                     sourceCursor: sourceCursor)
     }
     func evictOldestLogSegment(streamID: String, at: String) async throws -> LogSegmentRecord? {
         try await store.evictOldestLogSegment(streamID: streamID, at: at)
@@ -414,6 +416,9 @@ private final class FailingIndex: LogIndexing, @unchecked Sendable {
     }
     func removeLogStream(id: String, at: String) async throws -> [String] { try await store.removeLogStream(id: id, at: at) }
     func logCleanupIntents() async throws -> [String] { try await store.logCleanupIntents() }
+    func advanceLogSourceCursor(streamID: String, to cursor: Int64) async throws {
+        try await store.advanceLogSourceCursor(streamID: streamID, to: cursor)
+    }
     func completeLogCleanup(fileName: String) async throws { try await store.completeLogCleanup(fileName: fileName) }
     func totalLogBytes() async throws -> Int64 { try await store.totalLogBytes() }
     func runLogBytes(runID: String) async throws -> Int64 { try await store.runLogBytes(runID: runID) }

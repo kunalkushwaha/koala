@@ -119,6 +119,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W03C2C3F](W03C2C3F.md) | Real hung-control deadline escalation | [W03C2C3A](W03C2C3A.md), [W03C2C3D](W03C2C3D.md), [W03A](W03A.md) |
 | [W04](W04.md) | Bounded guest file transfers | [W02](W02.md) |
 | [W04A](W04A.md) | Durable bounded file-transfer protocol | [W02](W02.md), [W01](W01.md) |
+| [W04A1](W04A1.md) | Transfer contract, ledger, codec and manager service | [W02](W02.md), [W01](W01.md) |
+| [W04A2](W04A2.md) | Guest transfer agent and worker channel | [W04A1](W04A1.md), [W02C](W02C.md) |
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |
 | [W05](W05.md) | Explicit VirtioFS directory grants | [C09](C09.md), [W01](W01.md) |
 | [W05A](W05A.md) | Share grant authorization and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |

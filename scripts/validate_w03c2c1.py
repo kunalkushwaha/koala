@@ -45,24 +45,28 @@ def main() -> int:
     prepared = Path(report["preparedArtifactPath"])
     workload = Path(report["workloadRootPath"])
     control = Path(report["controlRootPath"])
-    checks.require(prepared.is_file() and workload.is_file() and control.is_file(),
-                   "verified roots missing")
+    checks.require(prepared.is_file() and control.is_file(), "verified roots missing")
     checks.require(prepared != workload, "prepared artifact was attached without VZ staging")
     checks.require(workload != control, "workload and control roots alias")
+    # The VZ staging clone is measured while the run is live (it is per-run
+    # scratch, removed once termination is confirmed; C09D).
+    launch = json.loads((fixture / "launch-workload-root.json").read_text())
+    checks.require(launch["path"] == str(workload), "launch evidence names the staged root")
     checks.require(report["workloadRootDigest"] == f"sha256:{digest(prepared)}"
-                   == f"sha256:{digest(workload)}", "prepared or staged digest changed")
+                   == launch["digest"], "prepared or staged digest changed")
     checks.require(stat.S_IMODE(prepared.stat().st_mode) == 0o400,
                    "prepared root is not immutable")
-    checks.require(stat.S_IMODE(workload.stat().st_mode) == 0o600,
-                   "VZ staging root mode changed")
-    for name, path in (("workloadRootIdentity", workload),
-                       ("controlRootIdentity", control)):
-        identity = report[name]
-        observed = path.stat()
-        checks.require(identity["device"] == observed.st_dev
-                       and identity["inode"] == observed.st_ino
-                       and identity["sizeBytes"] == observed.st_size,
-                       f"{name} does not match retained file")
+    checks.require(launch["mode"] == 0o600, "VZ staging root mode changed")
+    identity = report["workloadRootIdentity"]
+    checks.require(identity == launch["identity"], "workload identity differs from launch")
+    checks.require(not workload.exists() and not workload.parent.exists(),
+                   "per-run scratch survived confirmed termination")
+    identity = report["controlRootIdentity"]
+    observed = control.stat()
+    checks.require(identity["device"] == observed.st_dev
+                   and identity["inode"] == observed.st_ino
+                   and identity["sizeBytes"] == observed.st_size,
+                   "controlRootIdentity does not match retained file")
 
     checks.require((report["primaryState"], report["primaryReason"],
                     report["primaryExitCode"]) == ("completed", "exited", 0),

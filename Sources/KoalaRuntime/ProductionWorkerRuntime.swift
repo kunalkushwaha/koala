@@ -29,6 +29,14 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         self.identityReader = identityReader
     }
 
+    public func releaseRunScratch(runID: String) async {
+        await resolver.removeScratch(runID: runID)
+    }
+
+    public func reconcileScratch(keeping runIDs: Set<String>) async {
+        await resolver.reconcileScratch(keeping: runIDs)
+    }
+
     public func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
         let layout: RuntimeLayout
         let plan: WorkerLaunchPlan

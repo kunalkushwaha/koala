@@ -49,16 +49,40 @@ private struct FixtureSample: HostResourceSampling {
     }
 }
 
+private struct LaunchRootEvidence: Codable {
+    let path: String
+    let digest: String
+    let identity: WorkerFileIdentity
+    let mode: Int
+}
+
 private struct ReportingResolver: WorkerLaunchPlanResolving {
     let base: RuntimeBundleLaunchPlanResolver
     let errorURL: URL
+    /// Records the staged workload root while the run is live; C09D removes
+    /// it once termination is confirmed.
+    let launchRootURL: URL
 
     func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan {
-        do { return try await base.resolve(request) }
-        catch {
+        do {
+            let plan = try await base.resolve(request)
+            let root = URL(fileURLWithPath: plan.rootFilesystemPath)
+            var status = stat()
+            guard lstat(root.path, &status) == 0 else { throw POSIXError(.ENOENT) }
+            let evidence = LaunchRootEvidence(
+                path: root.path, digest: "sha256:" + (try BundleWriter.sha256(root)),
+                identity: try WorkerFileIdentity.capture(path: root.path),
+                mode: Int(status.st_mode & 0o7777))
+            try JSONEncoder().encode(evidence).write(to: launchRootURL, options: .atomic)
+            return plan
+        } catch {
             try? Data("\(error)\n".utf8).write(to: errorURL, options: .atomic)
             throw error
         }
+    }
+    func removeScratch(runID: String) async { await base.removeScratch(runID: runID) }
+    func reconcileScratch(keeping runIDs: Set<String>) async {
+        await base.reconcileScratch(keeping: runIDs)
     }
 }
 
@@ -325,7 +349,8 @@ private struct Runner {
                 codeIdentifier: codeIdentifier),
             resolver: ReportingResolver(
                 base: resolver,
-                errorURL: output.appendingPathComponent("launch-resolver-error.txt")))
+                errorURL: output.appendingPathComponent("launch-resolver-error.txt"),
+                launchRootURL: output.appendingPathComponent("launch-workload-root.json")))
         var rootStat = stat()
         guard lstat(storageRoot.path, &rootStat) == 0 else {
             throw FixtureError.invalid("stat storage root")

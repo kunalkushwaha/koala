@@ -61,6 +61,11 @@ private actor FakeRuntime: WorkerRuntimeManaging {
 
     func setLookup(_ value: WorkerLookupResult) { lookup = value }
     func setLaunchFailure(_ value: WorkerLaunchFailure?) { launchFailure = value }
+
+    private(set) var releasedScratch: [String] = []
+    private(set) var reconciledKeeping: [Set<String>] = []
+    func releaseRunScratch(runID: String) async { releasedScratch.append(runID) }
+    func reconcileScratch(keeping runIDs: Set<String>) async { reconciledKeeping.append(runIDs) }
 }
 
 private actor FakeControl: WorkerControlCommunicating {
@@ -845,4 +850,19 @@ private func startWithMutatedShare(
         }
         #expect(result.launches == 0 && !result.runExists, "\(label)")
     }
+}
+
+@Test func confirmedTerminationReleasesScratchAndRecoveryReconciles() async throws {
+    let value = try await context("scratch")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("scratch"), expectedFilesystemDevice: 7))
+    #expect(await value.runtime.releasedScratch.isEmpty, "live run keeps its scratch")
+    _ = await value.manager.recover()
+    #expect(await value.runtime.reconciledKeeping.last == ["run-scratch"])
+    _ = try await value.manager.stop(ManagerStopRequest(
+        vmID: "scratch", runID: "run-scratch", operationID: "stop-scratch"))
+    #expect(await value.runtime.releasedScratch == ["run-scratch"])
+    _ = await value.manager.recover()
+    #expect(await value.runtime.reconciledKeeping.last == [])
 }

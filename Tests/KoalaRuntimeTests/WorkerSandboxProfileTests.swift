@@ -187,3 +187,34 @@ private func block(_ text: String, opening: String) -> [String] {
         writableFilesystemPath: "/w", writableFilesystemIdentity: identity)
     #expect(full.diskAttachments.map(\.readOnly) == [false, false, false])
 }
+
+@Test func scratchRemoverDeletesOnlyKnownClonesWithoutFollowingLinks() throws {
+    let fixture = try ProfileFixture(); defer { fixture.remove() }
+    let root = try fixture.directory("scratch")
+    let outside = try fixture.file("outside/keep.ext4")
+    // A normal run directory with the three known clones.
+    for name in RunScratchRemover.knownNames { _ = try fixture.file("scratch/run-a/\(name)") }
+    #expect(RunScratchRemover.remove(root: root, runID: "run-a"))
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("run-a").path))
+    // A known name that is a symlink is not followed, and an unexpected entry
+    // keeps the directory in place.
+    _ = try fixture.directory("scratch/run-b")
+    try FileManager.default.createSymbolicLink(
+        atPath: root.appendingPathComponent("run-b/runtime-root.ext4").path,
+        withDestinationPath: outside.path)
+    _ = try fixture.file("scratch/run-b/unexpected.bin")
+    #expect(!RunScratchRemover.remove(root: root, runID: "run-b"))
+    #expect(FileManager.default.fileExists(atPath: outside.path))
+    #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("run-b/unexpected.bin").path))
+    // A run directory that is itself a symlink is never entered.
+    let elsewhere = try fixture.directory("elsewhere")
+    _ = try fixture.file("elsewhere/workload-root.ext4")
+    try FileManager.default.createSymbolicLink(
+        at: root.appendingPathComponent("run-c"), withDestinationURL: elsewhere)
+    #expect(!RunScratchRemover.remove(root: root, runID: "run-c"))
+    #expect(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("workload-root.ext4").path))
+    // Missing directories count as removed; invalid identities are refused.
+    #expect(RunScratchRemover.remove(root: root, runID: "run-absent"))
+    #expect(!RunScratchRemover.remove(root: root, runID: "../outside"))
+    #expect(Set(RunScratchRemover.runIDs(root: root)) == ["run-b", "run-c"])
+}

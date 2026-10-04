@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import KoalaManager
 import KoalaWorker
@@ -32,6 +33,53 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
 
 public protocol WorkerLaunchPlanResolving: Sendable {
     func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan
+    /// Removes the per-run scratch this resolver created, if any.
+    func removeScratch(runID: String) async
+    /// Removes scratch of every run not in `keeping`.
+    func reconcileScratch(keeping runIDs: Set<String>) async
+}
+
+extension WorkerLaunchPlanResolving {
+    public func removeScratch(runID: String) async {}
+    public func reconcileScratch(keeping runIDs: Set<String>) async {}
+}
+
+/// Deletes per-run scratch directories conservatively: no-follow opens, only
+/// the resolver's known clone names are unlinked, and any unexpected entry
+/// keeps the directory in place.
+public enum RunScratchRemover {
+    public static let knownNames = [
+        "workload-root.ext4", "runtime-root.ext4", "control-writable.ext4",
+    ]
+
+    /// Returns true when the run's scratch directory no longer exists.
+    @discardableResult
+    public static func remove(root: URL, runID: String) -> Bool {
+        guard (try? RuntimeLayout(root: root, runID: runID)) != nil else { return false }
+        let rootFD = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rootFD >= 0 else { return false }
+        defer { close(rootFD) }
+        let runFD = openat(rootFD, runID, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard runFD >= 0 else { return errno == ENOENT }
+        var status = stat()
+        guard fstat(runFD, &status) == 0, status.st_uid == geteuid() else {
+            close(runFD); return false
+        }
+        for name in knownNames {
+            var entry = stat()
+            guard fstatat(runFD, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            guard entry.st_mode & S_IFMT == S_IFREG else { continue }
+            _ = unlinkat(runFD, name, 0)
+        }
+        close(runFD)
+        return unlinkat(rootFD, runID, AT_REMOVEDIR) == 0
+    }
+
+    /// Run identifiers that currently have a scratch directory.
+    public static func runIDs(root: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [])
+            .filter { (try? RuntimeLayout(root: root, runID: $0)) != nil }
+    }
 }
 
 public protocol WorkerExecutableVerifying: Sendable {

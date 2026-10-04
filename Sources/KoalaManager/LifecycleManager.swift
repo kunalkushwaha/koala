@@ -181,6 +181,9 @@ public actor LifecycleManager {
                     error: String(describing: error)))
             }
         }
+        if let live = try? await store.recoveryInventory() {
+            await runtime.reconcileScratch(keeping: Set(live.map(\.run.id)))
+        }
         return results
     }
 
@@ -562,6 +565,8 @@ public actor LifecycleManager {
             disposition: disposition, failureCode: failureCode,
             markNonterminalExecutionsLost:
                 confirmedLoss || markNonterminalExecutionsLost)
+        // Termination is durably confirmed; the run's scratch clones are unused.
+        await runtime.releaseRunScratch(runID: run.id)
         if vm.mode == .job { await cleanup?.notifyCleanup(vmID: vm.id) }
         return vm
     }

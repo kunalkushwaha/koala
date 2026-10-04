@@ -349,6 +349,16 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     /// Containerization attaches the container rootfs to VZ writable and
     /// remounts it read-only in the guest, so a shared, content-addressed
     /// runtime image is never attached directly: each run gets its own clone.
+    public func removeScratch(runID: String) async {
+        RunScratchRemover.remove(root: scratchRoot, runID: runID)
+    }
+
+    public func reconcileScratch(keeping runIDs: Set<String>) async {
+        for runID in RunScratchRemover.runIDs(root: scratchRoot) where !runIDs.contains(runID) {
+            RunScratchRemover.remove(root: scratchRoot, runID: runID)
+        }
+    }
+
     private static func cloneRuntimeRoot(
         _ artifact: VerifiedRuntimeArtifact, directory: URL
     ) throws -> (path: String, identity: WorkerFileIdentity) {

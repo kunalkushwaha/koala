@@ -82,6 +82,15 @@ public enum WorkerLookupResult: Sendable, Equatable {
 public protocol WorkerRuntimeManaging: Sendable {
     func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle
     func locate(_ recovery: RecoveryRunSnapshot) async -> WorkerLookupResult
+    /// Removes a run's per-run scratch after its termination is confirmed.
+    func releaseRunScratch(runID: String) async
+    /// Removes scratch of every run not in `keeping` (the unterminated runs).
+    func reconcileScratch(keeping runIDs: Set<String>) async
+}
+
+extension WorkerRuntimeManaging {
+    public func releaseRunScratch(runID: String) async {}
+    public func reconcileScratch(keeping runIDs: Set<String>) async {}
 }
 
 public protocol WorkerControlCommunicating: Sendable {

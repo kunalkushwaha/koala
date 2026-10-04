@@ -107,6 +107,10 @@ private struct ReportingResolver: WorkerLaunchPlanResolving {
             throw error
         }
     }
+    func removeScratch(runID: String) async { await base.removeScratch(runID: runID) }
+    func reconcileScratch(keeping runIDs: Set<String>) async {
+        await base.reconcileScratch(keeping: runIDs)
+    }
 }
 
 private actor ReportingRuntime: WorkerRuntimeManaging {
@@ -127,6 +131,10 @@ private actor ReportingRuntime: WorkerRuntimeManaging {
 
     func locate(_ recovery: RecoveryRunSnapshot) async -> WorkerLookupResult {
         await base.locate(recovery)
+    }
+    func releaseRunScratch(runID: String) async { await base.releaseRunScratch(runID: runID) }
+    func reconcileScratch(keeping runIDs: Set<String>) async {
+        await base.reconcileScratch(keeping: runIDs)
     }
 }
 
@@ -368,6 +376,19 @@ private struct ShareMatrixReport: Codable {
     let schemaVersion: Int
     let cases: [ShareMatrixCase]
     let replacement: ShareReplacementCase
+}
+
+private struct ScratchReconcileReport: Codable {
+    let schemaVersion: Int
+    let scratchRoot: String
+    let leftoverRunID: String
+    let liveRunID: String
+    let beforeRecover: [String]
+    let afterRecover: [String]
+    let liveRootExistedDuringRun: Bool
+    let afterTermination: [String]
+    let operationState: String
+    let terminationConfirmed: Bool
 }
 
 private struct HungDeadlineSnapshot: Codable {
@@ -1500,6 +1521,69 @@ private struct Runner {
                 + reservations.diskGrowthBytes)
         try Self.write(final, to: controlRoot.appendingPathComponent("pressure-final.json"))
         return final
+    }
+
+    /// C09D: per-run scratch is removed after confirmed termination, and
+    /// recovery removes leftovers while keeping live runs' scratch.
+    func runScratchReconcile() async throws -> ScratchReconcileReport {
+        let environment = try await environment()
+        try await environment.cleanup.start()
+        try await environment.enforcer.start()
+        let scratchRoot = output.appendingPathComponent("scratch", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: scratchRoot, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        let leftover = "left-\(UUID().uuidString.lowercased().prefix(8))"
+        let leftoverDirectory = scratchRoot.appendingPathComponent(leftover, isDirectory: true)
+        try Self.directory(leftoverDirectory)
+        try Data(count: 4096).write(to: leftoverDirectory.appendingPathComponent("workload-root.ext4"))
+        func listing() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: scratchRoot.path)) ?? []).sorted()
+        }
+        let identity = try await acceptSleepJob(
+            environment: environment, name: "scratch-\(leftover.suffix(8))",
+            process: ["entrypoint": ["/bin/sh", "-c"], "arguments": ["exec sleep 600"]],
+            volumes: [])
+        let components = LocalProductionJobComponents(
+            state: environment.state, artifacts: environment.leanResolver,
+            admission: environment.admission, storage: environment.storage,
+            lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+            cleanup: environment.cleanup, budget: environment.budget)
+        let coordinator = JobOrchestrationCoordinator(
+            store: environment.state,
+            backend: ProductionJobBackend(store: environment.state, components: components))
+        await coordinator.schedule(operationID: identity.operationID)
+        var running = false
+        for _ in 0..<4_800 {
+            if let execution = try? await environment.state.execution(id: identity.executionID),
+               execution.state == .running { running = true; break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard running else { throw FixtureError.timeout("scratch job running") }
+        let beforeRecover = listing()
+        _ = await environment.lifecycle.recover()
+        let afterRecover = listing()
+        let liveRoot = scratchRoot.appendingPathComponent(identity.runID)
+            .appendingPathComponent("workload-root.ext4")
+        let liveRootExisted = FileManager.default.fileExists(atPath: liveRoot.path)
+        _ = try await environment.state.requestOperationCancellation(id: identity.operationID)
+        await coordinator.operationCancellationRequested(id: identity.operationID)
+        var intent = try await environment.state.jobIntent(operationID: identity.operationID)
+        for _ in 0..<4_800 where intent.state != "done" {
+            try await Task.sleep(for: .milliseconds(25))
+            intent = try await environment.state.jobIntent(operationID: identity.operationID)
+        }
+        await coordinator.waitUntilIdle()
+        let operation = try await environment.state.operation(id: identity.operationID)
+        let run = try await environment.state.run(id: identity.runID)
+        let report = ScratchReconcileReport(
+            schemaVersion: 1, scratchRoot: scratchRoot.path, leftoverRunID: leftover,
+            liveRunID: identity.runID, beforeRecover: beforeRecover, afterRecover: afterRecover,
+            liveRootExistedDuringRun: liveRootExisted, afterTermination: listing(),
+            operationState: operation.state.rawValue,
+            terminationConfirmed: run.terminationConfirmedAt != nil)
+        try Self.write(report, to: output.appendingPathComponent("scratch-reconcile.json"))
+        return report
     }
 
     /// W03C2C3F: deadlines that fire while control is hung or ignored.
@@ -3230,6 +3314,23 @@ private struct KoalaJobVolumeSuccessFixture {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)
                 FileHandle.standardOutput.write(data)
+            case "scratch-reconcile":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "scratch-reconcile OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let report = try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runScratchReconcile()
+                FileHandle.standardOutput.write(Data(
+                    "before=\(report.beforeRecover) after=\(report.afterRecover) final=\(report.afterTermination)\n".utf8))
             case "hung-deadline":
                 guard arguments.count == 8 else {
                     throw FixtureError.invalid(

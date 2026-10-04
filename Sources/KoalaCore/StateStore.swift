@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 9
+    public static let supportedSchemaVersion = 10
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {

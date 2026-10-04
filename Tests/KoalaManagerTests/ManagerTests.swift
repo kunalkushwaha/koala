@@ -1067,3 +1067,42 @@ private func settled(_ store: StateStore, _ id: String) async throws -> VMSnapsh
     #expect(stopped.observedState == .stopped)
     #expect(try await value.store.run(id: "run-unknown-stop").liveReservationBytes == 0)
 }
+
+private actor Gate {
+    private var open = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if open { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() { open = true; waiters.forEach { $0.resume() }; waiters = [] }
+}
+
+// W08A3: readers share a VM; a lifecycle mutation waits for them and
+// refuses new ones, instead of failing user requests with CONFLICT.
+@Test func readersShareAVMAndMutationsWaitForThem() async throws {
+    let value = try await context("shared")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("shared"), expectedFilesystemDevice: 7))
+    let gate = Gate()
+    let holding = Task {
+        try await value.manager.withReadyWorker(vmID: "shared", runID: "run-shared") { _, _, _ in
+            await gate.wait(); return 1
+        }
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    let second = try await value.manager.withReadyWorker(vmID: "shared", runID: "run-shared") { _, _, _ in 2 }
+    #expect(second == 2, "a second reader is not blocked by the first")
+
+    let stopping = Task {
+        try await value.manager.stop(ManagerStopRequest(
+            vmID: "shared", runID: "run-shared", operationID: "stop-shared"))
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    await #expect(throws: ManagerError.self, "new readers are refused while a mutation waits") {
+        _ = try await value.manager.withReadyWorker(vmID: "shared", runID: "run-shared") { _, _, _ in 3 }
+    }
+    await gate.release()
+    #expect(try await holding.value == 1)
+    #expect(try await stopping.value.observedState == .stopped, "the stop proceeded after the reader")
+}

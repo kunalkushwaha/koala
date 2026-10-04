@@ -170,15 +170,24 @@ private func content(_ spool: LogSpool, _ stream: String) async throws -> [LogEn
     #expect(try await AuditProjector(store: w.store).tick() == 0)
     #expect(try await w.store.auditEvents(after: 0, limit: 100).events == first)
 
-    // A failed projection commits neither rows nor the cursor.
+    // A failed projection commits neither rows nor the projected marks.
     let event = try AuditEventInput(kind: .vmStopped, vmID: "vm-a")
-    let cursor = try await w.store.auditCursor(name: "operations")
     await #expect(throws: StateStoreError.self) {
-        try await w.store.projectAudit([(event, "dup"), (event, "dup")], cursorName: "operations",
-                                       position: "9999|z", at: "t", retainUntil: "u")
+        try await w.store.projectAudit([(event, "fresh-id")], sources: [("operation", "pull-1")],
+                                       at: "t", retainUntil: "u")
     }
-    #expect(try await w.store.auditCursor(name: "operations") == cursor)
     #expect(try await w.store.auditEvents(after: 0, limit: 100).events == first)
+
+    // A row that commits after projection with an older timestamp is still
+    // projected: there is no time cursor to fall behind.
+    _ = try await w.store.acceptOperation(OperationAcceptance(
+        id: "late-1", kind: "image.pull", createdAt: "2027-01-01T00:00:00.100Z"))
+    _ = try await w.store.advanceOperation(id: "late-1", state: .failed, checkpoint: "failed",
+                                           errorCode: "LATE", completedAt: "2027-01-01T00:00:00.200Z")
+    #expect(try await projector.tick() == 1)
+    let late = try await w.store.auditEvents(after: 0, limit: 100).events
+        .filter { $0.event.operationID == "late-1" }
+    #expect(late.count == 1 && late.first?.event.errorCode == "LATE")
 }
 
 @Test func stateV9MatchesFrozenContract() throws {
@@ -205,4 +214,11 @@ private extension FileHandle {
     let drained = Dictionary(uniqueKeysWithValues: ingress.drain().map { ($0.streamID, $0.batch.items) })
     #expect(drained["s"] == [.advance(to: 10_000), .bytes(Data("ab".utf8), cursor: 10_001), .advance(to: 10_002)])
     #expect(drained["t"] == [.sourceGap(through: 10_000)])
+}
+
+@Test func stateV10MatchesFrozenContract() throws {
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    #expect(try StateStore.bundledMigrationData(version: 10) == Data(
+        contentsOf: repository.appendingPathComponent("docs/contracts/state-v10.sql")))
 }

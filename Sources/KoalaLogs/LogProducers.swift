@@ -103,44 +103,48 @@ public actor AuditProjector {
     @discardableResult
     public func tick(limit: Int = 500) async throws -> Int {
         var written = 0
-        let operations = try await store.terminalOperations(
-            after: try await position("operations"), limit: limit)
-        if let last = operations.last, let completed = last.completedAt {
+        let operations = try await store.unprojectedOperations(limit: limit)
+        if !operations.isEmpty {
             let events = operations.flatMap { map($0) }
-            try await commit(events, cursor: "operations", position: "\(completed)|\(last.id)")
+            try await commit(events, sources: operations.map { ("operation", $0.id) })
             written += events.count
         }
-        let executions = try await store.terminalExecutions(
-            after: try await position("executions"), limit: limit)
-        if let last = executions.last, let finished = last.finishedAt {
+        let executions = try await store.unprojectedExecutions(limit: limit)
+        if !executions.isEmpty {
             let events = executions.compactMap { map($0) }
-            try await commit(events, cursor: "executions", position: "\(finished)|\(last.id)")
+            try await commit(events, sources: executions.map { ("execution", $0.id) })
             written += events.count
         }
         return written
     }
 
-    private func position(_ name: String) async throws -> (String, String)? {
-        guard let value = try await store.auditCursor(name: name),
-              let split = value.lastIndex(of: "|") else { return nil }
-        return (String(value[..<split]), String(value[value.index(after: split)...]))
-    }
-
-    private func commit(_ events: [AuditEventInput], cursor: String, position: String) async throws {
+    private func commit(_ events: [AuditEventInput], sources: [(String, String)]) async throws {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let current = now()
         try await store.projectAudit(
-            events.map { ($0, UUID().uuidString.lowercased()) }, cursorName: cursor,
-            position: position, at: formatter.string(from: current),
+            events.map { ($0, UUID().uuidString.lowercased()) },
+            sources: sources.map { (source: $0.0, id: $0.1) },
+            at: formatter.string(from: current),
             retainUntil: formatter.string(from: current.addingTimeInterval(retention)))
+    }
+
+    /// An operation's VM: its column, or the `vmId` of its result (API
+    /// operations such as `vm.create` and `job.run` record it there).
+    private func vmID(_ operation: OperationSnapshot) -> String? {
+        if let vmID = operation.vmID { return vmID }
+        guard let json = operation.resultJSON,
+              let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+            return nil
+        }
+        return object["vmId"] as? String
     }
 
     private func event(_ kind: AuditKind, _ operation: OperationSnapshot,
                        transition: String? = nil, errorCode: String? = nil) -> AuditEventInput? {
         do {
             return try AuditEventInput(
-                kind: kind, operationID: operation.id, vmID: operation.vmID, runID: operation.runID,
+                kind: kind, operationID: operation.id, vmID: vmID(operation), runID: operation.runID,
                 transition: transition, errorCode: errorCode)
         } catch {
             // An ID outside the audit grammar is never stored; a bad error

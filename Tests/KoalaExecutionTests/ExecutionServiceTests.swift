@@ -158,7 +158,8 @@ private struct ExecutionFixture {
         installPrimary: Bool = false, imageUser: String? = "1000",
         primaryTimeoutSeconds: Int? = nil,
         jobIdentity: JobIdentity? = nil,
-        id: String = UUID().uuidString.lowercased()
+        id: String = UUID().uuidString.lowercased(),
+        drainer: (any TerminalOutputDraining)? = nil
     ) async throws -> ExecutionFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-w01b-\(id)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -216,6 +217,7 @@ private struct ExecutionFixture {
             configuration: ManagerConfiguration(
                 readinessAttempts: 2, readinessPollNanoseconds: 1,
                 primaryPollNanoseconds: 1_000_000))
+        if let drainer { await manager.installOutputDrainer(drainer) }
         _ = try await manager.start(ManagerStartRequest(
             run: RunCreation(
                 id: runID, vmID: vmID,
@@ -881,4 +883,47 @@ private func stableUUID(_ input: String) -> String {
         _ = try await WorkerTransferChannelOpener.lifecycleTarget(
             fixture.manager, vmID: "vm-missing", runID: fixture.handle.runID)
     }
+}
+
+
+/// Records drains and the VM state each one saw.
+private final class RecordingDrainer: TerminalOutputDraining, @unchecked Sendable {
+    let store: StateStore
+    private let lock = NSLock()
+    private(set) var states: [VMObservedState] = []
+    init(store: StateStore) { self.store = store }
+    func drain(vmID: String, runID: String, handle: ManagedWorkerHandle, deadline: Duration) async {
+        let state = (try? await store.vm(id: vmID).observedState) ?? .deleted
+        lock.withLock { states.append(state) }
+    }
+}
+
+// W08A3: a terminal primary's output is drained before its worker stops.
+@Test func terminalPrimaryOutputIsDrainedBeforeTheStop() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil, query: .completed)
+    let id = UUID().uuidString.lowercased()
+    final class Late: TerminalOutputDraining, @unchecked Sendable {
+        let lock = NSLock(); var inner: RecordingDrainer?
+        func drain(vmID: String, runID: String, handle: ManagedWorkerHandle, deadline: Duration) async {
+            // The stop waits on this drain, so waiting for the recorder
+            // cannot let the VM stop first.
+            for _ in 0..<500 where lock.withLock({ inner }) == nil {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            await lock.withLock { inner }?.drain(vmID: vmID, runID: runID, handle: handle, deadline: deadline)
+        }
+    }
+    let late = Late()
+    let fixture = try await ExecutionFixture.make(
+        mode: .service, executions: worker, installPrimary: true, id: id, drainer: late)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let recorder = RecordingDrainer(store: fixture.store)
+    late.lock.withLock { late.inner = recorder }
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    for _ in 0..<200 {
+        if try await fixture.store.vm(id: vmID).observedState == .stopped { break }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    #expect(try await fixture.store.vm(id: vmID).observedState == .stopped)
+    #expect(recorder.states == [.running], "drained once, while the VM still ran")
 }

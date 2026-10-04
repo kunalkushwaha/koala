@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import KoalaAPI
+import KoalaManager
 import Testing
 @_spi(Testing) @testable import KoalaCore
 @testable import KoalaExecution
@@ -221,4 +222,38 @@ private let script: [Script] = [
     }
     #expect(sizes == [40_000, 40_000, 40_000, 40_000, 40_000])
     #expect(try await w.store.logStream(id: stream.id).sourceCursor == 5)
+}
+
+private final class FakeDirect: WorkerStreamConnecting, @unchecked Sendable {
+    let opener: FakeOpener
+    private let lock = NSLock()
+    private(set) var writes: [Bool] = []
+    init(_ opener: FakeOpener) { self.opener = opener }
+    func connect(_ handle: ManagedWorkerHandle, executionID: String, afterSequence: UInt64?,
+                 wantsWrite: Bool) async throws -> any LocalWebSocketSession {
+        lock.withLock { writes.append(wantsWrite) }
+        return try await opener.open(vmID: "", runID: handle.runID, executionID: executionID,
+                                     afterSequence: afterSequence)
+    }
+}
+
+@Test func drainCollectsEverythingThroughTheStoppingWorkersHandle() async throws {
+    let w = try await World(); defer { w.remove() }
+    let spool = try await w.spool()
+    let direct = FakeDirect(FakeOpener(frames: script, perPoll: 1))
+    // The lifecycle-path opener must not be used inside the mutation.
+    let refusing = FakeOpener(frames: [])
+    let ingestor = ExecutionLogIngestor(store: w.store, spool: spool, opener: refusing, direct: direct,
+                                        maximumPollsPerExecution: 2)
+    let handle = ManagedWorkerHandle(
+        runID: "run-a", workerInstanceID: "w", pid: 1, processStartIdentity: "1:1",
+        controlSocket: w.root.appendingPathComponent("c.sock"),
+        journal: w.root.appendingPathComponent("j"), reconnectSecret: Data(repeating: 1, count: 32))
+    await ingestor.drain(vmID: "vm-a", runID: "run-a", handle: handle, deadline: .seconds(5))
+    // One frame per poll: the coalescing differs, the bytes and gaps do not.
+    let stdout = try await w.text(spool, .stdout)
+    let stderr = try await w.text(spool, .stderr)
+    #expect(stdout.joined() == "ab<missing>f" && stderr.joined() == "c<missing>g", "\(stdout) \(stderr)")
+    #expect(refusing.requests.isEmpty && !direct.writes.isEmpty && direct.writes.allSatisfy { !$0 })
+    for stream in try await w.store.logStreams(runID: "run-a") { #expect(stream.terminal) }
 }

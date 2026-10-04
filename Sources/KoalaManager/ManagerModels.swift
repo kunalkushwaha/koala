@@ -197,14 +197,18 @@ public struct ManagerConfiguration: Sendable, Equatable {
     public let readinessAttempts: Int
     public let readinessPollNanoseconds: UInt64
     public let primaryPollNanoseconds: UInt64
+    /// How long a lifecycle mutation waits for in-flight readers.
+    public let readerDrainNanoseconds: UInt64
 
     public init(
         readinessAttempts: Int = 100,
         readinessPollNanoseconds: UInt64 = 100_000_000,
-        primaryPollNanoseconds: UInt64 = 250_000_000
+        primaryPollNanoseconds: UInt64 = 250_000_000,
+        readerDrainNanoseconds: UInt64 = 2_000_000_000
     ) {
         self.readinessAttempts = readinessAttempts
         self.readinessPollNanoseconds = readinessPollNanoseconds
         self.primaryPollNanoseconds = primaryPollNanoseconds
+        self.readerDrainNanoseconds = readerDrainNanoseconds
     }
 }

@@ -564,54 +564,49 @@ extension StateStore {
             .compactMap { $0.text("id") }.map { try execution(id: $0) }
     }
 
-    public func auditCursor(name: String) throws -> String? {
-        try database.rows("SELECT position FROM audit_cursors WHERE name=?;", [.text(name)])
-            .first?.text("position")
-    }
-
-    /// Terminal operations after `(completedAt, id)`, in that order.
-    public func terminalOperations(after position: (String, String)?, limit: Int) throws
-        -> [OperationSnapshot] {
-        let (time, id) = position ?? ("", "")
-        return try database.rows(
+    /// Terminal operations not yet projected into audit rows, oldest first.
+    public func unprojectedOperations(limit: Int) throws -> [OperationSnapshot] {
+        try database.rows(
             """
-            SELECT id FROM operations
-            WHERE completed_at IS NOT NULL AND state IN ('succeeded','failed','cancelled')
-              AND (completed_at > ? OR (completed_at = ? AND id > ?))
-            ORDER BY completed_at, id LIMIT ?;
-            """, [.text(time), .text(time), .text(id), .integer(Int64(max(1, min(limit, 500))))])
+            SELECT o.id FROM operations o
+            WHERE o.completed_at IS NOT NULL AND o.state IN ('succeeded','failed','cancelled')
+              AND NOT EXISTS (SELECT 1 FROM audit_projected p WHERE p.source='operation' AND p.id=o.id)
+            ORDER BY o.completed_at, o.id LIMIT ?;
+            """, [.integer(Int64(max(1, min(limit, 500))))])
             .compactMap { $0.text("id") }.map { try operation(id: $0) }
     }
 
-    /// Terminal executions after `(finishedAt, id)`, in that order.
-    public func terminalExecutions(after position: (String, String)?, limit: Int) throws
-        -> [ExecutionSnapshot] {
-        let (time, id) = position ?? ("", "")
-        return try database.rows(
+    /// Terminal executions not yet projected, oldest first.
+    public func unprojectedExecutions(limit: Int) throws -> [ExecutionSnapshot] {
+        try database.rows(
             """
-            SELECT id FROM executions
-            WHERE finished_at IS NOT NULL AND (finished_at > ? OR (finished_at = ? AND id > ?))
-            ORDER BY finished_at, id LIMIT ?;
-            """, [.text(time), .text(time), .text(id), .integer(Int64(max(1, min(limit, 500))))])
+            SELECT e.id FROM executions e
+            WHERE e.finished_at IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM audit_projected p WHERE p.source='execution' AND p.id=e.id)
+            ORDER BY e.finished_at, e.id LIMIT ?;
+            """, [.integer(Int64(max(1, min(limit, 500))))])
             .compactMap { $0.text("id") }.map { try execution(id: $0) }
     }
 
-    /// Inserts projected audit rows and advances the projection cursor in
+    /// Inserts projected audit rows and marks their source rows projected in
     /// one transaction, so each source row is projected exactly once.
     public func projectAudit(
-        _ events: [(event: AuditEventInput, id: String)], cursorName: String, position: String,
-        at: String, retainUntil: String
+        _ events: [(event: AuditEventInput, id: String)],
+        sources: [(source: String, id: String)], at: String, retainUntil: String
     ) throws {
-        try requireNonempty([cursorName, position, at, retainUntil])
+        try requireNonempty([at, retainUntil])
         try database.transaction {
             for item in events {
                 _ = try recordAudit(item.event, id: item.id, at: at, retainUntil: retainUntil)
             }
-            try database.execute(
-                """
-                INSERT INTO audit_cursors (name,position) VALUES (?,?)
-                ON CONFLICT(name) DO UPDATE SET position=excluded.position;
-                """, [.text(cursorName), .text(position)])
+            for item in sources {
+                guard ["operation", "execution"].contains(item.source) else {
+                    throw StateStoreError.invalidInput("audit source")
+                }
+                try database.execute(
+                    "INSERT INTO audit_projected (source,id) VALUES (?,?);",
+                    [.text(item.source), .text(item.id)])
+            }
         }
     }
 

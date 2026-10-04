@@ -41,10 +41,11 @@ public struct ExecutionIngestionReport: Equatable, Sendable {
     public var failures = 0
 }
 
-public actor ExecutionLogIngestor {
+public actor ExecutionLogIngestor: TerminalOutputDraining {
     private let store: StateStore
     private let spool: LogSpool
     private let opener: any ExecutionStreamOpening
+    private let direct: any WorkerStreamConnecting
     private let maximumPollsPerExecution: Int
     private let maximumExecutionsPerTick: Int
     /// Executions fully ingested by this process.
@@ -53,8 +54,9 @@ public actor ExecutionLogIngestor {
     private var offered: [String: Int64] = [:]
 
     public init(store: StateStore, spool: LogSpool, opener: any ExecutionStreamOpening,
+                direct: any WorkerStreamConnecting = UnixWorkerStreamClient(),
                 maximumPollsPerExecution: Int = 4, maximumExecutionsPerTick: Int = 32) {
-        self.store = store; self.spool = spool; self.opener = opener
+        self.store = store; self.spool = spool; self.opener = opener; self.direct = direct
         self.maximumPollsPerExecution = max(1, maximumPollsPerExecution)
         self.maximumExecutionsPerTick = max(1, maximumExecutionsPerTick)
     }
@@ -71,15 +73,44 @@ public actor ExecutionLogIngestor {
             for execution in executions where !finished.contains(execution.id) {
                 guard visited < maximumExecutionsPerTick else { return report }
                 visited += 1
-                do { try await ingest(execution, report: &report) }
-                catch { report.failures += 1 }
+                do {
+                    try await ingest(execution, report: &report) { [opener] after in
+                        try await opener.open(vmID: execution.vmID, runID: execution.runID,
+                                              executionID: execution.id, afterSequence: after)
+                    }
+                } catch { report.failures += 1 }
             }
         }
         return report
     }
 
-    private func ingest(_ execution: ExecutionSnapshot,
-                        report: inout ExecutionIngestionReport) async throws {
+    /// Before a primary-terminal stop: ingest the run's executions through
+    /// the caller's worker handle until each delivers its result, or until
+    /// the deadline. Called inside the lifecycle mutation, so it connects
+    /// directly rather than through `withReadyWorker`.
+    public func drain(vmID: String, runID: String, handle: ManagedWorkerHandle,
+                      deadline: Duration) async {
+        let end = ContinuousClock.now + deadline
+        var report = ExecutionIngestionReport()
+        while ContinuousClock.now < end {
+            guard let executions = try? await store.executions(runID: runID) else { return }
+            let pending = executions.filter { !finished.contains($0.id) }
+            if pending.isEmpty { return }
+            for execution in pending {
+                _ = try? await ingest(execution, report: &report) { [direct] after in
+                    try await direct.connect(handle, executionID: execution.id,
+                                             afterSequence: after, wantsWrite: false)
+                }
+            }
+            if executions.allSatisfy({ finished.contains($0.id) }) { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private func ingest(
+        _ execution: ExecutionSnapshot, report: inout ExecutionIngestionReport,
+        open: @Sendable (UInt64?) async throws -> any LocalWebSocketSession
+    ) async throws {
         let existing = try await store.logStreams(runID: execution.runID)
             .filter { $0.executionID == execution.id }
         var cursors: [LogChannel: Int64] = [:]
@@ -87,9 +118,7 @@ public actor ExecutionLogIngestor {
             cursors[stream.channel] = max(stream.sourceCursor, offered[stream.id] ?? 0)
         }
         let start = cursors.values.min() ?? 0
-        let session = try await opener.open(
-            vmID: execution.vmID, runID: execution.runID, executionID: execution.id,
-            afterSequence: start > 0 ? UInt64(start) : nil)
+        let session = try await open(start > 0 ? UInt64(start) : nil)
         var streams: [LogChannel: LogStreamRecord] = [:]
         do {
             let channels = try Self.channels(try await session.attached())

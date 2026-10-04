@@ -7,6 +7,7 @@ import KoalaCore
 import KoalaExecution
 import KoalaImage
 import KoalaJobs
+import KoalaLogs
 import KoalaManager
 import KoalaResources
 import KoalaRuntime
@@ -143,6 +144,11 @@ struct Manager {
 
         // Recovery, in a fixed order, before anything is served.
         try await storage.reconcile()
+        // The log spool recovers its files before any producer runs (W08A3).
+        let (spool, logRecovery) = try await LogSpool.open(
+            directory: url(c.stateRoot).appendingPathComponent("logs", isDirectory: true),
+            index: state, policy: try c.logPolicy())
+        log("log spool recovered: \(logRecovery)")
         let recovered = await lifecycle.recover()
         log("recovered \(recovered.count) live runs")
         _ = try await transfers.recover()
@@ -187,6 +193,29 @@ struct Manager {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+        // Logs and audit: producers feed the spool without any API client,
+        // the projector turns durable transitions into audit rows, and
+        // expired data is pruned.
+        let executionLogs = ExecutionLogIngestor(
+            store: state, spool: spool, opener: LifecycleExecutionStreamOpener(lifecycle: lifecycle))
+        await lifecycle.installOutputDrainer(executionLogs)
+        let runtimeRoot = url(c.runtimeRoot)
+        let serialLogs = SerialLogIngestor(store: state, spool: spool) { item in
+            (try? RuntimeLayout(root: runtimeRoot, runID: item.run.id))?.serial
+        }
+        let projector = AuditProjector(store: state, retention: spool.policy.auditRetention)
+        Task.detached {
+            var ticks = 0
+            while true {
+                _ = await executionLogs.tick()
+                _ = try? await serialLogs.tick()
+                await spool.flush()
+                _ = try? await projector.tick()
+                if ticks % 240 == 0 { _ = try? await spool.prune() }
+                ticks += 1
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         // Memory pressure and periodic resource inspection.
         let monitor = DarwinMemoryPressureMonitor { signal in
             Task { await admission.noteMemoryPressure(signal) }
@@ -208,6 +237,7 @@ struct Manager {
         }
         log("terminating")
         server.stop()
+        await spool.flush()
         _ = monitor; _ = term
         exit(0)
     }

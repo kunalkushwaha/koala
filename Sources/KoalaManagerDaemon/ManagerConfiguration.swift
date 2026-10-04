@@ -1,4 +1,5 @@
 import Foundation
+import KoalaLogs
 
 /// `koala-manager --config PATH` (C11). Strict JSON; every path absolute.
 /// Installation (R02) writes this file; runtime trust keys come from the
@@ -25,12 +26,14 @@ struct DaemonConfiguration: Decodable {
     let maximumActiveConnections: Int?
     /// Pins registry TLS to one leaf certificate (private/test registries).
     let registryLeafSHA256: String?
+    /// Log spool bounds and retention (W08A3); defaults when absent.
+    let logs: LogSettings?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
-        case maximumActiveConnections, registryLeafSHA256
+        case maximumActiveConnections, registryLeafSHA256, logs
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {
@@ -41,6 +44,13 @@ struct DaemonConfiguration: Decodable {
         let known = Set(CodingKeys.allCases.map(\.rawValue))
         if let unknown = Set(object.keys).subtracting(known).sorted().first {
             throw DaemonError.configuration("unknown field \(unknown)")
+        }
+        if let logs = object["logs"] {
+            guard let logs = logs as? [String: Any] else { throw DaemonError.configuration("logs") }
+            let allowed = Set(LogSettings.CodingKeys.allCases.map(\.rawValue))
+            if let unknown = Set(logs.keys).subtracting(allowed).sorted().first {
+                throw DaemonError.configuration("unknown field logs.\(unknown)")
+            }
         }
         let value = try JSONDecoder().decode(DaemonConfiguration.self, from: data)
         guard value.schemaVersion == 1 else { throw DaemonError.configuration("schemaVersion") }
@@ -53,7 +63,47 @@ struct DaemonConfiguration: Decodable {
               (value.maximumActiveConnections ?? 32) > 0 else {
             throw DaemonError.configuration("worker identity, trust keys and connection budget")
         }
+        _ = try value.logPolicy()
         return value
+    }
+
+    func logPolicy() throws -> LogSpoolPolicy {
+        let settings = logs ?? LogSettings()
+        do {
+            return try LogSpoolPolicy(
+                perRunBytes: Int64(settings.perRunMiB) << 20, totalBytes: Int64(settings.totalMiB) << 20,
+                segmentBytes: 1 << 20, ingressBytes: 1 << 20,
+                completedRetention: TimeInterval(settings.completedRetentionHours) * 3_600,
+                auditRetention: TimeInterval(settings.auditRetentionHours) * 3_600, auditRateLimit: 60)
+        } catch {
+            throw DaemonError.configuration("logs bounds (perRunMiB >= 2, totalMiB >= perRunMiB)")
+        }
+    }
+}
+
+struct LogSettings: Decodable {
+    var perRunMiB = 16
+    var totalMiB = 256
+    var completedRetentionHours = 24
+    var auditRetentionHours = 24
+
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case perRunMiB, totalMiB, completedRetentionHours, auditRetentionHours
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func bounded(_ key: CodingKeys, _ fallback: Int, _ range: ClosedRange<Int>) throws -> Int {
+            let value = try values.decodeIfPresent(Int.self, forKey: key) ?? fallback
+            guard range.contains(value) else { throw DaemonError.configuration("logs.\(key.rawValue)") }
+            return value
+        }
+        perRunMiB = try bounded(.perRunMiB, 16, 2...4_096)
+        totalMiB = try bounded(.totalMiB, 256, 2...65_536)
+        completedRetentionHours = try bounded(.completedRetentionHours, 24, 0...8_760)
+        auditRetentionHours = try bounded(.auditRetentionHours, 24, 0...8_760)
     }
 }
 

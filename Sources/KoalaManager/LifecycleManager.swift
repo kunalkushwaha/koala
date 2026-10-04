@@ -3,6 +3,13 @@ import KoalaCore
 import KoalaResources
 import KoalaWorker
 
+/// Collects a run's remaining execution output before its worker is
+/// stopped for a terminal primary (W08A3). Bounded by `deadline`.
+public protocol TerminalOutputDraining: Sendable {
+    func drain(vmID: String, runID: String, handle: ManagedWorkerHandle,
+               deadline: Duration) async
+}
+
 public actor LifecycleManager {
     private let store: StateStore
     private let admission: ResourceAdmissionController
@@ -13,6 +20,11 @@ public actor LifecycleManager {
     private let cleanup: (any JobCleanupScheduling)?
     private let configuration: ManagerConfiguration
     private var busyVMs: Set<String> = []
+    /// Shared holds by `withReadyWorker` (exec start, attach, transfers,
+    /// log ingestion). They never block each other; a lifecycle mutation
+    /// blocks new ones and waits briefly for current ones (W08A3).
+    private var readers: [String: Int] = [:]
+    private var outputDrainer: (any TerminalOutputDraining)?
     private var monitoredPrimaryRuns: Set<String> = []
     /// Recovered runs still booting or stopping, resumed after `recover()`.
     private var interrupted: [RecoveryRunSnapshot] = []
@@ -36,7 +48,7 @@ public actor LifecycleManager {
     }
 
     public func start(_ request: ManagerStartRequest) async throws -> VMSnapshot {
-        try enter(request.run.vmID)
+        try await enterExclusive(request.run.vmID)
         defer { leave(request.run.vmID) }
         guard request.run.ownerPID == nil, request.run.ownerStartIdentity == nil else {
             throw ManagerError.invalidIdentity("process observation must be bound after launch")
@@ -114,17 +126,25 @@ public actor LifecycleManager {
     }
 
     public func stop(_ request: ManagerStopRequest) async throws -> VMSnapshot {
-        try enter(request.vmID)
+        try await enterExclusive(request.vmID)
         defer { leave(request.vmID) }
         return try await stopLocked(request)
+    }
+
+    public func installOutputDrainer(_ drainer: any TerminalOutputDraining) {
+        outputDrainer = drainer
     }
 
     public func withReadyWorker<T: Sendable>(
         vmID: String, runID: String,
         _ body: @Sendable (VMSnapshot, RunSnapshot, ManagedWorkerHandle) async throws -> T
     ) async throws -> T {
-        try enter(vmID)
-        defer { leave(vmID) }
+        guard !busyVMs.contains(vmID) else { throw ManagerError.operationInProgress(vmID) }
+        readers[vmID, default: 0] += 1
+        defer {
+            readers[vmID, default: 1] -= 1
+            if readers[vmID] == 0 { readers[vmID] = nil }
+        }
         guard let item = try await store.recoveryInventory().first(where: {
             $0.vm.id == vmID && $0.run.id == runID
         }), [.running, .degraded].contains(item.vm.observedState) else {
@@ -521,6 +541,9 @@ public actor LifecycleManager {
     private func stopForPrimaryTerminal(
         vmID: String, runID: String, knownHandle: ManagedWorkerHandle
     ) async throws -> VMSnapshot {
+        // The worker's output hub ends with the worker: collect it first.
+        await outputDrainer?.drain(vmID: vmID, runID: runID, handle: knownHandle,
+                                   deadline: .seconds(10))
         let operationID = UUID().uuidString.lowercased()
         _ = try await store.beginStop(LifecycleOperationRequest(
             id: operationID, vmID: vmID, runID: runID,
@@ -649,6 +672,19 @@ public actor LifecycleManager {
     }
 
     private func leave(_ vmID: String) { busyVMs.remove(vmID) }
+
+    /// Takes the VM for a lifecycle mutation: new readers are refused at
+    /// once, current readers get up to `readerDrainNanoseconds` to finish.
+    /// A reader still running after that only uses its handle, so the
+    /// mutation proceeds; a reader's call then fails like any lost worker.
+    private func enterExclusive(_ vmID: String) async throws {
+        try enter(vmID)
+        var waited: UInt64 = 0
+        while (readers[vmID] ?? 0) > 0, waited < configuration.readerDrainNanoseconds {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            waited += 10_000_000
+        }
+    }
 
     private static func timestamp() -> String {
         ISO8601DateFormatter().string(from: Date())

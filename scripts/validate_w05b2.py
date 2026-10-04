@@ -25,6 +25,7 @@ EXPECTED = [
     ("stop-2", "stopped:Stopped", "Stopped"),
     ("start-after-swap", "GRANT_REQUIRED", "Stopped"),
     ("start-after-restore", "started:Running", "Running"),
+    ("write-disk-marker", "completed:0", "Running"),
 ]
 
 
@@ -34,7 +35,8 @@ def main():
     checks = Checks()
     steps = [(s["name"], s["outcome"], s["vmState"]) for s in report["steps"]]
     checks.require(steps[:len(EXPECTED)] == EXPECTED, f"lifecycle sequence {steps[:len(EXPECTED)]}")
-    killed, unconfirmed, recover, after = steps[len(EXPECTED):]
+    killed, unconfirmed, recover, after = steps[len(EXPECTED):len(EXPECTED) + 4]
+    tail = steps[len(EXPECTED) + 4:]
     checks.require(killed[0] == "worker-killed" and killed[1].endswith("gone:true"),
                    "worker process really killed")
     checks.require(unconfirmed[0] == "start-while-unconfirmed"
@@ -42,9 +44,19 @@ def main():
                    "no new run while the killed run is unconfirmed")
     checks.require(recover[0] == "recover" and recover[1] == "Failed:-" and recover[2] == "Failed",
                    "recovery confirmed absence")
-    checks.require(after[0] == "start-after-recover" and after[1].startswith("refused:"),
-                   "share authority not reused after the crash")
-    checks.require(len(report["runIDs"]) == 3, "exactly three runs started")
+    # C09E: once recovery confirmed the crash and released its ownership,
+    # the persistent VM starts again with its share revalidated.
+    checks.require(after[0] == "start-after-recover" and after[1] == "started:Running",
+                   f"confirmed-failed VM restarts {after}")
+    checks.require([t[:2] for t in tail] == [("read-after-recover", "completed:0"),
+                                             ("stop-after-recover", "stopped:Stopped")],
+                   f"restarted run reads its data and stops {tail}")
+    checks.require(len(report["runIDs"]) == 4 and len(set(report["runIDs"])) == 4,
+                   "exactly four distinct runs started")
+    checks.require(report["diskReadbackAfterRecover"] == report["diskMarker"] + "\n",
+                   "the private disk survived the crash")
+    checks.require(report["shareReadbackAfterRecover"] == report["marker"] + "\n",
+                   "the share data survived the crash")
     checks.require(report["readback"] == report["marker"] + "\n", "restart preserved RW data")
     checks.require(report["markerAfterCrash"] == report["marker"] + "\n", "crash preserved RW data")
 

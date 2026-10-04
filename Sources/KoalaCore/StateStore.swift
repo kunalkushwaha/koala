@@ -1448,11 +1448,19 @@ public actor StateStore {
     ) throws -> RunSnapshot {
         try database.transaction {
             guard let vm = try database.rows(
-                "SELECT current_spec_generation,observed_state FROM vms WHERE id=? AND deleted_at IS NULL;",
+                "SELECT current_spec_generation,observed_state,mode FROM vms WHERE id=? AND deleted_at IS NULL;",
                 [.text(request.vmID)]).first else {
                 throw StateStoreError.notFound("vm \(request.vmID)")
             }
-            guard vm.text("observed_state") == VMObservedState.stopped.rawValue,
+            // A confirmed-failed persistent VM starts again (C09E) once every
+            // earlier run is confirmed terminated and owns nothing; the new
+            // run repeats admission and grant revalidation. TerminationUnknown
+            // never qualifies.
+            let failedPersistent = vm.text("observed_state") == VMObservedState.failed.rawValue
+                && vm.text("mode") != VMMode.job.rawValue
+            let restartable = try failedPersistent
+                && releasedFailedRunOwnership(vmID: request.vmID)
+            guard vm.text("observed_state") == VMObservedState.stopped.rawValue || restartable,
                   let generation = vm.integer("current_spec_generation") else {
                 throw StateStoreError.invalidInput("VM must be stopped before start")
             }
@@ -2849,6 +2857,20 @@ public actor StateStore {
                     [.text(idempotencyExpiresAt), .text(operationID)])
             }
         }
+    }
+
+    /// Every run of the VM is confirmed terminated, and none still holds a
+    /// lease or reservation.
+    private func releasedFailedRunOwnership(vmID: String) throws -> Bool {
+        try database.scalarInt(
+            """
+            SELECT
+              (SELECT count(*) FROM runs WHERE vm_id=? AND termination_confirmed_at IS NULL)
+              + (SELECT count(*) FROM leases l JOIN runs r ON r.id=l.run_id
+                 WHERE r.vm_id=? AND l.released_at IS NULL)
+              + (SELECT count(*) FROM reservations s JOIN runs r ON r.id=s.run_id
+                 WHERE r.vm_id=? AND s.released_at IS NULL);
+            """, [.text(vmID), .text(vmID), .text(vmID)]) == 0
     }
 
     public func confirmLifecycleTermination(

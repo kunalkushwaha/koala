@@ -477,6 +477,11 @@ private struct ShareLifecycleReport: Codable {
     let inspection: ShareInspectionView
     let outsideBytes: Int64
     let outsidePath: String
+    /// C09E: the private-disk marker and share marker read after a restart
+    /// that followed the confirmed crash.
+    let diskMarker: String?
+    let diskReadbackAfterRecover: String?
+    let shareReadbackAfterRecover: String?
 }
 
 private struct SandboxDecision: Codable {
@@ -1932,6 +1937,11 @@ private struct Runner {
         guard let third = await start("start-after-restore") else {
             throw FixtureError.invalid("start after restore")
         }
+        // C09E: a marker on the VM's private disk must survive the crash.
+        let diskMarker = "koala-disk-\(UUID().uuidString.lowercased().prefix(8))"
+        try await exec("write-disk-marker", runID: third,
+                       "set -e; mkdir -p /var/lib/koala-c09e; " +
+                       "echo \(diskMarker) > /var/lib/koala-c09e/disk-marker; sync")
         let process = try await environment.productionRuntime.inspect(runID: third)
         guard kill(process.pid, SIGKILL) == 0 else { throw POSIXError(.ESRCH) }
         for _ in 0..<400 where kill(process.pid, 0) == 0 {
@@ -1946,14 +1956,23 @@ private struct Runner {
             name: "recover",
             outcome: recovered.map { "\($0.state.rawValue):\($0.error ?? "-")" }.joined(separator: ","),
             vmState: await vmState()))
-        _ = await start("start-after-recover")
+        // C09E: the confirmed-failed VM starts again, revalidated, with data intact.
+        if let restarted = await start("start-after-recover") {
+            try await exec("read-after-recover", runID: restarted,
+                "set -e; cat /var/lib/koala-c09e/disk-marker > /out/disk-after-recover; " +
+                "cat /out/marker > /out/share-after-recover; sync")
+            try await stop("stop-after-recover", runID: restarted)
+        }
 
         let report = ShareLifecycleReport(
             schemaVersion: 1, sharePath: sharePath, marker: marker, steps: steps,
             readback: try Self.readNoFollow(sharePath + "/readback"),
             markerAfterCrash: try Self.readNoFollow(sharePath + "/marker"),
             killedWorkerPID: process.pid, runIDs: runIDs, inspection: inspection,
-            outsideBytes: 16 << 20, outsidePath: outsidePath)
+            outsideBytes: 16 << 20, outsidePath: outsidePath,
+            diskMarker: diskMarker,
+            diskReadbackAfterRecover: try? Self.readNoFollow(sharePath + "/disk-after-recover"),
+            shareReadbackAfterRecover: try? Self.readNoFollow(sharePath + "/share-after-recover"))
         try Self.write(report, to: output.appendingPathComponent("share-lifecycle.json"))
         return report
     }

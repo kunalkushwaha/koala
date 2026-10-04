@@ -253,3 +253,48 @@ private func start(
         (vm.observedState == .stopped && operation.state == .succeeded)
             || (vm.observedState == .deleting && operation.state == .cancelled))
 }
+
+@Test func confirmedFailedPersistentVMStartsAgainWithFreshAdmission() async throws {
+    let directory = try root("restart-failed")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StateStore(root: directory)
+    let capacity = AdmissionCapacity(
+        physicalMemoryBytes: 1_000_000, memoryReserveBytes: 0,
+        filesystemCapacityBytes: 1_000_000, filesystemAvailableBytes: 1_000_000,
+        diskReserveBytes: 0)
+    func again(_ id: String, run: String) async throws -> RunSnapshot {
+        try await store.beginAdmittedRun(RunCreation(
+            id: run, vmID: id, operationID: "start-\(run)",
+            ownerInstanceID: "owner-2", createdAt: later, leases: [], reservations: [
+                RunReservation(id: "guest-\(run)", kind: .guestMemory, bytes: 512),
+                RunReservation(id: "overhead-\(run)", kind: .hostOverhead, bytes: 128),
+                RunReservation(id: "growth-\(run)", kind: .diskGrowth, bytes: 64),
+            ]), capacity: capacity)
+    }
+
+    // A crashed run confirmed absent: the VM is Failed and owns nothing.
+    try await create(store, id: "crashed")
+    try await start(store, id: "crashed")
+    _ = try await store.markRunReady(runID: "run-crashed", ownerInstanceID: "owner", completedAt: time)
+    _ = try await store.beginStop(LifecycleOperationRequest(
+        id: "stop-crashed", vmID: "crashed", runID: "run-crashed", kind: "stop", createdAt: time))
+    let failed = try await store.confirmLifecycleTermination(
+        runID: "run-crashed", ownerInstanceID: "owner", at: later,
+        evidence: Data("{\"source\":\"test\"}".utf8), operationID: "stop-crashed",
+        disposition: .failed, failureCode: "WORKER_LOST")
+    #expect(failed.observedState == .failed)
+    let restarted = try await again("crashed", run: "run-crashed-2")
+    #expect(restarted.liveReservationBytes == 704)
+    #expect(try await store.vm(id: "crashed").observedState == .starting)
+
+    // Unconfirmed termination keeps the VM unstartable.
+    try await create(store, id: "uncertain")
+    try await start(store, id: "uncertain")
+    _ = try await store.markRunReady(runID: "run-uncertain", ownerInstanceID: "owner", completedAt: time)
+    _ = try await store.beginStop(LifecycleOperationRequest(
+        id: "stop-uncertain", vmID: "uncertain", runID: "run-uncertain", kind: "stop", createdAt: time))
+    _ = try await store.recordTerminationUnknown(
+        runID: "run-uncertain", ownerInstanceID: "owner", operationID: "stop-uncertain",
+        errorCode: "WORKER_UNREACHABLE", recordedAt: later)
+    await #expect(throws: StateStoreError.self) { _ = try await again("uncertain", run: "run-uncertain-2") }
+}

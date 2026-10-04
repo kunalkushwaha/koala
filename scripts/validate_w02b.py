@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import re
 import pathlib
 import sys
 
@@ -47,7 +48,9 @@ wire = (evidence / "websocket-wire-tests.txt").read_text()
 bridge = (evidence / "worker-bridge-tests.txt").read_text()
 full = (evidence / "full-swift-test.txt").read_text()
 release = (evidence / "release-build.txt").read_text()
-require("8 tests" in wire and "passed" in wire, "raw WebSocket suite did not pass")
+# At least the 8 W02B wire tests; later tasks add transport tests to the suite.
+wire_run = re.search(r"Test run with (\d+) tests .* passed", wire)
+require(wire_run is not None and int(wire_run.group(1)) >= 8, "raw WebSocket suite did not pass")
 require("2 tests" in bridge and "passed" in bridge, "worker bridge suite did not pass")
 require("Test run with" in full and "passed" in full, "full Swift suite did not pass")
 require(

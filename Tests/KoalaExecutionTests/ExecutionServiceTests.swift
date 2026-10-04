@@ -6,6 +6,7 @@ import KoalaConfiguration
 @testable import KoalaExecution
 import KoalaManager
 import KoalaResources
+import KoalaTransfer
 import KoalaWorker
 import Testing
 
@@ -862,4 +863,22 @@ private func stableUUID(_ input: String) -> String {
     let primary = try #require(try await fixture.store.primaryExecution(runID: run.id))
     #expect(try await fixture.store.execution(id: primary.id).reason == .startFailed)
     #expect(await worker.counts().1 >= 1)
+}
+
+@Test func transferOpenerResolvesOnlyTheCurrentReadyWorker() async throws {
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: TestExecutions())
+    let vm = try #require(try await fixture.store.recoveryInventory().first).vm
+    let target = try await WorkerTransferChannelOpener.lifecycleTarget(
+        fixture.manager, vmID: vm.id, runID: fixture.handle.runID)
+    #expect(target == WorkerTransferTarget(
+        streamSocket: fixture.handle.streamSocket, reconnectSecret: fixture.handle.reconnectSecret,
+        runID: fixture.handle.runID, workerInstanceID: fixture.handle.workerInstanceID))
+    await #expect(throws: (any Error).self) {
+        _ = try await WorkerTransferChannelOpener.lifecycleTarget(
+            fixture.manager, vmID: vm.id, runID: "run-stale")
+    }
+    await #expect(throws: (any Error).self) {
+        _ = try await WorkerTransferChannelOpener.lifecycleTarget(
+            fixture.manager, vmID: "vm-missing", runID: fixture.handle.runID)
+    }
 }

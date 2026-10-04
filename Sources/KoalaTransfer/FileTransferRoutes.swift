@@ -118,6 +118,10 @@ public enum FileTransferRoutes {
             return failure(409, "TRANSFER_DIRECTION", request)
         case FileTransferServiceError.channelLost:
             return failure(409, "TRANSFER_CHANNEL_LOST", request)
+        case FileTransferServiceError.busy:
+            return .failure(status: 429, code: "TRANSFER_BUSY",
+                            message: "No transfer capacity is available; retry later.",
+                            retryable: true, requestID: request.requestID)
         case let error as TransferError:
             return failure(400, error.code, request)
         default:

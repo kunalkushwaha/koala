@@ -274,7 +274,16 @@ public final class WorkerStreamServer: @unchecked Sendable {
                 let body = try await Self.readFrame(connection)
                 if Self.isTransferAttach(body) {
                     guard let transfers else { return }
-                    let (request, response) = try await transfers.attach(body)
+                    let request: WorkerTransferAttachRequest
+                    let response: WorkerTransferAttachResponse
+                    do {
+                        (request, response) = try await transfers.attach(body)
+                    } catch WorkerError.invalidPhase("transfer busy") {
+                        // Refused only after authentication: a retry hint, not a claim.
+                        try? await Self.writeFrame(
+                            WorkerTransferEndpoint.busyHint, to: connection)
+                        return
+                    }
                     let encoder = JSONEncoder()
                     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
                     do {

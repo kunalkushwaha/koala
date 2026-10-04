@@ -223,8 +223,9 @@ public final class LocalAPIServer: @unchecked Sendable {
     private func targetsAttach(_ head: HTTPRequestHead) -> Bool {
         let path = URLComponents(string: "http://koala.invalid\(head.uri)")?.path
         let parts = path?.split(separator: "/")
-        return parts?.count == 4 && parts?[0] == "v1"
-            && parts?[1] == "executions" && parts?[3] == "attach"
+        guard let parts, parts.count == 4, parts[0] == "v1" else { return false }
+        return (parts[1] == "executions" && parts[3] == "attach")
+            || (parts[1] == "file-transfers" && parts[3] == "stream")
     }
 
     private func validWebSocketKey(_ values: [String]) -> Bool {
@@ -612,6 +613,13 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
     private var pendingOperations = 0
     private var unwritableSince: NIODeadline?
     private var closing = false
+    /// Client messages are delivered to the session one at a time, in
+    /// arrival order; stdin bytes and transfer frames are order-sensitive.
+    private var receiveTail: EventLoopFuture<Void>?
+    private var readingPaused = false
+    private static let pendingLimit = 16
+    /// Frames already decoded when reading pauses may still arrive.
+    private static let pausedPendingLimit = 64
 
     init(session: any LocalWebSocketSession) { self.session = session }
 
@@ -653,13 +661,11 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
         switch frame.opcode {
         case .binary:
             let bytes = Data(buffer: frame.unmaskedData)
-            guard bytes.count <= (64 << 10) + 1 else {
+            guard bytes.count <= session.maximumBinaryFrameBytes else {
                 close(context, code: .messageTooLarge)
                 return
             }
-            runMany(context) {
-                try await self.session.receive(.binary(bytes))
-            }
+            runReceive(context, .binary(bytes))
         case .text:
             let bytes = Data(buffer: frame.unmaskedData)
             guard bytes.count <= 256 << 10,
@@ -667,9 +673,7 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
                 close(context, code: .dataInconsistentWithMessage)
                 return
             }
-            runMany(context) {
-                try await self.session.receive(.text(bytes))
-            }
+            runReceive(context, .text(bytes))
         case .ping:
             let payload = frame.unmaskedData
             guard payload.readableBytes <= 125 else {
@@ -716,29 +720,57 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
         }
     }
 
+    private func runReceive(_ context: ChannelHandlerContext, _ message: LocalWebSocketInbound) {
+        let loop = context.eventLoop
+        let session = self.session
+        let previous = receiveTail ?? loop.makeSucceededVoidFuture()
+        var started: EventLoopFuture<[LocalWebSocketOutbound]>!
+        runMany(context, start: { operation in
+            started = previous.flatMap { loop.makeFutureWithTask(operation) }
+            return started
+        }) {
+            try await session.receive(message)
+        }
+        if let started { receiveTail = started.map { _ in () }.recover { _ in () } }
+    }
+
     private func runMany(
         _ context: ChannelHandlerContext,
         completion: @escaping @Sendable () -> Void = {},
+        start: ((@escaping @Sendable () async throws -> [LocalWebSocketOutbound])
+            -> EventLoopFuture<[LocalWebSocketOutbound]>)? = nil,
         operation: @escaping @Sendable () async throws -> [LocalWebSocketOutbound]
     ) {
-        guard pendingOperations < 16 else {
+        let pauses = session.pausesReadingWhenBusy
+        guard pendingOperations < (pauses ? Self.pausedPendingLimit : Self.pendingLimit) else {
             close(context, code: .policyViolation)
             return
         }
         pendingOperations += 1
+        if pauses, !readingPaused, pendingOperations >= Self.pendingLimit {
+            readingPaused = true
+            context.channel.setOption(ChannelOptions.autoRead, value: false).whenComplete { _ in }
+        }
         let eventContext = EventLoopContext(context)
-        context.eventLoop.makeFutureWithTask(operation).whenComplete {
+        let future = start?(operation) ?? context.eventLoop.makeFutureWithTask(operation)
+        future.whenComplete {
             [weak self, eventContext] result in
             guard let self else { return }
             let context = eventContext.value
             self.pendingOperations -= 1
+            if self.readingPaused, self.pendingOperations < Self.pendingLimit / 2 {
+                self.readingPaused = false
+                context.channel.setOption(ChannelOptions.autoRead, value: true).whenComplete { _ in }
+                context.read()
+            }
             completion()
             switch result {
             case .success(let outputs):
                 outputs.forEach { self.write($0, context: context) }
                 context.flush()
-            case .failure:
-                self.close(context, code: .unexpectedServerError)
+            case .failure(let error):
+                self.close(context, code: error is LocalWebSocketSessionFinished
+                    ? .normalClosure : .unexpectedServerError)
             }
         }
     }

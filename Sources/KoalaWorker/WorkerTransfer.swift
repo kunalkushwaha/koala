@@ -167,6 +167,10 @@ public enum TransferAgentFraming {
 /// socket and the guest agent.
 public actor WorkerTransferEndpoint {
     public static let maximumActiveTransfers = 4
+    /// Sent instead of an attach response when an authenticated attach finds
+    /// no free slot. Unauthenticated: clients treat it only as a retry hint.
+    public static let busyHint = Data(
+        #"{"code":"TRANSFER_BUSY","schemaVersion":1,"type":"transfer-rejected"}"#.utf8)
     public static let stateDirectory = "/var/lib/koala/transfers"
 
     private let runID: String

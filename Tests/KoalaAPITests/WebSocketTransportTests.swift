@@ -393,3 +393,168 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     #expect(utf8Close.0 == 8)
     #expect(utf8Close.1 == [3, 239])
 }
+
+// MARK: Ordering, per-session limits, routing and normal close (W04A2B2)
+
+/// Records messages with jittered processing time; sessions must still see
+/// them in arrival order.
+private actor OrderingSession: LocalWebSocketSession {
+    private(set) var received: [UInt8] = []
+    private var pollsAfterFinish = 0
+    let finishAfter: Int
+
+    init(finishAfter: Int) { self.finishAfter = finishAfter }
+
+    nonisolated var maximumBinaryFrameBytes: Int { 65_552 }
+
+    func attached() async throws -> LocalWebSocketOutbound { .text(Data(#"{"kind":"attached"}"#.utf8)) }
+
+    func receive(_ message: LocalWebSocketInbound) async throws -> [LocalWebSocketOutbound] {
+        guard case .binary(let data) = message, let first = data.first else { return [] }
+        try await Task.sleep(for: .milliseconds(Int.random(in: 0...15)))
+        received.append(first)
+        return []
+    }
+
+    func poll() async throws -> [LocalWebSocketOutbound] {
+        guard received.count >= finishAfter else { return [] }
+        pollsAfterFinish += 1
+        if pollsAfterFinish == 1 { return [.text(Data(#"{"kind":"completed"}"#.utf8))] }
+        throw LocalWebSocketSessionFinished()
+    }
+
+    func detach() async {}
+}
+
+private struct FixedAttacher: LocalWebSocketAttaching {
+    let session: OrderingSession
+    func attach(_ request: APIRequest) async -> LocalWebSocketAttachResult { .accepted(session) }
+}
+
+private func transferHandshake(_ descriptor: Int32, path: String) throws -> String {
+    let request = [
+        "GET \(path) HTTP/1.1", "Host: koala", "Upgrade: websocket", "Connection: Upgrade",
+        "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "", "",
+    ].joined(separator: "\r\n")
+    try sendAll(Array(request.utf8), descriptor)
+    return String(decoding: try readUntil(Array("\r\n\r\n".utf8), descriptor), as: UTF8.self)
+}
+
+@Test func messagesReachTheSessionInArrivalOrderAndFinishNormally() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kw4o-\(UUID().uuidString.prefix(8))")
+    let socketURL = root.appendingPathComponent("api.sock")
+    let session = OrderingSession(finishAfter: 15)
+    let server = LocalAPIServer(
+        socketURL: socketURL, router: APIRouter(routes: []),
+        webSockets: RoutingWebSocketAttacher(["v1/file-transfers": FixedAttacher(session: session)]))
+    try server.start()
+    defer { server.stop(); try? FileManager.default.removeItem(at: root) }
+    let descriptor = try connectUnix(socketURL.path)
+    defer { Darwin.close(descriptor) }
+    #expect(try transferHandshake(descriptor, path: "/v1/file-transfers/t1/stream?runId=r")
+        .hasPrefix("HTTP/1.1 101"))
+    _ = try readServerFrame(descriptor)
+    for index in 0..<15 {
+        try sendAll(maskedFrame(opcode: 2, payload: [UInt8(index)] + [UInt8](repeating: 1, count: 100)),
+                    descriptor)
+    }
+    let completed = try readServerFrame(descriptor)
+    #expect(completed.0 == 1)
+    let close = try readServerFrame(descriptor)
+    #expect(close.0 == 8 && close.1 == [3, 232], "normal closure after the session finished")
+    #expect(await session.received == Array(0..<15))
+}
+
+@Test func sessionsDeclareTheirBinaryLimitAndUnknownStreamsAreRefused() throws {
+    let root = URL(fileURLWithPath: "/tmp/kw4l-\(UUID().uuidString.prefix(8))")
+    let socketURL = root.appendingPathComponent("api.sock")
+    let server = LocalAPIServer(
+        socketURL: socketURL, router: APIRouter(routes: []),
+        webSockets: RoutingWebSocketAttacher([
+            "v1/file-transfers": FixedAttacher(session: OrderingSession(finishAfter: 99)),
+        ]))
+    try server.start()
+    defer { server.stop(); try? FileManager.default.removeItem(at: root) }
+
+    var descriptor = try connectUnix(socketURL.path)
+    _ = try transferHandshake(descriptor, path: "/v1/file-transfers/t1/stream?runId=r")
+    _ = try readServerFrame(descriptor)
+    try sendAll(maskedFrame(opcode: 2, payload: [UInt8](repeating: 0, count: 65_552)), descriptor)
+    try sendAll(maskedFrame(opcode: 2, payload: [UInt8](repeating: 0, count: 65_553)), descriptor)
+    let sizeClose = try readServerFrame(descriptor)
+    #expect(sizeClose.0 == 8 && sizeClose.1 == [3, 241], "only the frame over the session limit closes")
+    Darwin.close(descriptor)
+
+    descriptor = try connectUnix(socketURL.path)
+    let refused = try transferHandshake(descriptor, path: "/v1/executions/e1/attach?runId=r&write=false")
+    #expect(refused.hasPrefix("HTTP/1.1 404"), "no attacher is routed for executions here")
+    Darwin.close(descriptor)
+
+    descriptor = try connectUnix(socketURL.path)
+    let other = try transferHandshake(descriptor, path: "/v1/file-transfers/t1/download")
+    #expect(!other.hasPrefix("HTTP/1.1 101"), "only the stream path upgrades")
+    Darwin.close(descriptor)
+}
+
+private actor SlowSession: LocalWebSocketSession {
+    private(set) var received: [UInt8] = []
+    let pauses: Bool
+    let expected: Int
+    private var reported = false
+
+    init(pauses: Bool, expected: Int) { self.pauses = pauses; self.expected = expected }
+
+    nonisolated var pausesReadingWhenBusy: Bool { pauses }
+
+    func attached() async throws -> LocalWebSocketOutbound { .text(Data(#"{"kind":"attached"}"#.utf8)) }
+
+    func receive(_ message: LocalWebSocketInbound) async throws -> [LocalWebSocketOutbound] {
+        guard case .binary(let data) = message, let first = data.first else { return [] }
+        try await Task.sleep(for: .milliseconds(10))
+        received.append(first)
+        return []
+    }
+
+    func poll() async throws -> [LocalWebSocketOutbound] {
+        guard received.count >= expected else { return [] }
+        if reported { throw LocalWebSocketSessionFinished() }
+        reported = true
+        return [.text(Data(#"{"kind":"completed"}"#.utf8))]
+    }
+
+    func detach() async {}
+}
+
+private struct SlowAttacher: LocalWebSocketAttaching {
+    let session: SlowSession
+    func attach(_ request: APIRequest) async -> LocalWebSocketAttachResult { .accepted(session) }
+}
+
+@Test func backpressuredSessionsPauseReadingInsteadOfClosing() async throws {
+    for pauses in [true, false] {
+        let root = URL(fileURLWithPath: "/tmp/kw4p-\(UUID().uuidString.prefix(8))")
+        let socketURL = root.appendingPathComponent("api.sock")
+        let session = SlowSession(pauses: pauses, expected: 60)
+        let server = LocalAPIServer(
+            socketURL: socketURL, router: APIRouter(routes: []),
+            webSockets: RoutingWebSocketAttacher(["v1/file-transfers": SlowAttacher(session: session)]))
+        try server.start()
+        defer { server.stop(); try? FileManager.default.removeItem(at: root) }
+        let descriptor = try connectUnix(socketURL.path)
+        defer { Darwin.close(descriptor) }
+        _ = try transferHandshake(descriptor, path: "/v1/file-transfers/t1/stream?runId=r")
+        _ = try readServerFrame(descriptor)
+        var burst: [UInt8] = []
+        for index in 0..<60 { burst += maskedFrame(opcode: 2, payload: [UInt8(index), 0, 0, 0]) }
+        try? sendAll(burst, descriptor)
+        let next = try readServerFrame(descriptor)
+        if pauses {
+            #expect(next.0 == 1, "the paused session completes")
+            #expect(await session.received == Array(0..<60))
+            let close = try readServerFrame(descriptor)
+            #expect(close.0 == 8 && close.1 == [3, 232])
+        } else {
+            #expect(next.0 == 8 && next.1 == [3, 240], "execution streams keep the 1008 bound")
+        }
+    }
+}

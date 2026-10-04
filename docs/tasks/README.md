@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04A1, W04A2A, W04A2B1, W05 (W05A1–W05A2, W05B1–W05B2), W06A and W07A are Complete**; phases 1 and 2 are closed. Gaps found along the way are tracked as [C09D](C09D.md) and [C09E](C09E.md).
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04A (W04A1, W04A2A, W04A2B1, W04A2B2), W05 (W05A1–W05A2, W05B1–W05B2), W06A and W07A are Complete**; phases 1 and 2 are closed. Gaps found along the way are tracked as [C09D](C09D.md) and [C09E](C09E.md).
 
-Next: **W04A** (durable file transfers), **W06B** (secret delivery), **W07B** (CLI), **W08A** (logs/audit) and **S01A** (network policy) are ready; they lead to W09, S01–S04 and the release phase.
+Next: **W04B** (safe host materialization and real copy proof), **W06B** (secret delivery), **W07B** (CLI), **W08A** (logs/audit) and **S01A** (network policy) are ready; they lead to W09, S01–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 

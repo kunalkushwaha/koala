@@ -402,3 +402,41 @@ private func waitForBytes(_ service: FileTransferService, _ id: String,
     }
     return try await service.status(id: id)
 }
+
+/// A receiver that reports a precise error and closes while the client is
+/// still sending.
+private actor ReportingThenClosedChannel: TransferChannel {
+    private var sent = 0
+    private var errorDelivered = false
+    func send(_ frame: TransferFrame) async throws {
+        sent += 1
+        if sent > 1 { throw FileTransferServiceError.channelLost }
+    }
+    func receive() async throws -> TransferFrame {
+        guard !errorDelivered else { throw FileTransferServiceError.channelLost }
+        try await Task.sleep(for: .milliseconds(100))
+        errorDelivered = true
+        return .error(code: "TRANSFER_EXISTS")
+    }
+    func close() async {}
+}
+
+private struct ReportingOpener: TransferChannelOpening {
+    func open(_ transfer: FileTransferRecord) async throws -> any TransferChannel {
+        ReportingThenClosedChannel()
+    }
+}
+
+@Test func aFailedSendKeepsTheReceiversPreciseError() async throws {
+    let h = try await Harness(); defer { h.remove() }
+    let service = FileTransferService(store: h.store, channels: ReportingOpener())
+    let id = try await service.create(vmID: h.vmID, body: h.body(), idempotencyKey: nil).transfer.id
+    _ = try await service.openToGuest(id: id, runID: h.runID)
+    let frames = tree()
+    try await service.pushToGuest(id: id, frame: frames[0])
+    await #expect(throws: FileTransferServiceError.channelLost) {
+        try await service.pushToGuest(id: id, frame: frames[1])
+    }
+    let record = try await service.status(id: id)
+    #expect(record.state == .failed && record.errorCode == "TRANSFER_EXISTS")
+}

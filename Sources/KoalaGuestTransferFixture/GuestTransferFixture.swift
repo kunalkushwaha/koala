@@ -2,6 +2,7 @@ import ContainerizationEXT4
 import CryptoKit
 import Darwin
 import Foundation
+import KoalaAPI
 @_spi(Testing) import KoalaCore
 import KoalaTransfer
 @_spi(Testing) import KoalaWorker
@@ -12,6 +13,7 @@ import SystemPackage
 //
 //   koala-guest-transfer-fixture host OUTPUT AGENT FAULT_AGENT
 //   koala-guest-transfer-fixture lean OUTPUT F02 EXEC_STATUS AGENT
+//   koala-guest-transfer-fixture job OUTPUT F02 EXEC_STATUS AGENT BUSYBOX
 
 private enum FixtureError: Error, CustomStringConvertible {
     case invalid(String)
@@ -417,22 +419,43 @@ private struct LeanGuest {
     let backend: ContainerizationVZBackend
     let runID: String
 
-    static func boot(output: URL, f02: URL, execStatus: URL, agent: URL) async throws -> LeanGuest {
-        let root = output.appendingPathComponent("lean", isDirectory: true)
+    static func filesystem(_ url: URL, files: [(String, URL)]) throws {
+        let formatter = try EXT4.Formatter(
+            FilePath(url.path), minDiskSize: 256 * 1024 * 1024, journal: .default)
+        for (path, source) in files {
+            let stream = InputStream(data: try Data(contentsOf: source)); stream.open()
+            defer { stream.close() }
+            try formatter.create(path: FilePath(path), mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: stream)
+        }
+        try formatter.close()
+        guard chmod(url.path, 0o600) == 0 else { throw FixtureError.invalid("chmod \(url.path)") }
+    }
+
+    /// Environment layout: helpers in the writable layer. Job layout
+    /// (`busybox` given): helpers only on a read-only control filesystem at
+    /// `/run/koala-control`.
+    static func boot(output: URL, f02: URL, execStatus: URL, agent: URL,
+                     busybox: URL? = nil, name: String = "lean") async throws -> LeanGuest {
+        let root = output.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let initial = f02.appendingPathComponent("init.ext4")
         let writable = root.appendingPathComponent("writable.ext4")
-        let formatter = try EXT4.Formatter(
-            FilePath(writable.path), minDiskSize: 256 * 1024 * 1024, journal: .default)
-        for (source, name) in [(execStatus, "koala-exec-status"), (agent, "koala-transfer")] {
-            let stream = InputStream(data: try Data(contentsOf: source)); stream.open()
-            defer { stream.close() }
-            try formatter.create(
-                path: FilePath("/diff/usr/local/sbin/\(name)"),
-                mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: stream)
+        var control: URL?
+        if let busybox {
+            try filesystem(writable, files: [])
+            let path = root.appendingPathComponent("control.ext4")
+            try filesystem(path, files: [
+                ("/bin/busybox", busybox), ("/bin/sh", busybox),
+                ("/usr/local/sbin/koala-exec-status", execStatus),
+                ("/usr/local/sbin/koala-transfer", agent),
+            ])
+            control = path
+        } else {
+            try filesystem(writable, files: [
+                ("/diff/usr/local/sbin/koala-exec-status", execStatus),
+                ("/diff/usr/local/sbin/koala-transfer", agent),
+            ])
         }
-        try formatter.close()
-        guard chmod(writable.path, 0o600) == 0 else { throw FixtureError.invalid("chmod writable") }
         let kernel = f02.appendingPathComponent("vmlinux.container")
         let base = f02.appendingPathComponent("base.ext4")
         let digest = "sha256:" + String(repeating: "e", count: 64)
@@ -442,6 +465,8 @@ private struct LeanGuest {
             initialFilesystemPath: initial.path,
             initialFilesystemIdentity: try .capture(path: initial.path),
             rootFilesystemPath: base.path, rootFilesystemIdentity: try .capture(path: base.path),
+            controlFilesystemPath: control?.path,
+            controlFilesystemIdentity: try control.map { try .capture(path: $0.path) },
             writableFilesystemPath: writable.path,
             writableFilesystemIdentity: try .capture(path: writable.path),
             cpuCount: 1, memoryMiB: 512, bootTimeoutSeconds: 30)
@@ -618,6 +643,201 @@ private func runLean(output: URL, f02: URL, execStatus: URL, agent: URL) async t
     return results
 }
 
+// MARK: Job mode: the client API over a real LocalAPIServer
+
+private func runJob(output: URL, f02: URL, execStatus: URL, agent: URL,
+                    busybox: URL) async throws -> [CaseResult] {
+    diagnostic("job: booting")
+    let guest = try await LeanGuest.boot(output: output, f02: f02, execStatus: execStatus,
+                                         agent: agent, busybox: busybox, name: "job")
+    diagnostic("job: ready")
+    var results: [CaseResult] = []
+    func record(_ name: String, _ passed: Bool, _ detail: String) {
+        diagnostic("\(passed ? "PASS" : "FAIL") \(name): \(detail)")
+        results.append(CaseResult(name: name, passed: passed, detail: detail))
+    }
+    let helper = try await guest.sh(
+        "[ ! -e /usr/local/sbin/koala-transfer ] && [ -x /run/koala-control/usr/local/sbin/koala-transfer ]")
+    record("job-control-helper", helper == 0, "control-only helper check=\(helper ?? -1)")
+
+    let ledger = try await Ledger(root: output.appendingPathComponent("job/state"), runID: guest.runID)
+    guard let transferBackend = guest.worker.transferBackend else {
+        throw FixtureError.invalid("worker has no transfer backend")
+    }
+    let relay = try Relay(runID: guest.runID, backend: transferBackend)
+    defer { relay.stop() }
+    let server = FileTransferServer(store: ledger.store, channels: relay.opener)
+
+    // A transfer left streaming by a previous manager is failed at startup.
+    let interrupted = try await server.service.create(
+        vmID: ledger.vmID, body: ledger.body("to-guest", "/work/lost"), idempotencyKey: nil).transfer.id
+    _ = try await ledger.store.advanceFileTransfer(
+        id: interrupted, state: .streaming, acknowledgedBytes: 0, acknowledgedEntries: 0,
+        at: createdAt)
+    let recovered = try await server.recover()
+
+    let apiSocket = relay.socketRoot.appendingPathComponent("api.sock")
+    var api = LocalAPIServer(
+        socketURL: apiSocket, router: APIRouter(routes: server.routes),
+        webSockets: RoutingWebSocketAttacher(["v1/file-transfers": server.streams]))
+    try api.start()
+    defer { api.stop() }
+    let lost = try httpRequest(apiSocket, method: "GET", path: "/v1/file-transfers/\(interrupted)")
+    record("job-startup-recovery",
+           recovered.map(\.id) == [interrupted] && lost.json["state"] as? String == "failed"
+               && lost.json["errorCode"] as? String == "TRANSFER_INTERRUPTED",
+           "recovered=\(recovered.count) state=\(lost.json["state"] ?? "-")")
+
+    _ = try await guest.sh("mkdir -p /work")
+    let tree = Tree.mixed()
+    let frames = tree.frames()
+    func wire(_ frame: TransferFrame, _ socket: RawWebSocket) throws {
+        if case .content = frame { try socket.sendBinary(frame.encodedContent()!) }
+        else { try socket.sendText(try frame.encodedMetadata()!) }
+    }
+    func create(_ direction: String, _ path: String) throws -> (HTTPResult, String) {
+        let created = try httpRequest(apiSocket, method: "POST",
+                                      path: "/v1/vms/\(ledger.vmID)/file-transfers",
+                                      body: ledger.body(direction, path))
+        return (created, created.json["transferId"] as? String ?? "")
+    }
+    func streamPath(_ id: String, run: String? = nil) -> String {
+        "/v1/file-transfers/\(id)/stream?runId=\(run ?? ledger.runID)"
+    }
+
+    // Create, attach, disconnect mid-file, reattach at the resume point, finish.
+    let (created, toGuest) = try create("to-guest", "/work/api-in")
+    var negatives: [String] = []
+    if case .failure(let r) = try RawWebSocket.open(apiSocket, path: streamPath(toGuest, run: "other")) {
+        negatives.append("\(r.status) \(r.errorCode ?? "-")")
+    }
+    if case .failure(let r) = try RawWebSocket.open(apiSocket, path: streamPath(UUID().uuidString.lowercased())) {
+        negatives.append("\(r.status) \(r.errorCode ?? "-")")
+    }
+    if case .failure(let r) = try RawWebSocket.open(apiSocket, path: streamPath(toGuest) + "&cursor=1") {
+        negatives.append("\(r.status) \(r.errorCode ?? "-")")
+    }
+    guard case .success(let first) = try RawWebSocket.open(apiSocket, path: streamPath(toGuest)) else {
+        throw FixtureError.invalid("to-guest attach refused")
+    }
+    let attached = try first.receiveText(until: ["attached"]).last ?? [:]
+    for frame in frames.prefix(4) { try wire(frame, first) }
+    _ = try first.receiveText(until: ["ack"])
+    if case .failure(let r) = try RawWebSocket.open(apiSocket, path: streamPath(toGuest)) {
+        negatives.append("\(r.status) \(r.errorCode ?? "-")")
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    var resumedAt: Int?
+    var openPath: String?
+    var outcome: [[String: Any]] = []
+    do {
+        let firstDescriptor = first.descriptor
+        _ = shutdown(firstDescriptor, SHUT_RDWR)
+        try await Task.sleep(for: .milliseconds(500))
+        let reopened = try retryingOpen(apiSocket, streamPath(toGuest))
+        guard case .success(let second) = reopened else {
+            if case .failure(let r) = reopened {
+                throw FixtureError.invalid("reattach refused \(r.status) \(r.errorCode ?? "-")")
+            }
+            throw FixtureError.invalid("reattach refused")
+        }
+        let resumed = try second.receiveText(until: ["attached"]).last ?? [:]
+        resumedAt = resumed["openEntryOffset"] as? Int
+        openPath = resumed["openEntryPath"] as? String
+        for frame in frames.dropFirst(4) { try wire(frame, second) }
+        outcome = try second.receiveText(until: ["completed", "error"])
+    }
+    let status = try httpRequest(apiSocket, method: "GET", path: "/v1/file-transfers/\(toGuest)")
+    record("job-api-to-guest-resume",
+           created.status == 202 && attached["kind"] as? String == "attached"
+               && resumedAt == 131_072 && openPath == "d/big.bin"
+               && outcome.last?["kind"] as? String == "completed"
+               && outcome.last?["manifestDigest"] as? String == tree.digest
+               && status.json["state"] as? String == "completed",
+           "created=\(created.status) resumed=\(resumedAt ?? -1) at=\(openPath ?? "-") " +
+           "outcome=\(outcome.last?["kind"] ?? "-") state=\(status.json["state"] ?? "-")")
+    record("job-api-attach-refusals",
+           negatives == ["409 STALE_RUN", "404 NOT_FOUND", "400 INVALID_ARGUMENT", "409 TRANSFER_ATTACHED"],
+           negatives.joined(separator: ", "))
+
+    // From the guest over the client stream, with acknowledgements.
+    let (_, fromGuest) = try create("from-guest", "/work/api-in")
+    guard case .success(let pull) = try retryingOpen(apiSocket, streamPath(fromGuest)) else {
+        throw FixtureError.invalid("from-guest attach refused")
+    }
+    var back = Tree()
+    var current: String?
+    var manifest: String?
+    var offset = 0
+    while manifest == nil {
+        let frame = try pull.receive()
+        if frame.opcode == 2 {
+            let data = frame.payload
+            if let current { back.contents[current, default: Data()].append(data.dropFirst(16)) }
+            offset += data.count - 16
+            try pull.sendText(try TransferFrame.ack(bytes: Int64(offset),
+                                                    entries: Int64(back.entries.count)).encodedMetadata()!)
+        } else if frame.opcode == 1 {
+            // `attached`, `ack` and outcome frames are not W04A1 frames.
+            guard let decoded = try? TransferFrame.decodeMetadata(frame.payload) else { continue }
+            switch decoded {
+            case .entry(let entry):
+                back.entries.append(entry)
+                if entry.type == .regular { current = entry.path; back.contents[entry.path] = Data() }
+            case .manifest(let digest, _, _):
+                manifest = digest
+            default: break
+            }
+        } else if frame.opcode == 8 { break }
+    }
+    try pull.sendText(try TransferFrame.manifestAck(digest: manifest ?? "").encodedMetadata()!)
+    let pulled = try pull.receiveText(until: ["completed", "error"])
+    record("job-api-from-guest",
+           manifest == tree.digest && back.contents == tree.contents
+               && pulled.last?["kind"] as? String == "completed",
+           "manifest=\(manifest == tree.digest) outcome=\(pulled.last?["kind"] ?? "-")")
+
+    // A burst three times the 4 MiB credit window: the stream is backpressured, not closed.
+    var large = Tree()
+    large.file("large.bin", Data((0..<(12 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 7) }))
+    let (_, bulk) = try create("to-guest", "/work/api-large")
+    guard case .success(let push) = try retryingOpen(apiSocket, streamPath(bulk)) else {
+        throw FixtureError.invalid("large attach refused")
+    }
+    _ = try push.receiveText(until: ["attached"])
+    let started = Date()
+    for frame in large.frames() { try wire(frame, push) }
+    let bulkOutcome = try push.receiveText(until: ["completed", "error"])
+    let seconds = Date().timeIntervalSince(started)
+    let size = try await guest.sh("[ \"$(wc -c < /work/api-large/large.bin)\" -eq \(12 << 20) ]")
+    record("job-api-backpressure",
+           bulkOutcome.last?["kind"] as? String == "completed"
+               && bulkOutcome.last?["manifestDigest"] as? String == large.digest && size == 0,
+           "outcome=\(bulkOutcome.last?["kind"] ?? "-") size-check=\(size ?? -1) " +
+           String(format: "seconds=%.1f", seconds))
+
+    var terminal = "-"
+    if case .failure(let r) = try RawWebSocket.open(apiSocket, path: streamPath(toGuest)) {
+        terminal = "\(r.status) \(r.errorCode ?? "-")"
+    }
+    record("job-api-terminal-refused", terminal == "409 TRANSFER_TERMINAL", terminal)
+
+    let stopped = await guest.worker.stop(force: false, graceSeconds: 20)
+    record("job-worker-stopped", stopped.confirmed, "confirmed=\(stopped.confirmed)")
+    return results
+}
+
+/// Reattaches while the previous stream's release or the worker's slot is pending.
+private func retryingOpen(_ socket: URL, _ path: String) throws -> Result<RawWebSocket, HTTPResult> {
+    var last: Result<RawWebSocket, HTTPResult> = .failure(HTTPResult(status: 0, body: Data()))
+    for _ in 0..<50 {
+        last = try RawWebSocket.open(socket, path: path)
+        if case .success = last { return last }
+        usleep(200_000)
+    }
+    return last
+}
+
 @main
 struct GuestTransferFixture {
     static func main() async {
@@ -632,6 +852,12 @@ struct GuestTransferFixture {
             switch arguments[1] {
             case "host" where arguments.count == 5:
                 cases = try await runHost(output: output, agent: arguments[3], faultAgent: arguments[4])
+            case "job" where arguments.count == 7:
+                cases = try await runJob(
+                    output: output, f02: URL(fileURLWithPath: arguments[3]),
+                    execStatus: URL(fileURLWithPath: arguments[4]),
+                    agent: URL(fileURLWithPath: arguments[5]),
+                    busybox: URL(fileURLWithPath: arguments[6]))
             case "lean" where arguments.count == 6:
                 cases = try await runLean(
                     output: output, f02: URL(fileURLWithPath: arguments[3]),

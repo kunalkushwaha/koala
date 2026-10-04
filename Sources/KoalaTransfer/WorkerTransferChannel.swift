@@ -139,7 +139,7 @@ public enum TransferAgentCodec {
 }
 
 /// Where the worker serving a run's transfers listens.
-public struct WorkerTransferTarget: Sendable {
+public struct WorkerTransferTarget: Sendable, Equatable {
     public let streamSocket: URL
     public let reconnectSecret: Data
     public let runID: String
@@ -182,6 +182,9 @@ public struct WorkerTransferChannelOpener: TransferChannelOpening {
                         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
                         let data = try WorkerControlServer.exchange(
                             try encoder.encode(attach), on: descriptor)
+                        if data == WorkerTransferEndpoint.busyHint {
+                            throw FileTransferServiceError.busy
+                        }
                         let canonical = try StrictJSON.canonicalObject(
                             data, allowedTopLevelKeys: WorkerTransferAttachResponse.keys)
                         let response = try JSONDecoder().decode(

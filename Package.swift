@@ -160,7 +160,7 @@ let package = Package(
         .target(name: "KoalaSandboxSupport"),
         .target(
             name: "KoalaTransfer",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaWorker"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaManager", "KoalaWorker"]
         ),
         .executableTarget(
             name: "KoalaTransferFixture",
@@ -309,7 +309,7 @@ let package = Package(
         .executableTarget(
             name: "KoalaGuestTransferFixture",
             dependencies: [
-                "KoalaCore", "KoalaTransfer", "KoalaWorker",
+                "KoalaAPI", "KoalaCore", "KoalaTransfer", "KoalaWorker",
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]
@@ -453,7 +453,7 @@ let package = Package(
             name: "KoalaExecutionTests",
             dependencies: [
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
-                "KoalaImage", "KoalaManager", "KoalaResources", "KoalaWorker",
+                "KoalaImage", "KoalaManager", "KoalaResources", "KoalaTransfer", "KoalaWorker",
             ]
         ),
         .testTarget(

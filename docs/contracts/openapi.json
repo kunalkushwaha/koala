@@ -547,20 +547,37 @@
     "/v1/file-transfers/{id}/stream": {
       "get": {
         "operationId": "get_v1_file_transfers_id_stream",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "202": {
-            "description": "Accepted"
+          "101": {
+            "description": "Switching Protocols"
           },
           "400": {
             "description": "Invalid request"
           },
+          "404": {
+            "description": "Transfer not found"
+          },
           "409": {
             "description": "Conflict"
+          },
+          "410": {
+            "description": "Transfer expired"
+          },
+          "429": {
+            "description": "Transfer stream capacity exhausted"
           }
         },
+        "x-koala-stream-contract": "file-transfer-websocket.md",
         "x-koala-stream-schema": "websocket-v1"
       },
       "parameters": [

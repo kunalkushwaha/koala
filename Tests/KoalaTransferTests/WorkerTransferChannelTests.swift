@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import KoalaAPI
 @_spi(Testing) import KoalaCore
 import KoalaWorker
 import Testing
@@ -50,6 +51,10 @@ private actor ReferenceAgent: GuestTransferProcess {
 
     private func handle(_ body: Data) {
         if body.first == 5 { cancelled = true; reply(.error(code: "TRANSFER_CANCELLED")); end(); return }
+        if body == Data([4]) {
+            if let receiver { reply(ack(receiver)) }
+            return
+        }
         guard let frame = try? TransferAgentCodec.decode(body) else {
             reply(.error(code: "TRANSFER_PROTOCOL")); end(); return
         }
@@ -175,6 +180,19 @@ private struct Rig {
                                  workerInstanceID: worker)
         }
         return FileTransferService(store: store, channels: opener)
+    }
+
+    func opener() -> WorkerTransferChannelOpener {
+        let socket = socketRoot.appendingPathComponent("stream.sock")
+        let runID = self.runID
+        return WorkerTransferChannelOpener { _, _ in
+            WorkerTransferTarget(streamSocket: socket, reconnectSecret: secret, runID: runID,
+                                 workerInstanceID: "worker-1")
+        }
+    }
+
+    func server(maximumStreams: Int = 8) -> FileTransferServer {
+        FileTransferServer(store: store, channels: opener(), maximumStreams: maximumStreams)
     }
 
     func body(_ direction: String) -> Data {
@@ -339,4 +357,164 @@ private func waitFor(_ service: FileTransferService, _ id: String,
         try await Task.sleep(for: .milliseconds(5))
     }
     #expect(sawCancel, "the agent received the cancel frame")
+}
+
+// MARK: Client stream (W04A2B2)
+
+private func streamRequest(_ id: String, runID: String, query: [String: String]? = nil,
+                           method: String = "GET") -> APIRequest {
+    APIRequest(method: method, path: "/v1/file-transfers/\(id)/stream",
+               query: query ?? ["runId": runID])
+}
+
+private func object(_ output: LocalWebSocketOutbound) -> [String: Any] {
+    guard case .text(let data) = output,
+          let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+    return value
+}
+
+private func rejection(_ result: LocalWebSocketAttachResult) -> (Int, String)? {
+    guard case .rejected(let response) = result,
+          let body = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+          let error = body["error"] as? [String: Any], let code = error["code"] as? String
+    else { return nil }
+    return (response.status, code)
+}
+
+private func session(_ result: LocalWebSocketAttachResult) throws -> any LocalWebSocketSession {
+    guard case .accepted(let value) = result else {
+        throw FileTransferServiceError.invalidRequest("rejected \(String(describing: rejection(result)))")
+    }
+    return value
+}
+
+private func send(_ frame: TransferFrame, to session: any LocalWebSocketSession) async throws {
+    if case .content = frame { _ = try await session.receive(.binary(frame.encodedContent()!)) }
+    else { _ = try await session.receive(.text(try frame.encodedMetadata()!)) }
+}
+
+/// Polls until the session finishes; returns every text object it sent.
+private func drain(_ session: any LocalWebSocketSession) async throws -> [[String: Any]] {
+    var objects: [[String: Any]] = []
+    for _ in 0..<600 {
+        do {
+            objects += try await session.poll().map(object)
+        } catch is LocalWebSocketSessionFinished { return objects }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    return objects
+}
+
+@Test func streamAttachIsValidatedAndAdmittedBeforeUpgrade() async throws {
+    let rig = try await Rig(backend: AgentBackend()); defer { rig.remove() }
+    let server = rig.server(maximumStreams: 1)
+    let id = try await server.service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                             idempotencyKey: nil).transfer.id
+    let streams = server.streams
+    #expect(rejection(await streams.attach(streamRequest(id, runID: rig.runID, method: "POST")))?.0 == 400)
+    #expect(rejection(await streams.attach(streamRequest(id, runID: rig.runID, query: [:])))?.0 == 400)
+    #expect(rejection(await streams.attach(streamRequest(
+        id, runID: rig.runID, query: ["runId": rig.runID, "cursor": "1"])))?.0 == 400)
+    #expect(rejection(await streams.attach(streamRequest(
+        UUID().uuidString.lowercased(), runID: rig.runID)))! == (404, "NOT_FOUND"))
+    #expect(rejection(await streams.attach(streamRequest(id, runID: "other-run")))! == (409, "STALE_RUN"))
+    let first = try session(await streams.attach(streamRequest(id, runID: rig.runID)))
+    #expect(rejection(await streams.attach(streamRequest(id, runID: rig.runID)))! == (409, "TRANSFER_ATTACHED"))
+    let other = try await server.service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                                idempotencyKey: nil).transfer.id
+    #expect(rejection(await streams.attach(streamRequest(other, runID: rig.runID)))! == (429, "TRANSFER_BUSY"))
+    _ = try await server.service.cancel(id: other)
+    await first.detach()
+    #expect(rejection(await streams.attach(streamRequest(other, runID: rig.runID)))! == (409, "TRANSFER_TERMINAL"))
+}
+
+@Test func toGuestStreamCompletesAndResumesAfterReattach() async throws {
+    let rig = try await Rig(backend: AgentBackend()); defer { rig.remove() }
+    let server = rig.server()
+    let id = try await server.service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                             idempotencyKey: nil).transfer.id
+    let frames = tree()
+    let first = try session(await server.streams.attach(streamRequest(id, runID: rig.runID)))
+    #expect(first.maximumBinaryFrameBytes == 65_552)
+    let attached = object(try await first.attached())
+    #expect(attached["kind"] as? String == "attached" && attached["openEntryPath"] is NSNull)
+    for frame in frames.prefix(3) { try await send(frame, to: first) }
+    await first.detach()
+    let second = try session(await server.streams.attach(streamRequest(id, runID: rig.runID)))
+    let resumed = object(try await second.attached())
+    #expect(resumed["openEntryPath"] as? String == "d/a")
+    #expect(resumed["openEntryOffset"] as? Int == 65_536)
+    for frame in frames.dropFirst(3) { try await send(frame, to: second) }
+    let outcome = try await drain(second)
+    #expect(outcome.contains { $0["kind"] as? String == "ack" })
+    let done = try await server.service.status(id: id)
+    #expect(outcome.last?["kind"] as? String == "completed"
+        && outcome.last?["manifestDigest"] as? String == done.manifestDigest && done.state == .completed,
+        "\(outcome) \(done.state) \(done.errorCode ?? "-")")
+}
+
+@Test func malformedClientFramesFailTheTransferAndAreReported() async throws {
+    let rig = try await Rig(backend: AgentBackend()); defer { rig.remove() }
+    let server = rig.server()
+    let id = try await server.service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                             idempotencyKey: nil).transfer.id
+    let stream = try session(await server.streams.attach(streamRequest(id, runID: rig.runID)))
+    _ = try await stream.receive(.text(Data(#"{"kind":"query"}"#.utf8)))
+    let outcome = try await drain(stream)
+    #expect(outcome.last?["kind"] as? String == "error" && outcome.last?["code"] as? String == "TRANSFER_PROTOCOL")
+    #expect(try await server.service.status(id: id).state == .failed)
+}
+
+@Test func fromGuestStreamCompletesAndFailsOnDisconnect() async throws {
+    let frames = tree()
+    let rig = try await Rig(backend: AgentBackend(sending: frames)); defer { rig.remove() }
+    let server = rig.server()
+    let id = try await server.service.create(vmID: rig.vmID, body: rig.body("from-guest"),
+                                             idempotencyKey: nil).transfer.id
+    let stream = try session(await server.streams.attach(streamRequest(id, runID: rig.runID)))
+    var received: [LocalWebSocketOutbound] = []
+    var manifest: String?
+    for _ in 0..<200 where manifest == nil {
+        let batch = try await stream.poll()
+        received += batch
+        for output in batch where object(output)["kind"] as? String == "manifest" {
+            manifest = object(output)["digest"] as? String
+        }
+    }
+    let content = received.compactMap { output -> Data? in
+        if case .binary(let data) = output { return data } else { return nil }
+    }
+    #expect(content.count == 3 && manifest != nil)
+    _ = try await stream.receive(.text(try TransferFrame.ack(bytes: 150_000, entries: 3).encodedMetadata()!))
+    _ = try await stream.receive(.text(try TransferFrame.manifestAck(digest: manifest!).encodedMetadata()!))
+    let outcome = try await drain(stream)
+    #expect(outcome.last?["kind"] as? String == "completed")
+    #expect(try await server.service.status(id: id).state == .completed)
+
+    // A second from-guest transfer whose client leaves fails explicitly.
+    let lost = try await server.service.create(vmID: rig.vmID, body: rig.body("from-guest"),
+                                               idempotencyKey: nil).transfer.id
+    let leaving = try session(await server.streams.attach(streamRequest(lost, runID: rig.runID)))
+    _ = try await leaving.poll()
+    await leaving.detach()
+    let record = try await server.service.status(id: lost)
+    #expect(record.state == .failed && record.errorCode == "TRANSFER_CHANNEL_LOST")
+}
+
+@Test func workerCapacityRefusalReachesTheClientAsBusy() async throws {
+    let rig = try await Rig(backend: AgentBackend()); defer { rig.remove() }
+    let service = rig.service()
+    var channels: [any TransferChannel] = []
+    for _ in 0..<WorkerTransferEndpoint.maximumActiveTransfers {
+        let record = try await service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                              idempotencyKey: nil).transfer
+        channels.append(try await rig.opener().open(record))
+    }
+    let extra = try await service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                         idempotencyKey: nil).transfer
+    await #expect(throws: FileTransferServiceError.busy) { _ = try await rig.opener().open(extra) }
+    let response = FileTransferRoutes.map(FileTransferServiceError.busy,
+                                          APIRequest(method: "GET", path: "/"))
+    #expect(response.status == 429)
+    for channel in channels { await channel.close() }
 }

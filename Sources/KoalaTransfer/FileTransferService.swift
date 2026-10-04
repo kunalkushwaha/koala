@@ -21,6 +21,8 @@ public enum FileTransferServiceError: Error, Equatable, Sendable {
     case wrongDirection
     case staleRun
     case channelLost
+    /// The worker has no free transfer slot; retry later.
+    case busy
 }
 
 /// Where a reconnecting to-guest client must continue: the next entry index
@@ -153,6 +155,14 @@ public actor FileTransferService {
             at: Self.timestamp(now()), retainUntil: retention())
     }
 
+    /// Fails a transfer whose client stream is gone and cannot resume.
+    public func abandon(id: String, code: String) async {
+        guard let record = try? await store.fileTransfer(id: id), !record.state.isTerminal else {
+            return
+        }
+        await fail(id: id, code: code)
+    }
+
     /// Startup recovery: in-flight streams cannot outlive the manager process.
     @discardableResult
     public func recoverInterrupted() async throws -> [FileTransferRecord] {
@@ -232,6 +242,9 @@ public actor FileTransferService {
         }
         do { try await session.channel.send(frame) }
         catch {
+            // The receiver may have closed after reporting a precise error;
+            // let the reader record it before falling back to channel loss.
+            if let reader = session.reader { await Self.await(reader, atMost: .seconds(2)) }
             await fail(id: id, code: "TRANSFER_CHANNEL_LOST")
             throw FileTransferServiceError.channelLost
         }
@@ -383,6 +396,20 @@ public actor FileTransferService {
         _ = try? await store.endFileTransfer(
             id: id, cancelled: false, errorCode: code, at: Self.timestamp(now()),
             retainUntil: retention())
+    }
+
+    /// Waits for `task` to finish, or for `limit`, whichever comes first.
+    static func await(_ task: Task<Void, Never>, atMost limit: Duration) async {
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func claim() -> Bool { lock.withLock { defer { done = true }; return !done } }
+        }
+        let once = Once()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Task { await task.value; if once.claim() { continuation.resume() } }
+            Task { try? await Task.sleep(for: limit); if once.claim() { continuation.resume() } }
+        }
     }
 
     private func retention() -> String {

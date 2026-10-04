@@ -112,9 +112,6 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
     }
 
     static func validateMountSupport(_ spec: KoalaVMSpec) throws {
-        guard spec.shares.isEmpty else {
-            throw ProductionJobComponentError.definite("JOB_SHARES_UNAVAILABLE")
-        }
         guard spec.secrets.isEmpty else {
             throw ProductionJobComponentError.definite("JOB_SECRETS_UNAVAILABLE")
         }
@@ -373,18 +370,22 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
     private let executionEnforcer: ExecutionEnforcer
     private let cleanup: JobCleanupCoordinator
     private let budget: ResourceBudget
+    private let koalaRoots: [URL]
 
+    /// `koalaRoots` lists every Koala-owned root (state, storage, runtime,
+    /// artifacts, scratch); a host share may not equal, contain or lie inside
+    /// any of them. A job with shares is refused when none are configured.
     public init(
         state: StateStore, artifacts: any ProductionJobArtifactResolving,
         admission: ResourceAdmissionController, storage: DiskStorageService,
         lifecycle: LifecycleManager, executionEnforcer: ExecutionEnforcer,
         cleanup: JobCleanupCoordinator,
-        budget: ResourceBudget = .production
+        budget: ResourceBudget = .production, koalaRoots: [URL] = []
     ) {
         self.state = state; self.artifacts = artifacts
         self.admission = admission; self.storage = storage
         self.lifecycle = lifecycle; self.executionEnforcer = executionEnforcer
-        self.cleanup = cleanup; self.budget = budget
+        self.cleanup = cleanup; self.budget = budget; self.koalaRoots = koalaRoots
     }
 
     public func resolveArtifacts(
@@ -430,6 +431,7 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
         } else {
             let parsed = try ConfigurationParser.validateVMSpec(
                 artifacts.canonicalSpec).spec
+            let grants = try authorizeShares(parsed.shares)
             vm = try await state.createVM(VMCreation(
                 id: intent.identity.vmID, name: parsed.name, mode: .job,
                 cleanupPolicy: .remove, normalizedSpec: artifacts.canonicalSpec,
@@ -437,11 +439,29 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
                 runtimeDigest: artifacts.runtimeDigest,
                 profileID: artifacts.profileID,
                 operationID: intent.identity.createOperationID,
-                createdAt: timestamp()))
+                createdAt: timestamp(), shareGrants: grants))
         }
         try await Self.transferPreparedImageOwnership(
             state: state, intent: intent, artifacts: artifacts)
         return vm
+    }
+
+    /// Authorizes host shares once, when the VM is created; start revalidates.
+    private func authorizeShares(_ shares: [VMShare]) throws -> [ShareGrantRecord] {
+        guard !shares.isEmpty else { return [] }
+        guard !koalaRoots.isEmpty else {
+            throw ProductionJobComponentError.definite("JOB_CONFIGURATION_INVALID")
+        }
+        do {
+            return try ShareGrantAuthorizer.authorize(
+                shares.map {
+                    ShareGrantRequest(
+                        source: $0.source, destination: $0.destination, readOnly: $0.readOnly)
+                },
+                koalaRoots: koalaRoots, at: timestamp())
+        } catch is ShareGrantError {
+            throw ProductionJobComponentError.definite("GRANT_REQUIRED")
+        }
     }
 
     public func ensureStorage(
@@ -564,6 +584,10 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
                 default:
                     throw ProductionJobComponentError.definite("RESOURCE_ADMISSION_FAILED")
                 }
+            } catch ManagerError.grantRequired {
+                // A share changed after authorization; nothing started, and
+                // the job fails rather than silently re-authorizing.
+                throw ProductionJobComponentError.definite("GRANT_REQUIRED")
             }
         }
         let observation = try await executionObservation(intent)

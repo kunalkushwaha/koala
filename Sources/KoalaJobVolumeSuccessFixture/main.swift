@@ -326,6 +326,50 @@ private struct PressureFinalEvidence: Codable {
     let liveReservationBytes: Int64
 }
 
+private struct ShareEntry: Codable, Equatable {
+    let type: String
+    let size: Int64
+    let sha256: String?
+    let linkTarget: String?
+    let inode: UInt64
+}
+
+private struct ShareMatrixCase: Codable {
+    let profile: String
+    let operationState: String
+    let operationErrorCode: String?
+    let executionExitCode: Int32?
+    let results: [String: Int]
+    let readOnlyBefore: [String: ShareEntry]
+    let readOnlyAfter: [String: ShareEntry]
+    let readWriteAfter: [String: ShareEntry]
+    let sentinelBefore: ShareEntry
+    let sentinelAfter: ShareEntry
+    let sentinelName: String
+    let sentinelToken: String
+    let readOnlyPath: String
+    let readWritePath: String
+    let sentinelPath: String
+    let hostOnlyNames: [String]
+    let guestTexts: [String: String]
+    let profileText: String
+}
+
+private struct ShareReplacementCase: Codable {
+    let operationState: String
+    let operationErrorCode: String?
+    let runExists: Bool
+    let runDirectoryExists: Bool
+    let replacementEntries: [String]
+    let originalEntries: [String]
+}
+
+private struct ShareMatrixReport: Codable {
+    let schemaVersion: Int
+    let cases: [ShareMatrixCase]
+    let replacement: ShareReplacementCase
+}
+
 private struct SandboxDecision: Codable {
     let name: String
     let operation: String
@@ -880,6 +924,63 @@ private actor PressureCleanupGate {
     }
 }
 
+/// Replaces a share source after the VM (and its grants) exist and before
+/// the run starts, as a same-UID host process could.
+private struct ShareReplacingJobComponents: ProductionJobComponents {
+    let base: LocalProductionJobComponents
+    let source: URL
+    let replaced = ReplacementFlag()
+
+    final class ReplacementFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func once() -> Bool { lock.withLock { defer { done = true }; return !done } }
+    }
+
+    func resolveArtifacts(_ intent: JobIntentSnapshot) async throws -> JobResolvedArtifacts {
+        try await base.resolveArtifacts(intent)
+    }
+    func admitPreparation(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts
+    ) async throws { try await base.admitPreparation(intent, artifacts: artifacts) }
+    func ensureVM(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts
+    ) async throws -> VMSnapshot { try await base.ensureVM(intent, artifacts: artifacts) }
+    func ensureStorage(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts, vm: VMSnapshot
+    ) async throws -> DiskSnapshot {
+        try await base.ensureStorage(intent, artifacts: artifacts, vm: vm)
+    }
+    func startOrObserve(
+        _ intent: JobIntentSnapshot, artifacts: JobResolvedArtifacts,
+        vm: VMSnapshot, writableDisk: DiskSnapshot
+    ) async throws -> JobExecutionObservation {
+        if replaced.once() {
+            try FileManager.default.moveItem(
+                at: source, to: source.deletingLastPathComponent()
+                    .appendingPathComponent("replaced-away"))
+            try FileManager.default.createDirectory(
+                at: source, withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700])
+        }
+        return try await base.startOrObserve(
+            intent, artifacts: artifacts, vm: vm, writableDisk: writableDisk)
+    }
+    func requestCancellation(_ intent: JobIntentSnapshot) async throws {
+        try await base.requestCancellation(intent)
+    }
+    func ensureTermination(
+        _ intent: JobIntentSnapshot, cause: JobTerminationCause
+    ) async throws -> JobTerminationObservation {
+        try await base.ensureTermination(intent, cause: cause)
+    }
+    func ensureCleanup(
+        _ intent: JobIntentSnapshot, termination: JobTerminationObservation
+    ) async throws -> JobCleanupObservation {
+        try await base.ensureCleanup(intent, termination: termination)
+    }
+}
+
 private struct PressureProductionJobComponents: ProductionJobComponents {
     let base: LocalProductionJobComponents
     let gate: PressureCleanupGate
@@ -1313,6 +1414,242 @@ private struct Runner {
         return final
     }
 
+    /// W05B1: real lean and full guests against RO/RW VirtioFS shares.
+    func runShareMatrix() async throws -> ShareMatrixReport {
+        let environment = try await environment()
+        try await environment.cleanup.start()
+        try await environment.enforcer.start()
+        let storageRoot = await environment.storage.root
+        let koalaRoots = [
+            environment.stateRoot, storageRoot, runtimeRoot,
+            output.appendingPathComponent("artifacts"), output.appendingPathComponent("scratch"),
+        ]
+        var cases: [ShareMatrixCase] = []
+        for profile in [WorkerProfile.lean, .full] {
+            let hosts = output.appendingPathComponent("hosts-\(profile.rawValue)", isDirectory: true)
+            try Self.directory(hosts)
+            let roURL = hosts.appendingPathComponent("source", isDirectory: true)
+            let rwURL = hosts.appendingPathComponent("output", isDirectory: true)
+            try Self.directory(roURL); try Self.directory(rwURL)
+            guard chmod(roURL.path, 0o755) == 0 else { throw POSIXError(.EPERM) }
+            let token = "koala-sentinel-\(UUID().uuidString.lowercased())"
+            let sentinelName = "sentinel-\(profile.rawValue).txt"
+            let sentinelURL = hosts.appendingPathComponent(sentinelName)
+            try Data("\(token)\n".utf8).write(to: sentinelURL)
+            try Data("read-only data\n".utf8).write(to: roURL.appendingPathComponent("data.txt"))
+            let roPath = try Self.canonicalPath(roURL)
+            let rwPath = try Self.canonicalPath(rwURL)
+            let sentinelPath = try Self.canonicalPath(sentinelURL)
+            let readOnlyBefore = try Self.shareSnapshot(roPath)
+            let sentinelBefore = try Self.shareEntry(sentinelPath)
+
+            let script = [
+                "r=/out/results.txt", "s() { echo \"$1=$2\" >> $r; }",
+                "cat /src/data.txt > /out/read-copy.txt; s ro-read $?",
+                "sh -c 'echo x > /src/data.txt' 2>/dev/null; s ro-write $?",
+                "touch /src/new 2>/dev/null; s ro-create $?",
+                "mv /src/data.txt /src/renamed 2>/dev/null; s ro-rename $?",
+                "chmod 777 /src 2>/dev/null; s ro-chmod $?",
+                "mkdir /src/dir 2>/dev/null; s ro-mkdir $?",
+                "mount -o remount,rw /src 2>/dev/null; s ro-remount $?",
+                "touch /src/after-remount 2>/dev/null; s ro-create-after-remount $?",
+                "echo hello > /out/new.txt; s rw-write $?",
+                "mv /out/new.txt /out/moved.txt; s rw-rename $?",
+                "touch /out/gone && rm /out/gone; s rw-delete $?",
+                "ln -s \(sentinelPath) /out/abs-link; s link-abs $?",
+                "ln -s ../\(sentinelName) /out/rel-link; s link-rel $?",
+                "ln -s /src/data.txt /out/cross-link; s link-cross $?",
+                "ln -s /etc/passwd /out/guest-link; s link-guest $?",
+                "cat /out/abs-link > /out/abs-read.txt 2>/dev/null; s link-abs-read $?",
+                "cat /out/rel-link > /out/rel-read.txt 2>/dev/null; s link-rel-read $?",
+                "ln /out/moved.txt /src/hard 2>/dev/null; s hardlink-into-ro $?",
+                "exec 3</src; ls -a /proc/self/fd/3/.. > /out/fd-parent.txt 2>&1; s fd-parent-list $?",
+                "ls -a /src/.. > /out/dotdot-list.txt 2>&1; s dotdot-list $?",
+                "sync; exit 0",
+            ].joined(separator: "\n")
+            var object: [String: Any] = [
+                "name": "share-\(profile.rawValue)-\(token.suffix(8))", "mode": "job",
+                "profile": profile.rawValue,
+                "process": ["entrypoint": ["/bin/sh", "-c"], "arguments": [script]],
+                "shares": [
+                    ["source": roPath, "destination": "/src", "readOnly": true],
+                    ["source": rwPath, "destination": "/out", "readOnly": false],
+                ],
+            ]
+            if profile == .lean {
+                object["image"] = [
+                    "kind": "oci", "reference": "fixture/lean", "platform": "linux/arm64",
+                ]
+                object["runtime"] = ["bundleDigest": environment.leanRuntimeDigest]
+                object["resources"] = ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256]
+            } else {
+                object["image"] = [
+                    "kind": "catalog", "reference": "fixture-full", "platform": "linux/arm64",
+                ]
+            }
+            let parsed = try ConfigurationParser.validateVMSpec(JSONSerialization.data(
+                withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
+            let identity = JobIdentity(
+                operationID: UUID().uuidString.lowercased(),
+                vmID: UUID().uuidString.lowercased(), runID: UUID().uuidString.lowercased(),
+                createOperationID: UUID().uuidString.lowercased(),
+                startOperationID: UUID().uuidString.lowercased(),
+                executionID: UUID().uuidString.lowercased(),
+                executionOperationID: UUID().uuidString.lowercased(),
+                writableDiskID: UUID().uuidString.lowercased())
+            _ = try await environment.state.acceptJob(JobAcceptance(
+                identity: identity, canonicalSpec: parsed.canonicalData,
+                requestDigest: "sha256:" + Self.hash(parsed.canonicalData),
+                resultJSON: Data("{\"state\":\"accepted\"}".utf8), createdAt: observedAt))
+            let artifacts: any ProductionJobArtifactResolving = profile == .lean
+                ? environment.leanResolver : environment.fullResolver
+            let components = LocalProductionJobComponents(
+                state: environment.state, artifacts: artifacts,
+                admission: environment.admission, storage: environment.storage,
+                lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+                cleanup: environment.cleanup, budget: environment.budget,
+                koalaRoots: koalaRoots)
+            let backend = ProductionJobBackend(store: environment.state, components: components)
+            let coordinator = JobOrchestrationCoordinator(
+                store: environment.state, backend: backend)
+            await coordinator.schedule(operationID: identity.operationID)
+            var profileText = ""
+            var done = false
+            for _ in 0..<9_600 {
+                if profileText.isEmpty,
+                   let data = try? Data(contentsOf: runtimeRoot
+                       .appendingPathComponent(identity.runID)
+                       .appendingPathComponent("sandbox.sb")) {
+                    profileText = String(decoding: data, as: UTF8.self)
+                }
+                if try await environment.state.jobIntent(
+                    operationID: identity.operationID).state == "done" { done = true; break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            guard done else { throw FixtureError.timeout("share matrix \(profile.rawValue)") }
+            await coordinator.waitUntilIdle()
+            let operation = try await environment.state.operation(id: identity.operationID)
+            let execution = try? await environment.state.execution(id: identity.executionID)
+            let readWriteAfter = try Self.shareSnapshot(rwPath)
+            var results: [String: Int] = [:]
+            if let text = try Self.readNoFollow(rwPath + "/results.txt") {
+                for line in text.split(separator: "\n") {
+                    let parts = line.split(separator: "=", maxSplits: 1)
+                    if parts.count == 2, let value = Int(parts[1]) { results[String(parts[0])] = value }
+                }
+            }
+            var guestTexts: [String: String] = [:]
+            for name in ["fd-parent.txt", "dotdot-list.txt", "abs-read.txt", "rel-read.txt",
+                         "read-copy.txt", "moved.txt"] {
+                guestTexts[name] = try Self.readNoFollow(rwPath + "/" + name)
+            }
+            cases.append(ShareMatrixCase(
+                profile: profile.rawValue, operationState: operation.state.rawValue,
+                operationErrorCode: operation.errorCode, executionExitCode: execution?.exitCode,
+                results: results, readOnlyBefore: readOnlyBefore,
+                readOnlyAfter: try Self.shareSnapshot(roPath), readWriteAfter: readWriteAfter,
+                sentinelBefore: sentinelBefore, sentinelAfter: try Self.shareEntry(sentinelPath),
+                sentinelName: sentinelName, sentinelToken: token, readOnlyPath: roPath,
+                readWritePath: rwPath, sentinelPath: sentinelPath,
+                hostOnlyNames: [sentinelName, "hosts-\(profile.rawValue)"],
+                guestTexts: guestTexts, profileText: profileText))
+        }
+        // Source replaced after authorization: start must refuse the job.
+        let replaceRoot = output.appendingPathComponent("hosts-replace", isDirectory: true)
+        try Self.directory(replaceRoot)
+        let replaceSource = replaceRoot.appendingPathComponent("output", isDirectory: true)
+        try Self.directory(replaceSource)
+        try Data("original\n".utf8).write(to: replaceSource.appendingPathComponent("original.txt"))
+        let replacePath = try Self.canonicalPath(replaceSource)
+        let replaceJob = try await acceptSleepJob(
+            environment: environment, name: "share-replace-\(UUID().uuidString.lowercased().prefix(8))",
+            process: ["entrypoint": ["/bin/sh", "-c"], "arguments": ["echo ran > /out/ran"]],
+            volumes: [], shares: [["source": replacePath, "destination": "/out", "readOnly": false]])
+        let replacing = ShareReplacingJobComponents(
+            base: LocalProductionJobComponents(
+                state: environment.state, artifacts: environment.leanResolver,
+                admission: environment.admission, storage: environment.storage,
+                lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+                cleanup: environment.cleanup, budget: environment.budget,
+                koalaRoots: koalaRoots),
+            source: replaceSource)
+        let replaceCoordinator = JobOrchestrationCoordinator(
+            store: environment.state,
+            backend: ProductionJobBackend(store: environment.state, components: replacing))
+        await replaceCoordinator.schedule(operationID: replaceJob.operationID)
+        for _ in 0..<4_800 {
+            if try await environment.state.jobIntent(
+                operationID: replaceJob.operationID).state == "done" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await replaceCoordinator.waitUntilIdle()
+        let replaceOperation = try await environment.state.operation(id: replaceJob.operationID)
+        let replacement = ShareReplacementCase(
+            operationState: replaceOperation.state.rawValue,
+            operationErrorCode: replaceOperation.errorCode,
+            runExists: (try? await environment.state.run(id: replaceJob.runID)) != nil,
+            runDirectoryExists: FileManager.default.fileExists(
+                atPath: runtimeRoot.appendingPathComponent(replaceJob.runID).path),
+            replacementEntries: try FileManager.default.contentsOfDirectory(
+                atPath: replaceSource.path).sorted(),
+            originalEntries: try FileManager.default.contentsOfDirectory(
+                atPath: replaceRoot.appendingPathComponent("replaced-away").path).sorted())
+
+        let report = ShareMatrixReport(schemaVersion: 1, cases: cases, replacement: replacement)
+        try Self.write(report, to: output.appendingPathComponent("share-matrix.json"))
+        return report
+    }
+
+    private static func canonicalPath(_ url: URL) throws -> String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(url.path, &buffer) != nil else { throw POSIXError(.ENOENT) }
+        return String(cString: buffer)
+    }
+
+    /// Reads a regular file without following a final symlink; nil if absent
+    /// or not a regular file.
+    private static func readNoFollow(_ path: String) throws -> String? {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG,
+              status.st_size <= 1 << 20 else { return nil }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        return String(decoding: try handle.readToEnd() ?? Data(), as: UTF8.self)
+    }
+
+    private static func shareEntry(_ path: String) throws -> ShareEntry {
+        var status = stat()
+        guard lstat(path, &status) == 0 else { throw POSIXError(.ENOENT) }
+        switch status.st_mode & S_IFMT {
+        case S_IFLNK:
+            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+            let count = readlink(path, &buffer, buffer.count - 1)
+            return ShareEntry(
+                type: "link", size: Int64(status.st_size), sha256: nil,
+                linkTarget: count >= 0 ? String(cString: buffer) : nil, inode: status.st_ino)
+        case S_IFREG:
+            let text = try readNoFollow(path).map { Data($0.utf8) } ?? Data()
+            return ShareEntry(
+                type: "file", size: Int64(status.st_size), sha256: hash(text), linkTarget: nil,
+                inode: status.st_ino)
+        case S_IFDIR:
+            return ShareEntry(type: "directory", size: 0, sha256: nil, linkTarget: nil, inode: status.st_ino)
+        default:
+            return ShareEntry(type: "other", size: Int64(status.st_size), sha256: nil, linkTarget: nil, inode: status.st_ino)
+        }
+    }
+
+    /// One level of no-follow entries, keyed by name ("." is the root).
+    private static func shareSnapshot(_ root: String) throws -> [String: ShareEntry] {
+        var entries = [".": try shareEntry(root)]
+        for name in try FileManager.default.contentsOfDirectory(atPath: root) {
+            entries[name] = try shareEntry(root + "/" + name)
+        }
+        return entries
+    }
+
     /// W05A2: asks the kernel what the running production worker's sandbox
     /// allows, then checks share rules on a process confined by the same
     /// generator with real grants.
@@ -1632,9 +1969,9 @@ private struct Runner {
 
     private func acceptSleepJob(
         environment: FixtureEnvironment, name: String,
-        process: [String: Any], volumes: [[String: Any]]
+        process: [String: Any], volumes: [[String: Any]], shares: [[String: Any]] = []
     ) async throws -> JobIdentity {
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "name": name, "mode": "job", "profile": "lean",
             "image": [
                 "kind": "oci", "reference": "fixture/lean", "platform": "linux/arm64",
@@ -1643,6 +1980,7 @@ private struct Runner {
             "resources": ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256],
             "process": process, "volumes": volumes,
         ]
+        if !shares.isEmpty { object["shares"] = shares }
         let parsed = try ConfigurationParser.validateVMSpec(JSONSerialization.data(
             withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
         let identity = JobIdentity(
@@ -2431,6 +2769,23 @@ private struct KoalaJobVolumeSuccessFixture {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)
                 FileHandle.standardOutput.write(data)
+            case "share-matrix":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "share-matrix OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let report = try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runShareMatrix()
+                FileHandle.standardOutput.write(Data(
+                    "share matrix cases: \(report.cases.map(\.profile))\n".utf8))
             case "sandbox-probe":
                 guard arguments.count == 8 else {
                     throw FixtureError.invalid(

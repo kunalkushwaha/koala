@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W05A/W05A1–W05A2, W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W05A/W05A1–W05A2, W05B1, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: implement **[W05B — production VirtioFS shares](W05B.md)**, which
+Next: implement **[W05B2 — share lifecycle and host no-follow tools](W05B2.md)**, which
 unblocks W03C2C3E under **[W03C2C3](W03C2C3.md)**.
 W03C1, W03C2A, W03C2B, W03C2C1 and the complete
 [W03C2C2](W03C2C2.md) catalog, volume and controlled-outcome branch are
@@ -126,6 +126,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W05A1](W05A1.md) | Durable share grants and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |
 | [W05A2](W05A2.md) | Production per-run worker Seatbelt sandbox | [W05A1](W05A1.md), [F09](F09.md), [C07](C07.md), [C09C](C09C.md) |
 | [W05B](W05B.md) | Production VirtioFS shares and hostile-link proof | [W05A1](W05A1.md), [W05A2](W05A2.md), [C07](C07.md) |
+| [W05B1](W05B1.md) | Production VirtioFS shares and guest attack matrix | [W05A1](W05A1.md), [W05A2](W05A2.md), [C07](C07.md) |
+| [W05B2](W05B2.md) | Share lifecycle authority, host no-follow tools and allocation | [W05B1](W05B1.md), [C09C](C09C.md) |
 | [W06](W06.md) | Explicit guest secrets and host credential isolation | [C03](C03.md), [W01](W01.md) |
 | [W06A](W06A.md) | Named-secret Keychain store and metadata API | [C03](C03.md), [C02](C02.md) |
 | [W06B](W06B.md) | Memory-only secret resolution and guest delivery | [W06A](W06A.md), [C09](C09.md), [W01](W01.md) |

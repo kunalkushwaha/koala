@@ -118,6 +118,23 @@ public struct WorkerVolumeFilesystem: Codable, Equatable, Sendable {
     }
 }
 
+/// A host directory shared into the guest, copied from a grant the manager
+/// revalidated for this launch. The worker re-verifies its identity.
+public struct WorkerShareDirectory: Codable, Equatable, Sendable {
+    public let path: String
+    public let device: UInt64
+    public let inode: UInt64
+    public let destination: String
+    public let readOnly: Bool
+
+    public init(
+        path: String, device: UInt64, inode: UInt64, destination: String, readOnly: Bool
+    ) {
+        self.path = path; self.device = device; self.inode = inode
+        self.destination = destination; self.readOnly = readOnly
+    }
+}
+
 public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let profile: WorkerProfile
@@ -139,6 +156,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let writableFilesystemPath: String
     public let writableFilesystemIdentity: WorkerFileIdentity
     public let volumeFilesystems: [WorkerVolumeFilesystem]?
+    public let shareDirectories: [WorkerShareDirectory]?
     public let cpuCount: Int
     public let memoryMiB: Int
     public let bootTimeoutSeconds: Int
@@ -155,6 +173,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         writableFilesystemPath: String,
         writableFilesystemIdentity: WorkerFileIdentity,
         volumeFilesystems: [WorkerVolumeFilesystem] = [],
+        shareDirectories: [WorkerShareDirectory] = [],
         cpuCount: Int = 1, memoryMiB: Int = 384,
         bootTimeoutSeconds: Int = 30,
         guestProtocolMinimum: WorkerProtocolVersion = .init(),
@@ -163,7 +182,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         adapterCommit: String = "bc994b88df46207fad7775b0eabc51947e315881",
         runtimeProfile: WorkerProfile? = nil, platform: String = "linux/arm64"
     ) {
-        self.schemaVersion = volumeFilesystems.isEmpty ? 2 : 3
+        self.schemaVersion = !shareDirectories.isEmpty ? 4 : volumeFilesystems.isEmpty ? 2 : 3
         self.profile = profile; self.runtimeDigest = runtimeDigest
         self.runtimeProfile = runtimeProfile ?? profile; self.platform = platform
         self.guestProtocolMinimum = guestProtocolMinimum
@@ -179,6 +198,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         self.writableFilesystemPath = writableFilesystemPath
         self.writableFilesystemIdentity = writableFilesystemIdentity
         self.volumeFilesystems = volumeFilesystems.isEmpty ? nil : volumeFilesystems
+        self.shareDirectories = shareDirectories.isEmpty ? nil : shareDirectories
         self.cpuCount = cpuCount; self.memoryMiB = memoryMiB
         self.bootTimeoutSeconds = bootTimeoutSeconds
     }

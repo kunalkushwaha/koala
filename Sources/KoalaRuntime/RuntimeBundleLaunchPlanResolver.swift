@@ -204,6 +204,14 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             writableFilesystemPath: writablePath,
             writableFilesystemIdentity: writableIdentity,
             volumeFilesystems: volumeFilesystems,
+            // Only the grants the manager revalidated for this launch.
+            shareDirectories: request.shareGrants
+                .sorted { $0.destination < $1.destination }
+                .map {
+                    WorkerShareDirectory(
+                        path: $0.sourcePath, device: $0.device, inode: $0.inode,
+                        destination: $0.destination, readOnly: $0.readOnly)
+                },
             cpuCount: resources.cpuCount, memoryMiB: resources.memoryMiB,
             bootTimeoutSeconds: policy.bootTimeoutSeconds,
             guestProtocolMinimum: WorkerProtocolVersion(

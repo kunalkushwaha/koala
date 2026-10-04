@@ -166,6 +166,15 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                     profile: plan.profile, destination: volume.destination),
                 options: volume.readOnly ? ["ro"] : [])
         }
+        // VZSharedDirectory takes readOnly from the "ro" option, so read-only
+        // shares are enforced by the hypervisor as well as the guest mount.
+        let shares = (plan.shareDirectories ?? []).map { share in
+            Containerization.Mount.share(
+                source: share.path,
+                destination: Self.volumeMountDestination(
+                    profile: plan.profile, destination: share.destination),
+                options: share.readOnly ? ["ro"] : [])
+        }
         let vmm = WorkerVMM(
             kernel: URL(fileURLWithPath: plan.kernelPath), initialFilesystem: initial,
             full: plan.profile == .full)
@@ -183,6 +192,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             }
             if let control { config.mounts.append(control) }
             config.mounts.append(contentsOf: volumes)
+            config.mounts.append(contentsOf: shares)
             let isolated = plan.controlFilesystemPath != nil
             let shell = isolated ? "/run/koala-control/bin/sh" : "/bin/sh"
             let idle = isolated
@@ -470,9 +480,10 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
 
     private static func validatePlanFiles(_ plan: WorkerLaunchPlan) throws {
         let volumes = plan.volumeFilesystems ?? []
-        guard [2, 3].contains(plan.schemaVersion),
-              (plan.schemaVersion == 2) == volumes.isEmpty,
-              volumes.count <= 32, (1...32).contains(plan.cpuCount),
+        let shares = plan.shareDirectories ?? []
+        let expectedSchema = !shares.isEmpty ? 4 : volumes.isEmpty ? 2 : 3
+        guard plan.schemaVersion == expectedSchema,
+              volumes.count <= 32, shares.count <= 32, (1...32).contains(plan.cpuCount),
               (256...262_144).contains(plan.memoryMiB),
               (1...300).contains(plan.bootTimeoutSeconds) else {
             throw WorkerError.invalidPlan("resource limits")
@@ -512,11 +523,15 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 throw WorkerError.invalidPlan("unsafe artifact")
             }
         }
-        let destinations = volumes.map(\.destination)
-        guard destinations == destinations.sorted(),
-              destinations.allSatisfy(Self.validVolumeDestination) else {
+        let volumeDestinations = volumes.map(\.destination)
+        let shareDestinations = shares.map(\.destination)
+        guard volumeDestinations == volumeDestinations.sorted(),
+              shareDestinations == shareDestinations.sorted(),
+              (volumeDestinations + shareDestinations).allSatisfy(Self.validVolumeDestination) else {
             throw WorkerError.invalidPlan("volume destination")
         }
+        for share in shares { try Self.verifyShare(share) }
+        let destinations = volumeDestinations + shareDestinations
         for index in destinations.indices {
             for other in destinations.indices where other < index {
                 guard !Self.pathsOverlap(destinations[index], destinations[other]) else {
@@ -529,6 +544,23 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 _ = try VZDiskImageStorageDeviceAttachment(
                     url: URL(fileURLWithPath: disk.path), readOnly: disk.readOnly)
             } catch { throw WorkerError.invalidPlan("disk attachment: \(error)") }
+        }
+    }
+
+    /// Reopens a share without following links and requires the exact
+    /// canonical path and identity the manager authorized.
+    @_spi(Testing) public static func verifyShare(_ share: WorkerShareDirectory) throws {
+        let descriptor = open(share.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw WorkerError.invalidPlan("share source") }
+        defer { close(descriptor) }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        var status = stat()
+        guard fcntl(descriptor, F_GETPATH, &buffer) == 0,
+              String(cString: buffer) == share.path,
+              fstat(descriptor, &status) == 0,
+              UInt64(UInt32(bitPattern: status.st_dev)) == share.device,
+              status.st_ino == share.inode else {
+            throw WorkerError.invalidPlan("share identity")
         }
     }
 

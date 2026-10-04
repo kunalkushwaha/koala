@@ -517,24 +517,22 @@ private struct BackendFixture {
     #expect(result.infrastructureState == "completed")
 }
 
-@Test func ociResolverRejectsUnsupportedSharesAndSecretsBeforeArtifactWork() throws {
-    let cases = [
-        ("\"shares\":[{\"source\":\"/tmp/source\",\"destination\":\"/src\",\"readOnly\":true}]",
-         "JOB_SHARES_UNAVAILABLE"),
-        ("\"secrets\":[{\"name\":\"token\",\"destination\":\"/run/secrets/token\",\"mode\":\"file\"}]",
-         "JOB_SECRETS_UNAVAILABLE"),
-    ]
-    for (field, code) in cases {
-        let parsed = try ConfigurationParser.validateVMSpec(Data("""
+@Test func ociResolverAllowsSharesAndRejectsSecretsBeforeArtifactWork() throws {
+    func spec(_ field: String) throws -> KoalaVMSpec {
+        try ConfigurationParser.validateVMSpec(Data("""
         {"name":"mount-check","mode":"job","image":{"kind":"oci",
         "reference":"alpine","platform":"linux/arm64"},\(field)}
         """.utf8)).spec
-        do {
-            try OCIProductionJobArtifactResolver.validateMountSupport(parsed)
-            Issue.record("expected \(code)")
-        } catch let error as ProductionJobComponentError {
-            #expect(error == .definite(code))
-        }
+    }
+    // Shares are authorized with the VM (W05B1); secrets still need W06B.
+    try OCIProductionJobArtifactResolver.validateMountSupport(try spec(
+        "\"shares\":[{\"source\":\"/tmp/source\",\"destination\":\"/src\",\"readOnly\":true}]"))
+    do {
+        try OCIProductionJobArtifactResolver.validateMountSupport(try spec(
+            "\"secrets\":[{\"name\":\"token\",\"destination\":\"/run/secrets/token\",\"mode\":\"file\"}]"))
+        Issue.record("expected JOB_SECRETS_UNAVAILABLE")
+    } catch let error as ProductionJobComponentError {
+        #expect(error == .definite("JOB_SECRETS_UNAVAILABLE"))
     }
 }
 

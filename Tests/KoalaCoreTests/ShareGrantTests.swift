@@ -278,7 +278,7 @@ private func creation(_ id: String, shares: [ShareGrantRequest], grants: [ShareG
     #expect(try await store.shareGrants(vmID: "vm") == secondGrants)
     #expect(try await store.shareGrants(vmID: "vm", generation: 1) == firstGrants)
     let inspection = try await store.inspect()
-    #expect(inspection.schemaVersion == 6 && inspection.integrityCheck == "ok")
+    #expect(inspection.schemaVersion == StateStore.supportedSchemaVersion && inspection.integrityCheck == "ok")
 }
 
 @Test func specWithSharesButNoGrantRowsCannotBoot() async throws {

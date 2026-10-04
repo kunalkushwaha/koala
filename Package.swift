@@ -41,6 +41,9 @@ let package = Package(
             name: "koala-lifecycle-state-fixture",
             targets: ["KoalaLifecycleStateFixture"]),
         .executable(
+            name: "koala-transfer-fixture",
+            targets: ["KoalaTransferFixture"]),
+        .executable(
             name: "koala-share-grant-fixture",
             targets: ["KoalaShareGrantFixture"]),
         .executable(
@@ -107,6 +110,7 @@ let package = Package(
                 .copy("Resources/state-v4.sql"),
                 .copy("Resources/state-v5.sql"),
                 .copy("Resources/state-v6.sql"),
+                .copy("Resources/state-v7.sql"),
             ]
         ),
         .target(
@@ -151,6 +155,14 @@ let package = Package(
             ]
         ),
         .target(name: "KoalaSandboxSupport"),
+        .target(
+            name: "KoalaTransfer",
+            dependencies: ["KoalaAPI", "KoalaCore"]
+        ),
+        .executableTarget(
+            name: "KoalaTransferFixture",
+            dependencies: ["KoalaTransfer", "KoalaCore"]
+        ),
         .target(name: "KoalaNetwork"),
         .target(
             name: "KoalaWorker",
@@ -360,6 +372,10 @@ let package = Package(
             name: "KoalaHarnessTests",
             dependencies: ["KoalaHarness"],
             path: "Tests/KoalaHarnessTests"
+        ),
+        .testTarget(
+            name: "KoalaTransferTests",
+            dependencies: ["KoalaTransfer", "KoalaCore", "KoalaAPI"]
         ),
         .testTarget(
             name: "KoalaCoreTests",

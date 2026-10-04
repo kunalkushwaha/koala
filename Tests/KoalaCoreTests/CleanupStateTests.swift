@@ -37,7 +37,7 @@ private func cleanupJob(_ store: StateStore, id: String) async throws {
         retryAfter: "2026-10-03T00:00:02.000Z", errorCode: "CLEANUP_FAILED")
     #expect(failed.attemptCount == 1)
     #expect(failed.lastError == "CLEANUP_FAILED")
-    #expect(try await store.inspect().schemaVersion == 6)
+    #expect(try await store.inspect().schemaVersion == StateStore.supportedSchemaVersion)
 }
 
 @Test func cleanupStateKeepsTerminationGateAndReleasesOnlyOperationResources() async throws {

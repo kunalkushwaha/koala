@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 6
+    public static let supportedSchemaVersion = 7
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
@@ -81,6 +81,231 @@ public actor StateStore {
             database.close()
             throw error
         }
+    }
+
+    // MARK: File transfers (state v7)
+
+    /// Accepts a transfer bound to the VM's current, unterminated run. A
+    /// keyed retry with the same request returns the original transfer.
+    public func createFileTransfer(_ request: FileTransferCreation) throws -> FileTransferAcceptance {
+        try requireNonempty([request.id, request.operationID, request.vmID, request.runID,
+                             request.guestPath, request.createdAt])
+        guard (request.idempotencyKey == nil) == (request.requestDigest == nil) else {
+            throw StateStoreError.invalidInput("incomplete transfer idempotency identity")
+        }
+        let scope = "file-transfer:\(request.vmID)"
+        return try database.transaction {
+            try database.execute(
+                "DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at<=?;",
+                [.text(request.createdAt)])
+            if let key = request.idempotencyKey, let digest = request.requestDigest,
+               let existing = try database.rows(
+                    "SELECT request_digest,operation_id FROM idempotency_keys WHERE scope=? AND key=?;",
+                    [.text(scope), .text(key)]).first {
+                guard existing.text("request_digest") == digest,
+                      let operationID = existing.text("operation_id"),
+                      let row = try database.rows(
+                        "SELECT id FROM file_transfers WHERE operation_id=?;",
+                        [.text(operationID)]).first, let id = row.text("id") else {
+                    throw StateStoreError.idempotencyConflict
+                }
+                return FileTransferAcceptance(
+                    transfer: try fileTransferRecord(id: id), replayed: true)
+            }
+            guard let vm = try database.rows(
+                "SELECT observed_state FROM vms WHERE id=? AND deleted_at IS NULL;",
+                [.text(request.vmID)]).first else {
+                throw StateStoreError.notFound("vm \(request.vmID)")
+            }
+            let current = try database.rows(
+                """
+                SELECT id FROM runs WHERE id=? AND vm_id=? AND termination_confirmed_at IS NULL;
+                """, [.text(request.runID), .text(request.vmID)]).first
+            guard current != nil,
+                  ["Running", "Degraded"].contains(vm.text("observed_state") ?? "") else {
+                throw StateStoreError.invalidState("STALE_RUN")
+            }
+            try database.execute(
+                """
+                INSERT INTO operations (id,vm_id,run_id,kind,state,checkpoint,created_at)
+                VALUES (?,?,?,'file.transfer','pending','accepted',?);
+                """, [.text(request.operationID), .text(request.vmID), .text(request.runID),
+                       .text(request.createdAt)])
+            if let key = request.idempotencyKey, let digest = request.requestDigest {
+                try database.execute(
+                    """
+                    INSERT INTO idempotency_keys (scope,key,request_digest,operation_id,expires_at)
+                    VALUES (?,?,?,?,NULL);
+                    """, [.text(scope), .text(key), .text(digest), .text(request.operationID)])
+            }
+            try database.execute(
+                """
+                INSERT INTO file_transfers
+                  (id,operation_id,vm_id,run_id,direction,guest_path,max_entries,
+                   max_total_bytes,max_entry_bytes,replacement,state,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'pending',?,?);
+                """, [.text(request.id), .text(request.operationID), .text(request.vmID),
+                       .text(request.runID), .text(request.direction.rawValue),
+                       .text(request.guestPath), .integer(request.limits.maxEntries),
+                       .integer(request.limits.maxTotalBytes),
+                       .integer(request.limits.maxEntryBytes),
+                       .text(request.replacement.rawValue), .text(request.createdAt),
+                       .text(request.createdAt)])
+            return FileTransferAcceptance(
+                transfer: try fileTransferRecord(id: request.id), replayed: false)
+        }
+    }
+
+    public func fileTransfer(id: String) throws -> FileTransferRecord {
+        try fileTransferRecord(id: id)
+    }
+
+    /// Records receiver-acknowledged progress. Progress never moves
+    /// backwards, and only pending/streaming/committing transfers advance.
+    public func advanceFileTransfer(
+        id: String, state: FileTransferState, acknowledgedBytes: Int64,
+        acknowledgedEntries: Int64, at timestamp: String
+    ) throws -> FileTransferRecord {
+        guard [.streaming, .committing].contains(state) else {
+            throw StateStoreError.invalidInput("transfer progress state")
+        }
+        return try database.transaction {
+            let current = try fileTransferRecord(id: id)
+            guard !current.state.isTerminal,
+                  !(current.state == .committing && state == .streaming) else {
+                throw StateStoreError.invalidState("transfer \(current.state.rawValue)")
+            }
+            guard acknowledgedBytes >= current.acknowledgedBytes,
+                  acknowledgedEntries >= current.acknowledgedEntries,
+                  acknowledgedBytes <= current.limits.maxTotalBytes,
+                  acknowledgedEntries <= current.limits.maxEntries else {
+                throw StateStoreError.invalidInput("transfer progress regression or limit")
+            }
+            try database.execute(
+                """
+                UPDATE file_transfers SET state=?,acknowledged_bytes=?,acknowledged_entries=?,
+                  updated_at=? WHERE id=?;
+                """, [.text(state.rawValue), .integer(acknowledgedBytes),
+                       .integer(acknowledgedEntries), .text(timestamp), .text(id)])
+            try database.execute(
+                "UPDATE operations SET state='running',checkpoint=? WHERE id=?;",
+                [.text(state.rawValue), .text(current.operationID)])
+            return try fileTransferRecord(id: id)
+        }
+    }
+
+    /// Completes a transfer only from `committing`, with the manifest digest
+    /// the receiver acknowledged.
+    public func completeFileTransfer(
+        id: String, manifestDigest: String, at timestamp: String, retainUntil: String
+    ) throws -> FileTransferRecord {
+        guard manifestDigest.hasPrefix("sha256:"), manifestDigest.count == 71 else {
+            throw StateStoreError.invalidInput("manifest digest")
+        }
+        return try database.transaction {
+            let current = try fileTransferRecord(id: id)
+            if current.state == .completed, current.manifestDigest == manifestDigest {
+                return current
+            }
+            guard current.state == .committing else {
+                throw StateStoreError.invalidState("transfer \(current.state.rawValue)")
+            }
+            try database.execute(
+                """
+                UPDATE file_transfers SET state='completed',manifest_digest=?,updated_at=?,
+                  finished_at=?,retain_until=? WHERE id=?;
+                """, [.text(manifestDigest), .text(timestamp), .text(timestamp),
+                       .text(retainUntil), .text(id)])
+            try database.execute(
+                """
+                UPDATE operations SET state='succeeded',checkpoint='completed',completed_at=?
+                WHERE id=?;
+                """, [.text(timestamp), .text(current.operationID)])
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                [.text(retainUntil), .text(current.operationID)])
+            return try fileTransferRecord(id: id)
+        }
+    }
+
+    /// Ends a nonterminal transfer as cancelled or failed with a stable code.
+    public func endFileTransfer(
+        id: String, cancelled: Bool, errorCode: String, at timestamp: String,
+        retainUntil: String
+    ) throws -> FileTransferRecord {
+        try requireNonempty([errorCode])
+        return try database.transaction {
+            let current = try fileTransferRecord(id: id)
+            if current.state.isTerminal { return current }
+            let state: FileTransferState = cancelled ? .cancelled : .failed
+            try database.execute(
+                """
+                UPDATE file_transfers SET state=?,error_code=?,updated_at=?,finished_at=?,
+                  retain_until=? WHERE id=?;
+                """, [.text(state.rawValue), .text(errorCode), .text(timestamp),
+                       .text(timestamp), .text(retainUntil), .text(id)])
+            try database.execute(
+                """
+                UPDATE operations SET state=?,checkpoint=?,error_code=?,completed_at=?
+                WHERE id=?;
+                """, [.text(cancelled ? "cancelled" : "failed"), .text(state.rawValue),
+                       .text(errorCode), .text(timestamp), .text(current.operationID)])
+            try database.execute(
+                "UPDATE idempotency_keys SET expires_at=? WHERE operation_id=?;",
+                [.text(retainUntil), .text(current.operationID)])
+            return try fileTransferRecord(id: id)
+        }
+    }
+
+    /// Ends every transfer whose stream was in flight when the manager stopped.
+    /// The receiver's position cannot be re-established from a fresh shadow,
+    /// so these fail explicitly; none is reported as completed.
+    public func failInterruptedFileTransfers(
+        at timestamp: String, retainUntil: String
+    ) throws -> [FileTransferRecord] {
+        let ids = try database.rows(
+            "SELECT id FROM file_transfers WHERE state IN ('streaming','committing') ORDER BY id;"
+        ).compactMap { $0.text("id") }
+        return try ids.map {
+            try endFileTransfer(id: $0, cancelled: false, errorCode: "TRANSFER_INTERRUPTED",
+                                at: timestamp, retainUntil: retainUntil)
+        }
+    }
+
+    private func fileTransferRecord(id: String) throws -> FileTransferRecord {
+        guard let row = try database.rows(
+            """
+            SELECT id,operation_id,vm_id,run_id,direction,guest_path,max_entries,
+              max_total_bytes,max_entry_bytes,replacement,state,acknowledged_bytes,
+              acknowledged_entries,manifest_digest,error_code,created_at,updated_at,
+              finished_at,retain_until
+            FROM file_transfers WHERE id=?;
+            """, [.text(id)]).first else {
+            throw StateStoreError.notFound("file transfer \(id)")
+        }
+        guard let operationID = row.text("operation_id"), let vmID = row.text("vm_id"),
+              let runID = row.text("run_id"),
+              let direction = row.text("direction").flatMap(FileTransferDirection.init),
+              let guestPath = row.text("guest_path"),
+              let maxEntries = row.integer("max_entries"),
+              let maxTotal = row.integer("max_total_bytes"),
+              let maxEntry = row.integer("max_entry_bytes"),
+              let replacement = row.text("replacement").flatMap(FileTransferReplacement.init),
+              let state = row.text("state").flatMap(FileTransferState.init),
+              let bytes = row.integer("acknowledged_bytes"),
+              let entries = row.integer("acknowledged_entries"),
+              let created = row.text("created_at"), let updated = row.text("updated_at") else {
+            throw StateStoreError.migrationFailed("invalid file transfer row")
+        }
+        return FileTransferRecord(
+            id: id, operationID: operationID, vmID: vmID, runID: runID, direction: direction,
+            guestPath: guestPath,
+            limits: FileTransferLimits(
+                maxEntries: maxEntries, maxTotalBytes: maxTotal, maxEntryBytes: maxEntry),
+            replacement: replacement, state: state, acknowledgedBytes: bytes,
+            acknowledgedEntries: entries, manifestDigest: row.text("manifest_digest"),
+            errorCode: row.text("error_code"), createdAt: created, updatedAt: updated,
+            finishedAt: row.text("finished_at"), retainUntil: row.text("retain_until"))
     }
 
     /// Grants for one spec generation, ordered by destination.

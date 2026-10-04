@@ -2,8 +2,8 @@
   "files": [
     {
       "path": "openapi.json",
-      "sha256": "0645e84141e0bfd8e7408769a298c89b4abaf88570be1524fc25ed364cf80f6d",
-      "sizeBytes": 30270
+      "sha256": "03fc57a709c57e0956bf43270f1e8d9b4c53522c305d5b126a254282fd4ee43c",
+      "sizeBytes": 35683
     },
     {
       "path": "performance-budgets.json",
@@ -34,6 +34,11 @@
       "path": "state-v6.sql",
       "sha256": "8e541b1345035f296712d23b723997b27f50bc48821e6af89b6bb154111544ca",
       "sizeBytes": 575
+    },
+    {
+      "path": "state-v7.sql",
+      "sha256": "b377ebcbe68758d78c38215669486d9520661d2431a8c6eb935a0c56c228d857",
+      "sizeBytes": 1344
     },
     {
       "path": "state.sql",

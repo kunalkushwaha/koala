@@ -34,6 +34,155 @@
       "Error": {
         "$ref": "schemas/common.schema.json#/$defs/Error"
       },
+      "FileTransferLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "maxEntries": {
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxEntryBytes": {
+            "maximum": 68719476736,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxTotalBytes": {
+            "maximum": 68719476736,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "maxEntries",
+          "maxTotalBytes",
+          "maxEntryBytes"
+        ],
+        "type": "object"
+      },
+      "FileTransferRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "to-guest",
+              "from-guest"
+            ],
+            "type": "string"
+          },
+          "guestPath": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^/",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/FileTransferLimits"
+          },
+          "replacement": {
+            "enum": [
+              "fail-if-exists",
+              "replace"
+            ],
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "direction",
+          "guestPath",
+          "limits",
+          "replacement"
+        ],
+        "type": "object"
+      },
+      "FileTransferView": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledgedBytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "acknowledgedEntries": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "to-guest",
+              "from-guest"
+            ],
+            "type": "string"
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "guestPath": {
+            "type": "string"
+          },
+          "manifestDigest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operationId": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "streaming",
+              "committing",
+              "completed",
+              "cancelled",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "transferId": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "vmId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "transferId",
+          "operationId",
+          "vmId",
+          "runId",
+          "direction",
+          "guestPath",
+          "state",
+          "acknowledgedBytes",
+          "acknowledgedEntries",
+          "createdAt"
+        ],
+        "type": "object"
+      },
       "JobOperationResult": {
         "$ref": "schemas/public-api.schema.json#/$defs/JobOperationResult"
       },
@@ -301,16 +450,34 @@
         "operationId": "get_v1_file_transfers_id",
         "responses": {
           "200": {
-            "description": "Success"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileTransferView"
+                }
+              }
+            },
+            "description": "Transfer status"
           },
-          "202": {
-            "description": "Accepted"
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown transfer"
           },
-          "400": {
-            "description": "Invalid request"
-          },
-          "409": {
-            "description": "Conflict"
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Transfer status expired"
           }
         }
       },
@@ -343,28 +510,36 @@
             "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
-          "200": {
-            "description": "Success"
-          },
           "202": {
-            "description": "Accepted"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileTransferView"
+                }
+              }
+            },
+            "description": "Cancellation recorded"
           },
-          "400": {
-            "description": "Invalid request"
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown transfer"
           },
           "409": {
-            "description": "Conflict"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Already terminal"
           }
         }
       }
@@ -962,24 +1137,52 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "$ref": "#/components/schemas/FileTransferRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Success"
-          },
           "202": {
-            "description": "Accepted"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileTransferView"
+                }
+              }
+            },
+            "description": "Durably accepted"
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
             "description": "Invalid request"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown VM"
+          },
           "409": {
-            "description": "Conflict"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stale run or idempotency conflict"
           }
         }
       }

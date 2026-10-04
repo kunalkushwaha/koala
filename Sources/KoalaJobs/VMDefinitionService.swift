@@ -54,6 +54,8 @@ public enum VMDefinitionError: Error, Equatable, Sendable {
     /// `POST /v1/vms/{id}/runtime-updates`.
     case immutableField(String)
     case preconditionFailed
+    /// Another live VM has this name.
+    case nameInUse
 }
 
 public actor VMDefinitionService {
@@ -94,7 +96,18 @@ public actor VMDefinitionService {
         let receipt = try await operations.accept(
             kind: "vm.create", scope: Self.createScope, request: request,
             resourceID: UUID().uuidString.lowercased())
-        if !receipt.replayed, let vmID = receipt.resourceId {
+        if receipt.replayed { return receipt }
+        // Active names are unique (vm_active_name): refuse at once, after the
+        // replay check so a keyed retry of a finished create still replays.
+        if try await state.vms().contains(where: {
+            $0.name == validated.spec.name && $0.observedState != .deleted
+        }) {
+            try? await operations.complete(
+                id: receipt.operationId, state: .failed, checkpoint: "vm-create-refused",
+                errorCode: "CONFLICT")
+            throw VMDefinitionError.nameInUse
+        }
+        if let vmID = receipt.resourceId {
             let canonical = String(decoding: validated.canonicalData, as: UTF8.self)
             let operationID = receipt.operationId
             Task { await self.runCreate(operationID: operationID, vmID: vmID, spec: canonical) }
@@ -335,6 +348,7 @@ public actor VMDefinitionService {
         case VMDefinitionError.preconditionFailed, StateStoreError.generationConflict:
             return "STALE_GENERATION"
         case StateStoreError.invalidState: return "INVALID_STATE"
+        case VMDefinitionError.nameInUse, StateStoreError.constraint: return "CONFLICT"
         case StateStoreError.notFound: return "NOT_FOUND"
         case is ConfigurationError: return "INVALID_SPEC"
         default: return "VM_OPERATION_FAILED"

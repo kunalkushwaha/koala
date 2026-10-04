@@ -22,6 +22,8 @@ let package = Package(
         .library(name: "KoalaRuntimeUpdate", targets: ["KoalaRuntimeUpdate"]),
         .library(name: "KoalaExecution", targets: ["KoalaExecution"]),
         .library(name: "KoalaJobs", targets: ["KoalaJobs"]),
+        .library(name: "KoalaClient", targets: ["KoalaClient"]),
+        .executable(name: "koala", targets: ["KoalaCLI"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -194,6 +196,18 @@ let package = Package(
                 "KoalaSandboxSupport", "KoalaStorage", "KoalaWorker",
             ],
             linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("Security")]
+        ),
+        .target(
+            name: "KoalaClient",
+            dependencies: [
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+            ]
+        ),
+        .executableTarget(
+            name: "KoalaCLI",
+            dependencies: ["KoalaClient", "KoalaConfiguration"]
         ),
         .target(
             name: "KoalaRuntimeUpdate",
@@ -403,6 +417,10 @@ let package = Package(
         .testTarget(
             name: "KoalaCoreTests",
             dependencies: ["KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaClientTests",
+            dependencies: ["KoalaClient", "KoalaAPI"]
         ),
         .testTarget(
             name: "KoalaAPITests",

@@ -80,6 +80,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C10A](C10A.md) | Signed runtime bundle verification and compatibility | [C04](C04.md), [F10](F10.md) |
 | [C10B](C10B.md) | Runtime selection and rollback transaction | [C10A](C10A.md), [C09](C09.md), [C04](C04.md), [F10](F10.md) |
 | [C10C](C10C.md) | Production runtime resolver and real update/rollback boot | [C10B](C10B.md), [C07](C07.md), [C09](C09.md) |
+| [C11](C11.md) | Production manager executable composition (gap) | [C09B](C09B.md), [W07B3A](W07B3A.md), [W04B](W04B.md), [W06B](W06B.md) |
 
 ## 3 — Developer workflows
 
@@ -151,6 +152,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W07B1](W07B1.md) | VM definition API (create, list, inspect, spec, remove) | [W07A](W07A.md), [C09](C09.md), [C10](C10.md), [C09E](C09E.md) |
 | [W07B2](W07B2.md) | VM lifecycle API (start, stop) | [W07B1](W07B1.md) |
 | [W07B3](W07B3.md) | Unix API client and basic lifecycle CLI | [W07B1](W07B1.md), [W07B2](W07B2.md), [W02B](W02B.md) |
+| [W07B3A](W07B3A.md) | KoalaClient and the VM lifecycle CLI | [W07B1](W07B1.md), [W07B2](W07B2.md), [W02B](W02B.md) |
+| [W07B3B](W07B3B.md) | CLI system control, configuration, images and runtime | [W07B3A](W07B3A.md) |
 | [W07C](W07C.md) | Production configuration and lifecycle CLI proof | [W07B](W07B.md), [C10C](C10C.md), [W01C](W01C.md) |
 | [W08](W08.md) | Logs, audit events and bounded retention | [W01](W01.md), [C02](C02.md) |
 | [W08A](W08A.md) | Durable bounded log, event and audit store | [W01](W01.md), [C02](C02.md), [C09](C09.md) |

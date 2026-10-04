@@ -115,6 +115,10 @@ public enum VMRoutes {
                 status: 412, code: "STALE_GENERATION",
                 message: "The supplied generation is stale.", retryable: false,
                 requestID: request.requestID)
+        case VMDefinitionError.nameInUse:
+            return .failure(
+                status: 409, code: "CONFLICT", message: "A VM with this name already exists.",
+                retryable: false, requestID: request.requestID, details: ["pointer": "/name"])
         case is CursorError:
             return invalid(request)
         default:

@@ -1,0 +1,316 @@
+import Darwin
+import Foundation
+@preconcurrency import NIOCore
+@preconcurrency import NIOHTTP1
+@preconcurrency import NIOPosix
+
+// W07B3A: the bounded Unix-socket client of the Koala manager API. Command
+// parsing and rendering stay in the CLI; this is the SDK boundary.
+
+public enum KoalaPaths {
+    /// `<DARWIN_USER_TEMP_DIR>/koala/manager.sock`: a short, user-private
+    /// runtime path (docs/design.md). The manager listens here.
+    public static var defaultSocket: URL {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        let base = length > 0 && length <= buffer.count
+            ? String(cString: buffer) : NSTemporaryDirectory()
+        return URL(fileURLWithPath: base, isDirectory: true)
+            .appendingPathComponent("koala", isDirectory: true)
+            .appendingPathComponent("manager.sock")
+    }
+}
+
+public enum KoalaClientError: Error, Equatable, Sendable {
+    /// The socket path is not a current-user socket in a private directory.
+    case untrustedSocket(String)
+    /// Nothing was sent: the request certainly had no effect.
+    case unavailable(String)
+    /// The request may have reached the server; its outcome is unknown.
+    case uncertain(String)
+    case timeout
+    case malformedResponse(String)
+    case responseTooLarge
+    case api(status: Int, code: String, message: String, retryable: Bool,
+             requestID: String?, details: [String: String])
+}
+
+public struct KoalaHTTPResponse: Sendable {
+    public let status: Int
+    /// Lowercased header names.
+    public let headers: [String: String]
+    public let body: Data
+
+    public func json() throws -> [String: Any] {
+        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            throw KoalaClientError.malformedResponse("expected a JSON object")
+        }
+        return object
+    }
+}
+
+public struct KoalaClientConfiguration: Sendable {
+    public var socket: URL
+    public var connectTimeout: TimeAmount
+    public var requestTimeout: TimeAmount
+    public var maximumHeaderBytes: Int
+    public var maximumBodyBytes: Int
+
+    public init(socket: URL = KoalaPaths.defaultSocket,
+                connectTimeout: TimeAmount = .seconds(5),
+                requestTimeout: TimeAmount = .seconds(60),
+                maximumHeaderBytes: Int = 64 * 1024,
+                maximumBodyBytes: Int = 4 * 1024 * 1024) {
+        self.socket = socket; self.connectTimeout = connectTimeout
+        self.requestTimeout = requestTimeout
+        self.maximumHeaderBytes = maximumHeaderBytes; self.maximumBodyBytes = maximumBodyBytes
+    }
+}
+
+public final class KoalaClient: Sendable {
+    public let configuration: KoalaClientConfiguration
+
+    public init(configuration: KoalaClientConfiguration = KoalaClientConfiguration()) {
+        self.configuration = configuration
+    }
+
+    // MARK: Socket identity
+
+    /// The socket must be a socket owned by this user, in a directory owned
+    /// by this user with no group/other permission bits; nothing is followed.
+    public static func verifySocket(_ url: URL) throws {
+        let path = url.path
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            throw KoalaClientError.unavailable("no manager socket at \(path)")
+        }
+        guard info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == geteuid() else {
+            throw KoalaClientError.untrustedSocket("not a socket owned by this user: \(path)")
+        }
+        var directory = stat()
+        let parent = url.deletingLastPathComponent().path
+        guard lstat(parent, &directory) == 0, directory.st_mode & S_IFMT == S_IFDIR,
+              directory.st_uid == geteuid(), directory.st_mode & 0o077 == 0 else {
+            throw KoalaClientError.untrustedSocket("socket directory is not private: \(parent)")
+        }
+        guard path.utf8.count < 104 else {
+            throw KoalaClientError.untrustedSocket("socket path too long")
+        }
+    }
+
+    // MARK: Requests
+
+    /// One bounded HTTP/1.1 exchange on a fresh connection.
+    public func send(
+        method: String, path: String, headers: [String: String] = [:], body: Data? = nil
+    ) async throws -> KoalaHTTPResponse {
+        try Self.verifySocket(configuration.socket)
+        let group = MultiThreadedEventLoopGroup.singleton
+        let configuration = self.configuration
+        let collector = ResponseCollector(
+            maximumHeaderBytes: configuration.maximumHeaderBytes,
+            maximumBodyBytes: configuration.maximumBodyBytes,
+            promise: group.next().makePromise(of: KoalaHTTPResponse.self))
+        let channel: Channel
+        do {
+            channel = try await ClientBootstrap(group: group)
+                .connectTimeout(configuration.connectTimeout)
+                .channelInitializer { channel in
+                    channel.pipeline.addHTTPClientHandlers().flatMap {
+                        channel.pipeline.addHandler(collector)
+                    }
+                }
+                .connect(unixDomainSocketPath: configuration.socket.path).get()
+        } catch {
+            throw KoalaClientError.unavailable("cannot connect to the manager: \(error)")
+        }
+        let timeout = channel.eventLoop.scheduleTask(in: configuration.requestTimeout) {
+            collector.fail(KoalaClientError.timeout)
+            channel.close(promise: nil)
+        }
+        defer { timeout.cancel() }
+        var head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: path)
+        head.headers.add(name: "Host", value: "koala")
+        head.headers.add(name: "Connection", value: "close")
+        for (name, value) in headers { head.headers.add(name: name, value: value) }
+        if let body {
+            head.headers.add(name: "Content-Type", value: "application/json")
+            head.headers.add(name: "Content-Length", value: String(body.count))
+        }
+        do {
+            channel.write(HTTPClientRequestPart.head(head), promise: nil)
+            if let body {
+                var buffer = channel.allocator.buffer(capacity: body.count)
+                buffer.writeBytes(body)
+                channel.write(HTTPClientRequestPart.body(.byteBuffer(buffer)), promise: nil)
+            }
+            try await channel.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
+        } catch {
+            channel.close(promise: nil)
+            // The bytes may already have reached the server.
+            throw KoalaClientError.uncertain("request write failed: \(error)")
+        }
+        do {
+            let response = try await collector.result.get()
+            channel.close(promise: nil)
+            return response
+        } catch let error as KoalaClientError {
+            channel.close(promise: nil)
+            throw error
+        } catch {
+            channel.close(promise: nil)
+            throw KoalaClientError.uncertain("response lost: \(error)")
+        }
+    }
+
+    /// Sends and decodes the versioned error envelope for non-2xx statuses.
+    public func call(
+        method: String, path: String, headers: [String: String] = [:], body: Data? = nil
+    ) async throws -> KoalaHTTPResponse {
+        let response = try await send(method: method, path: path, headers: headers, body: body)
+        guard (200..<300).contains(response.status) else {
+            throw Self.apiError(response)
+        }
+        return response
+    }
+
+    static func apiError(_ response: KoalaHTTPResponse) -> KoalaClientError {
+        guard let object = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+              let error = object["error"] as? [String: Any],
+              let code = error["code"] as? String else {
+            return .malformedResponse("status \(response.status) without an error envelope")
+        }
+        let details = (error["details"] as? [String: Any] ?? [:]).compactMapValues { "\($0)" }
+        return .api(status: response.status, code: code,
+                    message: error["message"] as? String ?? "",
+                    retryable: error["retryable"] as? Bool ?? false,
+                    requestID: error["requestId"] as? String, details: details)
+    }
+
+    // MARK: Typed operations
+
+    public func system() async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/system").json()
+    }
+
+    public func operation(id: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/operations/\(Self.segment(id))").json()
+    }
+
+    /// Every VM, following cursors.
+    public func listVMs() async throws -> [[String: Any]] {
+        var items: [[String: Any]] = []
+        var cursor: String?
+        for _ in 0..<1_000 {
+            var path = "/v1/vms?limit=200"
+            if let cursor { path += "&cursor=\(Self.query(cursor))" }
+            let page = try await call(method: "GET", path: path).json()
+            items += page["items"] as? [[String: Any]] ?? []
+            guard let next = page["nextCursor"] as? String else { return items }
+            cursor = next
+        }
+        throw KoalaClientError.malformedResponse("unbounded VM listing")
+    }
+
+    public func inspectVM(id: String) async throws -> (vm: [String: Any], etag: String?) {
+        let response = try await call(method: "GET", path: "/v1/vms/\(Self.segment(id))")
+        return (try response.json(), response.headers["etag"])
+    }
+
+    public func createVM(spec: Data, idempotencyKey: String) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/vms",
+                       headers: ["Idempotency-Key": idempotencyKey], body: spec).json()
+    }
+
+    public func lifecycle(_ action: String, id: String, idempotencyKey: String,
+                          ifMatch: String? = nil) async throws -> [String: Any] {
+        var headers = ["Idempotency-Key": idempotencyKey]
+        if let ifMatch { headers["If-Match"] = ifMatch }
+        return try await call(method: "POST", path: "/v1/vms/\(Self.segment(id))/\(action)",
+                              headers: headers, body: Data("{}".utf8)).json()
+    }
+
+    public func removeVM(id: String, ifMatch: String?) async throws -> [String: Any] {
+        try await call(method: "DELETE", path: "/v1/vms/\(Self.segment(id))",
+                       headers: ifMatch.map { ["If-Match": $0] } ?? [:]).json()
+    }
+
+    static func segment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(["-", ".", "_"])) ?? ""
+    }
+
+    static func query(_ value: String) -> String { segment(value) }
+}
+
+/// Collects one bounded response.
+private final class ResponseCollector: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = HTTPClientResponsePart
+
+    private let maximumHeaderBytes: Int
+    private let maximumBodyBytes: Int
+    private let promise: EventLoopPromise<KoalaHTTPResponse>
+    private var head: HTTPResponseHead?
+    private var body = Data()
+    private var done = false
+
+    var result: EventLoopFuture<KoalaHTTPResponse> { promise.futureResult }
+
+    init(maximumHeaderBytes: Int, maximumBodyBytes: Int,
+         promise: EventLoopPromise<KoalaHTTPResponse>) {
+        self.maximumHeaderBytes = maximumHeaderBytes; self.maximumBodyBytes = maximumBodyBytes
+        self.promise = promise
+    }
+
+    func fail(_ error: Error) {
+        guard !done else { return }
+        done = true
+        promise.fail(error)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !done else { return }
+        switch unwrapInboundIn(data) {
+        case .head(let value):
+            let size = value.headers.reduce(0) { $0 + $1.name.utf8.count + $1.value.utf8.count + 4 }
+            guard size <= maximumHeaderBytes else {
+                fail(KoalaClientError.responseTooLarge); context.close(promise: nil); return
+            }
+            if let declared = value.headers.first(name: "content-length").flatMap(Int.init),
+               declared > maximumBodyBytes {
+                fail(KoalaClientError.responseTooLarge); context.close(promise: nil); return
+            }
+            head = value
+        case .body(var buffer):
+            guard buffer.readableBytes + body.count <= maximumBodyBytes else {
+                fail(KoalaClientError.responseTooLarge); context.close(promise: nil); return
+            }
+            body.append(contentsOf: buffer.readBytes(length: buffer.readableBytes) ?? [])
+        case .end:
+            guard let head else {
+                fail(KoalaClientError.malformedResponse("no status line")); return
+            }
+            done = true
+            var headers: [String: String] = [:]
+            for (name, value) in head.headers { headers[name.lowercased()] = value }
+            promise.succeed(KoalaHTTPResponse(status: Int(head.status.code), headers: headers, body: body))
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if error is HTTPParserError || error is NIOTooManyBytesError {
+            fail(KoalaClientError.malformedResponse("\(error)"))
+        } else {
+            fail(KoalaClientError.uncertain("\(error)"))
+        }
+        context.close(promise: nil)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if head == nil {
+            fail(KoalaClientError.uncertain("connection closed before a response"))
+        } else {
+            fail(KoalaClientError.malformedResponse("connection closed mid-response"))
+        }
+        context.fireChannelInactive()
+    }
+}

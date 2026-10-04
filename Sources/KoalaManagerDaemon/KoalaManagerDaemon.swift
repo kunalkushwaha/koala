@@ -168,6 +168,7 @@ struct Manager {
                                       preparation: preparation)
             + NamedSecretRoutes.make(service: named)
             + RuntimeUpdateRoutes.make(service: runtimeUpdates)
+            + LogRoutes.make(service: LogsService(store: state, spool: spool))
         let connections = c.maximumActiveConnections ?? 32
         let api = ControlAPI(
             operations: operations,

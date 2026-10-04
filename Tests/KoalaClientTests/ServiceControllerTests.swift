@@ -130,3 +130,25 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
         #expect(throws: CLIUsageError.self, "\(bad)") { _ = try CLIArguments.parse(bad) }
     }
 }
+
+@Test func logRenderingEscapesGuestControlBytes() throws {
+    let hostile = Data("ok\tcol\n\u{1b}]0;owned\u{07}\u{1b}[2J\u{9b}31m\u{202e}rev\r\n".utf8)
+    let (out, err) = LogRenderer.render(["channel": "stdout", "data": hostile.base64EncodedString()])
+    #expect(err.isEmpty && out.hasPrefix("ok\tcol\n"))
+    for byte in out.utf8 where byte < 0x20 { #expect(byte == 0x0a || byte == 0x09, "raw control \(byte)") }
+    #expect(!out.contains("\u{1b}") && !out.contains("\u{202e}") && !out.contains("\u{9b}"))
+    let (gapOut, gapErr) = LogRenderer.render(["channel": "stderr", "gap": ["reason": "evicted\u{1b}", "bytes": 12]])
+    #expect(gapOut.isEmpty && gapErr == "[gap: 12 bytes, evicted\\u{1b}]\n")
+    let stderr = LogRenderer.render(["channel": "stderr", "data": Data("e\n".utf8).base64EncodedString()])
+    #expect(stderr.stdout.isEmpty && stderr.stderr == "e\n")
+}
+
+@Test func logsFlagsParseStrictly() throws {
+    let follow = try CLIArguments.parse(["logs", "box", "--execution", "e1", "--follow", "--run", "r1"])
+    #expect(follow.verb == "logs" && follow.execution == "e1" && follow.follow && follow.run == "r1")
+    #expect(try CLIArguments.parse(["logs", "box", "--serial", "--json"]).serial)
+    for bad in [["logs", "box"], ["logs", "box", "--serial", "--execution", "e"], ["logs", "--serial"],
+                ["list", "--follow"], ["start", "box", "--serial"]] {
+        #expect(throws: CLIUsageError.self, "\(bad)") { _ = try CLIArguments.parse(bad) }
+    }
+}

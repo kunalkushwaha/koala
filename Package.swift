@@ -129,11 +129,11 @@ let package = Package(
         ),
         .target(
             name: "KoalaLogs",
-            dependencies: ["KoalaCore"]
+            dependencies: ["KoalaAPI", "KoalaCore"]
         ),
         .testTarget(
             name: "KoalaLogsTests",
-            dependencies: ["KoalaLogs", "KoalaCore"]
+            dependencies: ["KoalaLogs", "KoalaCore", "KoalaAPI"]
         ),
         .executableTarget(
             name: "KoalaLogSpoolFixture",

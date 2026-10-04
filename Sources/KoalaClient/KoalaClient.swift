@@ -264,6 +264,56 @@ public final class KoalaClient: Sendable {
             body: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])).json()
     }
 
+    // MARK: Logs (W08B1)
+
+    public func logsPage(vmID: String, query: [String: String]) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/vms/\(Self.segment(vmID))/logs?" + Self.encode(query)).json()
+    }
+
+    /// Follows `GET /v1/vms/{id}/logs?follow=true`: one JSON object per line,
+    /// each line bounded to 1 MiB. There is no overall timeout; the server
+    /// ends the stream, or the caller cancels it.
+    /// Yields each line's bytes, already checked to be a JSON object.
+    public func followLogs(vmID: String, query: [String: String])
+        -> AsyncThrowingStream<Data, Error> {
+        var parameters = query
+        parameters["follow"] = "true"
+        let path = "/v1/vms/\(Self.segment(vmID))/logs?" + Self.encode(parameters)
+        let configuration = self.configuration
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try Self.verifySocket(configuration.socket)
+                    let group = MultiThreadedEventLoopGroup.singleton
+                    let lines = LineStreamHandler(continuation: continuation, maximumLineBytes: 1 << 20,
+                                                  maximumErrorBytes: configuration.maximumBodyBytes)
+                    let channel = try await ClientBootstrap(group: group)
+                        .connectTimeout(configuration.connectTimeout)
+                        .channelInitializer { channel in
+                            channel.pipeline.addHTTPClientHandlers().flatMap { channel.pipeline.addHandler(lines) }
+                        }
+                        .connect(unixDomainSocketPath: configuration.socket.path).get()
+                    var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path)
+                    head.headers.add(name: "Host", value: "koala")
+                    head.headers.add(name: "Connection", value: "close")
+                    channel.write(HTTPClientRequestPart.head(head), promise: nil)
+                    try await channel.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
+                    try await withTaskCancellationHandler {
+                        try await channel.closeFuture.get()
+                    } onCancel: { channel.close(promise: nil) }
+                } catch {
+                    continuation.finish(throwing: KoalaClientError.unavailable("\(error)"))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static func encode(_ query: [String: String]) -> String {
+        query.sorted { $0.key < $1.key }.map { "\(Self.query($0.key))=\(Self.query($0.value))" }
+            .joined(separator: "&")
+    }
+
     static func segment(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(["-", ".", "_"])) ?? ""
     }
@@ -340,6 +390,69 @@ private final class ResponseCollector: ChannelInboundHandler, @unchecked Sendabl
         } else {
             fail(KoalaClientError.malformedResponse("connection closed mid-response"))
         }
+        context.fireChannelInactive()
+    }
+}
+
+
+/// Splits a streamed (chunked) body into JSON lines for `followLogs`.
+private final class LineStreamHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = HTTPClientResponsePart
+    private let continuation: AsyncThrowingStream<Data, Error>.Continuation
+    private let maximumLineBytes: Int
+    private let maximumErrorBytes: Int
+    private var status = 0
+    private var buffer = Data()
+    private var finished = false
+
+    init(continuation: AsyncThrowingStream<Data, Error>.Continuation,
+         maximumLineBytes: Int, maximumErrorBytes: Int) {
+        self.continuation = continuation; self.maximumLineBytes = maximumLineBytes
+        self.maximumErrorBytes = maximumErrorBytes
+    }
+
+    private func finish(_ error: Error?, _ context: ChannelHandlerContext) {
+        guard !finished else { return }
+        finished = true
+        if let error { continuation.finish(throwing: error) } else { continuation.finish() }
+        context.close(promise: nil)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !finished else { return }
+        switch unwrapInboundIn(data) {
+        case .head(let head):
+            status = Int(head.status.code)
+        case .body(var bytes):
+            buffer.append(contentsOf: bytes.readBytes(length: bytes.readableBytes) ?? [])
+            guard status == 200 else {
+                if buffer.count > maximumErrorBytes { finish(KoalaClientError.responseTooLarge, context) }
+                return
+            }
+            while let newline = buffer.firstIndex(of: 0x0a) {
+                let line = buffer[buffer.startIndex..<newline]
+                buffer.removeSubrange(buffer.startIndex...newline)
+                guard (try? JSONSerialization.jsonObject(with: Data(line))) is [String: Any] else {
+                    finish(KoalaClientError.malformedResponse("invalid log line"), context); return
+                }
+                continuation.yield(Data(line))
+            }
+            if buffer.count > maximumLineBytes { finish(KoalaClientError.responseTooLarge, context) }
+        case .end:
+            if status == 200 {
+                finish(buffer.isEmpty ? nil : KoalaClientError.malformedResponse("unterminated line"), context)
+            } else {
+                finish(KoalaClient.apiError(KoalaHTTPResponse(status: status, headers: [:], body: buffer)), context)
+            }
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        finish(KoalaClientError.uncertain("\(error)"), context)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        finish(KoalaClientError.malformedResponse("connection closed mid-stream"), context)
         context.fireChannelInactive()
     }
 }

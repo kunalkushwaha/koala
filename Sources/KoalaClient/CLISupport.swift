@@ -28,6 +28,29 @@ public enum TerminalText {
     }
 }
 
+/// Human rendering of log entries (W08B1): guest bytes never reach the
+/// terminal raw. Lines keep their newlines and tabs; every other control
+/// byte is escaped. Gaps are reported on stderr.
+public enum LogRenderer {
+    public static func render(_ entry: [String: Any]) -> (stdout: String, stderr: String) {
+        if let gap = entry["gap"] as? [String: Any] {
+            let reason = TerminalText.escape(gap["reason"] as? String ?? "unknown")
+            let bytes = (gap["bytes"] as? NSNumber)?.int64Value ?? 0
+            return ("", "[gap: \(bytes) bytes, \(reason)]\n")
+        }
+        guard let encoded = entry["data"] as? String, let data = Data(base64Encoded: encoded) else {
+            return ("", "")
+        }
+        let text = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line in
+                line.split(separator: "\t", omittingEmptySubsequences: false)
+                    .map { TerminalText.escape(String($0)) }.joined(separator: "\t")
+            }
+            .joined(separator: "\n")
+        return entry["channel"] as? String == "stderr" ? ("", text) : (text, "")
+    }
+}
+
 public enum FlagSpec {
     /// The VM spec described by `create` flags (validated by the caller).
     public static func make(_ command: ParsedCommand) -> [String: Any] {
@@ -89,6 +112,11 @@ public struct ParsedCommand: Equatable, Sendable {
     public var cpus: Int?
     public var memoryMiB: Int?
     public var diskMiB: Int?
+    /// `logs` (W08B1).
+    public var execution: String?
+    public var serial = false
+    public var follow = false
+    public var run: String?
 }
 
 public enum CLIUsageError: Error, Equatable {
@@ -99,7 +127,7 @@ public enum CLIArguments {
     public static let verbs: Set<String> = [
         "create", "list", "inspect", "start", "stop", "rm",
         "system-info", "system-start", "system-stop", "config-validate",
-        "image-pull", "image-list", "image-prune", "runtime-update",
+        "image-pull", "image-list", "image-prune", "runtime-update", "logs",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime"]
 
@@ -129,6 +157,10 @@ public enum CLIArguments {
             case "--bundle": command.bundle = try next()
             case "--rollback": command.rollback = true
             case "--registry-login": command.registryLogin = try next()
+            case "--execution": command.execution = try next()
+            case "--serial": command.serial = true
+            case "--follow": command.follow = true
+            case "--run": command.run = try next()
             case "--image": command.image = try next()
             case "--catalog": command.catalog = try next()
             case "--profile": command.profile = try next()
@@ -180,6 +212,9 @@ public enum CLIArguments {
         case "runtime-update":
             try require(count == 1 && command.bundle != nil,
                         "runtime update VM --bundle DIGEST [--rollback]")
+        case "logs":
+            try require(count == 1 && (command.execution != nil) != command.serial,
+                        "logs VM (--execution ID | --serial) [--run ID] [--follow] [--json]")
         default:
             try require(count == 1, "\(verb) VM")
         }
@@ -191,11 +226,14 @@ public enum CLIArguments {
         try require(verb == "create" || creationFlags.allSatisfy { $0 == nil },
                     "image, profile, mode and resource flags apply to create")
         try require(command.registryLogin == nil || verb == "image-pull", "--registry-login applies to image pull")
+        try require(verb == "logs" || (command.execution == nil && !command.serial && !command.follow
+                                       && command.run == nil),
+                    "--execution, --serial, --follow and --run apply to logs")
         return command
     }
 
     static func usage() -> CLIUsageError {
         .invalid("expected a command: create, list, inspect, start, stop, rm, system info|start|stop, " +
-                 "config validate, image pull|list|prune, runtime update")
+                 "config validate, image pull|list|prune, runtime update, logs")
     }
 }

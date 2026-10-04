@@ -74,15 +74,30 @@ public struct APIRequest: Sendable {
     }
 }
 
+/// A streamed response body (W08B1). The server asks for the next chunk only
+/// after the previous one was flushed to the socket, so a slow reader holds
+/// at most one chunk here plus the kernel socket buffer.
+public protocol APIResponseStream: Sendable {
+    /// The next chunk, or nil when the body is complete.
+    func next() async throws -> Data?
+    /// The peer went away or the write deadline passed.
+    func cancel() async
+}
+
 public struct APIResponse: Sendable {
     public let status: Int
     public let headers: [String: String]
     public let body: Data
+    /// When set, `body` is ignored and the chunks are sent with chunked
+    /// transfer encoding.
+    public let stream: (any APIResponseStream)?
 
-    public init(status: Int, headers: [String: String] = [:], body: Data = Data()) {
+    public init(status: Int, headers: [String: String] = [:], body: Data = Data(),
+                stream: (any APIResponseStream)? = nil) {
         self.status = status
         self.headers = headers
         self.body = body
+        self.stream = stream
     }
 
     public static func json<T: Encodable>(

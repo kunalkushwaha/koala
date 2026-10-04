@@ -23,10 +23,15 @@ public final class LocalAPIServer: @unchecked Sendable {
     private var starting = false
     private var socketIdentity: (device: dev_t, inode: ino_t)?
 
+    /// A streamed chunk that cannot be flushed within this closes the connection.
+    public let streamWriteDeadline: TimeAmount
+
     public init(
         socketURL: URL, expectedUID: uid_t = geteuid(), maximumActiveConnections: Int = 32,
-        router: APIRouter, webSockets: (any LocalWebSocketAttaching)? = nil
+        router: APIRouter, webSockets: (any LocalWebSocketAttaching)? = nil,
+        streamWriteDeadline: TimeAmount = .seconds(30)
     ) {
+        self.streamWriteDeadline = streamWriteDeadline
         self.socketURL = socketURL
         self.expectedUID = expectedUID
         self.maximumActiveConnections = maximumActiveConnections
@@ -206,7 +211,8 @@ public final class LocalAPIServer: @unchecked Sendable {
         ).flatMap {
             channel.pipeline.addHandler(HTTPRequestHandler(
                 router: self.router, peerUID: peerUID,
-                fixedResponse: fixedResponse, upgrades: self.upgrades),
+                fixedResponse: fixedResponse, upgrades: self.upgrades,
+                streamWriteDeadline: self.streamWriteDeadline),
                 name: "koala-http")
         }
     }
@@ -435,6 +441,7 @@ private final class HTTPRequestHandler:
     private let peerUID: uid_t
     private let fixedResponse: APIResponse?
     private let upgrades: UpgradeReservations
+    private let streamWriteDeadline: TimeAmount
     private var head: HTTPRequestHead?
     private var body = Data()
     private var failed = false
@@ -442,8 +449,9 @@ private final class HTTPRequestHandler:
 
     init(
         router: APIRouter, peerUID: uid_t, fixedResponse: APIResponse?,
-        upgrades: UpgradeReservations
+        upgrades: UpgradeReservations, streamWriteDeadline: TimeAmount
     ) {
+        self.streamWriteDeadline = streamWriteDeadline
         self.router = router
         self.peerUID = peerUID
         self.fixedResponse = fixedResponse
@@ -510,6 +518,10 @@ private final class HTTPRequestHandler:
     }
 
     private func write(_ response: APIResponse, context: ChannelHandlerContext) {
+        if let stream = response.stream {
+            writeStream(response, stream: stream, context: context)
+            return
+        }
         var headers = HTTPHeaders()
         for (name, value) in response.headers {
             headers.add(name: name, value: value)
@@ -535,6 +547,57 @@ private final class HTTPRequestHandler:
         }
     }
 
+    /// Chunked body with backpressure: each chunk is flushed before the next
+    /// is requested. A flush that does not finish within the write deadline
+    /// closes the connection.
+    private func writeStream(_ response: APIResponse, stream: any APIResponseStream,
+                             context: ChannelHandlerContext) {
+        var headers = HTTPHeaders()
+        for (name, value) in response.headers { headers.add(name: name, value: value) }
+        headers.remove(name: "content-length")
+        headers.replaceOrAdd(name: "transfer-encoding", value: "chunked")
+        headers.replaceOrAdd(name: "connection", value: "close")
+        context.writeAndFlush(wrapOutboundOut(.head(.init(
+            version: .http1_1, status: HTTPResponseStatus(statusCode: response.status),
+            headers: headers))), promise: nil)
+        let eventContext = EventLoopContext(context)
+        let channel = context.channel
+        let deadline = streamWriteDeadline
+        let handler = HTTPStreamWriter(handler: self)
+        Task {
+            var finished = false
+            do {
+                while channel.isActive, let chunk = try await stream.next() {
+                    guard !chunk.isEmpty else { continue }
+                    let flushed = channel.eventLoop.flatSubmit { () -> EventLoopFuture<Void> in
+                        var buffer = channel.allocator.buffer(capacity: chunk.count)
+                        buffer.writeBytes(chunk)
+                        return eventContext.value.writeAndFlush(
+                            handler.wrap(.body(.byteBuffer(buffer))))
+                    }
+                    let timeout = channel.eventLoop.scheduleTask(in: deadline) {
+                        channel.close(promise: nil)
+                    }
+                    defer { timeout.cancel() }
+                    try await flushed.get()
+                }
+                finished = channel.isActive
+            } catch {}
+            if finished {
+                _ = try? await channel.eventLoop.flatSubmit {
+                    eventContext.value.writeAndFlush(handler.wrap(.end(nil)))
+                }.get()
+            } else {
+                await stream.cancel()
+            }
+            channel.close(promise: nil)
+        }
+    }
+
+    fileprivate func wrapResponsePart(_ part: HTTPServerResponsePart) -> NIOAny {
+        wrapOutboundOut(part)
+    }
+
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         if let upgrade = error as? NIOWebSocketUpgradeError,
            upgrade == .unsupportedWebSocketTarget {
@@ -551,6 +614,13 @@ private final class HTTPRequestHandler:
         }
         context.close(promise: nil)
     }
+}
+
+/// Lets the streaming task wrap response parts without capturing the
+/// non-Sendable handler type directly.
+private struct HTTPStreamWriter: @unchecked Sendable {
+    let handler: HTTPRequestHandler
+    func wrap(_ part: HTTPServerResponsePart) -> NIOAny { handler.wrapResponsePart(part) }
 }
 
 private enum RequestBuilder {

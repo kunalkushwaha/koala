@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08A (W08A1–W08A3), C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C09E](C09E.md) is Complete.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08A (W08A1–W08A3), W08B1, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C09E](C09E.md) is Complete.
 
-Next: **W08B** (log and event streaming API) and **S01A** (network policy) are ready (W06C2 waits for S01C); they lead to W09, S01–S04 and the release phase.
+Next: **W08B2** (SSE audit events) and **S01A** (network policy) are ready (W06C2 waits for S01C); they lead to W09, S01–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -161,6 +161,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W08A2](W08A2.md) | Log producers with durable source cursors, and the audit projector | [W08A1](W08A1.md), [W02B](W02B.md), [C09](C09.md) |
 | [W08A3](W08A3.md) | Spool, producers and audit in koala-manager on real guests | [W08A2](W08A2.md), [C11](C11.md) |
 | [W08B](W08B.md) | Resumable log and event streaming API | [W08A](W08A.md), [W02B](W02B.md), [C02](C02.md) |
+| [W08B1](W08B1.md) | Streaming transport and the resumable logs API | [W08A](W08A.md), [W02B](W02B.md), [C02](C02.md) |
+| [W08B2](W08B2.md) | Server-sent audit events | [W08B1](W08B1.md) |
 | [W08C](W08C.md) | Real noisy-workload retention and recovery proof | [W08B](W08B.md), [W01C](W01C.md), [W03C](W03C.md), [C09C](C09C.md) |
 | [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A](W09A.md) | Complete developer CLI command composition | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |

@@ -70,6 +70,7 @@ struct Runner {
                 try await client.pruneImages(idempotencyKey: key)
             }
             case "runtime-update": return try await runtimeUpdate()
+            case "logs": return try await logs()
             default: return 2
             }
         } catch let error as ServiceControlError {
@@ -128,6 +129,49 @@ struct Runner {
                   pad(field("observedState"), 18), field("specGeneration")].joined(separator: " "))
         }
         return 0
+    }
+
+    /// `koala logs VM (--execution ID | --serial) [--run ID] [--follow] [--json]`.
+    /// JSON goes to stdout unchanged; human output is escaped (LogRenderer).
+    func logs() async throws -> Int32 {
+        let id = try await resolve(command.arguments[0])
+        var runID = command.run
+        if runID == nil {
+            runID = try await client.inspectVM(id: id).vm["currentRunId"] as? String
+        }
+        guard let runID else {
+            say("koala: the VM has no current run; pass --run ID")
+            return 1
+        }
+        var query = ["runId": runID]
+        if let execution = command.execution { query["executionId"] = execution } else { query["source"] = "serial" }
+        func show(_ object: [String: Any]) {
+            if command.json { emit(jsonText(object)); return }
+            let (out, err) = LogRenderer.render(object)
+            if !out.isEmpty { FileHandle.standardOutput.write(Data(out.utf8)) }
+            if !err.isEmpty { FileHandle.standardError.write(Data(err.utf8)) }
+        }
+        if command.follow {
+            for try await data in client.followLogs(vmID: id, query: query) {
+                if interrupt.raised { return 130 }
+                guard let line = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                switch line["type"] as? String {
+                case "heartbeat": if command.json { emit(jsonText(line)) }
+                case "end":
+                    if command.json { emit(jsonText(line)) }
+                    return line["reason"] as? String == "complete" ? 0 : 1
+                default: show(line)
+                }
+            }
+            return 0
+        }
+        while true {
+            let page = try await client.logsPage(vmID: id, query: query)
+            let entries = page["entries"] as? [[String: Any]] ?? []
+            if command.json { emit(jsonText(page)) } else { entries.forEach(show) }
+            guard !entries.isEmpty, let cursor = page["cursor"] as? String else { return 0 }
+            query["cursor"] = cursor
+        }
     }
 
     func inspect() async throws -> Int32 {

@@ -27,7 +27,7 @@ import Testing
 
     let store = try StateStore(root: root)
     let inspection = try await store.inspect()
-    #expect(inspection.schemaVersion == 7 && inspection.backupCount == 1)
+    #expect(inspection.schemaVersion == StateStore.supportedSchemaVersion && inspection.backupCount == 1)
     #expect(inspection.integrityCheck == "ok" && inspection.foreignKeyViolationCount == 0)
     await #expect(throws: StateStoreError.self) { _ = try await store.fileTransfer(id: "missing") }
     #expect(try await store.failInterruptedFileTransfers(at: "t", retainUntil: "u").isEmpty)

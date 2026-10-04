@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 7
+    public static let supportedSchemaVersion = 8
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
@@ -26,7 +26,7 @@ public actor StateStore {
     public let managerID: String
 
     private let managerLock: ManagerLock
-    private let database: SQLiteConnection
+    let database: SQLiteConnection
     private let testing: StateStoreTestingOptions
     private let backupDirectory: URL
     private let emergencyReserveURL: URL
@@ -4035,7 +4035,7 @@ public actor StateStore {
         }
     }
 
-    private func requireNonempty(_ values: [String]) throws {
+    func requireNonempty(_ values: [String]) throws {
         guard values.allSatisfy({ !$0.isEmpty }) else {
             throw StateStoreError.invalidInput("required string is empty")
         }

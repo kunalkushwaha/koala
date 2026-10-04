@@ -40,6 +40,8 @@ let package = Package(
         .executable(name: "koala-network-fixture", targets: ["KoalaNetworkFixture"]),
         .executable(name: "koala-worker-fixture", targets: ["KoalaWorkerFixture"]),
         .executable(name: "koala-resources-fixture", targets: ["KoalaResourcesFixture"]),
+        .executable(name: "koala-log-spool-fixture", targets: ["KoalaLogSpoolFixture"]),
+        .library(name: "KoalaLogs", targets: ["KoalaLogs"]),
         .executable(
             name: "koala-lifecycle-state-fixture",
             targets: ["KoalaLifecycleStateFixture"]),
@@ -120,7 +122,20 @@ let package = Package(
                 .copy("Resources/state-v5.sql"),
                 .copy("Resources/state-v6.sql"),
                 .copy("Resources/state-v7.sql"),
+                .copy("Resources/state-v8.sql"),
             ]
+        ),
+        .target(
+            name: "KoalaLogs",
+            dependencies: ["KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaLogsTests",
+            dependencies: ["KoalaLogs", "KoalaCore"]
+        ),
+        .executableTarget(
+            name: "KoalaLogSpoolFixture",
+            dependencies: ["KoalaLogs", "KoalaCore"]
         ),
         .target(
             name: "KoalaAPI",

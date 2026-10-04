@@ -71,11 +71,17 @@ private func blocks(_ response: APIResponse, until count: Int) async throws -> [
     // Following picks up rows projected later, once each, and heartbeats
     // between them carry no id.
     let follow = await w.open([:], lastEventID: "5")
-    let late = Task { try await Task.sleep(for: .milliseconds(150)); try await w.record(.vmStopped, vm: "vm-9") }
-    let seen = try await blocks(follow, until: 1)
-    try await late.value
-    #expect(seen.contains { $0.0 == "comment" }, "a heartbeat comment while idle")
-    #expect(seen.filter { $0.0 != "comment" }.map { $0.1["id"] } == ["6"])
+    let stream = try #require(follow.stream)
+    // Idle first: the only thing that can arrive is a heartbeat comment.
+    let idle = String(decoding: try #require(try await stream.next()), as: UTF8.self)
+    #expect(idle == ": heartbeat\n\n", "a heartbeat comment while idle carries no id")
+    try await w.record(.vmStopped, vm: "vm-9")
+    var text = ""
+    while !text.contains("id: 6"), let chunk = try await stream.next() {
+        text += String(decoding: chunk, as: UTF8.self)
+    }
+    await stream.cancel()
+    #expect(text.contains("id: 6\nevent: vm.stopped\n") && !text.contains("id: 7"))
 }
 
 @Test func resumeInputsAreValidatedAndBound() async throws {

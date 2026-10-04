@@ -2009,10 +2009,17 @@ private struct Runner {
             cleanup: environment.cleanup,
             diagnostics: { FileHandle.standardError.write(Data("[vm-api] \($0)\n".utf8)) })
         try await service.recover()
+        // W07B2: live runs are reconciled before lifecycle requests settle.
+        _ = await environment.lifecycle.recover()
+        let lifecycle = try VMLifecycleService(
+            state: environment.state, operations: operations, lifecycle: environment.lifecycle,
+            budget: environment.budget, storageRoot: storageRoot,
+            diagnostics: { FileHandle.standardError.write(Data("[vm-api] \($0)\n".utf8)) })
+        try await lifecycle.recover()
         let api = ControlAPI(
             operations: operations,
-            system: SystemInformation(serverBuild: "w07b1-fixture", maximumActiveConnections: 8),
-            additionalRoutes: VMRoutes.make(service: service)
+            system: SystemInformation(serverBuild: "w07b-fixture", maximumActiveConnections: 8),
+            additionalRoutes: VMRoutes.make(service: service, lifecycle: lifecycle)
                 + VolumeRoutes.make(storage: environment.storage, operations: operations))
         let server = LocalAPIServer(
             socketURL: socket, expectedUID: getuid(), maximumActiveConnections: 8,

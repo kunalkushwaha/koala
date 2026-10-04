@@ -6,7 +6,31 @@ import KoalaCore
 /// `POST/GET /v1/vms`, `GET/DELETE /v1/vms/{id}` and `PUT /v1/vms/{id}/spec`
 /// (openapi.json; W07B1).
 public enum VMRoutes {
-    public static func make(service: VMDefinitionService) -> [APIRoute] {
+    public static func make(
+        service: VMDefinitionService, lifecycle: VMLifecycleService? = nil
+    ) -> [APIRoute] {
+        var routes = definitionRoutes(service: service)
+        if let lifecycle {
+            for action in ["start", "stop"] {
+                routes.append(APIRoute(
+                    method: "POST", pathPattern: "/v1/vms/{id}/\(action)",
+                    bodyPolicy: .json(allowedTopLevelKeys: []),
+                    ifMatchPolicy: .optional, allowsIdempotencyKey: true
+                ) { request in
+                    guard let id = request.pathParameters["id"] else { return invalid(request) }
+                    do {
+                        let receipt = action == "start"
+                            ? try await lifecycle.start(id: id, request: request)
+                            : try await lifecycle.stop(id: id, request: request)
+                        return accepted(receipt, request)
+                    } catch { return map(error, request) }
+                })
+            }
+        }
+        return routes
+    }
+
+    static func definitionRoutes(service: VMDefinitionService) -> [APIRoute] {
         [
             APIRoute(
                 method: "POST", pathPattern: "/v1/vms",

@@ -150,6 +150,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W07B](W07B.md) | Unix API client and basic lifecycle CLI | [W07A](W07A.md), [W02B](W02B.md), [C09](C09.md), [C10](C10.md) |
 | [W07B1](W07B1.md) | VM definition API (create, list, inspect, spec, remove) | [W07A](W07A.md), [C09](C09.md), [C10](C10.md), [C09E](C09E.md) |
 | [W07B2](W07B2.md) | VM lifecycle API (start, stop) | [W07B1](W07B1.md) |
+| [W07B3](W07B3.md) | Unix API client and basic lifecycle CLI | [W07B1](W07B1.md), [W07B2](W07B2.md), [W02B](W02B.md) |
 | [W07C](W07C.md) | Production configuration and lifecycle CLI proof | [W07B](W07B.md), [C10C](C10C.md), [W01C](W01C.md) |
 | [W08](W08.md) | Logs, audit events and bounded retention | [W01](W01.md), [C02](C02.md) |
 | [W08A](W08A.md) | Durable bounded log, event and audit store | [W01](W01.md), [C02](C02.md), [C09](C09.md) |

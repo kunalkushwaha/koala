@@ -123,12 +123,12 @@ public final class WorkerControlServer: @unchecked Sendable {
         }
     }
 
-    public static func connect(to url: URL) throws -> Int32 {
+    public static func connect(to url: URL, receiveTimeoutSeconds: Int = 5) throws -> Int32 {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw posix("create control client") }
         do {
             var noSignal: Int32 = 1
-            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            var timeout = timeval(tv_sec: receiveTimeoutSeconds, tv_usec: 0)
             guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
                              socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0,
                   setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,

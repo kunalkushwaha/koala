@@ -5,6 +5,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -57,7 +61,7 @@ def main():
     connection.row_factory = sqlite3.Row
     checks.require(connection.execute("pragma integrity_check").fetchone()[0] == "ok", "integrity")
     checks.require(connection.execute("pragma foreign_key_check").fetchall() == [], "foreign keys")
-    checks.require(connection.execute("pragma user_version").fetchone()[0] == 6, "schema v6")
+    checks.require(connection.execute("pragma user_version").fetchone()[0] == CURRENT_SCHEMA, "current schema")
     columns = [row["name"] for row in connection.execute("pragma table_info(share_grants)")]
     checks.require(columns == ["vm_id", "generation", "destination", "source_path", "read_only",
                                "device", "inode", "owner_uid", "mode", "authorized_at"],

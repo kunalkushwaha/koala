@@ -357,7 +357,10 @@ private func suite(evidence: URL) throws {
         "migration-recovery", ["inspect", migrationRoot.path]))
 
     let newerRoot = work.appendingPathComponent("newer")
-    _ = try child("make-v6", ["make-version", newerRoot.path, "6"])
+    // One version beyond what this build supports, whatever that is.
+    _ = try child("make-newer", [
+        "make-version", newerRoot.path, String(StateStore.supportedSchemaVersion + 1),
+    ])
     let newer = try child("unsupported-downgrade", ["inspect", newerRoot.path])
 
     let lockRoot = work.appendingPathComponent("lock")

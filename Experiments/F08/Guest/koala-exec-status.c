@@ -27,6 +27,14 @@ static void forward_signal(int signal_number) {
   if (group > 0) (void)kill(-group, signal_number);
 }
 
+/* SIGKILL cannot be forwarded, so the host escalates with SIGUSR2: the
+   wrapper kills the whole workload group and still records its result. */
+static void kill_group(int signal_number) {
+  (void)signal_number;
+  pid_t group = (pid_t)execution_group;
+  if (group > 0) (void)kill(-group, SIGKILL);
+}
+
 static int install_forwarders(void) {
   int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
   struct sigaction action = {.sa_handler = forward_signal};
@@ -34,11 +42,14 @@ static int install_forwarders(void) {
   for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
     if (sigaction(signals[i], &action, NULL) != 0) return -1;
   }
+  struct sigaction escalate = {.sa_handler = kill_group};
+  sigemptyset(&escalate.sa_mask);
+  if (sigaction(SIGUSR2, &escalate, NULL) != 0) return -1;
   return 0;
 }
 
 static void restore_forwarded_signals(void) {
-  int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+  int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR2};
   struct sigaction action = {.sa_handler = SIG_DFL};
   sigemptyset(&action.sa_mask);
   for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {

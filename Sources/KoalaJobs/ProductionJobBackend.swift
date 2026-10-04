@@ -168,6 +168,18 @@ public protocol ProductionJobComponents: Sendable {
         _ intent: JobIntentSnapshot,
         termination: JobTerminationObservation
     ) async throws -> JobCleanupObservation
+    /// A requirement (not only an extension member) so calls through
+    /// `any ProductionJobComponents` reach the conforming implementation.
+    func resumePendingEnforcement(_ intent: JobIntentSnapshot) async throws -> Bool
+}
+
+extension ProductionJobComponents {
+    /// Drives a durable execution enforcement that is still pending after its
+    /// own escalation could not confirm termination. Returns true when one was
+    /// pending. Components without an enforcer have nothing to resume.
+    public func resumePendingEnforcement(_ intent: JobIntentSnapshot) async throws -> Bool {
+        false
+    }
 }
 
 public actor ProductionJobBackend: JobOrchestrationBackend {
@@ -348,10 +360,31 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
                         infrastructure: "termination-uncertain",
                         code: "JOB_IDENTITY_CONFLICT")
                 }
+                var current = execution
+                if [.pending, .running].contains(execution.state) {
+                    // An enforcement whose own VM stop was uncertain resumes
+                    // here once the worker is reachable again.
+                    guard try await components.resumePendingEnforcement(intent) else {
+                        return retry(
+                            intent, checkpoint: "termination-uncertain",
+                            vmState: vm.observedState, executionState: execution.state,
+                            infrastructure: "termination-uncertain",
+                            code: "EXECUTION_RESULT_UNCERTAIN")
+                    }
+                    current = try await store.execution(id: intent.identity.executionID)
+                    guard ![.pending, .running].contains(current.state) else {
+                        return retry(
+                            intent, checkpoint: "termination-uncertain",
+                            vmState: try await store.vm(id: vm.id).observedState,
+                            executionState: current.state,
+                            infrastructure: "termination-uncertain",
+                            code: "EXECUTION_ENFORCEMENT_PENDING")
+                    }
+                }
                 let observation = JobExecutionObservation(
-                    identity: intent.identity, vmState: vm.observedState,
-                    executionState: execution.state,
-                    executionReason: execution.reason, phase: .terminal)
+                    identity: intent.identity, vmState: try await store.vm(id: vm.id).observedState,
+                    executionState: current.state,
+                    executionReason: current.reason, phase: .terminal)
                 return await finishTerminalExecution(intent, execution: observation)
             }
             let start: OperationSnapshot?

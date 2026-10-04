@@ -10,6 +10,10 @@ import stat
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -38,7 +42,7 @@ def main() -> int:
     artifact_root = fixture / "fixture"
     report = json.loads((fixture / "report.json").read_text())
     checks = Checks()
-    checks.require(report["schemaVersion"] == 5, "state schema changed")
+    checks.require(report["schemaVersion"] == CURRENT_SCHEMA, "state schema changed")
     for key in ("catalogDigest", "runtimeDigest", "rootDigest"):
         value = report[key]
         checks.require(value.startswith("sha256:") and len(value) == 71,

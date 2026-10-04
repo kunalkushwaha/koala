@@ -31,7 +31,7 @@ def load(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def database_checks(path: Path, checks: Checks, *, version: int = 5):
+def database_checks(path: Path, checks: Checks, *, version: int = CURRENT_SCHEMA):
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         checks.require(connection.execute("PRAGMA user_version").fetchone()[0] == version,
@@ -185,7 +185,7 @@ def main() -> int:
                        "unsafe backup permissions")
 
     newer = work / "newer/state.sqlite3"
-    checks.require(scalar(newer, "PRAGMA user_version") == 6,
+    checks.require(scalar(newer, "PRAGMA user_version") == CURRENT_SCHEMA + 1,
                    "downgrade attempt changed schema version")
     checks.require(str(scalar(newer, "PRAGMA journal_mode")).lower() == "delete",
                    "downgrade rejection changed persistent journal mode")

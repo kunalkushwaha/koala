@@ -295,6 +295,20 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             return GuestExecutionCancellationResult(
                 observation: observation, killSent: false)
         }
+        // koala-exec-status turns SIGUSR2 into SIGKILL for the whole workload
+        // group and still records the result; SIGKILL itself would only kill
+        // the wrapper and orphan the workload.
+        try await process.kill(Containerization.Signal(rawValue: Self.linuxSIGUSR2))
+        for _ in 0..<100 {
+            if let observation = guestProcesses[executionID]?.observation,
+               Self.isTerminal(observation) {
+                return GuestExecutionCancellationResult(
+                    observation: observation, killSent: true)
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        // The wrapper did not respond: kill it as a last resort. The result
+        // stays unobserved, so enforcement escalates to a VM stop.
         try await process.kill(.kill)
         for _ in 0..<100 {
             if let observation = guestProcesses[executionID]?.observation,
@@ -356,6 +370,8 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
 
     /// Copies a text file to stdout using only POSIX shell builtins,
     /// including a final line without a newline.
+    static let linuxSIGUSR2: Int32 = 12
+
     @_spi(Testing) public static let shellReadScript =
         "exec < \"$1\" || exit 1; " +
         "while IFS= read -r line; do printf '%s\\n' \"$line\"; done; " +

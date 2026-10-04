@@ -28,15 +28,22 @@ public struct UnixWorkerExecutionClient: WorkerExecutionCommunicating, Sendable 
         _ handle: ManagedWorkerHandle, executionID: String,
         kind: WorkerExecutionKind, requestDigest: String
     ) async throws -> WorkerExecutionStatus {
+        // The worker sends TERM, waits its grace, sends KILL and then waits
+        // for the exit, so a working cancel outlasts the default timeout.
         try await request(
             operation: "execution-cancel", handle: handle,
             executionID: executionID, kind: kind,
-            requestDigest: requestDigest, spec: nil)
+            requestDigest: requestDigest, spec: nil,
+            receiveTimeoutSeconds: Self.cancelReceiveTimeoutSeconds)
     }
+
+    /// Grace (2 s) + kill observation (up to 5 s) + guest RPC margin.
+    public static let cancelReceiveTimeoutSeconds = 20
 
     private func request(
         operation: String, handle: ManagedWorkerHandle, executionID: String,
-        kind: WorkerExecutionKind, requestDigest: String, spec: WorkerExecutionSpec?
+        kind: WorkerExecutionKind, requestDigest: String, spec: WorkerExecutionSpec?,
+        receiveTimeoutSeconds: Int = 5
     ) async throws -> WorkerExecutionStatus {
         let authenticator = try ReconnectAuthenticator(
             secret: handle.reconnectSecret, runID: handle.runID)
@@ -56,7 +63,8 @@ public struct UnixWorkerExecutionClient: WorkerExecutionCommunicating, Sendable 
         let responseData: Data = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let descriptor = try WorkerControlServer.connect(to: socket)
+                    let descriptor = try WorkerControlServer.connect(
+                        to: socket, receiveTimeoutSeconds: receiveTimeoutSeconds)
                     defer { Darwin.close(descriptor) }
                     continuation.resume(
                         returning: try WorkerControlServer.exchange(payload, on: descriptor))

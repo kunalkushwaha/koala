@@ -370,6 +370,40 @@ private struct ShareMatrixReport: Codable {
     let replacement: ShareReplacementCase
 }
 
+private struct HungDeadlineSnapshot: Codable {
+    let vmState: String
+    let executionState: String?
+    let executionReason: String?
+    let enforcementCheckpoint: String?
+    let liveReservations: Int
+    let liveLeases: Int
+    let attachments: Int
+    let cleanupState: String?
+    let privateDiskExists: Bool
+}
+
+private struct HungDeadlineCase: Codable {
+    let name: String
+    let identity: JobIdentity
+    let workerPID: Int32
+    let workerStartIdentity: String
+    let hung: HungDeadlineSnapshot?
+    let reattachedState: String?
+    let final: HungDeadlineSnapshot
+    let operationState: String
+    let operationErrorCode: String?
+    let observedSignal: Int32?
+    let vmStoppedForEnforcement: Bool
+    let finalOwnerPID: Int32?
+    let runDirectory: String
+}
+
+private struct HungDeadlineReport: Codable {
+    let schemaVersion: Int
+    let stateDatabasePath: String
+    let cases: [HungDeadlineCase]
+}
+
 private struct ShareRetentionCase: Codable {
     let name: String
     let identity: JobIdentity
@@ -1466,6 +1500,113 @@ private struct Runner {
                 + reservations.diskGrowthBytes)
         try Self.write(final, to: controlRoot.appendingPathComponent("pressure-final.json"))
         return final
+    }
+
+    /// W03C2C3F: deadlines that fire while control is hung or ignored.
+    func runHungDeadline() async throws -> HungDeadlineReport {
+        let environment = try await environment()
+        try await environment.cleanup.start()
+        try await environment.enforcer.start()
+        let storageRoot = await environment.storage.root
+        func snapshot(_ identity: JobIdentity, volumeID: String) async throws -> HungDeadlineSnapshot {
+            let state = environment.state
+            let vm = try await state.vm(id: identity.vmID)
+            let execution = try? await state.execution(id: identity.executionID)
+            let enforcement = try await state.executionEnforcement(executionID: identity.executionID)
+            let reservations = try await state.resourceReservations().runs
+                .filter { $0.runID == identity.runID }.count
+            let disk = try? await state.disk(id: identity.writableDiskID)
+            let path = disk.map { storageRoot.appendingPathComponent($0.relativePath).path } ?? ""
+            let volume = try await state.disk(id: volumeID)
+            let leases = (disk?.liveLeaseCount ?? 0) + volume.liveLeaseCount
+            let attachments = volume.attachments.filter { $0.vmID == identity.vmID }.count
+            return HungDeadlineSnapshot(
+                vmState: vm.observedState.rawValue, executionState: execution?.state.rawValue,
+                executionReason: execution?.reason?.rawValue,
+                enforcementCheckpoint: enforcement?.checkpoint.rawValue,
+                liveReservations: reservations, liveLeases: leases, attachments: attachments,
+                cleanupState: try await state.cleanupIntent(vmID: identity.vmID)?.state,
+                privateDiskExists: !path.isEmpty && FileManager.default.fileExists(atPath: path))
+        }
+        var cases: [HungDeadlineCase] = []
+        for name in ["hung-worker", "term-ignored"] {
+            let hung = name == "hung-worker"
+            let volume = try await createVolume(
+                name: "hung-\(name)-\(UUID().uuidString.lowercased().prefix(6))",
+                state: environment.state, storage: environment.storage)
+            let identity = try await acceptSleepJob(
+                environment: environment, name: "\(name)-\(UUID().uuidString.lowercased().prefix(8))",
+                process: [
+                    "entrypoint": ["/bin/sh", "-c"],
+                    "arguments": [hung
+                        ? "echo started > /data/marker; sync; exec sleep 600"
+                        : "trap '' TERM; echo started > /data/marker; sync; while :; do sleep 1; done"],
+                    "timeoutSeconds": hung ? 10 : 3,
+                ],
+                volumes: [["name": volume.disk.name!, "destination": "/data", "readOnly": false]])
+            let components = LocalProductionJobComponents(
+                state: environment.state, artifacts: environment.leanResolver,
+                admission: environment.admission, storage: environment.storage,
+                lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+                cleanup: environment.cleanup, budget: environment.budget)
+            let coordinator = JobOrchestrationCoordinator(
+                store: environment.state,
+                backend: ProductionJobBackend(store: environment.state, components: components))
+            await coordinator.schedule(operationID: identity.operationID)
+            var running = false
+            for _ in 0..<4_800 {
+                if let execution = try? await environment.state.execution(id: identity.executionID),
+                   execution.state == .running { running = true; break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            guard running else { throw FixtureError.timeout("\(name) running") }
+            let process = try await environment.productionRuntime.inspect(runID: identity.runID)
+            var hungSnapshot: HungDeadlineSnapshot?
+            var reattached: String?
+            if hung {
+                guard kill(process.pid, SIGSTOP) == 0 else { throw POSIXError(.ESRCH) }
+                var stopped = false
+                defer { if stopped { _ = kill(process.pid, SIGCONT) } }
+                stopped = true
+                for _ in 0..<4_800 {
+                    if try await environment.state.vm(id: identity.vmID).observedState
+                        == .terminationUnknown { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                hungSnapshot = try await snapshot(identity, volumeID: volume.disk.id)
+                guard kill(process.pid, SIGCONT) == 0 else { throw POSIXError(.ESRCH) }
+                stopped = false
+                let recovered = await environment.lifecycle.recover()
+                reattached = recovered.first { $0.runID == identity.runID }
+                    .map { "\($0.state.rawValue):\($0.error ?? "-")" }
+            }
+            var intent = try await environment.state.jobIntent(operationID: identity.operationID)
+            for _ in 0..<9_600 where intent.state != "done" {
+                try await Task.sleep(for: .milliseconds(25))
+                intent = try await environment.state.jobIntent(operationID: identity.operationID)
+            }
+            guard intent.state == "done" else { throw FixtureError.timeout("\(name) done") }
+            await coordinator.waitUntilIdle()
+            let operation = try await environment.state.operation(id: identity.operationID)
+            let execution = try await environment.state.execution(id: identity.executionID)
+            let run = try await environment.state.run(id: identity.runID)
+            cases.append(HungDeadlineCase(
+                name: name, identity: identity, workerPID: process.pid,
+                workerStartIdentity: process.processStartIdentity, hung: hungSnapshot,
+                reattachedState: reattached,
+                final: try await snapshot(identity, volumeID: volume.disk.id),
+                operationState: operation.state.rawValue, operationErrorCode: operation.errorCode,
+                observedSignal: execution.signal,
+                vmStoppedForEnforcement: execution.vmStoppedForEnforcement,
+                finalOwnerPID: run.ownerPID,
+                runDirectory: runtimeRoot.appendingPathComponent(identity.runID).path))
+        }
+        let report = HungDeadlineReport(
+            schemaVersion: 1,
+            stateDatabasePath: environment.stateRoot.appendingPathComponent("state.sqlite3").path,
+            cases: cases)
+        try Self.write(report, to: output.appendingPathComponent("hung-deadline.json"))
+        return report
     }
 
     /// W03C2C3E: disposable-job cleanup leaves host shares, link targets,
@@ -3089,6 +3230,25 @@ private struct KoalaJobVolumeSuccessFixture {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)
                 FileHandle.standardOutput.write(data)
+            case "hung-deadline":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "hung-deadline OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let report = try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runHungDeadline()
+                for item in report.cases {
+                    FileHandle.standardOutput.write(Data(
+                        "\(item.name): \(item.operationState) \(item.operationErrorCode ?? "-") hung=\(item.hung?.vmState ?? "-") reattach=\(item.reattachedState ?? "-")\n".utf8))
+                }
             case "share-retention":
                 guard arguments.count == 8 else {
                     throw FixtureError.invalid(

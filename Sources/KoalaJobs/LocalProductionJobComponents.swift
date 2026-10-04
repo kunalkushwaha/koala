@@ -629,6 +629,18 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
             kind: "stop"))
     }
 
+    public func resumePendingEnforcement(_ intent: JobIntentSnapshot) async throws -> Bool {
+        guard let enforcement = try await state.executionEnforcement(
+            executionID: intent.identity.executionID),
+              enforcement.checkpoint != .completed else { return false }
+        // The enforcer's own stop could not confirm termination; stop the VM
+        // under the job's identity, then let the enforcer observe the
+        // confirmed termination and record its decided reason.
+        let termination = try await ensureTermination(intent, cause: .workload)
+        if termination.confirmed { try await executionEnforcer.rescan() }
+        return true
+    }
+
     public func ensureTermination(
         _ intent: JobIntentSnapshot, cause: JobTerminationCause
     ) async throws -> JobTerminationObservation {

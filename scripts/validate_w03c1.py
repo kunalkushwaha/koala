@@ -9,6 +9,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -63,7 +67,7 @@ def main() -> int:
     checks.require(report["replayedIdentityStable"], "keyed replay changed job identity")
     for key in ("beforeCommit", "afterCommit", "afterProgress"):
         item = report[key]
-        checks.require(item["schemaVersion"] == 5 and item["integrity"] == "ok"
+        checks.require(item["schemaVersion"] == CURRENT_SCHEMA and item["integrity"] == "ok"
                        and item["foreignKeyViolations"] == 0,
                        f"{key} database integrity failed")
 
@@ -71,10 +75,10 @@ def main() -> int:
     before = counts(work / "before" / "state.sqlite3")
     after = counts(work / "after" / "state.sqlite3")
     progress = counts(work / "progress" / "state.sqlite3")
-    checks.require(before == {"version": 5, "operations": 0, "jobs": 0, "keys": 0,
+    checks.require(before == {"version": CURRENT_SCHEMA, "operations": 0, "jobs": 0, "keys": 0,
                               "integrity": "ok", "foreignKeys": 0},
                    "raw pre-commit transaction was not fully rolled back")
-    checks.require(after["version"] == 5 and after["operations"] == 1
+    checks.require(after["version"] == CURRENT_SCHEMA and after["operations"] == 1
                    and after["jobs"] == 1 and after["keys"] == 1
                    and after["integrity"] == "ok" and after["foreignKeys"] == 0,
                    "raw accepted transaction is incomplete")

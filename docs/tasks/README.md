@@ -1,12 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W03C2C3E, W05 (W05A1–W05A2, W05B1–W05B2), W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W05 (W05A1–W05A2, W05B1–W05B2), W06A and W07A are Complete**; phases 1 and 2 are closed. Gaps found along the way are tracked as [C09D](C09D.md) and [C09E](C09E.md).
 
-Next: implement **W03C2C3E — share retention for disposable jobs**, now unblocked by W05, which
-unblocks W03C2C3E under **[W03C2C3](W03C2C3.md)**.
-W03C1, W03C2A, W03C2B, W03C2C1 and the complete
-[W03C2C2](W03C2C2.md) catalog, volume and controlled-outcome branch are
-Complete; W03C2 and the W03C parent remain open.
+Next: **W04A** (durable file transfers), **W06B** (secret delivery), **W07B** (CLI), **W08A** (logs/audit) and **S01A** (network policy) are ready; they lead to W09, S01–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -120,6 +116,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W03C2C3C](W03C2C3C.md) | Signed APFS pressure and cleanup ENOSPC recovery | [W03C2C3B](W03C2C3B.md), [C08](C08.md), [C09B](C09B.md), [W03B](W03B.md), [F05](F05.md) |
 | [W03C2C3D](W03C2C3D.md) | Actual host sleep/wake deadline enforcement | [W03C2C3C](W03C2C3C.md), [W03A](W03A.md), [W03B](W03B.md), [C09B](C09B.md), [W01C](W01C.md) |
 | [W03C2C3E](W03C2C3E.md) | Disposable-job share retention | [W05B](W05B.md), [W03C2C3D](W03C2C3D.md), [W03B](W03B.md) |
+| [W03C2C3F](W03C2C3F.md) | Real hung-control deadline escalation | [W03C2C3A](W03C2C3A.md), [W03C2C3D](W03C2C3D.md), [W03A](W03A.md) |
 | [W04](W04.md) | Bounded guest file transfers | [W02](W02.md) |
 | [W04A](W04A.md) | Durable bounded file-transfer protocol | [W02](W02.md), [W01](W01.md) |
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |

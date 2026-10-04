@@ -370,6 +370,40 @@ private struct ShareMatrixReport: Codable {
     let replacement: ShareReplacementCase
 }
 
+private struct ShareRetentionCase: Codable {
+    let name: String
+    let identity: JobIdentity
+    let operationState: String
+    let operationErrorCode: String?
+    let checkpoint: String
+    let executionState: String?
+    let executionReason: String?
+    let privateDiskState: String
+    let privateDiskPath: String
+    let privateDiskExists: Bool
+    let readOnlyPath: String
+    let readWritePath: String
+    let victimPath: String
+    let readOnlyBefore: [String: ShareEntry]
+    let readOnlyAfter: [String: ShareEntry]
+    let readWriteAfter: [String: ShareEntry]
+    let victimBefore: ShareEntry
+    let victimAfter: ShareEntry
+    let volumeID: String
+    let volumePath: String
+    let volumeState: String
+    let volumeAttachments: Int
+    let volumeLiveLeases: Int64
+    let runDirectory: String
+    let marker: String
+}
+
+private struct ShareRetentionReport: Codable {
+    let schemaVersion: Int
+    let stateDatabasePath: String
+    let cases: [ShareRetentionCase]
+}
+
 private struct ShareLifecycleStep: Codable {
     let name: String
     let outcome: String
@@ -1434,6 +1468,110 @@ private struct Runner {
         return final
     }
 
+    /// W03C2C3E: disposable-job cleanup leaves host shares, link targets,
+    /// named volumes and evidence intact.
+    func runShareRetention() async throws -> ShareRetentionReport {
+        let environment = try await environment()
+        try await environment.cleanup.start()
+        try await environment.enforcer.start()
+        let storageRoot = await environment.storage.root
+        let koalaRoots = [
+            environment.stateRoot, storageRoot, runtimeRoot,
+            output.appendingPathComponent("artifacts"), output.appendingPathComponent("scratch"),
+        ]
+        var cases: [ShareRetentionCase] = []
+        for name in ["success", "timeout"] {
+            let hosts = output.appendingPathComponent("hosts-\(name)", isDirectory: true)
+            try Self.directory(hosts)
+            let roURL = hosts.appendingPathComponent("source", isDirectory: true)
+            let rwURL = hosts.appendingPathComponent("output", isDirectory: true)
+            try Self.directory(roURL); try Self.directory(rwURL)
+            guard chmod(roURL.path, 0o755) == 0 else { throw POSIXError(.EPERM) }
+            try Data("source bytes\n".utf8).write(to: roURL.appendingPathComponent("input.txt"))
+            let victimURL = hosts.appendingPathComponent("victim.txt")
+            try Data("victim-\(UUID().uuidString.lowercased())\n".utf8).write(to: victimURL)
+            let roPath = try Self.canonicalPath(roURL)
+            let rwPath = try Self.canonicalPath(rwURL)
+            let victimPath = try Self.canonicalPath(victimURL)
+            let readOnlyBefore = try Self.shareSnapshot(roPath)
+            let victimBefore = try Self.shareEntry(victimPath)
+            let volume = try await createVolume(
+                name: "retain-\(name)-\(UUID().uuidString.lowercased().prefix(6))",
+                state: environment.state, storage: environment.storage)
+            let marker = "koala-retain-\(name)-\(UUID().uuidString.lowercased().prefix(8))"
+            let vmID = UUID().uuidString.lowercased()
+            let privateDiskPath = storageRoot.appendingPathComponent("vms/\(vmID)/writable.ext4").path
+            var script = [
+                "cp /src/input.txt /out/copied.txt",
+                "echo \(marker) > /out/marker.txt",
+                "echo \(marker) > /data/marker.txt",
+                "ln -s \(victimPath) /out/victim-link",
+                "ln -s \(privateDiskPath) /out/private-disk-link",
+                "ln -s ../victim.txt /out/relative-link",
+                "ln -s / /out/root-link",
+                "sync",
+            ].joined(separator: "; ")
+            var process: [String: Any] = ["entrypoint": ["/bin/sh", "-c"]]
+            if name == "timeout" {
+                script += "; exec sleep 600"
+                process["timeoutSeconds"] = 5
+            }
+            process["arguments"] = [script]
+            let identity = try await acceptSleepJob(
+                environment: environment, name: "retain-\(name)-\(marker.suffix(8))",
+                process: process,
+                volumes: [["name": volume.disk.name!, "destination": "/data", "readOnly": false]],
+                shares: [
+                    ["source": roPath, "destination": "/src", "readOnly": true],
+                    ["source": rwPath, "destination": "/out", "readOnly": false],
+                ], vmID: vmID)
+            let components = LocalProductionJobComponents(
+                state: environment.state, artifacts: environment.leanResolver,
+                admission: environment.admission, storage: environment.storage,
+                lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+                cleanup: environment.cleanup, budget: environment.budget,
+                koalaRoots: koalaRoots)
+            let coordinator = JobOrchestrationCoordinator(
+                store: environment.state,
+                backend: ProductionJobBackend(store: environment.state, components: components))
+            await coordinator.schedule(operationID: identity.operationID)
+            var intent = try await environment.state.jobIntent(operationID: identity.operationID)
+            for _ in 0..<9_600 where intent.state != "done" {
+                try await Task.sleep(for: .milliseconds(25))
+                intent = try await environment.state.jobIntent(operationID: identity.operationID)
+            }
+            guard intent.state == "done" else { throw FixtureError.timeout("retention \(name)") }
+            await coordinator.waitUntilIdle()
+            let operation = try await environment.state.operation(id: identity.operationID)
+            let execution = try? await environment.state.execution(id: identity.executionID)
+            let disk = try await environment.state.disk(id: identity.writableDiskID)
+            let volumeAfter = try await environment.state.disk(id: volume.disk.id)
+            cases.append(ShareRetentionCase(
+                name: name, identity: identity, operationState: operation.state.rawValue,
+                operationErrorCode: operation.errorCode, checkpoint: intent.checkpoint,
+                executionState: execution?.state.rawValue,
+                executionReason: execution?.reason?.rawValue,
+                privateDiskState: disk.state.rawValue, privateDiskPath: privateDiskPath,
+                privateDiskExists: FileManager.default.fileExists(atPath: privateDiskPath),
+                readOnlyPath: roPath, readWritePath: rwPath, victimPath: victimPath,
+                readOnlyBefore: readOnlyBefore, readOnlyAfter: try Self.shareSnapshot(roPath),
+                readWriteAfter: try Self.shareSnapshot(rwPath), victimBefore: victimBefore,
+                victimAfter: try Self.shareEntry(victimPath), volumeID: volume.disk.id,
+                volumePath: storageRoot.appendingPathComponent(volumeAfter.relativePath).path,
+                volumeState: volumeAfter.state.rawValue,
+                volumeAttachments: volumeAfter.attachments.count,
+                volumeLiveLeases: Int64(volumeAfter.liveLeaseCount),
+                runDirectory: runtimeRoot.appendingPathComponent(identity.runID).path,
+                marker: marker))
+        }
+        let report = ShareRetentionReport(
+            schemaVersion: 1,
+            stateDatabasePath: environment.stateRoot.appendingPathComponent("state.sqlite3").path,
+            cases: cases)
+        try Self.write(report, to: output.appendingPathComponent("share-retention.json"))
+        return report
+    }
+
     /// W05B2: a persistent VM's share across stop, restart, source swap and
     /// a real worker crash.
     func runShareLifecycle() async throws -> ShareLifecycleReport {
@@ -2150,7 +2288,8 @@ private struct Runner {
 
     private func acceptSleepJob(
         environment: FixtureEnvironment, name: String,
-        process: [String: Any], volumes: [[String: Any]], shares: [[String: Any]] = []
+        process: [String: Any], volumes: [[String: Any]], shares: [[String: Any]] = [],
+        vmID: String = UUID().uuidString.lowercased()
     ) async throws -> JobIdentity {
         var object: [String: Any] = [
             "name": name, "mode": "job", "profile": "lean",
@@ -2166,7 +2305,7 @@ private struct Runner {
             withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
         let identity = JobIdentity(
             operationID: UUID().uuidString.lowercased(),
-            vmID: UUID().uuidString.lowercased(), runID: UUID().uuidString.lowercased(),
+            vmID: vmID, runID: UUID().uuidString.lowercased(),
             createOperationID: UUID().uuidString.lowercased(),
             startOperationID: UUID().uuidString.lowercased(),
             executionID: UUID().uuidString.lowercased(),
@@ -2950,6 +3089,25 @@ private struct KoalaJobVolumeSuccessFixture {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)
                 FileHandle.standardOutput.write(data)
+            case "share-retention":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "share-retention OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let report = try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runShareRetention()
+                for item in report.cases {
+                    FileHandle.standardOutput.write(Data(
+                        "\(item.name): \(item.operationState) \(item.operationErrorCode ?? "-") \(item.checkpoint)\n".utf8))
+                }
             case "share-lifecycle":
                 guard arguments.count == 8 else {
                     throw FixtureError.invalid(
@@ -3012,8 +3170,15 @@ private struct KoalaJobVolumeSuccessFixture {
                 // Confined by a generated profile; holds until stdin closes.
                 _ = FileHandle.standardInput.readDataToEndOfFile()
             case "inspect-volume":
-                guard arguments.count == 2 else {
-                    throw FixtureError.invalid("inspect-volume PATH")
+                guard arguments.count == 2 || arguments.count == 3 else {
+                    throw FixtureError.invalid("inspect-volume PATH [FILE]")
+                }
+                if arguments.count == 3 {
+                    // Prints one file's text from the volume's ext4 image.
+                    let reader = try EXT4.EXT4Reader(blockDevice: FilePath(arguments[1]))
+                    let data = try reader.readFile(at: FilePath(arguments[2]), count: 4096)
+                    FileHandle.standardOutput.write(data)
+                    break
                 }
                 let reader = try EXT4.EXT4Reader(
                     blockDevice: FilePath(arguments[1]))

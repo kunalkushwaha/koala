@@ -12,7 +12,8 @@ HOST = {
     # case: (state, error) of the to-guest transfer
     "host-relay-round-trip": ("completed", None),
     "host-kill-after-record": ("completed", None),
-    "host-kill-after-publish": ("failed", "TRANSFER_AGENT_LOST"),
+    # Published without a commit record: `recover` proves the publication.
+    "host-kill-after-publish": ("completed", None),
     "host-kill-entry-created": ("failed", "TRANSFER_AGENT_LOST"),
 }
 LEAN = ["lean-round-trip", "lean-resume", "lean-agent-substitution", "lean-agent-traversal",

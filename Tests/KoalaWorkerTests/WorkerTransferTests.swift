@@ -221,6 +221,54 @@ private func endpoint(_ backend: FakeBackend, authenticator: ReconnectAuthentica
     }
 }
 
+@Test func reconcileReportsTheSettledOutcomeWithoutAnAgent() async throws {
+    let recover = [["recover", "/work/in", transferID, "/var/lib/koala/transfers"]]
+    let digest = String(repeating: "5e", count: 32)
+    let committed = FakeBackend(process: FakeProcess(output: []),
+                                record: Data("v1 committed sha256:\(digest)\n".utf8))
+    let (worker, accepted) = try await attached(direction: "reconcile", seed: 110, committed)
+    let link = FakeLink(inbound: [], holdOpen: true)
+    await worker.relay(accepted, link: link)
+    #expect(await committed.started.isEmpty)
+    #expect(await committed.ran == recover)
+    #expect(await link.sent == [Data([0x82]) + Data(repeating: 0x5e, count: 32)])
+    #expect(await link.closed)
+
+    let uncommitted = FakeBackend(process: FakeProcess(output: []))
+    let (other, pending) = try await attached(direction: "reconcile", seed: 111, uncommitted)
+    let otherLink = FakeLink(inbound: [], holdOpen: true)
+    await other.relay(pending, link: otherLink)
+    #expect(await uncommitted.started.isEmpty)
+    #expect(await uncommitted.ran == recover)
+    #expect(await otherLink.sent == [Data([0x83]) + Data("TRANSFER_UNCOMMITTED".utf8)])
+
+    // The direction is bound by the proof: a to-guest proof is not a reconcile.
+    let authenticator = try ReconnectAuthenticator(secret: secret, runID: runID)
+    let fresh = endpoint(FakeBackend(process: nil), authenticator: authenticator)
+    let signed = request(seed: 112, authenticator: authenticator)
+    let replayed = WorkerTransferAttachRequest(
+        runId: runID, transferId: transferID, direction: "reconcile", guestPath: signed.guestPath,
+        replacement: signed.replacement, maxEntries: signed.maxEntries,
+        maxTotalBytes: signed.maxTotalBytes, maxEntryBytes: signed.maxEntryBytes,
+        nonce: signed.nonce, proof: signed.proof)
+    await #expect(throws: WorkerError.authenticationFailed) {
+        _ = try await fresh.attach(try encode(replayed))
+    }
+}
+
+@Test func reconcileWaitsForTheTransfersRelayToEnd() async throws {
+    let authenticator = try ReconnectAuthenticator(secret: secret, runID: runID)
+    let worker = endpoint(FakeBackend(process: nil), authenticator: authenticator)
+    _ = try await worker.attach(try encode(request(seed: 120, authenticator: authenticator)))
+    await #expect(throws: WorkerError.invalidPhase("transfer busy")) {
+        _ = try await worker.attach(try encode(request(
+            direction: "reconcile", seed: 121, authenticator: authenticator)))
+    }
+    await worker.release(transferID)
+    _ = try await worker.attach(try encode(request(
+        direction: "reconcile", seed: 122, authenticator: authenticator)))
+}
+
 private func attached(direction: String = "to-guest", seed: Int,
                       _ backend: FakeBackend) async throws
     -> (WorkerTransferEndpoint, WorkerTransferAttachRequest) {
@@ -243,7 +291,7 @@ private func attached(direction: String = "to-guest", seed: Int,
                                        "10", "100", "100", "/var/lib/koala/transfers"]])
     #expect(await link.sent == [Data(ack.dropFirst(4)), Data(done.dropFirst(4))])
     #expect(await link.closed)
-    #expect(await backend.ran.isEmpty, "a committed transfer is not aborted")
+    #expect(await backend.ran.isEmpty, "an acknowledged commit needs no recovery")
 }
 
 @Test func relayRefusesHostFramesNotAllowedForTheDirection() async throws {
@@ -253,7 +301,7 @@ private func attached(direction: String = "to-guest", seed: Int,
     await worker.relay(accepted, link: FakeLink(inbound: [Data([0x81]) + Data(count: 16)]))
     #expect(await process.killed)
     #expect(await process.written.isEmpty)
-    #expect(await backend.ran == [["abort", "/work/in", transferID]])
+    #expect(await backend.ran == [["recover", "/work/in", transferID, "/var/lib/koala/transfers"]])
 }
 
 @Test func lostAgentWithACommitRecordIsReportedCommitted() async throws {
@@ -265,8 +313,8 @@ private func attached(direction: String = "to-guest", seed: Int,
     let link = FakeLink(inbound: [], holdOpen: true)
     await worker.relay(accepted, link: link)
     #expect(await link.sent == [Data([0x82]) + Data(repeating: 0xcd, count: 32)])
-    #expect(await backend.ran == [["abort", "/work/in", transferID]],
-            "a replaced tree left at the staging name is removed")
+    #expect(await backend.ran == [["recover", "/work/in", transferID, "/var/lib/koala/transfers"]],
+            "recover settles the commit and removes the replaced tree at the staging name")
 }
 
 @Test func lostAgentWithoutARecordIsAbortedAndReported() async throws {
@@ -274,7 +322,7 @@ private func attached(direction: String = "to-guest", seed: Int,
     let (worker, accepted) = try await attached(seed: 80, backend)
     let link = FakeLink(inbound: [], holdOpen: true)
     await worker.relay(accepted, link: link)
-    #expect(await backend.ran == [["abort", "/work/in", transferID]])
+    #expect(await backend.ran == [["recover", "/work/in", transferID, "/var/lib/koala/transfers"]])
     #expect(await link.sent.last == Data([0x83]) + Data("TRANSFER_AGENT_LOST".utf8))
 }
 
@@ -286,7 +334,7 @@ private func attached(direction: String = "to-guest", seed: Int,
     let link = FakeLink(inbound: [], holdOpen: true)
     await worker.relay(accepted, link: link)
     #expect(await process.killed)
-    #expect(await backend.ran == [["abort", "/work/in", transferID]])
+    #expect(await backend.ran == [["recover", "/work/in", transferID, "/var/lib/koala/transfers"]])
     #expect(await link.sent == [Data([0x83]) + Data("TRANSFER_AGENT_PROTOCOL".utf8)])
 }
 

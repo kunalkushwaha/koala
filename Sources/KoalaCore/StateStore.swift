@@ -257,9 +257,17 @@ public actor StateStore {
         }
     }
 
+    /// Transfers whose stream was in flight when the manager stopped.
+    public func interruptedFileTransfers() throws -> [FileTransferRecord] {
+        try database.rows(
+            "SELECT id FROM file_transfers WHERE state IN ('streaming','committing') ORDER BY id;"
+        ).compactMap { $0.text("id") }.map { try fileTransferRecord(id: $0) }
+    }
+
     /// Ends every transfer whose stream was in flight when the manager stopped.
     /// The receiver's position cannot be re-established from a fresh shadow,
-    /// so these fail explicitly; none is reported as completed.
+    /// so these fail explicitly. Callers first settle to-guest commits with
+    /// the guest (FileTransferService.recoverInterrupted).
     public func failInterruptedFileTransfers(
         at timestamp: String, retainUntil: String
     ) throws -> [FileTransferRecord] {

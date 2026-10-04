@@ -636,10 +636,21 @@ def receive_parent_moved():
 
 
 CHECKPOINTS = ["entry-created", "content-written", "file-fsynced", "dirs-fsynced",
-               "before-publish", "after-publish", "after-record"]
+               "before-publish", "after-prepare", "after-publish", "after-record"]
+
+
+def recover(dest, tid):
+    return subprocess.run([AGENT, "recover", str(dest), tid, str(WORK / "state")],
+                          capture_output=True).returncode
+
+
+def state_files(tid):
+    return sorted(p.name for p in (WORK / "state").glob(f"{tid}.*"))
 
 
 def receive_kill(checkpoint, with_preexisting):
+    """Killed at each commit step: `recover` records the commit exactly when
+    the new tree is at the destination, and leaves only that outcome."""
     def run():
         label = f"receive-kill-{checkpoint}-{'replace' if with_preexisting else 'absent'}"
         case, parent, outside = fresh(label)
@@ -652,14 +663,82 @@ def receive_kill(checkpoint, with_preexisting):
         published = checkpoint in ("after-publish", "after-record")
         killed = code == -signal.SIGKILL
         consistent = after == (expected_snapshot(tree) if published else before)
-        recorded = (WORK / "state" / f"{tid}.committed").exists() == (checkpoint == "after-record")
-        abort = subprocess.run([AGENT, "abort", str(parent / "dest"), tid], capture_output=True)
-        cleaned = (abort.returncode == 0 and stagings(parent) == []
-                   and snapshot(parent / "dest") == after)
+        status = recover(parent / "dest", tid)
+        recorded = state_files(tid) == ([f"{tid}.committed"] if published else [])
+        again = recover(parent / "dest", tid)
+        cleaned = (status == 0 and again == 0 and stagings(parent) == []
+                   and snapshot(parent / "dest") == after
+                   and state_files(tid) == ([f"{tid}.committed"] if published else []))
         return (killed and consistent and recorded and cleaned
                 and all(k != F_MANIFEST_ACK for k, _ in replies)), \
             f"killed={killed} consistent={consistent} recorded={recorded} cleaned={cleaned}"
     return run
+
+
+def recover_identity_mismatch():
+    """Published, then the destination was replaced before recovery: the
+    other directory at the name is not this transfer's tree."""
+    case, parent, outside = fresh("recover-identity-mismatch")
+    tree = standard_tree()
+    tid, _, code = run_receive(parent / "dest", tree.frames(), binary=FAULT_AGENT,
+                               env={"KOALA_TRANSFER_FAULT": "after-publish"})
+    os.rename(parent / "dest", case / "moved-away")
+    (parent / "dest").mkdir()
+    status = recover(parent / "dest", tid)
+    return (code == -signal.SIGKILL and status == 0 and state_files(tid) == []
+            and snapshot(parent / "dest") == ("dir", {}) and stagings(parent) == []), \
+        f"status={status} files={state_files(tid)}"
+
+
+def recover_forged_prepared():
+    """A forged or malformed intent record never yields a commit record."""
+    case, parent, outside = fresh("recover-forged-prepared")
+    (parent / "dest").mkdir()
+    st = os.lstat(parent / "dest")
+    results = []
+    for text in [f"v1 prepared sha256:{'a' * 64} {st.st_dev} {st.st_ino + 1}\n",
+                 f"v1 prepared sha256:{'g' * 64} {st.st_dev} {st.st_ino}\n",
+                 "garbage\n"]:
+        tid = new_id()
+        (WORK / "state").mkdir(exist_ok=True)
+        (WORK / "state" / f"{tid}.prepared").write_text(text)
+        status = recover(parent / "dest", tid)
+        results.append(status == 0 and state_files(tid) == [])
+    # The intent record as a symlink is not followed.
+    tid = new_id()
+    os.symlink(outside / "target", WORK / "state" / f"{tid}.prepared")
+    (outside / "target").write_text(f"v1 prepared sha256:{'a' * 64} {st.st_dev} {st.st_ino}\n")
+    status = recover(parent / "dest", tid)
+    results.append(status == 0 and not (WORK / "state" / f"{tid}.committed").exists())
+    return all(results), f"{results}"
+
+
+def recover_removes_temporaries():
+    """Temporaries left by a crash while writing a state record are removed."""
+    case, parent, outside = fresh("recover-temporaries")
+    tid = new_id()
+    (WORK / "state").mkdir(exist_ok=True)
+    for name in [f"{tid}.prepared.tmp", f"{tid}.committed.tmp"]:
+        (WORK / "state" / name).write_text("partial")
+    status = recover(parent / "dest", tid)
+    return status == 0 and state_files(tid) == [], f"status={status} files={state_files(tid)}"
+
+
+def receive_refuses_after_prepare():
+    """A transfer whose earlier attempt may have published cannot restart."""
+    case, parent, outside = fresh("receive-refuses-after-prepare")
+    tree = standard_tree()
+    tid, _, _ = run_receive(parent / "dest", tree.frames(), binary=FAULT_AGENT,
+                            env={"KOALA_TRANSFER_FAULT": "after-prepare"})
+    _, replies, _ = run_receive(parent / "dest", tree.frames(), tid=tid)
+    error = error_of(replies)
+    return (error == "TRANSFER_TERMINAL" and not os.path.lexists(parent / "dest")), f"error={error}"
+
+
+def completed_receive_leaves_only_the_record():
+    case, parent, outside = fresh("receive-state-files")
+    tid, replies, code = run_receive(parent / "dest", standard_tree().frames())
+    return (code == 0 and state_files(tid) == [f"{tid}.committed"]), f"{state_files(tid)}"
 
 
 def abort_only_removes_staging():
@@ -919,6 +998,11 @@ def main():
             check(f"receive-kill-{checkpoint}-{'replace' if with_preexisting else 'absent'}",
                   receive_kill(checkpoint, with_preexisting))
     check("abort-only-removes-staging", abort_only_removes_staging)
+    check("recover-identity-mismatch", recover_identity_mismatch)
+    check("recover-forged-prepared", recover_forged_prepared)
+    check("recover-temporaries", recover_removes_temporaries)
+    check("receive-refuses-after-prepare", receive_refuses_after_prepare)
+    check("receive-state-files", completed_receive_leaves_only_the_record)
     check("send-valid-and-round-trip", send_valid)
     send_cases()
     check("send-root-symlink", send_root_symlink)

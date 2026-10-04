@@ -160,6 +160,29 @@ public struct WorkerTransferChannelOpener: TransferChannelOpening {
     }
 
     public func open(_ transfer: FileTransferRecord) async throws -> any TransferChannel {
+        let descriptor = try await attach(transfer, direction: transfer.direction.rawValue,
+                                          receiveTimeoutSeconds: 0)
+        return WorkerTransferChannel(descriptor: descriptor, direction: transfer.direction)
+    }
+
+    public func reconcile(_ transfer: FileTransferRecord) async throws -> String? {
+        guard transfer.direction == .toGuest else { throw FileTransferServiceError.wrongDirection }
+        // The worker runs the guest's `recover` (bounded at 30 s) before replying.
+        let link = SocketTransferLink(descriptor: try await attach(
+            transfer, direction: "reconcile", receiveTimeoutSeconds: 90))
+        defer { Task { await link.close() } }
+        let body = try await link.receive()
+        guard body.first == TransferAgentFraming.manifestAck || body.first == TransferAgentFraming.error
+        else { throw FileTransferServiceError.channelLost }
+        switch try TransferAgentCodec.decode(body) {
+        case .manifestAck(let digest): return digest
+        default: return nil
+        }
+    }
+
+    /// Connects and completes the authenticated attach for `direction`.
+    private func attach(_ transfer: FileTransferRecord, direction: String,
+                        receiveTimeoutSeconds: Int) async throws -> Int32 {
         let target = try await lookup(transfer.vmID, transfer.runID)
         guard target.runID == transfer.runID else { throw FileTransferServiceError.staleRun }
         let authenticator = try ReconnectAuthenticator(
@@ -167,13 +190,13 @@ public struct WorkerTransferChannelOpener: TransferChannelOpening {
         let nonce = (UUID().uuidString + UUID().uuidString).lowercased()
             .replacingOccurrences(of: "-", with: "")
         var request = WorkerTransferAttachRequest(
-            runId: target.runID, transferId: transfer.id, direction: transfer.direction.rawValue,
+            runId: target.runID, transferId: transfer.id, direction: direction,
             guestPath: transfer.guestPath, replacement: transfer.replacement.rawValue,
             maxEntries: transfer.limits.maxEntries, maxTotalBytes: transfer.limits.maxTotalBytes,
             maxEntryBytes: transfer.limits.maxEntryBytes, nonce: nonce)
         request.proof = authenticator.transferAttachProof(request)
         let attach = request
-        let descriptor: Int32 = try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     let descriptor = try WorkerControlServer.connect(to: target.streamSocket)
@@ -193,8 +216,8 @@ public struct WorkerTransferChannelOpener: TransferChannelOpening {
                               response.transferId == transfer.id,
                               authenticator.verifyTransferAttachResponse(response, nonce: nonce)
                         else { throw FileTransferServiceError.channelLost }
-                        var none = timeval(tv_sec: 0, tv_usec: 0)
-                        _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &none,
+                        var timeout = timeval(tv_sec: receiveTimeoutSeconds, tv_usec: 0)
+                        _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                                        socklen_t(MemoryLayout<timeval>.size))
                         continuation.resume(returning: descriptor)
                     } catch {
@@ -206,7 +229,6 @@ public struct WorkerTransferChannelOpener: TransferChannelOpening {
                 }
             }
         }
-        return WorkerTransferChannel(descriptor: descriptor, direction: transfer.direction)
     }
 }
 

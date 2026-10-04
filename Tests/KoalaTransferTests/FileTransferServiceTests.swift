@@ -86,6 +86,23 @@ private final class Opener: TransferChannelOpening, @unchecked Sendable {
         }
     }
     func channel(_ id: String) -> (any TransferChannel)? { lock.withLock { channels[id] } }
+
+    enum Reconciliation { case busy, settled(String?), unreachable }
+    var reconciliations: [String: [Reconciliation]] = [:]
+    var reconciled: [String] = []
+    func reconcile(_ transfer: FileTransferRecord) async throws -> String? {
+        let next = lock.withLock { () -> Reconciliation in
+            reconciled.append(transfer.id)
+            guard var queue = reconciliations[transfer.id], !queue.isEmpty else { return .unreachable }
+            let value = queue.removeFirst(); reconciliations[transfer.id] = queue
+            return value
+        }
+        switch next {
+        case .busy: throw FileTransferServiceError.busy
+        case .settled(let digest): return digest
+        case .unreachable: throw FileTransferServiceError.channelLost
+        }
+    }
 }
 
 private final class Clock: @unchecked Sendable {
@@ -391,6 +408,50 @@ private func waitFor(_ service: FileTransferService, _ id: String,
     _ = try await h.service.openToGuest(id: pending, runID: h.runID)
     for frame in tree() { try await h.service.pushToGuest(id: pending, frame: frame) }
     #expect(try await waitFor(h.service, pending, .completed).acknowledgedEntries == 2)
+}
+
+@Test func restartSettlesCommittingToGuestTransfersWithTheReceiver() async throws {
+    let h = try await Harness(); defer { h.remove() }
+    func inFlight(_ key: String, _ direction: String = "to-guest",
+                  committing: Bool = true) async throws -> String {
+        let id = try await h.service.create(vmID: h.vmID, body: h.body(direction),
+                                            idempotencyKey: key).transfer.id
+        _ = try await h.store.advanceFileTransfer(
+            id: id, state: .streaming, acknowledgedBytes: 0, acknowledgedEntries: 0, at: createdAt)
+        if committing {
+            _ = try await h.store.advanceFileTransfer(
+                id: id, state: .committing, acknowledgedBytes: 0, acknowledgedEntries: 0,
+                at: createdAt)
+        }
+        return id
+    }
+    let published = try await inFlight("published")
+    let unpublished = try await inFlight("unpublished")
+    let slow = try await inFlight("slow")
+    let unreachable = try await inFlight("unreachable")
+    let streaming = try await inFlight("streaming", committing: false)
+    let fromGuest = try await inFlight("from-guest", "from-guest")
+    let digest = "sha256:" + String(repeating: "ab", count: 32)
+    h.opener.lock.withLock {
+        h.opener.reconciliations = [
+            published: [.settled(digest)], unpublished: [.settled(nil)],
+            slow: [.busy, .busy, .settled(digest)], unreachable: [.unreachable],
+        ]
+    }
+    let recovered = try await h.service.recoverInterrupted()
+    #expect(Set(recovered.map(\.id)) == [published, unpublished, slow, unreachable, streaming, fromGuest])
+    for id in [published, slow] {
+        let record = try await h.service.status(id: id)
+        #expect(record.state == .completed && record.manifestDigest == digest)
+    }
+    for id in [unpublished, unreachable, streaming, fromGuest] {
+        let record = try await h.service.status(id: id)
+        #expect(record.state == .failed && record.errorCode == "TRANSFER_INTERRUPTED"
+                && record.manifestDigest == nil)
+    }
+    // Only committing to-guest transfers are asked; a busy worker is retried.
+    let asked = h.opener.lock.withLock { h.opener.reconciled }
+    #expect(asked.sorted() == [published, unpublished, slow, slow, slow, unreachable].sorted())
 }
 
 private func waitForBytes(_ service: FileTransferService, _ id: String,

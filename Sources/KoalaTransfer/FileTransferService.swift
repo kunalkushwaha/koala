@@ -12,6 +12,16 @@ public protocol TransferChannel: Sendable {
 
 public protocol TransferChannelOpening: Sendable {
     func open(_ transfer: FileTransferRecord) async throws -> any TransferChannel
+    /// The receiver's settled outcome for a to-guest transfer whose manager
+    /// stopped while committing: the published manifest digest, or nil when
+    /// nothing was published. Throws `busy` while the old relay is ending.
+    func reconcile(_ transfer: FileTransferRecord) async throws -> String?
+}
+
+extension TransferChannelOpening {
+    public func reconcile(_ transfer: FileTransferRecord) async throws -> String? {
+        throw FileTransferServiceError.channelLost
+    }
 }
 
 public enum FileTransferServiceError: Error, Equatable, Sendable {
@@ -165,9 +175,49 @@ public actor FileTransferService {
 
     /// Startup recovery: in-flight streams cannot outlive the manager process.
     @discardableResult
+    ///
+    /// A to-guest transfer that was committing may have been published by the
+    /// guest after this manager stopped; its outcome is settled with the
+    /// receiver so status never disagrees with the destination. Everything
+    /// else in flight fails with `TRANSFER_INTERRUPTED`.
     public func recoverInterrupted() async throws -> [FileTransferRecord] {
-        try await store.failInterruptedFileTransfers(
-            at: Self.timestamp(now()), retainUntil: retention())
+        let committing = try await store.interruptedFileTransfers()
+            .filter { $0.direction == .toGuest && $0.state == .committing }
+        let channels = self.channels
+        let deadline = Self.reconcileDeadline
+        let outcomes = await withTaskGroup(of: (String, String?).self) { group in
+            for record in committing {
+                group.addTask { (record.id, await Self.reconcile(record, channels, deadline)) }
+            }
+            var values: [(String, String?)] = []
+            for await value in group { values.append(value) }
+            return values
+        }
+        var settled: [FileTransferRecord] = []
+        for case let (id, digest?) in outcomes.sorted(by: { $0.0 < $1.0 }) {
+            settled.append(try await store.completeFileTransfer(
+                id: id, manifestDigest: digest, at: Self.timestamp(now()),
+                retainUntil: retention()))
+        }
+        return settled + (try await store.failInterruptedFileTransfers(
+            at: Self.timestamp(now()), retainUntil: retention()))
+    }
+
+    /// Covers the worker's relay exit grace (10 s) plus the guest `recover`
+    /// (bounded at 30 s) while the previous relay still holds the transfer.
+    static let reconcileDeadline: Duration = .seconds(60)
+
+    private static func reconcile(_ record: FileTransferRecord, _ channels: any TransferChannelOpening,
+                                  _ deadline: Duration) async -> String? {
+        let clock = ContinuousClock()
+        let end = clock.now + deadline
+        while clock.now < end {
+            do { return try await channels.reconcile(record) }
+            catch FileTransferServiceError.busy {
+                try? await Task.sleep(for: .milliseconds(250))
+            } catch { return nil }
+        }
+        return nil
     }
 
     // MARK: To-guest stream

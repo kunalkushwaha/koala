@@ -14,15 +14,17 @@ import SystemPackage
 //   koala-guest-transfer-fixture host OUTPUT AGENT FAULT_AGENT
 //   koala-guest-transfer-fixture lean OUTPUT F02 EXEC_STATUS AGENT
 //   koala-guest-transfer-fixture job OUTPUT F02 EXEC_STATUS AGENT BUSYBOX
+//   koala-guest-transfer-fixture restart OUTPUT AGENT FAULT_AGENT
+//   koala-guest-transfer-fixture manager STATE_ROOT RUN_ID STREAM_SOCKET API_SOCKET
 
-private enum FixtureError: Error, CustomStringConvertible {
+enum FixtureError: Error, CustomStringConvertible {
     case invalid(String)
     var description: String {
         switch self { case .invalid(let value): "invalid fixture: \(value)" }
     }
 }
 
-private struct CaseResult: Codable {
+struct CaseResult: Codable {
     let name: String
     let passed: Bool
     let detail: String
@@ -33,20 +35,20 @@ private struct Report: Codable {
     let cases: [CaseResult]
 }
 
-private let createdAt = "2026-10-04T00:00:00.000Z"
-private let secret = Data(repeating: 0x6b, count: 32)
+let createdAt = "2026-10-04T00:00:00.000Z"
+let secret = Data(repeating: 0x6b, count: 32)
 
-private func diagnostic(_ message: String) {
+func diagnostic(_ message: String) {
     FileHandle.standardError.write(Data("[w04a2b1] \(message)\n".utf8))
 }
 
-private func sha256(_ data: Data) -> String {
+func sha256(_ data: Data) -> String {
     "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 // MARK: Trees
 
-private struct Tree {
+struct Tree {
     var entries: [TransferEntry] = []
     var contents: [String: Data] = [:]
 
@@ -98,7 +100,7 @@ private struct Tree {
 
 // MARK: Ledger and service
 
-private struct Ledger {
+struct Ledger {
     let store: StateStore
     let vmID = "vm-w04a2b1"
     let runID: String
@@ -135,7 +137,7 @@ private struct Ledger {
 }
 
 /// A worker stream server with a transfer endpoint, plus a client opener.
-private struct Relay {
+struct Relay {
     let socketRoot: URL
     let listener: Int32
     let accept: Task<Void, Never>
@@ -172,7 +174,7 @@ private struct Relay {
 
 /// The worker admits four transfers at a time and releases a slot only once
 /// the previous agent has exited, so a back-to-back attach may be refused.
-private func retrying<T>(_ body: () async throws -> T) async throws -> T {
+func retrying<T>(_ body: () async throws -> T) async throws -> T {
     var last: Error?
     for _ in 0..<50 {
         do { return try await body() } catch { last = error }
@@ -258,20 +260,26 @@ private func rawAgentError(_ relay: Relay, _ service: FileTransferService, _ led
 
 /// Runs the agent as a host process with a directory standing in for the
 /// guest root; used to drive real agent faults through the production relay.
-private struct HostAgentBackend: GuestTransferBackend {
+struct HostAgentBackend: GuestTransferBackend {
     let binary: String
     let root: String
     let environment: [String: String]
+    /// Process identifiers of started agents, for fault orchestration.
+    var started: StartedAgents? = nil
 
     private func mapped(_ arguments: [String]) -> [String] {
         var values = arguments
         if values.count > 1 { values[1] = root + values[1] }
         if values.first == "receive", values.count == 8 { values[7] = root + values[7] }
+        if values.first == "recover", values.count == 4 { values[3] = root + values[3] }
         return values
     }
 
     func startTransferAgent(arguments: [String]) async throws -> any GuestTransferProcess {
-        try HostAgentProcess(binary: binary, arguments: mapped(arguments), environment: environment)
+        let process = try HostAgentProcess(binary: binary, arguments: mapped(arguments),
+                                           environment: environment)
+        started?.append(process.pid)
+        return process
     }
 
     func runTransferAgent(arguments: [String]) async throws -> Int32 {
@@ -289,7 +297,7 @@ private struct HostAgentBackend: GuestTransferBackend {
     }
 }
 
-private final class HostAgentProcess: GuestTransferProcess, @unchecked Sendable {
+final class HostAgentProcess: GuestTransferProcess, @unchecked Sendable {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
@@ -325,6 +333,7 @@ private final class HostAgentProcess: GuestTransferProcess, @unchecked Sendable 
         lock.withLock { iterator = copy }
         return value
     }
+    var pid: Int32 { process.processIdentifier }
     func kill() async { Darwin.kill(process.processIdentifier, SIGKILL) }
     func wait() async -> Int32? {
         await withCheckedContinuation { continuation in
@@ -336,7 +345,7 @@ private final class HostAgentProcess: GuestTransferProcess, @unchecked Sendable 
     }
 }
 
-private func snapshot(_ path: String) -> [String: String]? {
+func snapshot(_ path: String) -> [String: String]? {
     guard FileManager.default.fileExists(atPath: path) else { return nil }
     var result: [String: String] = [:]
     let enumerator = FileManager.default.enumerator(atPath: path)
@@ -353,7 +362,7 @@ private func snapshot(_ path: String) -> [String: String]? {
     return result
 }
 
-private func stagings(_ parent: String) -> [String] {
+func stagings(_ parent: String) -> [String] {
     ((try? FileManager.default.contentsOfDirectory(atPath: parent)) ?? [])
         .filter { $0.hasPrefix(".koala-transfer-") }
 }
@@ -398,8 +407,9 @@ private func runHost(output: URL, agent: String, faultAgent: String) async throw
             passed = record.state == .completed && record.manifestDigest == tree.digest
                 && after == expected && clean
         case "after-publish":
-            // Published without a record: reported as a failure, never as success.
-            passed = record.state == .failed && record.errorCode == "TRANSFER_AGENT_LOST"
+            // Published without a record: `recover` finds the prepared tree
+            // at the destination, so status agrees with the filesystem.
+            passed = record.state == .completed && record.manifestDigest == tree.digest
                 && after == expected && clean
         default:
             passed = record.state == .failed && record.errorCode == "TRANSFER_AGENT_LOST"
@@ -828,7 +838,7 @@ private func runJob(output: URL, f02: URL, execStatus: URL, agent: URL,
 }
 
 /// Reattaches while the previous stream's release or the worker's slot is pending.
-private func retryingOpen(_ socket: URL, _ path: String) throws -> Result<RawWebSocket, HTTPResult> {
+func retryingOpen(_ socket: URL, _ path: String) throws -> Result<RawWebSocket, HTTPResult> {
     var last: Result<RawWebSocket, HTTPResult> = .failure(HTTPResult(status: 0, body: Data()))
     for _ in 0..<50 {
         last = try RawWebSocket.open(socket, path: path)
@@ -844,6 +854,16 @@ struct GuestTransferFixture {
         // Host-mode agents are pipes: a write after the agent exits must fail, not kill.
         signal(SIGPIPE, SIG_IGN)
         let arguments = CommandLine.arguments
+        if arguments.count == 6, arguments[1] == "manager" {
+            do {
+                try await runManager(state: URL(fileURLWithPath: arguments[2]), runID: arguments[3],
+                                     stream: URL(fileURLWithPath: arguments[4]),
+                                     api: URL(fileURLWithPath: arguments[5]))
+            } catch {
+                FileHandle.standardError.write(Data("manager failed: \(error)\n".utf8))
+                exit(2)
+            }
+        }
         do {
             guard arguments.count >= 3 else { throw FixtureError.invalid("usage") }
             let output = URL(fileURLWithPath: arguments[2], isDirectory: true)
@@ -858,6 +878,9 @@ struct GuestTransferFixture {
                     execStatus: URL(fileURLWithPath: arguments[4]),
                     agent: URL(fileURLWithPath: arguments[5]),
                     busybox: URL(fileURLWithPath: arguments[6]))
+            case "restart" where arguments.count == 5:
+                cases = try await runRestart(output: output, agent: arguments[3],
+                                             faultAgent: arguments[4])
             case "lean" where arguments.count == 6:
                 cases = try await runLean(
                     output: output, f02: URL(fileURLWithPath: arguments[3]),

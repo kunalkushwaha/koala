@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 CHECKPOINTS = ["entry-created", "content-written", "file-fsynced", "dirs-fsynced",
-               "before-publish", "after-publish", "after-record"]
+               "before-publish", "after-prepare", "after-publish", "after-record"]
 REQUIRED = [
     "receive-valid", "receive-replace", "receive-fail-if-exists",
     "receive-dest-symlink-fail-if-exists", "receive-dest-symlink-replace",
@@ -20,7 +20,8 @@ REQUIRED = [
     "receive-parent-symlink", "receive-stale-symlinked-staging", "receive-swap-depth1",
     "receive-swap-depth2", "receive-swap-depth3", "receive-swap-staging-root",
     "receive-parent-moved",
-    "abort-only-removes-staging", "send-valid-and-round-trip", "send-fifo", "send-socket",
+    "abort-only-removes-staging", "recover-identity-mismatch", "recover-forged-prepared", "recover-temporaries",
+    "receive-refuses-after-prepare", "receive-state-files", "send-valid-and-round-trip", "send-fifo", "send-socket",
     "send-hardlink", "send-symlink-escape", "send-symlink-absolute", "send-name-newline",
     "send-root-symlink", "send-changed-substitute", "send-changed-grow", "send-cancel",
 ] + [f"receive-kill-{c}-{m}" for c in CHECKPOINTS for m in ("replace", "absent")]

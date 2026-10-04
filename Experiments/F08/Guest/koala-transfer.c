@@ -111,6 +111,9 @@ static void sha256_final(sha256_t *s, uint8_t out[32]) {
 static int staging_parent = -1;
 static char staging_name[96];
 static dev_t staging_dev;
+/* The intent record removed by a failure before publish; kept after it. */
+static int prepared_state = -1;
+static char prepared_name[96];
 
 static int remove_tree(int dirfd, const char *name, dev_t dev);
 
@@ -151,6 +154,7 @@ static void send_frame(uint8_t type, const void *payload, size_t n) {
 __attribute__((noreturn)) static void fail(const char *code) {
   send_frame(F_ERROR, code, strlen(code));
   if (staging_parent >= 0) (void)remove_tree(staging_parent, staging_name, staging_dev);
+  if (prepared_state >= 0) (void)unlinkat(prepared_state, prepared_name, 0);
   _exit(1);
 }
 
@@ -423,6 +427,20 @@ static void hex(const uint8_t digest[32], char out[65]) {
   for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", digest[i]);
 }
 
+static int unhex(const char in[64], uint8_t out[32]) {
+  for (int i = 0; i < 32; i++) {
+    int v = 0;
+    for (int k = 0; k < 2; k++) {
+      char c = in[2 * i + k];
+      if (c >= '0' && c <= '9') v = v * 16 + (c - '0');
+      else if (c >= 'a' && c <= 'f') v = v * 16 + (c - 'a' + 10);
+      else return 0;
+    }
+    out[i] = (uint8_t)v;
+  }
+  return 1;
+}
+
 static const char *kind_name(uint8_t kind) {
   return kind == K_DIR ? "directory" : kind == K_REGULAR ? "regular" : "symlink";
 }
@@ -627,19 +645,37 @@ static int open_state_dir(const char *path) {
   return fd;
 }
 
-static void write_record(int state, const char *id, const uint8_t digest[32]) {
-  char name[96], temporary[112], text[96], digest_hex[65];
-  snprintf(name, sizeof name, "%s.committed", id);
-  snprintf(temporary, sizeof temporary, "%s.committed.tmp", id);
-  hex(digest, digest_hex);
-  int n = snprintf(text, sizeof text, "v1 committed sha256:%s\n", digest_hex);
+/* Writes STATE_DIR/name durably through a temporary sibling. */
+static void write_state_file(int state, const char *name, const char *text, size_t n) {
+  char temporary[128];
+  snprintf(temporary, sizeof temporary, "%s.tmp", name);
   (void)unlinkat(state, temporary, 0);
   int fd = openat(state, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) fail("TRANSFER_IO");
-  write_all(fd, text, (size_t)n);
+  write_all(fd, text, n);
   if (fsync(fd) != 0 || close(fd) != 0 || renameat(state, temporary, state, name) != 0 ||
       fsync(state) != 0)
     fail("TRANSFER_IO");
+}
+
+static void write_record(int state, const char *id, const uint8_t digest[32]) {
+  char name[96], text[96], digest_hex[65];
+  snprintf(name, sizeof name, "%s.committed", id);
+  hex(digest, digest_hex);
+  int n = snprintf(text, sizeof text, "v1 committed sha256:%s\n", digest_hex);
+  write_state_file(state, name, text, (size_t)n);
+}
+
+/* Before publish: the digest and the staging directory's identity. After a
+   crash, `recover` proves publication by finding that identity at the
+   destination name, so status never disagrees with the destination. */
+static void write_prepared(int state, const uint8_t digest[32], const struct stat *staging) {
+  char text[160], digest_hex[65];
+  hex(digest, digest_hex);
+  int n = snprintf(text, sizeof text, "v1 prepared sha256:%s %llu %llu\n", digest_hex,
+                   (unsigned long long)staging->st_dev, (unsigned long long)staging->st_ino);
+  prepared_state = state;
+  write_state_file(state, prepared_name, text, (size_t)n);
 }
 
 /* The destination parent path must still name the directory held open; a
@@ -687,15 +723,21 @@ static void commit(receive_t *r, size_t length, int staging, int parent, const c
     staging_parent = -1; /* do not touch whatever now holds the name */
     fail("TRANSFER_STAGING");
   }
+  snprintf(prepared_name, sizeof prepared_name, "%s.prepared", id);
+  write_prepared(state, digest, &opened);
+  checkpoint("after-prepare");
   if (publish(parent, name, replace) != 0) fail(errno == EEXIST || errno == ENOTEMPTY
                                                     ? "TRANSFER_EXISTS" : "TRANSFER_IO");
-  /* Published: from here on failure must not remove the new destination. The
-     staging name now holds the replaced tree, if any. */
+  /* Published: from here on failure must not remove the new destination or
+     the intent record that proves it. The staging name now holds the
+     replaced tree, if any. */
   staging_parent = -1;
+  prepared_state = -1;
   checkpoint("after-publish");
   if (fsync(parent) != 0) fail("TRANSFER_IO");
   write_record(state, id, digest);
   checkpoint("after-record");
+  (void)unlinkat(state, prepared_name, 0);
   (void)remove_tree(parent, staging_name, staging_dev);
   (void)fsync(parent);
   send_frame(F_MANIFEST_ACK, digest, 32);
@@ -719,6 +761,9 @@ static int run_receive(char **argv) {
   char record[96];
   struct stat st;
   snprintf(record, sizeof record, "%s.committed", id);
+  if (fstatat(state, record, &st, AT_SYMLINK_NOFOLLOW) == 0) fail("TRANSFER_TERMINAL");
+  /* An earlier attempt may have published; only `recover` may decide. */
+  snprintf(record, sizeof record, "%s.prepared", id);
   if (fstatat(state, record, &st, AT_SYMLINK_NOFOLLOW) == 0) fail("TRANSFER_TERMINAL");
   if (fstat(parent, &st) != 0) fail("TRANSFER_IO");
   snprintf(staging_name, sizeof staging_name, ".koala-transfer-%s", id);
@@ -934,16 +979,58 @@ static int run_abort(char **argv) {
   return remove_tree(parent, staging_name, st.st_dev) == 0 ? 0 : 1;
 }
 
+/* After the receiving agent died: records the commit iff the prepared
+   staging identity is now at the destination name, then removes staging and
+   the intent record. A missing or mismatched identity means not published. */
+static int run_recover(char **argv) {
+  const char *dest = argv[0], *id = argv[1];
+  if (!valid_id(id)) return 2;
+  int state = open_state_dir(argv[2]);
+  if (state < 0) return 1;
+  char name[MAX_COMPONENT + 1], committed[96];
+  int parent = open_destination_parent(dest, name, sizeof name);
+  snprintf(staging_name, sizeof staging_name, ".koala-transfer-%s", id);
+  snprintf(prepared_name, sizeof prepared_name, "%s.prepared", id);
+  snprintf(committed, sizeof committed, "%s.committed", id);
+  struct stat st;
+  if (fstatat(state, committed, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+    char text[161] = {0}, digest_hex[65] = {0};
+    unsigned long long dev = 0, ino = 0;
+    uint8_t digest[32];
+    int fd = openat(state, prepared_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    ssize_t n = fd >= 0 ? read(fd, text, sizeof text - 1) : -1;
+    if (fd >= 0) close(fd);
+    struct stat at;
+    if (n > 0 && sscanf(text, "v1 prepared sha256:%64[0-9a-f] %llu %llu", digest_hex, &dev, &ino) == 3 &&
+        strlen(digest_hex) == 64 && unhex(digest_hex, digest) && parent >= 0 &&
+        fstatat(parent, name, &at, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(at.st_mode) &&
+        (unsigned long long)at.st_dev == dev && (unsigned long long)at.st_ino == ino)
+      write_record(state, id, digest);
+  }
+  if (parent >= 0 && fstat(parent, &st) == 0 && remove_tree(parent, staging_name, st.st_dev) != 0)
+    return 1;
+  (void)unlinkat(state, prepared_name, 0);
+  /* Temporaries of a write interrupted by the crash. */
+  char temporary[128];
+  snprintf(temporary, sizeof temporary, "%s.tmp", prepared_name);
+  (void)unlinkat(state, temporary, 0);
+  snprintf(temporary, sizeof temporary, "%s.tmp", committed);
+  (void)unlinkat(state, temporary, 0);
+  return fsync(state) == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   umask(077);
   if (argc == 9 && strcmp(argv[1], "receive") == 0) return run_receive(argv + 2);
   if (argc == 7 && strcmp(argv[1], "send") == 0) return run_send(argv + 2);
   if (argc == 4 && strcmp(argv[1], "abort") == 0) return run_abort(argv + 2);
+  if (argc == 5 && strcmp(argv[1], "recover") == 0) return run_recover(argv + 2);
   fprintf(stderr,
           "usage: koala-transfer receive DEST fail-if-exists|replace ID MAX_ENTRIES MAX_TOTAL "
           "MAX_ENTRY STATE_DIR\n"
           "       koala-transfer send SRC ID MAX_ENTRIES MAX_TOTAL MAX_ENTRY\n"
-          "       koala-transfer abort DEST ID\n");
+          "       koala-transfer abort DEST ID\n"
+          "       koala-transfer recover DEST ID STATE_DIR\n");
   return 2;
 }

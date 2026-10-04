@@ -36,7 +36,7 @@ public struct WorkerTransferAttachRequest: Codable, Equatable, Sendable {
     /// Field rules independent of authentication.
     func validateFields() -> Bool {
         guard UUID(uuidString: transferId)?.uuidString.lowercased() == transferId,
-              ["to-guest", "from-guest"].contains(direction),
+              ["to-guest", "from-guest", "reconcile"].contains(direction),
               ["fail-if-exists", "replace"].contains(replacement),
               maxEntries > 0, maxTotalBytes >= 0, maxEntryBytes >= 0,
               guestPath.hasPrefix("/"), guestPath != "/", !guestPath.hasSuffix("/"),
@@ -225,9 +225,31 @@ public actor WorkerTransferEndpoint {
             : ["send", request.guestPath, request.transferId] + limits
     }
 
+    /// Settles a to-guest transfer whose agent is gone: `recover` records the
+    /// commit iff the prepared tree is at the destination and removes staging.
+    /// Returns the committed digest, or nil when nothing was published.
+    func settle(_ request: WorkerTransferAttachRequest) async -> Data? {
+        _ = try? await backend.runTransferAgent(
+            arguments: ["recover", request.guestPath, request.transferId, Self.stateDirectory])
+        guard let record = try? await backend.readTransferRecord(transferID: request.transferId)
+        else { return nil }
+        return TransferAgentFraming.committedDigest(record)
+    }
+
     /// Runs one attached transfer over `link` until the agent and link end.
     public func relay(_ request: WorkerTransferAttachRequest, link: any TransferLink) async {
         defer { active.remove(request.transferId) }
+        if request.direction == "reconcile" {
+            // A restarted manager asks for the outcome of a transfer it was
+            // committing. No agent runs; the reply is the settled outcome.
+            if let digest = await settle(request) {
+                try? await link.send(Data([TransferAgentFraming.manifestAck]) + digest)
+            } else {
+                try? await link.send(TransferAgentFraming.errorFrame("TRANSFER_UNCOMMITTED"))
+            }
+            await link.close()
+            return
+        }
         let toGuest = request.direction == "to-guest"
         let process: any GuestTransferProcess
         do {
@@ -284,21 +306,11 @@ public actor WorkerTransferEndpoint {
         _ = await process.wait()
         inbound.cancel()
         if !terminal || malformed {
-            if toGuest, !malformed,
-               let record = try? await backend.readTransferRecord(transferID: request.transferId),
-               let digest = TransferAgentFraming.committedDigest(record) {
-                // The agent publishes before writing its record, so a record
-                // proves the commit even though the acknowledgement was lost.
-                // The staging name may still hold a replaced tree; abort
-                // removes only that name.
-                _ = try? await backend.runTransferAgent(
-                    arguments: ["abort", request.guestPath, request.transferId])
+            // A settled commit is reported even though the agent's
+            // acknowledgement was lost; otherwise only staging is removed.
+            if toGuest, let digest = await settle(request), !malformed {
                 try? await link.send(Data([TransferAgentFraming.manifestAck]) + digest)
             } else {
-                if toGuest {
-                    _ = try? await backend.runTransferAgent(
-                        arguments: ["abort", request.guestPath, request.transferId])
-                }
                 try? await link.send(TransferAgentFraming.errorFrame(
                     malformed ? "TRANSFER_AGENT_PROTOCOL" : "TRANSFER_AGENT_LOST"))
             }

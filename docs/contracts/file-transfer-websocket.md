@@ -85,3 +85,18 @@ from exactly there; any other offset fails the transfer with
   v1 has no from-guest resume.
 - The server holds at most one attachment per transfer and 8 transfer streams
   in total, independent of execution streams.
+
+## Manager restart
+
+When a manager stops while transfers are in flight, its replacement settles
+them before it serves:
+
+- A to-guest transfer that was `committing` is reconciled with the guest.
+  The guest proves publication by finding its prepared tree at the
+  destination. The transfer then reports `completed` with the manifest
+  digest, or `failed` with `TRANSFER_INTERRUPTED` if nothing was published.
+  Status therefore always matches the guest destination.
+- Every other in-flight transfer fails with `TRANSFER_INTERRUPTED`.
+- From-guest outcomes on the host are reported by the client's own helper.
+  The server never reports completion without the client's exact
+  `manifest-ack`.

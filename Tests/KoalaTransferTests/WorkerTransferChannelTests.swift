@@ -115,8 +115,12 @@ private actor AgentBackend: GuestTransferBackend {
         return agent
     }
 
-    func runTransferAgent(arguments: [String]) async throws -> Int32 { 0 }
-    func readTransferRecord(transferID: String) async throws -> Data? { nil }
+    var ran: [[String]] = []
+    var record: Data?
+    func setRecord(_ value: Data?) { record = value }
+
+    func runTransferAgent(arguments: [String]) async throws -> Int32 { ran.append(arguments); return 0 }
+    func readTransferRecord(transferID: String) async throws -> Data? { record }
 }
 
 private struct Rig {
@@ -517,4 +521,42 @@ private func drain(_ session: any LocalWebSocketSession) async throws -> [[Strin
                                           APIRequest(method: "GET", path: "/"))
     #expect(response.status == 429)
     for channel in channels { await channel.close() }
+}
+
+@Test func restartReconcilesCommitsThroughTheWorkerSocket() async throws {
+    let backend = AgentBackend()
+    let rig = try await Rig(backend: backend); defer { rig.remove() }
+    let service = rig.service()
+    func committing() async throws -> String {
+        let id = try await service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                          idempotencyKey: nil).transfer.id
+        for state in [FileTransferState.streaming, .committing] {
+            _ = try await rig.store.advanceFileTransfer(
+                id: id, state: state, acknowledgedBytes: 0, acknowledgedEntries: 0, at: createdAt)
+        }
+        return id
+    }
+    let published = try await committing()
+    let digest = String(repeating: "7c", count: 32)
+    await backend.setRecord(Data("v1 committed sha256:\(digest)\n".utf8))
+    _ = try await service.recoverInterrupted()
+    let done = try await service.status(id: published)
+    #expect(done.state == .completed && done.manifestDigest == "sha256:" + digest)
+
+    let unpublished = try await committing()
+    await backend.setRecord(nil)
+    _ = try await service.recoverInterrupted()
+    let failed = try await service.status(id: unpublished)
+    #expect(failed.state == .failed && failed.errorCode == "TRANSFER_INTERRUPTED")
+    // No agent ran; the worker only settled each transfer.
+    #expect(await backend.arguments.isEmpty)
+    #expect(await backend.ran == [published, unpublished].map {
+        ["recover", "/work/in", $0, "/var/lib/koala/transfers"]
+    })
+
+    // A worker that cannot authenticate the manager settles nothing.
+    let forged = try await committing()
+    await backend.setRecord(Data("v1 committed sha256:\(digest)\n".utf8))
+    _ = try await rig.service(secret: Data(repeating: 9, count: 32)).recoverInterrupted()
+    #expect(try await service.status(id: forged).state == .failed)
 }

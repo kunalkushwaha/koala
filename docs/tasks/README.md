@@ -128,6 +128,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |
 | [W04B1](W04B1.md) | Safe host materialization library | [W04A](W04A.md) |
 | [W04B2](W04B2.md) | Real lean and full copy proof | [W04B1](W04B1.md), [W02C](W02C.md) |
+| [W04B2A](W04B2A.md) | Commit settlement across agent and manager failures | [W04B1](W04B1.md) |
+| [W04B2B](W04B2B.md) | Real lean and full copy proof through the client API | [W04B2A](W04B2A.md), [W02C](W02C.md) |
 | [W05](W05.md) | Explicit VirtioFS directory grants | [C09](C09.md), [W01](W01.md) |
 | [W05A](W05A.md) | Share grant authorization and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |
 | [W05A1](W05A1.md) | Durable share grants and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |

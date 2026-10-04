@@ -88,7 +88,7 @@ private struct SuiteReport: Codable {
         let suspended = try await provider.suspendEgress(first.handle, reason: "fixture-route-change")
         let resumed = try await provider.resumeEgress(
             first.handle, routeRevision: 2, prohibitedPrefixes: ["0.0.0.0/0"],
-            policyDigest: activation("run-a").policyDigest)
+            protectedPrefixes: [], hostPrefixes: [], policyDigest: activation("run-a").policyDigest)
         let suspendResumeAcknowledged = suspended.phase == .suspended
             && resumed.phase == .active && resumed.routeRevision == 2
 

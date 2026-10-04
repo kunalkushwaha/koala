@@ -34,12 +34,12 @@ func TestDefaultPolicyAndExactGrant(t *testing.T) {
 		reason   string
 	}{
 		{"public internet", TCP, "1.1.1.1", 443, true, "internet"},
-		{"host denied", TCP, "127.0.0.1", 1444, false, "prohibited-prefix"},
+		{"host denied", TCP, "127.0.0.1", 1444, false, "host-address"},
 		{"private LAN denied", UDP, "192.168.1.8", 53, false, "prohibited-prefix"},
 		{"public route snapshot denied", TCP, "8.8.8.8", 443, false, "prohibited-prefix"},
 		{"peer range denied", TCP, "192.0.2.77", 80, false, "prohibited-prefix"},
 		{"host alias granted", TCP, "192.0.2.10", 1443, true, "host-service-grant"},
-		{"host alias wrong protocol", UDP, "192.0.2.10", 1443, false, "prohibited-prefix"},
+		{"host alias wrong protocol", UDP, "192.0.2.10", 1443, false, "host-address"},
 		{"mapped host grant", TCP, "::ffff:127.0.0.1", 1443, true, "host-service-grant"},
 		{"native IPv6 denied", TCP, "2606:4700:4700::1111", 443, false, "unsupported-ipv6"},
 	}
@@ -69,10 +69,10 @@ func TestRouteUncertaintyAndRevision(t *testing.T) {
 	if d := p.Authorize(TCP, netip.MustParseAddr("1.1.1.1"), 443, 9); d.Allowed || d.Reason != "route-uncertain" {
 		t.Fatalf("suspended: %+v", d)
 	}
-	if err := p.Resume(9, nil); err == nil {
+	if err := p.Resume(9, nil, nil, nil); err == nil {
 		t.Fatal("expected stale revision rejection")
 	}
-	if err := p.Resume(10, []string{"1.1.1.0/24"}); err != nil {
+	if err := p.Resume(10, []string{"1.1.1.0/24"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if d := p.Authorize(TCP, netip.MustParseAddr("1.1.1.1"), 443, 9); d.Allowed || d.Reason != "stale-route-revision" {

@@ -19,9 +19,17 @@ type Endpoint struct {
 }
 
 type Grant struct {
+	Kind     string          `json:"kind"`
 	Protocol policy.Protocol `json:"protocol"`
-	Address  string          `json:"address"`
+	Address  string          `json:"address,omitempty"`
+	CIDR     string          `json:"cidr,omitempty"`
 	Port     uint16          `json:"port"`
+}
+
+type DNS struct {
+	MaxAnswers           int `json:"maxAnswers"`
+	QueryTimeoutMillis   int `json:"queryTimeoutMilliseconds"`
+	MaxConcurrentLookups int `json:"maxConcurrentLookups"`
 }
 
 type Alias struct {
@@ -43,10 +51,14 @@ type Activation struct {
 	SpecGeneration      uint64         `json:"specGeneration"`
 	RouteRevision       uint64         `json:"routeRevision"`
 	PolicyDigest        string         `json:"policyDigest"`
+	Internet            bool           `json:"internet"`
 	Guest               Endpoint       `json:"guest"`
 	Gateway             Endpoint       `json:"gateway"`
 	ProhibitedPrefixes  []string       `json:"prohibitedPrefixes"`
+	ProtectedPrefixes   []string       `json:"protectedPrefixes"`
+	HostPrefixes        []string       `json:"hostPrefixes"`
 	Grants              []Grant        `json:"grants"`
+	DNS                 DNS            `json:"dns"`
 	Aliases             []Alias        `json:"aliases"`
 	Quotas              Quotas         `json:"quotas"`
 	Descriptors         map[string]int `json:"descriptors"`
@@ -62,7 +74,7 @@ func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
 	if err := decoder.Decode(&activation); err != nil {
 		return activation, nil, fmt.Errorf("decode activation: %w", err)
 	}
-	if activation.SchemaVersion != 1 || activation.PolicySchemaVersion != 1 {
+	if activation.SchemaVersion != 2 || activation.PolicySchemaVersion != 2 {
 		return activation, nil, errors.New("unsupported activation schema")
 	}
 	if !identity.MatchString(activation.VMID) || !identity.MatchString(activation.RunID) ||
@@ -85,8 +97,8 @@ func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
 	}
 	grants := make([]policy.Grant, 0, len(activation.Grants))
 	for _, grant := range activation.Grants {
-		grants = append(grants, policy.Grant{Kind: "host-service", Protocol: grant.Protocol,
-			Address: grant.Address, Port: grant.Port})
+		grants = append(grants, policy.Grant{Kind: grant.Kind, Protocol: grant.Protocol,
+			Address: grant.Address, CIDR: grant.CIDR, Port: grant.Port})
 	}
 	aliases := make([]policy.Alias, 0, len(activation.Aliases))
 	for _, alias := range activation.Aliases {
@@ -94,13 +106,15 @@ func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
 			GuestAddress: alias.GuestAddress, FinalAddress: alias.FinalAddress})
 	}
 	compiled, err := policy.Compile(policy.Policy{
-		SchemaVersion: 1, VMID: activation.VMID, RunID: activation.RunID,
+		SchemaVersion: policy.SchemaVersion, VMID: activation.VMID, RunID: activation.RunID,
 		SpecGeneration: activation.SpecGeneration, RouteRevision: activation.RouteRevision,
-		Internet: true, GuestAddress: activation.Guest.IPv4, GuestMAC: activation.Guest.MAC,
+		Internet: activation.Internet, GuestAddress: activation.Guest.IPv4, GuestMAC: activation.Guest.MAC,
 		GatewayAddress: activation.Gateway.IPv4, GatewayMAC: activation.Gateway.MAC,
-		ProhibitedPrefixes: activation.ProhibitedPrefixes, Grants: grants, Aliases: aliases,
+		ProhibitedPrefixes: activation.ProhibitedPrefixes, ProtectedPrefixes: activation.ProtectedPrefixes,
+		HostPrefixes: activation.HostPrefixes, Grants: grants, Aliases: aliases,
 		MaxActiveFlows:  activation.Quotas.MaxFlows,
-		MaxPendingDials: activation.Quotas.MaxPendingDials, MaxDNSAnswers: 64,
+		MaxPendingDials: activation.Quotas.MaxPendingDials, MaxDNSAnswers: activation.DNS.MaxAnswers,
+		DNSTimeoutMillis: activation.DNS.QueryTimeoutMillis, MaxDNSLookups: activation.DNS.MaxConcurrentLookups,
 	})
 	if err == nil {
 		compiled.UseControlDigest(activation.PolicyDigest)

@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08A (W08A1–W08A3), W08B (W08B1–W08B2), C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C09E](C09E.md) is Complete.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08A (W08A1–W08A3), W08B (W08B1–W08B2), S01A1, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete.
 
-Next: **W08C** (real noisy-workload retention proof) and **S01A** (network policy) are ready (W06C2 waits for S01C); they lead to W09, S01–S04 and the release phase.
+Next: **W08C** (real noisy-workload retention proof, in progress) and **S01A2** (network policy compiler) and **S01A** (network policy) are ready (W06C2 waits for S01C); they lead to W09, S01–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -81,6 +81,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C10B](C10B.md) | Runtime selection and rollback transaction | [C10A](C10A.md), [C09](C09.md), [C04](C04.md), [F10](F10.md) |
 | [C10C](C10C.md) | Production runtime resolver and real update/rollback boot | [C10B](C10B.md), [C07](C07.md), [C09](C09.md) |
 | [C11](C11.md) | Production manager executable composition (gap) | [C09B](C09B.md), [W07B3A](W07B3A.md), [W04B](W04B.md), [W06B](W06B.md) |
+| [C12](C12.md) | Load the documented daemon settings into koala-manager | [C11](C11.md), [W07A](W07A.md) |
 
 ## 3 — Developer workflows
 
@@ -174,6 +175,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | --- | --- | --- |
 | [S01](S01.md) | DNS, explicit grants, publication and route changes | [C06](C06.md), [C09](C09.md) |
 | [S01A](S01A.md) | Immutable network policy, aliases and bounded DNS | [C06](C06.md), [C09](C09.md) |
+| [S01A1](S01A1.md) | Session contract v2 and helper enforcement of grants, classes and DNS | [C06](C06.md), [C09](C09.md) |
+| [S01A2](S01A2.md) | NetworkPolicyCompiler: VM spec to session activation | [S01A1](S01A1.md), [W07A](W07A.md) |
 | [S01B](S01B.md) | Explicit inbound port publication | [S01A](S01A.md), [C06](C06.md), [C09](C09.md) |
 | [S01C](S01C.md) | Route/VPN reclassification and adversarial network proof | [S01B](S01B.md), [C06](C06.md), [C09](C09.md) |
 | [S02](S02.md) | Integrated guest-root adversarial and parser suite | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md) |

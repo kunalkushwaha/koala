@@ -82,8 +82,8 @@
     },
     {
       "path": "schemas/network-session.schema.json",
-      "sha256": "1addcef8303b44f7850e6d08aa44d453d2405066ac3d60cb40a780c246dbc145",
-      "sizeBytes": 6846
+      "sha256": "93b42c05bcbf97ca85cc4aaa6a15f484fc54920819700440d6dc53c9ac70cdec",
+      "sizeBytes": 9880
     },
     {
       "path": "schemas/public-api.schema.json",
@@ -216,14 +216,24 @@
       "sizeBytes": 1855
     },
     {
+      "path": "fixtures/network/invalid/lan-grant-with-address.json",
+      "sha256": "138d54359a17662a02fdadee238cf8a088ddb73cbd5b74e431392b53c1a1a5bd",
+      "sizeBytes": 1212
+    },
+    {
       "path": "fixtures/network/invalid/live-policy.json",
       "sha256": "d2ad9fa4b0ee927fb4a5a11cc74753056fa2d8c50276a5218d3557ebcd926ed4",
       "sizeBytes": 234
     },
     {
+      "path": "fixtures/network/invalid/peer-grant.json",
+      "sha256": "28fe8fa6cc089816150f8e1275dbe518a70311be518441addd7fbece732d6848",
+      "sizeBytes": 1210
+    },
+    {
       "path": "fixtures/network/valid/activation.json",
-      "sha256": "c1640d9fd2ee7bb98e1aa2a8a93b71371d2be91d29667be074ec7fffc8897679",
-      "sizeBytes": 869
+      "sha256": "5001685fd35173a9a5b6b1aed8dada3426754057bd73d7d9953caff65bcd57b8",
+      "sizeBytes": 1270
     },
     {
       "path": "fixtures/worker/invalid/wrong-major.json",

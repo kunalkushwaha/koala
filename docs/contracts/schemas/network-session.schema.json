@@ -50,6 +50,32 @@
           ],
           "type": "object"
         },
+        "dns": {
+          "additionalProperties": false,
+          "properties": {
+            "maxAnswers": {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxConcurrentLookups": {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "queryTimeoutMilliseconds": {
+              "maximum": 5000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "maxAnswers",
+            "queryTimeoutMilliseconds",
+            "maxConcurrentLookups"
+          ],
+          "type": "object"
+        },
         "gateway": {
           "additionalProperties": false,
           "properties": {
@@ -72,31 +98,70 @@
         },
         "grants": {
           "items": {
-            "additionalProperties": false,
-            "properties": {
-              "address": {
-                "maxLength": 256,
-                "minLength": 1,
-                "type": "string"
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "address": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "host-service"
+                  },
+                  "port": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "protocol": {
+                    "enum": [
+                      "tcp",
+                      "udp"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "protocol",
+                  "address",
+                  "port"
+                ],
+                "type": "object"
               },
-              "port": {
-                "maximum": 65535,
-                "minimum": 1,
-                "type": "integer"
-              },
-              "protocol": {
-                "enum": [
-                  "tcp",
-                  "udp"
-                ]
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "cidr": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "lan"
+                  },
+                  "port": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "protocol": {
+                    "enum": [
+                      "tcp",
+                      "udp"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "protocol",
+                  "cidr",
+                  "port"
+                ],
+                "type": "object"
               }
-            },
-            "required": [
-              "protocol",
-              "address",
-              "port"
-            ],
-            "type": "object"
+            ]
           },
           "maxItems": 8192,
           "type": "array"
@@ -121,12 +186,24 @@
           ],
           "type": "object"
         },
+        "hostPrefixes": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "type": "array"
+        },
+        "internet": {
+          "type": "boolean"
+        },
         "policyDigest": {
           "pattern": "^sha256:[0-9a-f]{64}$",
           "type": "string"
         },
         "policySchemaVersion": {
-          "const": 1
+          "const": 2
         },
         "prohibitedPrefixes": {
           "items": {
@@ -134,6 +211,16 @@
             "minLength": 1,
             "type": "string"
           },
+          "maxItems": 1024,
+          "type": "array"
+        },
+        "protectedPrefixes": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1024,
           "type": "array"
         },
         "quotas": {
@@ -163,7 +250,7 @@
           "type": "string"
         },
         "schemaVersion": {
-          "const": 1
+          "const": 2
         },
         "specGeneration": {
           "minimum": 1,
@@ -188,7 +275,11 @@
         "grants",
         "aliases",
         "quotas",
-        "descriptors"
+        "descriptors",
+        "internet",
+        "protectedPrefixes",
+        "hostPrefixes",
+        "dns"
       ],
       "type": "object"
     },
@@ -212,6 +303,15 @@
         {
           "additionalProperties": false,
           "properties": {
+            "hostPrefixes": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 1024,
+              "type": "array"
+            },
             "policyDigest": {
               "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
@@ -222,6 +322,15 @@
                 "minLength": 1,
                 "type": "string"
               },
+              "type": "array"
+            },
+            "protectedPrefixes": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 1024,
               "type": "array"
             },
             "routeRevision": {
@@ -236,7 +345,9 @@
             "type",
             "routeRevision",
             "policyDigest",
-            "prohibitedPrefixes"
+            "prohibitedPrefixes",
+            "protectedPrefixes",
+            "hostPrefixes"
           ],
           "type": "object"
         }

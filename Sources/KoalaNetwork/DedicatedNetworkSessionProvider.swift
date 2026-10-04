@@ -33,6 +33,8 @@ private struct LifecycleControl: Encodable {
     let routeRevision: UInt64?
     let policyDigest: String?
     let prohibitedPrefixes: [String]?
+    var protectedPrefixes: [String]? = nil
+    var hostPrefixes: [String]? = nil
 }
 
 private enum ReadResult { case line(Data), timeout, eof }
@@ -188,7 +190,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 
     public func resumeEgress(
         _ handle: NetworkSessionHandle, routeRevision: UInt64,
-        prohibitedPrefixes: [String], policyDigest: String
+        prohibitedPrefixes: [String], protectedPrefixes: [String], hostPrefixes: [String],
+        policyDigest: String
     ) async throws -> NetworkSessionObservation {
         let record = try live(handle)
         guard record.phase == .suspended else {
@@ -199,10 +202,13 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             throw NetworkProviderError.invalidActivation("resume revision or policy digest")
         }
         try Self.validatePrefixes(prohibitedPrefixes)
+        try Self.validatePrefixes(protectedPrefixes)
+        try Self.validatePrefixes(hostPrefixes)
         do {
             try send(LifecycleControl(
                 type: "resume", routeRevision: routeRevision, policyDigest: policyDigest,
-                prohibitedPrefixes: prohibitedPrefixes), to: record)
+                prohibitedPrefixes: prohibitedPrefixes, protectedPrefixes: protectedPrefixes,
+                hostPrefixes: hostPrefixes), to: record)
             let event = try await readEvent(record, timeoutMilliseconds: 5_000)
             guard event == "resumed", record.routeRevision == routeRevision else {
                 throw NetworkProviderError.protocolViolation("resume acknowledgement mismatch")
@@ -503,7 +509,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     }
 
     private static func validate(_ value: NetworkActivation) throws {
-        guard value.schemaVersion == 1, value.policySchemaVersion == 1,
+        guard value.schemaVersion == 2, value.policySchemaVersion == 2,
               validIdentity(value.vmId), validIdentity(value.runId),
               value.specGeneration > 0, value.routeRevision > 0,
               validDigest(value.policyDigest), value.descriptors == NetworkDescriptorRoles(),
@@ -515,14 +521,27 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         }
         guard (1...4096).contains(value.quotas.maxFlows),
               (1...256).contains(value.quotas.maxPendingDials),
-              value.grants.count <= 8192, value.aliases.count <= 1024 else {
+              value.grants.count <= 8192, value.aliases.count <= 1024,
+              (1...64).contains(value.dns.maxAnswers),
+              (1...5_000).contains(value.dns.queryTimeoutMilliseconds),
+              (1...64).contains(value.dns.maxConcurrentLookups) else {
             throw NetworkProviderError.invalidActivation("quota")
         }
         try validatePrefixes(value.prohibitedPrefixes)
+        try validatePrefixes(value.protectedPrefixes)
+        try validatePrefixes(value.hostPrefixes)
         var grants: Set<String> = [], aliases: Set<String> = [], guestAliases: Set<String> = []
         for grant in value.grants {
-            guard validIPv4(grant.address), grant.port > 0,
-                  grants.insert("\(grant.protocolName.rawValue):\(grant.address):\(grant.port)").inserted else {
+            let target: String?
+            switch grant.kind {
+            case .hostService:
+                target = grant.cidr == nil ? grant.address.flatMap { validIPv4($0) ? $0 : nil } : nil
+            case .lan:
+                target = grant.address == nil ? grant.cidr.flatMap { canonicalPrefix($0) ? $0 : nil } : nil
+            }
+            guard let target, grant.port > 0,
+                  grants.insert("\(grant.kind.rawValue):\(grant.protocolName.rawValue):\(target):\(grant.port)")
+                    .inserted else {
                 throw NetworkProviderError.invalidActivation("unsupported or duplicate grant")
             }
         }
@@ -546,6 +565,17 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                 throw NetworkProviderError.invalidActivation("unsupported prefix \(raw)")
             }
         }
+    }
+
+    /// `a.b.c.d/n` with no host bits set.
+    private static func canonicalPrefix(_ raw: String) -> Bool {
+        let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
+        var address = in_addr()
+        guard parts.count == 2, let length = Int(parts[1]), (0...32).contains(length),
+              String(parts[0]).withCString({ inet_pton(AF_INET, $0, &address) == 1 }) else { return false }
+        let value = UInt32(bigEndian: address.s_addr)
+        let mask: UInt32 = length == 0 ? 0 : ~UInt32(0) << UInt32(32 - length)
+        return value & ~mask == 0
     }
 
     private static func validIPv4(_ raw: String) -> Bool {

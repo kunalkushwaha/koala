@@ -47,6 +47,10 @@ type Session struct {
 	closeOnce  sync.Once
 	wg         sync.WaitGroup
 	dnsClosers []io.Closer
+	// resolver is the host resolver for internet DNS (nil: the system's);
+	// dnsSlots bounds concurrent host lookups.
+	resolver Resolver
+	dnsSlots chan struct{}
 }
 
 type controlMessage struct {
@@ -55,6 +59,8 @@ type controlMessage struct {
 	RouteRevision      uint64   `json:"routeRevision"`
 	PolicyDigest       string   `json:"policyDigest"`
 	ProhibitedPrefixes []string `json:"prohibitedPrefixes"`
+	ProtectedPrefixes  []string `json:"protectedPrefixes"`
+	HostPrefixes       []string `json:"hostPrefixes"`
 }
 
 func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Dialer) (*Session, error) {
@@ -104,7 +110,8 @@ func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Di
 	ctx, cancel := context.WithCancel(context.Background())
 	session := &Session{policy: compiled, packet: packet, guard: guard, events: sink, dialer: dialer,
 		stack: s, switcher: switcher, flows: newFlowSet(compiled.MaxActiveFlows),
-		pending: make(chan struct{}, compiled.MaxPendingDials), ctx: ctx, cancel: cancel}
+		pending: make(chan struct{}, compiled.MaxPendingDials), ctx: ctx, cancel: cancel,
+		dnsSlots: make(chan struct{}, max(1, compiled.MaxDNSLookups))}
 	if err := session.installDNS(); err != nil {
 		cancel()
 		return nil, err
@@ -190,7 +197,8 @@ func (s *Session) controlLoop(reader io.Reader) error {
 			if message.PolicyDigest != s.policy.Digest() {
 				return errors.New("resume policy digest mismatch")
 			}
-			if err := s.policy.Resume(message.RouteRevision, message.ProhibitedPrefixes); err != nil {
+			if err := s.policy.Resume(message.RouteRevision, message.ProhibitedPrefixes,
+				message.ProtectedPrefixes, message.HostPrefixes); err != nil {
 				return err
 			}
 			s.events.emit("resumed", map[string]any{"routeRevision": message.RouteRevision})
@@ -402,60 +410,115 @@ func (s *Session) installDNS() error {
 	return nil
 }
 
+// Resolver is the host resolver the helper may use for internet DNS.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+// handleDNS answers controlled aliases locally and, only with internet on,
+// forwards one bounded IN/A question to the host resolver. DNS is discovery
+// only: every later dial is classified again by policy.Authorize.
 func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 	response := new(mdns.Msg)
 	response.SetReply(request)
 	response.RecursionAvailable = s.policy.Internet
-	if len(request.Question) != 1 {
-		response.Rcode = mdns.RcodeRefused
+	reply := func(rcode int, reason string, extra map[string]any) {
+		response.Rcode = rcode
+		event := map[string]any{"allowed": rcode == mdns.RcodeSuccess, "reason": reason}
+		for key, value := range extra {
+			event[key] = value
+		}
+		s.events.emit("dns-decision", event)
+		response.Truncate(1232)
 		_ = writer.WriteMsg(response)
+	}
+	if request.Opcode != mdns.OpcodeQuery || len(request.Question) != 1 {
+		reply(mdns.RcodeRefused, "malformed-query", nil)
 		return
 	}
 	question := request.Question[0]
-	if question.Qtype == mdns.TypeAAAA && s.policy.Internet {
-		// The phase-1 dataplane is IPv4-only. A successful empty response lets
-		// libc resolvers that issue A and AAAA in parallel use the A answer.
-		s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": true, "reason": "ipv6-unavailable", "answers": 0})
-		_ = writer.WriteMsg(response)
+	if question.Qclass != mdns.ClassINET || len(question.Name) > 255 {
+		reply(mdns.RcodeRefused, "unsupported-question", nil)
 		return
 	}
-	if question.Qtype != mdns.TypeA {
-		response.Rcode = mdns.RcodeRefused
-		_ = writer.WriteMsg(response)
-		return
-	}
+	name := map[string]any{"name": question.Name}
 	if address, ok := s.policy.ResolveAlias(question.Name); ok {
-		response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name, Rrtype: mdns.TypeA,
-			Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
-		s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": true, "reason": "host-service-alias"})
-		_ = writer.WriteMsg(response)
+		switch question.Qtype {
+		case mdns.TypeA:
+			response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name,
+				Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
+			reply(mdns.RcodeSuccess, "host-service-alias", name)
+		case mdns.TypeAAAA:
+			// IPv4-only data path: an alias has no AAAA record.
+			reply(mdns.RcodeSuccess, "ipv6-unavailable", name)
+		default:
+			reply(mdns.RcodeRefused, "unsupported-type", name)
+		}
 		return
 	}
 	if !s.policy.Internet {
-		response.Rcode = mdns.RcodeRefused
-		s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": false, "reason": "internet-disabled"})
-		_ = writer.WriteMsg(response)
+		// No host resolver call is ever made with internet off.
+		reply(mdns.RcodeRefused, "internet-disabled", name)
 		return
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
-	defer cancel()
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", question.Name)
-	if err != nil {
-		response.Rcode = mdns.RcodeNameError
-	} else {
-		for _, address := range addresses {
-			if len(response.Answer) >= s.policy.MaxDNSAnswers {
-				break
-			}
-			address = address.Unmap()
-			if !address.Is4() {
-				continue
-			}
-			response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name,
-				Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
-		}
+	switch question.Qtype {
+	case mdns.TypeAAAA:
+		// A successful empty answer lets libc resolvers that issue A and AAAA
+		// in parallel use the A answer; IPv6 is never advertised.
+		reply(mdns.RcodeSuccess, "ipv6-unavailable", map[string]any{"name": question.Name, "answers": 0})
+		return
+	case mdns.TypeA:
+	default:
+		reply(mdns.RcodeRefused, "unsupported-type", name)
+		return
 	}
-	s.events.emit("dns-decision", map[string]any{"name": question.Name, "allowed": true, "reason": "internet", "answers": len(response.Answer)})
-	response.Truncate(1232)
-	_ = writer.WriteMsg(response)
+	select {
+	case s.dnsSlots <- struct{}{}:
+		defer func() { <-s.dnsSlots }()
+	default:
+		reply(mdns.RcodeServerFailure, "lookup-budget-exhausted", name)
+		return
+	}
+	resolver := s.resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	timeout := time.Duration(s.policy.DNSTimeoutMillis) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	parent := s.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	addresses, err := resolver.LookupNetIP(ctx, "ip4", question.Name)
+	if err != nil {
+		if ctx.Err() != nil {
+			reply(mdns.RcodeServerFailure, "lookup-timeout", name)
+		} else {
+			reply(mdns.RcodeNameError, "lookup-failed", name)
+		}
+		return
+	}
+	limit := s.policy.MaxDNSAnswers
+	if limit <= 0 || limit > 64 {
+		limit = 64
+	}
+	filtered := 0
+	for _, address := range addresses {
+		address = address.Unmap()
+		if !address.Is4() {
+			filtered++
+			continue
+		}
+		if len(response.Answer) >= limit {
+			break
+		}
+		response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name,
+			Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
+	}
+	reply(mdns.RcodeSuccess, "internet", map[string]any{"name": question.Name,
+		"answers": len(response.Answer), "filtered": filtered})
 }

@@ -13,7 +13,7 @@ import (
 	"sync"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 type Protocol string
 
@@ -22,10 +22,13 @@ const (
 	UDP Protocol = "udp"
 )
 
+// Grant is an explicit destination grant. A host-service grant names one
+// final address; a LAN grant names a CIDR on the host's local networks.
 type Grant struct {
 	Kind     string   `json:"kind"`
 	Protocol Protocol `json:"protocol"`
-	Address  string   `json:"address"`
+	Address  string   `json:"address,omitempty"`
+	CIDR     string   `json:"cidr,omitempty"`
 	Port     uint16   `json:"port"`
 }
 
@@ -47,16 +50,25 @@ type Policy struct {
 	GatewayAddress     string   `json:"gatewayAddress"`
 	GatewayMAC         string   `json:"gatewayMAC"`
 	ProhibitedPrefixes []string `json:"prohibitedPrefixes"`
-	Grants             []Grant  `json:"grants"`
-	Aliases            []Alias  `json:"aliases"`
-	MaxActiveFlows     int      `json:"maxActiveFlows"`
-	MaxPendingDials    int      `json:"maxPendingDials,omitempty"`
-	MaxDNSAnswers      int      `json:"maxDNSAnswers"`
+	// ProtectedPrefixes (Koala guest/gateway pools, active guests, control
+	// endpoints) are never reachable, whatever the grants say.
+	ProtectedPrefixes []string `json:"protectedPrefixes"`
+	// HostPrefixes are the host's own addresses: only an exact host-service
+	// grant reaches them, never a LAN grant.
+	HostPrefixes     []string `json:"hostPrefixes"`
+	Grants           []Grant  `json:"grants"`
+	Aliases          []Alias  `json:"aliases"`
+	MaxActiveFlows   int      `json:"maxActiveFlows"`
+	MaxPendingDials  int      `json:"maxPendingDials,omitempty"`
+	MaxDNSAnswers    int      `json:"maxDNSAnswers"`
+	DNSTimeoutMillis int      `json:"dnsTimeoutMilliseconds,omitempty"`
+	MaxDNSLookups    int      `json:"maxConcurrentLookups,omitempty"`
 }
 
 type compiledGrant struct {
+	kind     string
 	protocol Protocol
-	address  netip.Addr
+	prefix   netip.Prefix // a /32 for host-service
 	port     uint16
 }
 
@@ -65,6 +77,8 @@ type Compiled struct {
 	guest      netip.Addr
 	gateway    netip.Addr
 	prefixes   []netip.Prefix
+	protected  []netip.Prefix
+	hosts      []netip.Prefix
 	grants     []compiledGrant
 	aliases    map[netip.Addr]netip.Addr
 	dnsAliases map[string]netip.Addr
@@ -129,6 +143,15 @@ func Compile(p Policy) (*Compiled, error) {
 	if p.MaxDNSAnswers < 1 || p.MaxDNSAnswers > 64 {
 		return nil, errors.New("maxDNSAnswers must be between 1 and 64")
 	}
+	if p.DNSTimeoutMillis == 0 {
+		p.DNSTimeoutMillis = 3000
+	}
+	if p.MaxDNSLookups == 0 {
+		p.MaxDNSLookups = 16
+	}
+	if p.DNSTimeoutMillis < 1 || p.DNSTimeoutMillis > 5000 || p.MaxDNSLookups < 1 || p.MaxDNSLookups > 64 {
+		return nil, errors.New("dns timeout must be 1-5000 ms and concurrent lookups 1-64")
+	}
 
 	c := &Compiled{
 		Policy:        p,
@@ -138,32 +161,27 @@ func Compile(p Policy) (*Compiled, error) {
 		dnsAliases:    make(map[string]netip.Addr),
 		routeRevision: p.RouteRevision,
 	}
-	for _, raw := range append(builtinProhibited(), p.ProhibitedPrefixes...) {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil {
-			return nil, fmt.Errorf("prohibited prefix %q: %w", raw, err)
-		}
-		prefix = prefix.Masked()
-		if prefix.Addr().Is4In6() {
-			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).Masked()
-		}
-		c.prefixes = append(c.prefixes, prefix)
+	var err2 error
+	if c.prefixes, err2 = parsePrefixes(append(builtinProhibited(), p.ProhibitedPrefixes...), "prohibited"); err2 != nil {
+		return nil, err2
 	}
+	if c.protected, err2 = parsePrefixes(append(builtinNeverGrantable(), p.ProtectedPrefixes...), "protected"); err2 != nil {
+		return nil, err2
+	}
+	if c.hosts, err2 = parsePrefixes(append([]string{"127.0.0.0/8"}, p.HostPrefixes...), "host"); err2 != nil {
+		return nil, err2
+	}
+	seen := map[compiledGrant]bool{}
 	for _, grant := range p.Grants {
-		if grant.Kind != "host-service" {
-			return nil, fmt.Errorf("unsupported grant kind %q", grant.Kind)
-		}
-		if grant.Protocol != TCP && grant.Protocol != UDP {
-			return nil, fmt.Errorf("unsupported protocol %q", grant.Protocol)
-		}
-		if grant.Port == 0 {
-			return nil, errors.New("grant port must be nonzero")
-		}
-		address, err := canonicalAddress(grant.Address)
+		compiled, err := c.compileGrant(grant)
 		if err != nil {
-			return nil, fmt.Errorf("grant address %q: %w", grant.Address, err)
+			return nil, err
 		}
-		c.grants = append(c.grants, compiledGrant{grant.Protocol, address, grant.Port})
+		if seen[compiled] {
+			return nil, fmt.Errorf("duplicate grant %s %s/%d", grant.Kind, compiled.prefix, grant.Port)
+		}
+		seen[compiled] = true
+		c.grants = append(c.grants, compiled)
 	}
 	for _, alias := range p.Aliases {
 		name := strings.ToLower(strings.TrimSuffix(alias.Name, "."))
@@ -197,6 +215,52 @@ func Compile(p Policy) (*Compiled, error) {
 	return c, nil
 }
 
+// compileGrant canonicalizes one grant and refuses destinations no grant
+// may name: protected and never-grantable ranges, and (for LAN) loopback.
+// Host addresses inside a LAN are excluded per dial by Authorize.
+func (c *Compiled) compileGrant(grant Grant) (compiledGrant, error) {
+	if grant.Protocol != TCP && grant.Protocol != UDP {
+		return compiledGrant{}, fmt.Errorf("unsupported protocol %q", grant.Protocol)
+	}
+	if grant.Port == 0 {
+		return compiledGrant{}, errors.New("grant port must be nonzero")
+	}
+	switch grant.Kind {
+	case "host-service":
+		if grant.CIDR != "" {
+			return compiledGrant{}, errors.New("a host-service grant names an address, not a CIDR")
+		}
+		address, err := parseIPv4(grant.Address)
+		if err != nil {
+			return compiledGrant{}, fmt.Errorf("grant address %q: %w", grant.Address, err)
+		}
+		if containedIn(c.protected, address) {
+			return compiledGrant{}, fmt.Errorf("grant address %s is protected", address)
+		}
+		return compiledGrant{grant.Kind, grant.Protocol, netip.PrefixFrom(address, 32), grant.Port}, nil
+	case "lan":
+		if grant.Address != "" {
+			return compiledGrant{}, errors.New("a LAN grant names a CIDR, not an address")
+		}
+		prefix, err := netip.ParsePrefix(grant.CIDR)
+		if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() {
+			return compiledGrant{}, fmt.Errorf("grant cidr %q must be a canonical IPv4 prefix", grant.CIDR)
+		}
+		// A LAN usually contains the host's own address; that address is
+		// excluded at dial time instead. Protected, never-grantable and
+		// loopback ranges may not overlap a LAN grant at all.
+		loopback := netip.MustParsePrefix("127.0.0.0/8")
+		for _, forbidden := range append(append([]netip.Prefix{}, c.protected...), loopback) {
+			if forbidden.Overlaps(prefix) {
+				return compiledGrant{}, fmt.Errorf("LAN grant %s overlaps %s", prefix, forbidden)
+			}
+		}
+		return compiledGrant{grant.Kind, grant.Protocol, prefix, grant.Port}, nil
+	default:
+		return compiledGrant{}, fmt.Errorf("unsupported grant kind %q", grant.Kind)
+	}
+}
+
 func (c *Compiled) Digest() string                { return c.digest }
 func (c *Compiled) UseControlDigest(value string) { c.digest = value }
 func (c *Compiled) GuestIP() netip.Addr           { return c.guest }
@@ -226,21 +290,34 @@ func (c *Compiled) Suspend() {
 	c.mu.Unlock()
 }
 
-func (c *Compiled) Resume(routeRevision uint64, prohibited []string) error {
+// Resume installs the environment of a newer route revision. Grants are
+// rechecked against the new protected and host sets: a grant that has
+// become invalid fails the resume (fail closed) rather than staying usable.
+func (c *Compiled) Resume(routeRevision uint64, prohibited, protected, hosts []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if routeRevision <= c.routeRevision {
 		return fmt.Errorf("route revision %d is not newer than %d", routeRevision, c.routeRevision)
 	}
-	prefixes := make([]netip.Prefix, 0, len(builtinProhibited())+len(prohibited))
-	for _, raw := range append(builtinProhibited(), prohibited...) {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil {
-			return fmt.Errorf("prohibited prefix %q: %w", raw, err)
-		}
-		prefixes = append(prefixes, prefix.Masked())
+	prefixes, err := parsePrefixes(append(builtinProhibited(), prohibited...), "prohibited")
+	if err != nil {
+		return err
 	}
-	c.prefixes = prefixes
+	protectedPrefixes, err := parsePrefixes(append(builtinNeverGrantable(), protected...), "protected")
+	if err != nil {
+		return err
+	}
+	hostPrefixes, err := parsePrefixes(append([]string{"127.0.0.0/8"}, hosts...), "host")
+	if err != nil {
+		return err
+	}
+	next := &Compiled{protected: protectedPrefixes, hosts: hostPrefixes}
+	for _, grant := range c.Grants {
+		if _, err := next.compileGrant(grant); err != nil {
+			return fmt.Errorf("grant no longer valid under route revision %d: %w", routeRevision, err)
+		}
+	}
+	c.prefixes, c.protected, c.hosts = prefixes, protectedPrefixes, hostPrefixes
 	c.routeRevision = routeRevision
 	c.suspended = false
 	return nil
@@ -270,12 +347,31 @@ func (c *Compiled) Authorize(protocol Protocol, guestAddress netip.Addr, port ui
 		decision.Reason = "unsupported-ipv6"
 		return decision
 	}
+	if containedIn(c.protected, finalAddress) {
+		decision.Reason = "protected-prefix"
+		return decision
+	}
 	for _, grant := range c.grants {
-		if grant.protocol == protocol && grant.address == finalAddress && grant.port == port {
+		if grant.kind == "host-service" && grant.protocol == protocol && grant.port == port &&
+			grant.prefix.Addr() == finalAddress {
 			decision.Allowed = true
 			decision.Reason = "host-service-grant"
 			return decision
 		}
+	}
+	if !containedIn(c.hosts, finalAddress) {
+		for _, grant := range c.grants {
+			if grant.kind == "lan" && grant.protocol == protocol && grant.port == port &&
+				grant.prefix.Contains(finalAddress) {
+				decision.Allowed = true
+				decision.Reason = "lan-grant"
+				return decision
+			}
+		}
+	}
+	if containedIn(c.hosts, finalAddress) {
+		decision.Reason = "host-address"
+		return decision
 	}
 	for _, prefix := range c.prefixes {
 		if prefix.Contains(finalAddress) {
@@ -317,11 +413,42 @@ func parseIPv4(raw string) (netip.Addr, error) {
 
 func protocolString(protocol Protocol) string { return string(protocol) }
 
+// builtinProhibited are private and documentation ranges: denied unless a
+// matching grant names them.
 func builtinProhibited() []string {
 	return slices.Clone([]string{
-		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-		"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+		"10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+		"172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
 		"192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
-		"224.0.0.0/4", "240.0.0.0/4",
 	})
+}
+
+// builtinNeverGrantable are ranges no grant may name: unspecified,
+// link-local (including metadata), multicast and reserved/broadcast.
+func builtinNeverGrantable() []string {
+	return slices.Clone([]string{"0.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"})
+}
+
+func parsePrefixes(raw []string, label string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(raw))
+	for _, value := range raw {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s prefix %q: %w", label, value, err)
+		}
+		if prefix.Addr().Is4In6() {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), max(0, prefix.Bits()-96))
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
+}
+
+func containedIn(prefixes []netip.Prefix, address netip.Addr) bool {
+	for _, prefix := range prefixes {
+		if prefix.Contains(address) {
+			return true
+		}
+	}
+	return false
 }

@@ -11,7 +11,7 @@ import (
 
 func testPolicy(runID string) policy.Policy {
 	return policy.Policy{
-		SchemaVersion: 1, VMID: "vm-" + runID, RunID: runID,
+		SchemaVersion: policy.SchemaVersion, VMID: "vm-" + runID, RunID: runID,
 		SpecGeneration: 1, RouteRevision: 1, Internet: false,
 		GuestAddress: "192.168.127.2", GuestMAC: "5a:94:ef:e4:0c:ee",
 		GatewayAddress: "192.168.127.1", GatewayMAC: "5a:94:ef:e4:0c:dd",

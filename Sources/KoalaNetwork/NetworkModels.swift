@@ -30,13 +30,44 @@ public struct NetworkEndpoint: Codable, Equatable, Sendable {
     public init(ipv4: String, mac: String) { self.ipv4 = ipv4; self.mac = mac }
 }
 
+public enum NetworkGrantKind: String, Codable, Sendable {
+    case hostService = "host-service"
+    case lan
+}
+
+/// One explicit destination grant (contract v2): a host-service grant names
+/// one final address, a LAN grant a canonical IPv4 CIDR.
 public struct NetworkGrant: Codable, Equatable, Sendable {
+    public let kind: NetworkGrantKind
     public let protocolName: NetworkProtocol
-    public let address: String
+    public let address: String?
+    public let cidr: String?
     public let port: UInt16
-    enum CodingKeys: String, CodingKey { case protocolName = "protocol", address, port }
+    enum CodingKeys: String, CodingKey { case kind, protocolName = "protocol", address, cidr, port }
+
+    /// A host-service grant.
     public init(protocolName: NetworkProtocol, address: String, port: UInt16) {
-        self.protocolName = protocolName; self.address = address; self.port = port
+        self.kind = .hostService; self.protocolName = protocolName
+        self.address = address; self.cidr = nil; self.port = port
+    }
+
+    public static func lan(protocolName: NetworkProtocol, cidr: String, port: UInt16) -> NetworkGrant {
+        NetworkGrant(kind: .lan, protocolName: protocolName, address: nil, cidr: cidr, port: port)
+    }
+
+    init(kind: NetworkGrantKind, protocolName: NetworkProtocol, address: String?, cidr: String?, port: UInt16) {
+        self.kind = kind; self.protocolName = protocolName; self.address = address
+        self.cidr = cidr; self.port = port
+    }
+}
+
+public struct NetworkDNSBounds: Codable, Equatable, Sendable {
+    public let maxAnswers: Int
+    public let queryTimeoutMilliseconds: Int
+    public let maxConcurrentLookups: Int
+    public init(maxAnswers: Int = 64, queryTimeoutMilliseconds: Int = 3_000, maxConcurrentLookups: Int = 16) {
+        self.maxAnswers = maxAnswers; self.queryTimeoutMilliseconds = queryTimeoutMilliseconds
+        self.maxConcurrentLookups = maxConcurrentLookups
     }
 }
 
@@ -77,26 +108,37 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
     public let specGeneration: UInt64
     public let routeRevision: UInt64
     public let policyDigest: String
+    public let internet: Bool
     public let guest: NetworkEndpoint
     public let gateway: NetworkEndpoint
+    /// Routes and private ranges a matching grant may override.
     public let prohibitedPrefixes: [String]
+    /// Koala guest/gateway pools, active guests and control endpoints:
+    /// never reachable through any grant.
+    public let protectedPrefixes: [String]
+    /// The host's own addresses: reachable only by an exact host-service grant.
+    public let hostPrefixes: [String]
     public let grants: [NetworkGrant]
     public let aliases: [NetworkAlias]
+    public let dns: NetworkDNSBounds
     public let quotas: NetworkQuotas
     public let descriptors: NetworkDescriptorRoles
 
     public init(
         vmId: String, runId: String, specGeneration: UInt64, routeRevision: UInt64,
-        policyDigest: String, guest: NetworkEndpoint, gateway: NetworkEndpoint,
-        prohibitedPrefixes: [String], grants: [NetworkGrant], aliases: [NetworkAlias],
+        policyDigest: String, internet: Bool = true, guest: NetworkEndpoint, gateway: NetworkEndpoint,
+        prohibitedPrefixes: [String], protectedPrefixes: [String] = [], hostPrefixes: [String] = [],
+        grants: [NetworkGrant], aliases: [NetworkAlias], dns: NetworkDNSBounds = NetworkDNSBounds(),
         quotas: NetworkQuotas
     ) {
-        self.schemaVersion = 1; self.policySchemaVersion = 1
+        self.schemaVersion = 2; self.policySchemaVersion = 2
         self.vmId = vmId; self.runId = runId; self.specGeneration = specGeneration
         self.routeRevision = routeRevision; self.policyDigest = policyDigest
+        self.internet = internet
         self.guest = guest; self.gateway = gateway
-        self.prohibitedPrefixes = prohibitedPrefixes; self.grants = grants
-        self.aliases = aliases; self.quotas = quotas
+        self.prohibitedPrefixes = prohibitedPrefixes; self.protectedPrefixes = protectedPrefixes
+        self.hostPrefixes = hostPrefixes; self.grants = grants
+        self.aliases = aliases; self.dns = dns; self.quotas = quotas
         self.descriptors = NetworkDescriptorRoles()
     }
 }
@@ -164,9 +206,11 @@ public protocol NetworkSessionProvider: Sendable {
     func activate(_ handle: NetworkSessionHandle) async throws -> NetworkSessionObservation
     func observe(_ handle: NetworkSessionHandle) async throws -> NetworkSessionObservation
     func suspendEgress(_ handle: NetworkSessionHandle, reason: String) async throws -> NetworkSessionObservation
+    /// A new route revision's environment: all three prefix classes.
     func resumeEgress(
         _ handle: NetworkSessionHandle, routeRevision: UInt64,
-        prohibitedPrefixes: [String], policyDigest: String
+        prohibitedPrefixes: [String], protectedPrefixes: [String], hostPrefixes: [String],
+        policyDigest: String
     ) async throws -> NetworkSessionObservation
     func closeSession(_ handle: NetworkSessionHandle) async throws
 }

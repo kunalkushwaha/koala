@@ -32,21 +32,27 @@ public enum TransferError: Error, Equatable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Relative transfer paths: UTF-8 components with no empty, `.`, `..`, NUL
-/// or backslash component, no leading or trailing `/`, bounded length.
+/// Relative transfer paths: UTF-8 components with no empty, `.` or `..`
+/// component, no NUL, control, DEL or backslash byte, no leading or
+/// trailing `/`, bounded length.
 public enum TransferPath {
     public static let maximumBytes = 4096
 
     public static func components(_ path: String) throws -> [String] {
         guard !path.isEmpty, path.utf8.count <= maximumBytes,
-              !path.hasPrefix("/"), !path.hasSuffix("/"),
-              !path.utf8.contains(0), !path.contains("\\") else {
+              !path.hasPrefix("/"), !path.hasSuffix("/"), isClean(path) else {
             throw TransferError.invalidPath(path)
         }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 })
         else { throw TransferError.invalidPath(path) }
         return parts
+    }
+
+    /// No NUL, control character (tab and newline would make manifest lines
+    /// ambiguous), DEL or backslash, matching the guest agent's boundary.
+    static func isClean(_ text: String) -> Bool {
+        !text.utf8.contains { $0 < 0x20 || $0 == 0x7f || $0 == UInt8(ascii: "\\") }
     }
 
     /// The key two paths collide under on a case-insensitive, normalizing
@@ -59,7 +65,7 @@ public enum TransferPath {
     /// when resolved from the link's directory.
     public static func validateLinkTarget(_ target: String, linkPath: String) throws {
         guard !target.isEmpty, target.utf8.count <= maximumBytes, !target.hasPrefix("/"),
-              !target.utf8.contains(0), !target.contains("\\") else {
+              isClean(target) else {
             throw TransferError.invalidEntry("symlink target \(target)")
         }
         var depth = try components(linkPath).count - 1

@@ -14,7 +14,8 @@ func regular(_ path: String, _ bytes: Data, mode: Int = 0o644) -> TransferEntry 
 
 @Test func pathRulesRejectTraversalAliasesAndMalformedComponents() throws {
     for bad in ["", "/abs", "a/", "a//b", ".", "..", "a/./b", "a/../b", "a\\b",
-                "a\u{0}b", String(repeating: "x", count: 256),
+                "a\u{0}b", "a\tb", "a\nb", "a\u{1}b", "a\u{7F}b",
+                String(repeating: "x", count: 256),
                 String(repeating: "a/", count: 2049) + "a"] {
         #expect(throws: TransferError.self, "\(bad.prefix(20))") {
             _ = try TransferPath.components(bad)
@@ -32,7 +33,8 @@ func regular(_ path: String, _ bytes: Data, mode: Int = 0o644) -> TransferEntry 
     try TransferPath.validateLinkTarget("../top", linkPath: "dir/link")
     try TransferPath.validateLinkTarget("./x/../y", linkPath: "dir/link")
     for (target, link) in [("../escape", "link"), ("../../x", "a/link"), ("/etc/passwd", "link"),
-                           ("a/../../x", "link"), ("", "link"), ("a\\b", "link")] {
+                           ("a/../../x", "link"), ("", "link"), ("a\\b", "link"),
+                           ("a\nb", "link"), ("a\tb", "link")] {
         #expect(throws: TransferError.self, "\(target)") {
             try TransferPath.validateLinkTarget(target, linkPath: link)
         }

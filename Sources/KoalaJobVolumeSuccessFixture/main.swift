@@ -2049,7 +2049,6 @@ private struct Runner {
             "storageRoot": output.appendingPathComponent("storage").path,
             "runtimeRoot": runtimeRoot.path,
             "artifactRoot": artifactRoot.path,
-            "imageRoot": output.appendingPathComponent("images").path,
             "scratchRoot": output.appendingPathComponent("scratch").path,
             "socket": socket.path,
             "workerCodeIdentifier": "dev.koala.manager",

@@ -47,6 +47,7 @@ public enum NameResolution: Equatable, Sendable {
 }
 
 public struct ParsedCommand: Equatable, Sendable {
+    /// One of `CLIArguments.verbs`; two-word commands are joined with "-".
     public var verb: String
     public var arguments: [String] = []
     public var socket: String?
@@ -54,6 +55,11 @@ public struct ParsedCommand: Equatable, Sendable {
     public var wait = false
     public var timeoutSeconds = 600
     public var file: String?
+    public var stopVMs = false
+    public var export = false
+    public var bundle: String?
+    public var rollback = false
+    public var registryLogin: String?
 }
 
 public enum CLIUsageError: Error, Equatable {
@@ -61,13 +67,17 @@ public enum CLIUsageError: Error, Equatable {
 }
 
 public enum CLIArguments {
-    public static let verbs: Set<String> = ["create", "list", "inspect", "start", "stop", "rm"]
+    public static let verbs: Set<String> = [
+        "create", "list", "inspect", "start", "stop", "rm",
+        "system-info", "system-start", "system-stop", "config-validate",
+        "image-pull", "image-list", "image-prune", "runtime-update",
+    ]
+    static let groups: Set<String> = ["system", "config", "image", "runtime"]
 
     public static func parse(_ arguments: [String]) throws -> ParsedCommand {
-        var parsed: ParsedCommand?
-        var index = 0
-        var socket: String?, json = false, wait = false, timeout = 600, file: String?
+        var command = ParsedCommand(verb: "")
         var positional: [String] = []
+        var index = 0
         while index < arguments.count {
             let value = arguments[index]
             func next() throws -> String {
@@ -76,15 +86,20 @@ public enum CLIArguments {
                 return arguments[index]
             }
             switch value {
-            case "--socket": socket = try next()
-            case "--json": json = true
-            case "--wait": wait = true
+            case "--socket": command.socket = try next()
+            case "--json": command.json = true
+            case "--wait": command.wait = true
             case "--timeout":
                 guard let seconds = Int(try next()), (1...86_400).contains(seconds) else {
                     throw CLIUsageError.invalid("--timeout takes 1...86400 seconds")
                 }
-                timeout = seconds
-            case "-f", "--file": file = try next()
+                command.timeoutSeconds = seconds
+            case "-f", "--file": command.file = try next()
+            case "--stop-vms": command.stopVMs = true
+            case "--export": command.export = true
+            case "--bundle": command.bundle = try next()
+            case "--rollback": command.rollback = true
+            case "--registry-login": command.registryLogin = try next()
             case "--":
                 positional += arguments[(index + 1)...]; index = arguments.count; continue
             default:
@@ -93,21 +108,42 @@ public enum CLIArguments {
             }
             index += 1
         }
-        guard let verb = positional.first, verbs.contains(verb) else {
-            throw CLIUsageError.invalid("expected one of: \(verbs.sorted().joined(separator: ", "))")
+        guard var verb = positional.first else { throw usage() }
+        positional.removeFirst()
+        if groups.contains(verb) {
+            guard let sub = positional.first else { throw usage() }
+            verb += "-" + sub
+            positional.removeFirst()
         }
-        parsed = ParsedCommand(verb: verb, arguments: Array(positional.dropFirst()), socket: socket,
-                               json: json, wait: wait, timeoutSeconds: timeout, file: file)
+        guard verbs.contains(verb) else { throw usage() }
+        command.verb = verb
+        command.arguments = positional
+        let count = positional.count
+        func require(_ condition: Bool, _ message: String) throws {
+            guard condition else { throw CLIUsageError.invalid(message) }
+        }
         switch verb {
-        case "create":
-            guard parsed!.arguments.isEmpty, file != nil else {
-                throw CLIUsageError.invalid("create -f FILE")
-            }
-        case "list":
-            guard parsed!.arguments.isEmpty else { throw CLIUsageError.invalid("list takes no VM") }
+        case "create", "config-validate":
+            try require(count == 0 && command.file != nil, "\(verb.replacingOccurrences(of: "-", with: " ")) -f FILE")
+        case "list", "system-info", "system-start", "system-stop", "image-list", "image-prune":
+            try require(count == 0, "\(verb.replacingOccurrences(of: "-", with: " ")) takes no argument")
+        case "image-pull":
+            try require(count == 1, "image pull REFERENCE")
+        case "runtime-update":
+            try require(count == 1 && command.bundle != nil,
+                        "runtime update VM --bundle DIGEST [--rollback]")
         default:
-            guard parsed!.arguments.count == 1 else { throw CLIUsageError.invalid("\(verb) VM") }
+            try require(count == 1, "\(verb) VM")
         }
-        return parsed!
+        try require(!command.stopVMs || verb == "system-stop", "--stop-vms applies to system stop")
+        try require(!command.export || verb == "inspect", "--export applies to inspect")
+        try require(!command.rollback || verb == "runtime-update", "--rollback applies to runtime update")
+        try require(command.registryLogin == nil || verb == "image-pull", "--registry-login applies to image pull")
+        return command
+    }
+
+    static func usage() -> CLIUsageError {
+        .invalid("expected a command: create, list, inspect, start, stop, rm, system info|start|stop, " +
+                 "config validate, image pull|list|prune, runtime update")
     }
 }

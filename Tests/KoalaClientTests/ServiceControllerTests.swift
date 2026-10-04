@@ -1,0 +1,106 @@
+import Darwin
+import Foundation
+import Testing
+@testable import KoalaClient
+
+private final class Calls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [[String]] = []
+    var all: [[String]] { lock.withLock { values } }
+    func add(_ value: [String]) { lock.withLock { values.append(value) } }
+}
+
+private func run(_ path: String, _ arguments: [String]) -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = arguments
+    process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+    try? process.run(); process.waitUntilExit()
+    return process.terminationStatus
+}
+
+private func binary(_ directory: URL, _ name: String, identifier: String?) throws -> String {
+    let source = directory.appendingPathComponent("\(name).c")
+    try "int main(void){return 0;}\n".write(to: source, atomically: true, encoding: .utf8)
+    let output = directory.appendingPathComponent(name).path
+    #expect(run("/usr/bin/cc", ["-o", output, source.path]) == 0)
+    if let identifier {
+        #expect(run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, output]) == 0)
+    } else {
+        _ = run("/usr/bin/codesign", ["--remove-signature", output])
+    }
+    return output
+}
+
+private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t = 0o644) throws {
+    let data = try PropertyListSerialization.data(
+        fromPropertyList: ["Label": label, "ProgramArguments": arguments], format: .xml, options: 0)
+    try data.write(to: url)
+    chmod(url.path, mode)
+}
+
+@Test func onlyTheVerifiedInstalledJobIsControlled() throws {
+    let directory = URL(fileURLWithPath: "/tmp/kscv-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let signed = try binary(directory, "manager", identifier: "dev.koala.manager")
+    let other = try binary(directory, "other", identifier: "dev.example.other")
+    let unsigned = try binary(directory, "unsigned", identifier: nil)
+    let calls = Calls()
+    let path = directory.appendingPathComponent("dev.koala.manager.plist")
+    func controller(status: Int32 = 0) -> KoalaServiceController {
+        KoalaServiceController(plist: path, expectedIdentifier: "dev.koala.manager") { arguments in
+            calls.add(arguments); return (status, "")
+        }
+    }
+    let good = [signed, "--config", "/tmp/manager.json"]
+
+    #expect(throws: ServiceControlError.self) { _ = try controller().verify() }   // absent
+    let refusals: [(String, [String], mode_t)] = [
+        ("dev.koala.other", good, 0o644),
+        ("dev.koala.manager", [signed, "--config"], 0o644),
+        ("dev.koala.manager", ["relative", "--config", "/tmp/m.json"], 0o644),
+        ("dev.koala.manager", [signed, "--other", "/tmp/m.json"], 0o644),
+        ("dev.koala.manager", good, 0o664),
+        ("dev.koala.manager", [other, "--config", "/tmp/m.json"], 0o644),
+        ("dev.koala.manager", [unsigned, "--config", "/tmp/m.json"], 0o644),
+    ]
+    for (label, arguments, mode) in refusals {
+        try? FileManager.default.removeItem(at: path)
+        try plist(path, label: label, arguments: arguments, mode: mode)
+        #expect(throws: ServiceControlError.self, "\(label) \(arguments) \(String(mode, radix: 8))") {
+            try controller().kickstart()
+        }
+    }
+    // A symlinked plist is never followed.
+    try FileManager.default.removeItem(at: path)
+    let real = directory.appendingPathComponent("real.plist")
+    try plist(real, label: "dev.koala.manager", arguments: good)
+    try FileManager.default.createSymbolicLink(at: path, withDestinationURL: real)
+    #expect(throws: ServiceControlError.self) { try controller().kickstart() }
+    #expect(calls.all.isEmpty, "no launchctl call after a failed verification")
+
+    try FileManager.default.removeItem(at: path)
+    try plist(path, label: "dev.koala.manager", arguments: good)
+    #expect(try controller().verify() == KoalaServiceInstallation(executable: signed, configuration: "/tmp/manager.json"))
+    try controller().kickstart()
+    try controller().terminate()
+    #expect(calls.all == [["kickstart", "gui/\(getuid())/dev.koala.manager"],
+                          ["kill", "SIGTERM", "gui/\(getuid())/dev.koala.manager"]])
+    #expect(throws: ServiceControlError.notInstalled("launchd has no loaded job gui/\(getuid())/dev.koala.manager: ")) {
+        try controller(status: 113).kickstart()
+    }
+}
+
+@Test func newCommandsParseStrictly() throws {
+    #expect(try CLIArguments.parse(["system", "stop", "--stop-vms"]).verb == "system-stop")
+    #expect(try CLIArguments.parse(["inspect", "vm", "--export"]).export)
+    let update = try CLIArguments.parse(["runtime", "update", "vm", "--bundle", "sha256:x", "--rollback"])
+    #expect(update.verb == "runtime-update" && update.rollback && update.bundle == "sha256:x")
+    #expect(try CLIArguments.parse(["image", "pull", "alpine:3"]).arguments == ["alpine:3"])
+    for bad in [["system"], ["system", "reboot"], ["stop", "vm", "--stop-vms"], ["list", "--export"],
+                ["runtime", "update", "vm"], ["image", "pull"], ["config", "validate"],
+                ["image", "list", "--registry-login", "x"], ["start", "vm", "--rollback"]] {
+        #expect(throws: CLIUsageError.self, "\(bad)") { _ = try CLIArguments.parse(bad) }
+    }
+}

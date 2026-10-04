@@ -8,10 +8,9 @@ struct DaemonConfiguration: Decodable {
     let stateRoot: String
     let storageRoot: String
     let runtimeRoot: String
-    /// Runtime bundles, catalog entries and prepared images.
+    /// Every artifact record (image content, prepared images, runtime
+    /// bundles, catalog entries) is relative to this one owner-only root.
     let artifactRoot: String
-    /// Image content and preparation (owner-only).
-    let imageRoot: String
     let scratchRoot: String
     /// Default: `<DARWIN_USER_TEMP_DIR>/koala/manager.sock`.
     let socket: String?
@@ -24,12 +23,14 @@ struct DaemonConfiguration: Decodable {
     let catalogDigests: [String: String]
     let runtimeDigestsByFamily: [String: String]
     let maximumActiveConnections: Int?
+    /// Pins registry TLS to one leaf certificate (private/test registries).
+    let registryLeafSHA256: String?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot, imageRoot
+        case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
-        case maximumActiveConnections
+        case maximumActiveConnections, registryLeafSHA256
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {
@@ -44,7 +45,7 @@ struct DaemonConfiguration: Decodable {
         let value = try JSONDecoder().decode(DaemonConfiguration.self, from: data)
         guard value.schemaVersion == 1 else { throw DaemonError.configuration("schemaVersion") }
         for path in [value.stateRoot, value.storageRoot, value.runtimeRoot, value.artifactRoot,
-                     value.imageRoot, value.scratchRoot, value.imageExtractor] + [value.socket].compactMap({ $0 })
+                     value.scratchRoot, value.imageExtractor] + [value.socket].compactMap({ $0 })
         where !path.hasPrefix("/") {
             throw DaemonError.configuration("path is not absolute: \(path)")
         }

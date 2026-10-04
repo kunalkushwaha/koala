@@ -32,7 +32,7 @@ struct Manager {
     func run() async throws -> Never {
         let c = configuration
         let url = { (path: String) in URL(fileURLWithPath: path, isDirectory: true) }
-        for path in [c.storageRoot, c.runtimeRoot, c.artifactRoot, c.imageRoot, c.scratchRoot] {
+        for path in [c.storageRoot, c.runtimeRoot, c.artifactRoot, c.scratchRoot] {
             try FileManager.default.createDirectory(
                 atPath: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
@@ -43,12 +43,12 @@ struct Manager {
 
         // Images.
         let credentials = CredentialUploadService(store: KeychainCredentialStore())
-        let content = try ContentStore(root: url(c.imageRoot), state: state)
+        let content = try ContentStore(root: url(c.artifactRoot), state: state)
         let preparation = try ImagePreparationService(
-            imageRoot: url(c.imageRoot), state: state, content: content,
+            imageRoot: url(c.artifactRoot), state: state, content: content,
             extractorExecutable: URL(fileURLWithPath: c.imageExtractor))
         let images = ImagePullService(
-            http: RegistryHTTPClient(), content: content, credentials: credentials,
+            http: RegistryHTTPClient(pinnedLeafSHA256: c.registryLeafSHA256), content: content, credentials: credentials,
             preparer: preparation)
 
         // Runtime artifacts, trusted only through configured keys (R01).
@@ -74,7 +74,7 @@ struct Manager {
                 "full": RuntimeResolverProfilePolicy(
                     profile: .full, capabilities: fullCapabilities, bootTimeoutSeconds: 120),
             ],
-            scratchRoot: url(c.scratchRoot), preparedImageRoot: url(c.imageRoot))
+            scratchRoot: url(c.scratchRoot), preparedImageRoot: url(c.artifactRoot))
         let runtime = try ProductionWorkerRuntime(
             configuration: ProductionWorkerRuntimeConfiguration(
                 runtimeRoot: url(c.runtimeRoot), executable: executable,
@@ -103,7 +103,7 @@ struct Manager {
         var status = stat()
         guard lstat(c.storageRoot, &status) == 0 else { throw DaemonError.configuration("storage root") }
         let koalaRoots = [c.stateRoot, c.storageRoot, c.runtimeRoot, c.artifactRoot,
-                          c.imageRoot, c.scratchRoot].map(url)
+                          c.scratchRoot].map(url)
         func resolver(_ modes: Set<VMConfigurationMode>) throws -> CompositeArtifactResolver {
             CompositeArtifactResolver(
                 oci: c.defaultRuntimeDigests.isEmpty ? nil : try OCIProductionJobArtifactResolver(

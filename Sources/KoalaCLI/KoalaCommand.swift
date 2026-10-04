@@ -57,8 +57,27 @@ struct Runner {
             case "create": return try await create()
             case "start", "stop": return try await lifecycle(command.verb)
             case "rm": return try await remove()
+            case "system-info": return await systemInfo()
+            case "system-start": return try await systemStart()
+            case "system-stop": return try await systemStop()
+            case "config-validate": return try configValidate()
+            case "image-list": return try await imageList()
+            case "image-pull": return try await mutate(resource: nil) { key in
+                try await client.pullImage(reference: command.arguments[0],
+                                           registryLogin: command.registryLogin, idempotencyKey: key)
+            }
+            case "image-prune": return try await mutate(resource: nil) { key in
+                try await client.pruneImages(idempotencyKey: key)
+            }
+            case "runtime-update": return try await runtimeUpdate()
             default: return 2
             }
+        } catch let error as ServiceControlError {
+            switch error {
+            case .notInstalled(let reason), .untrusted(let reason), .launchd(let reason):
+                say("koala: \(TerminalText.escape(reason))")
+            }
+            return 1
         } catch let error as KoalaClientError {
             say("koala: \(describe(error))")
             return 1
@@ -114,6 +133,19 @@ struct Runner {
     func inspect() async throws -> Int32 {
         let id = try await resolve(command.arguments[0])
         let (vm, _) = try await client.inspectVM(id: id)
+        if command.export {
+            // The stored spec is already resolved (image digest, profile,
+            // resources, runtime); export wraps and validates it locally.
+            guard let spec = vm["spec"] else { throw CLIUsageError.invalid("the VM has no spec") }
+            let document: [String: Any] = [
+                "apiVersion": "koala.dev/v1alpha1", "kind": "VirtualMachine", "spec": spec,
+            ]
+            let data = try JSONSerialization.data(
+                withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes])
+            _ = try ConfigurationParser.validate(data)
+            emit(String(decoding: data, as: UTF8.self))
+            return 0
+        }
         if command.json { emit(jsonText(vm)); return 0 }
         for key in ["id", "name", "mode", "observedState", "specGeneration", "currentRunId", "cleanupPolicy"] {
             emit("\(key): \(TerminalText.escape("\(vm[key] ?? "-")"))")
@@ -152,6 +184,112 @@ struct Runner {
         let (_, etag) = try await client.inspectVM(id: id)
         return try await mutate(resource: id) { _ in
             try await client.removeVM(id: id, ifMatch: etag)
+        }
+    }
+
+    // MARK: System control (the verified installed job only)
+
+    func reachable() async -> [String: Any]? { try? await client.system() }
+
+    func systemInfo() async -> Int32 {
+        var report: [String: Any] = [:]
+        do {
+            let installation = try KoalaServiceController().verify()
+            report["installation"] = ["verified": true, "executable": installation.executable,
+                                      "configuration": installation.configuration]
+        } catch {
+            report["installation"] = ["verified": false, "reason": "\(error)"]
+        }
+        report["manager"] = await reachable() ?? NSNull()
+        if command.json { emit(jsonText(report)); return 0 }
+        let installation = report["installation"] as? [String: Any] ?? [:]
+        emit("installation: " + (installation["verified"] as? Bool == true
+            ? "verified \(TerminalText.escape("\(installation["executable"] ?? "")"))"
+            : "unverified (\(TerminalText.escape("\(installation["reason"] ?? "")")))"))
+        emit("manager: " + ((report["manager"] as? [String: Any]).map {
+            "running \(TerminalText.escape("\($0["serverBuild"] ?? "")"))" } ?? "not reachable"))
+        return 0
+    }
+
+    func systemStart() async throws -> Int32 {
+        if await reachable() != nil { emit("manager already running"); return 0 }
+        try KoalaServiceController().kickstart()
+        let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
+        while Date() < deadline {
+            if await reachable() != nil { emit("manager running"); return 0 }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        say("koala: the manager did not answer within \(command.timeoutSeconds)s")
+        return 3
+    }
+
+    func systemStop() async throws -> Int32 {
+        guard await reachable() != nil else {
+            _ = try KoalaServiceController().verify()
+            emit("manager not running"); return 0
+        }
+        let quiet: Set<String> = ["Stopped", "Failed", "Deleted"]
+        let live = try await client.listVMs().filter { !quiet.contains($0["observedState"] as? String ?? "") }
+        if !live.isEmpty {
+            let names = live.map { TerminalText.escape("\($0["name"] ?? "")") }.joined(separator: ", ")
+            guard command.stopVMs else {
+                say("koala: refusing to stop the manager with live VMs: \(names); use --stop-vms")
+                return 1
+            }
+            for vm in live {
+                guard let id = vm["id"] as? String else { continue }
+                var waiting = command; waiting.wait = true; waiting.json = false
+                let stopped = try await Runner(command: waiting, client: client)
+                    .mutate(resource: id) { key in try await client.lifecycle("stop", id: id, idempotencyKey: key) }
+                guard stopped == 0 else {
+                    say("koala: VM \(TerminalText.escape(id)) did not stop; the manager keeps running")
+                    return 1
+                }
+            }
+        }
+        try KoalaServiceController().terminate()
+        let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
+        while Date() < deadline {
+            if await reachable() == nil { emit("manager stopped"); return 0 }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        say("koala: the manager still answers after \(command.timeoutSeconds)s")
+        return 3
+    }
+
+    // MARK: Configuration, images and runtime
+
+    func configValidate() throws -> Int32 {
+        let path = command.file!
+        let data = path == "-" ? FileHandle.standardInput.readDataToEndOfFile()
+            : try Data(contentsOf: URL(fileURLWithPath: path))
+        let validated = try ConfigurationParser.validate(data)
+        let kind: String
+        switch validated.document {
+        case .virtualMachine: kind = "VirtualMachine"
+        default: kind = "configuration"
+        }
+        if command.json { emit(jsonText(["valid": true, "kind": kind])) } else { emit("valid \(kind)") }
+        return 0
+    }
+
+    func imageList() async throws -> Int32 {
+        let images = try await client.listImages()
+        if command.json { emit(jsonText(images)); return 0 }
+        let items = (images as? [String: Any])?["items"] as? [[String: Any]] ?? (images as? [[String: Any]] ?? [])
+        for item in items {
+            emit(["reference", "manifestDigest", "platform"].map {
+                TerminalText.escape("\(item[$0] ?? "-")") }.joined(separator: "  "))
+        }
+        return 0
+    }
+
+    func runtimeUpdate() async throws -> Int32 {
+        let id = try await resolve(command.arguments[0])
+        let (_, etag) = try await client.inspectVM(id: id)
+        return try await mutate(resource: id) { key in
+            try await client.runtimeUpdate(id: id, bundle: command.bundle!, rollback: command.rollback,
+                                           ifMatch: etag, idempotencyKey: key)
         }
     }
 
@@ -225,8 +363,11 @@ struct KoalaCommand {
         do { command = try CLIArguments.parse(Array(CommandLine.arguments.dropFirst())) }
         catch CLIUsageError.invalid(let message) {
             say("koala: \(message)")
-            say("usage: koala [--socket PATH] [--json] [--wait] [--timeout S] " +
-                "create -f FILE | list | inspect VM | start VM | stop VM | rm VM")
+            say("usage: koala [--socket PATH] [--json] [--wait] [--timeout S] COMMAND\n" +
+                "  create -f FILE | list | inspect VM [--export] | start VM | stop VM | rm VM\n" +
+                "  system info | system start | system stop [--stop-vms]\n" +
+                "  config validate -f FILE | image pull REF [--registry-login ID] | image list | image prune\n" +
+                "  runtime update VM --bundle DIGEST [--rollback]")
             exit(2)
         } catch { exit(2) }
         var configuration = KoalaClientConfiguration()

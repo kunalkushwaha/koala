@@ -235,6 +235,35 @@ public final class KoalaClient: Sendable {
                        headers: ifMatch.map { ["If-Match": $0] } ?? [:]).json()
     }
 
+    public func listImages() async throws -> Any {
+        try JSONSerialization.jsonObject(with: try await call(method: "GET", path: "/v1/images").body)
+    }
+
+    public func pullImage(reference: String, registryLogin: String?,
+                          idempotencyKey: String) async throws -> [String: Any] {
+        var body: [String: Any] = ["reference": reference]
+        if let registryLogin { body["registryLoginId"] = registryLogin }
+        return try await call(
+            method: "POST", path: "/v1/images/pull", headers: ["Idempotency-Key": idempotencyKey],
+            body: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])).json()
+    }
+
+    public func pruneImages(idempotencyKey: String) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/images/prune",
+                       headers: ["Idempotency-Key": idempotencyKey], body: Data("{}".utf8)).json()
+    }
+
+    public func runtimeUpdate(id: String, bundle: String, rollback: Bool, ifMatch: String?,
+                              idempotencyKey: String) async throws -> [String: Any] {
+        var body: [String: Any] = ["bundleDigest": bundle]
+        if rollback { body["rollback"] = true }
+        var headers = ["Idempotency-Key": idempotencyKey]
+        if let ifMatch { headers["If-Match"] = ifMatch }
+        return try await call(
+            method: "POST", path: "/v1/vms/\(Self.segment(id))/runtime-updates", headers: headers,
+            body: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])).json()
+    }
+
     static func segment(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(["-", ".", "_"])) ?? ""
     }

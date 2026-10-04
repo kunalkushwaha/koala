@@ -1,0 +1,259 @@
+import Darwin
+import Foundation
+
+/// A requested host-directory share, as normalized by the VM spec.
+public struct ShareGrantRequest: Codable, Equatable, Hashable, Sendable {
+    public let source: String
+    public let destination: String
+    public let readOnly: Bool
+
+    public init(source: String, destination: String, readOnly: Bool) {
+        self.source = source; self.destination = destination; self.readOnly = readOnly
+    }
+}
+
+/// The host identity authorized for one share of one spec generation.
+public struct ShareGrantRecord: Codable, Equatable, Sendable {
+    public let sourcePath: String
+    public let destination: String
+    public let readOnly: Bool
+    public let device: UInt64
+    public let inode: UInt64
+    public let ownerUID: UInt32
+    public let mode: UInt16
+    public let authorizedAt: String
+
+    public init(
+        sourcePath: String, destination: String, readOnly: Bool, device: UInt64,
+        inode: UInt64, ownerUID: UInt32, mode: UInt16, authorizedAt: String
+    ) {
+        self.sourcePath = sourcePath; self.destination = destination
+        self.readOnly = readOnly; self.device = device; self.inode = inode
+        self.ownerUID = ownerUID; self.mode = mode; self.authorizedAt = authorizedAt
+    }
+
+    public var request: ShareGrantRequest {
+        ShareGrantRequest(source: sourcePath, destination: destination, readOnly: readOnly)
+    }
+}
+
+/// Inspection view of a grant. Host shares are outside managed-disk accounting,
+/// and a writable share is untrusted output that host tools may later follow.
+public struct ShareGrantView: Codable, Equatable, Sendable {
+    public let source: String
+    public let destination: String
+    public let access: String
+    public let device: UInt64
+    public let inode: UInt64
+    public let ownerUID: UInt32
+    public let mode: String
+    public let diskAccounting: String
+    public let hostTrust: String
+
+    public init(_ record: ShareGrantRecord) {
+        source = record.sourcePath; destination = record.destination
+        access = record.readOnly ? "RO" : "RW"
+        device = record.device; inode = record.inode; ownerUID = record.ownerUID
+        mode = String(record.mode & 0o7777, radix: 8)
+        diskAccounting = "excluded"
+        hostTrust = record.readOnly ? "read-only" : "untrusted-output"
+    }
+}
+
+public enum ShareGrantError: Error, Equatable, Sendable, CustomStringConvertible {
+    case notCanonical(String)
+    case notDirectory(String)
+    case inaccessible(String)
+    case unsafeWritable(String)
+    case koalaRoot(String)
+    case conflictingAlias(String)
+    case identityChanged(String)
+    case missingGrant(String)
+
+    public var code: String { "GRANT_REQUIRED" }
+
+    public var description: String {
+        switch self {
+        case .notCanonical(let path): "GRANT_REQUIRED: source is not canonical: \(path)"
+        case .notDirectory(let path): "GRANT_REQUIRED: source is not a directory: \(path)"
+        case .inaccessible(let path): "GRANT_REQUIRED: source is not accessible: \(path)"
+        case .unsafeWritable(let path):
+            "GRANT_REQUIRED: writable source must be user-owned and not group/other writable: \(path)"
+        case .koalaRoot(let path): "GRANT_REQUIRED: source overlaps Koala state: \(path)"
+        case .conflictingAlias(let path):
+            "GRANT_REQUIRED: source aliases another share with different access: \(path)"
+        case .identityChanged(let path): "GRANT_REQUIRED: source identity changed: \(path)"
+        case .missingGrant(let path): "GRANT_REQUIRED: no recorded grant: \(path)"
+        }
+    }
+}
+
+/// An opened, verified share source. The descriptor stays open while held.
+public final class OpenedShareGrant: @unchecked Sendable {
+    public let record: ShareGrantRecord
+    public let descriptor: Int32
+    private let lock = NSLock()
+    private var closed = false
+
+    init(record: ShareGrantRecord, descriptor: Int32) {
+        self.record = record; self.descriptor = descriptor
+    }
+
+    public func close() {
+        lock.withLock {
+            guard !closed else { return }
+            closed = true
+            Darwin.close(descriptor)
+        }
+    }
+
+    deinit { close() }
+}
+
+public enum ShareGrantAuthorizer {
+    /// Authorizes every share for a new spec generation, closing all descriptors.
+    public static func authorize(
+        _ shares: [ShareGrantRequest], koalaRoots: [URL],
+        userID: uid_t = getuid(), at timestamp: String
+    ) throws -> [ShareGrantRecord] {
+        let roots = koalaRoots.map(canonicalRoot)
+        var records: [ShareGrantRecord] = []
+        for share in shares {
+            let opened = try open(share, userID: userID, authorizedAt: timestamp)
+            defer { opened.close() }
+            let source = opened.record.sourcePath
+            for root in roots where overlaps(source, root) {
+                throw ShareGrantError.koalaRoot(source)
+            }
+            if records.contains(where: {
+                $0.device == opened.record.device && $0.inode == opened.record.inode
+                    && $0.readOnly != opened.record.readOnly
+            }) {
+                throw ShareGrantError.conflictingAlias(source)
+            }
+            records.append(opened.record)
+        }
+        return records
+    }
+
+    /// Reopens recorded sources and requires the same identity with access no
+    /// broader than authorized. The caller holds the returned descriptors.
+    public static func revalidate(
+        _ records: [ShareGrantRecord], userID: uid_t = getuid()
+    ) throws -> [OpenedShareGrant] {
+        var opened: [OpenedShareGrant] = []
+        do {
+            for record in records {
+                let current = try open(
+                    record.request, userID: userID, authorizedAt: record.authorizedAt)
+                opened.append(current)
+                guard current.record.device == record.device,
+                      current.record.inode == record.inode,
+                      current.record.ownerUID == record.ownerUID else {
+                    throw ShareGrantError.identityChanged(record.sourcePath)
+                }
+                let broadened = current.record.mode & ~record.mode & 0o7777
+                guard broadened & 0o077 == 0 else {
+                    throw ShareGrantError.identityChanged(record.sourcePath)
+                }
+            }
+            return opened
+        } catch {
+            for grant in opened { grant.close() }
+            throw error
+        }
+    }
+
+    private static func open(
+        _ share: ShareGrantRequest, userID: uid_t, authorizedAt: String
+    ) throws -> OpenedShareGrant {
+        let source = share.source
+        let descriptor = Darwin.open(source, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let failure = errno
+            var link = stat()
+            // O_DIRECTORY|O_NOFOLLOW reports a final symlink as ENOTDIR.
+            if lstat(source, &link) == 0, link.st_mode & S_IFMT == S_IFLNK {
+                throw ShareGrantError.notCanonical(source)
+            }
+            switch failure {
+            case ENOTDIR: throw ShareGrantError.notDirectory(source)
+            case ELOOP: throw ShareGrantError.notCanonical(source)
+            case EACCES, EPERM: throw ShareGrantError.inaccessible(source)
+            default: throw ShareGrantError.notCanonical(source)
+            }
+        }
+        do {
+            guard canonicalPath(descriptor) == source else {
+                throw ShareGrantError.notCanonical(source)
+            }
+            var status = stat()
+            guard fstat(descriptor, &status) == 0 else {
+                throw ShareGrantError.inaccessible(source)
+            }
+            guard status.st_mode & S_IFMT == S_IFDIR else {
+                throw ShareGrantError.notDirectory(source)
+            }
+            var pathStatus = stat()
+            guard faccessat(AT_FDCWD, source, R_OK | X_OK, AT_SYMLINK_NOFOLLOW) == 0,
+                  lstat(source, &pathStatus) == 0,
+                  pathStatus.st_dev == status.st_dev, pathStatus.st_ino == status.st_ino else {
+                throw ShareGrantError.inaccessible(source)
+            }
+            if !share.readOnly {
+                guard status.st_uid == userID, status.st_mode & S_IWUSR != 0,
+                      status.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+                    throw ShareGrantError.unsafeWritable(source)
+                }
+            }
+            return OpenedShareGrant(
+                record: ShareGrantRecord(
+                    sourcePath: source, destination: share.destination,
+                    readOnly: share.readOnly, device: UInt64(UInt32(bitPattern: status.st_dev)),
+                    inode: status.st_ino, ownerUID: status.st_uid,
+                    mode: UInt16(status.st_mode), authorizedAt: authorizedAt),
+                descriptor: descriptor)
+        } catch {
+            Darwin.close(descriptor)
+            throw error
+        }
+    }
+
+    static func canonicalPath(_ descriptor: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &buffer) == 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    /// Resolves a Koala root to its on-disk path, or its nearest existing
+    /// ancestor plus the remaining components, so aliases still compare.
+    static func canonicalRoot(_ root: URL) -> String {
+        var existing = root.standardizedFileURL
+        var suffix: [String] = []
+        while true {
+            let descriptor = Darwin.open(existing.path, O_RDONLY | O_CLOEXEC)
+            if descriptor >= 0 {
+                defer { Darwin.close(descriptor) }
+                if let path = canonicalPath(descriptor) {
+                    return suffix.reversed().reduce(path) { $0 + "/" + $1 }
+                }
+            }
+            let parent = existing.deletingLastPathComponent()
+            if parent.path == existing.path { return root.standardizedFileURL.path }
+            suffix.append(existing.lastPathComponent)
+            existing = parent
+        }
+    }
+
+    /// True when either path equals or contains the other, compared
+    /// component-wise and case-insensitively.
+    static func overlaps(_ first: String, _ second: String) -> Bool {
+        let a = components(first), b = components(second)
+        let shared = min(a.count, b.count)
+        return Array(a.prefix(shared)) == Array(b.prefix(shared))
+    }
+
+    private static func components(_ path: String) -> [String] {
+        path.split(separator: "/").map { $0.lowercased() }
+    }
+}

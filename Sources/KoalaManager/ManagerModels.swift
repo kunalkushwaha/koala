@@ -10,6 +10,7 @@ public enum ManagerError: Error, Equatable, Sendable, CustomStringConvertible {
     case workerOutcomeUnknown(String)
     case control(String)
     case journal(String)
+    case grantRequired(String)
 
     public var description: String {
         switch self {
@@ -19,6 +20,7 @@ public enum ManagerError: Error, Equatable, Sendable, CustomStringConvertible {
         case .workerOutcomeUnknown(let value): "worker outcome is unknown: \(value)"
         case .control(let value): "worker control failed: \(value)"
         case .journal(let value): "worker journal failed: \(value)"
+        case .grantRequired(let value): "GRANT_REQUIRED: \(value)"
         }
     }
 }

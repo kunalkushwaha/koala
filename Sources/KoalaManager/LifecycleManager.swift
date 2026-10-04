@@ -37,6 +37,16 @@ public actor LifecycleManager {
             throw ManagerError.invalidIdentity("process observation must be bound after launch")
         }
         try Task.checkCancellation()
+        // Share sources are revalidated before any run, lease or reservation
+        // exists, and their descriptors stay open until the launch returns.
+        let heldShares: [OpenedShareGrant]
+        do {
+            heldShares = try ShareGrantAuthorizer.revalidate(
+                try await store.bootShareGrants(vmID: request.run.vmID))
+        } catch let error as ShareGrantError {
+            throw ManagerError.grantRequired(error.description)
+        }
+        defer { for share in heldShares { share.close() } }
         _ = try await admission.admitRun(
             request.run, expectedFilesystemDevice: request.expectedFilesystemDevice)
         let run = try await store.run(id: request.run.id)

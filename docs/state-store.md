@@ -57,7 +57,11 @@ evidence from a winning host cancellation/timeout reason and stores enforcement
 operations and checkpoints. Additive `state-v4.sql` adds the durable bounded
 retry counter for disposable cleanup. Additive `state-v5.sql` stores the outer
 disposable-job intent, stable child identities and restartable orchestration
-checkpoint. The generated contract manifest covers all five migration files.
+checkpoint. Additive `state-v6.sql` adds `share_grants`, the immutable host
+identity (path, device, inode, owner, mode, access) authorized for each share
+of each spec generation. A spec generation is stored only with grants exactly
+matching its shares, and start revalidates them before any run exists. The
+generated contract manifest covers all six migration files.
 
 The store root is an owned directory with mode `0700`. The database, manager
 lock, emergency reserve and migration backups use mode `0600`; symbolic links in

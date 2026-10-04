@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W05A1, W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: implement **[W05A — share grant authorization](W05A.md)**, then W05B, which
+Next: design and implement **[W05A2 — production worker sandbox](W05A2.md)**, then W05B, which
 unblocks W03C2C3E under **[W03C2C3](W03C2C3.md)**.
 W03C1, W03C2A, W03C2B, W03C2C1 and the complete
 [W03C2C2](W03C2C2.md) catalog, volume and controlled-outcome branch are
@@ -122,7 +122,9 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W04B](W04B.md) | Safe host file materialization and real copy proof | [W04A](W04A.md), [W02C](W02C.md) |
 | [W05](W05.md) | Explicit VirtioFS directory grants | [C09](C09.md), [W01](W01.md) |
 | [W05A](W05A.md) | Share grant authorization and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |
-| [W05B](W05B.md) | Production VirtioFS shares and hostile-link proof | [W05A](W05A.md), [C07](C07.md) |
+| [W05A1](W05A1.md) | Durable share grants and boot revalidation | [C09](C09.md), [W01](W01.md), [F09](F09.md) |
+| [W05A2](W05A2.md) | Production per-run worker Seatbelt sandbox | [W05A1](W05A1.md), [F09](F09.md), [C07](C07.md), [C09C](C09C.md) |
+| [W05B](W05B.md) | Production VirtioFS shares and hostile-link proof | [W05A1](W05A1.md), [W05A2](W05A2.md), [C07](C07.md) |
 | [W06](W06.md) | Explicit guest secrets and host credential isolation | [C03](C03.md), [W01](W01.md) |
 | [W06A](W06A.md) | Named-secret Keychain store and metadata API | [C03](C03.md), [C02](C02.md) |
 | [W06B](W06B.md) | Memory-only secret resolution and guest delivery | [W06A](W06A.md), [C09](C09.md), [W01](W01.md) |

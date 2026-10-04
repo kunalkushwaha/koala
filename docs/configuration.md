@@ -65,6 +65,35 @@ runtime-update operation.
 
 Do not interpolate environment variables, shell expressions or `~` in file contents. Host paths must be absolute. Secret entries contain only named references; reject inline credential fields. Use CLI flags or separate files to deliberately select a different configuration. With `--file`, reject duplicate spec-setting CLI flags rather than silently merging grants; transport, output and wait flags may coexist.
 
+### Host directory shares
+
+Each `shares` entry names an absolute host `source`, a guest `destination` and
+`readOnly`. Creation or a stopped spec replacement authorizes every source and
+records its identity with that spec generation:
+
+- `source` must be the canonical on-disk path: no symlinked component, `..`,
+  `/var`-for-`/private/var` style alias or case variant. Write the path exactly
+  as macOS stores it.
+- It must be a directory the current user can read. A writable share must also
+  be owned by the current user, user-writable, and not group- or
+  other-writable. A read-only share may be owned by anyone and stays read-only
+  in the guest regardless of host permissions.
+- It must not be, contain or lie inside Koala's own state, storage or runtime
+  roots. Two shares of the same directory may not differ in access.
+
+Every start reopens each source and refuses with `GRANT_REQUIRED`, before any
+worker starts, if it was renamed, replaced, swapped for a symlink, changed
+owner or type, or gained group/other permissions. Koala never re-authorizes
+silently; replace the spec while the VM is stopped to authorize the new
+directory.
+
+Shared directories are not managed disks. Their bytes are excluded from Koala
+disk accounting, snapshots and cleanup, and `inspect` reports them as
+`diskAccounting: excluded`. Treat a writable share as untrusted guest output
+(`hostTrust: untrusted-output`): the workload can create files and symlinks
+there that host editors, build tools or backups may later follow with your
+authority. Prefer read-only shares for source code.
+
 ## Daemon settings
 
 Optional user configuration lives at `~/Library/Application Support/Koala/config.json`, owned by the user with mode `0600`. An absent file uses published defaults. Use this envelope:

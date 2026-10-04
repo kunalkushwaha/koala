@@ -41,6 +41,9 @@ let package = Package(
             name: "koala-lifecycle-state-fixture",
             targets: ["KoalaLifecycleStateFixture"]),
         .executable(
+            name: "koala-share-grant-fixture",
+            targets: ["KoalaShareGrantFixture"]),
+        .executable(
             name: "koala-manager-fixture",
             targets: ["KoalaManagerFixture"]),
         .executable(
@@ -103,6 +106,7 @@ let package = Package(
                 .copy("Resources/state-v3.sql"),
                 .copy("Resources/state-v4.sql"),
                 .copy("Resources/state-v5.sql"),
+                .copy("Resources/state-v6.sql"),
             ]
         ),
         .target(
@@ -240,6 +244,10 @@ let package = Package(
         .executableTarget(
             name: "KoalaResourcesFixture",
             dependencies: ["KoalaCore", "KoalaResources"]
+        ),
+        .executableTarget(
+            name: "KoalaShareGrantFixture",
+            dependencies: ["KoalaCore", "KoalaManager", "KoalaResources", "KoalaWorker"]
         ),
         .executableTarget(
             name: "KoalaLifecycleStateFixture",

@@ -216,7 +216,7 @@ private struct ExecutionStateFixture {
         repository.appendingPathComponent("docs/contracts/state-v2.sql")))
     let fixture = try await ExecutionStateFixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    #expect(try await fixture.store.inspect().schemaVersion == 5)
+    #expect(try await fixture.store.inspect().schemaVersion == 6)
 }
 
 @Test func stateV3MigrationMatchesContractAndPersistsImmutableDeadline() async throws {
@@ -318,6 +318,6 @@ private struct ExecutionStateFixture {
     }
     let store = try StateStore(root: root)
     let inspection = try await store.inspect()
-    #expect(inspection.schemaVersion == 5 && inspection.backupCount == 1)
+    #expect(inspection.schemaVersion == 6 && inspection.backupCount == 1)
     #expect(inspection.integrityCheck == "ok" && inspection.foreignKeyViolationCount == 0)
 }

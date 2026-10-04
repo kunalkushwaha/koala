@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 5
+    public static let supportedSchemaVersion = 6
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
@@ -13,7 +13,7 @@ public actor StateStore {
     }
 
     @_spi(Testing) public static func bundledMigrationData(version: Int) throws -> Data {
-        guard (2...5).contains(version),
+        guard (2...supportedSchemaVersion).contains(version),
               let url = Bundle.module.url(
                 forResource: "state-v\(version)", withExtension: "sql") else {
             throw StateStoreError.migrationFailed("bundled migration missing")
@@ -83,6 +83,102 @@ public actor StateStore {
         }
     }
 
+    /// Grants for one spec generation, ordered by destination.
+    public func shareGrants(vmID: String, generation: Int64? = nil) throws -> [ShareGrantRecord] {
+        let resolved: Int64
+        if let generation { resolved = generation } else {
+            guard let row = try database.rows(
+                "SELECT current_spec_generation FROM vms WHERE id=?;", [.text(vmID)]).first,
+                  let current = row.integer("current_spec_generation") else {
+                throw StateStoreError.notFound("vm \(vmID)")
+            }
+            resolved = current
+        }
+        return try database.rows(
+            """
+            SELECT source_path,destination,read_only,device,inode,owner_uid,mode,authorized_at
+            FROM share_grants WHERE vm_id=? AND generation=? ORDER BY destination;
+            """, [.text(vmID), .integer(resolved)]).map { row in
+                guard let source = row.text("source_path"),
+                      let destination = row.text("destination"),
+                      let readOnly = row.integer("read_only"),
+                      let device = row.integer("device"), let inode = row.integer("inode"),
+                      let owner = row.integer("owner_uid"), let mode = row.integer("mode"),
+                      let authorizedAt = row.text("authorized_at") else {
+                    throw StateStoreError.migrationFailed("invalid share grant row")
+                }
+                return ShareGrantRecord(
+                    sourcePath: source, destination: destination, readOnly: readOnly == 1,
+                    device: UInt64(bitPattern: device), inode: UInt64(bitPattern: inode),
+                    ownerUID: UInt32(truncatingIfNeeded: owner),
+                    mode: UInt16(truncatingIfNeeded: mode), authorizedAt: authorizedAt)
+            }
+    }
+
+    /// Grants for the current generation, required to cover its spec shares
+    /// exactly (a spec persisted before v6 has shares but no grants).
+    public func bootShareGrants(vmID: String) throws -> [ShareGrantRecord] {
+        guard let row = try database.rows(
+            """
+            SELECT s.normalized_json FROM vms v JOIN vm_specs s
+              ON s.vm_id=v.id AND s.generation=v.current_spec_generation
+            WHERE v.id=?;
+            """, [.text(vmID)]).first, let spec = row.text("normalized_json") else {
+            throw StateStoreError.notFound("vm \(vmID)")
+        }
+        let requested = try Self.specShares(spec)
+        let grants = try shareGrants(vmID: vmID)
+        for share in requested where !grants.contains(where: { $0.request == share }) {
+            throw ShareGrantError.missingGrant(share.source)
+        }
+        return grants
+    }
+
+    /// Persists the grants for a new spec generation. The grant set must equal
+    /// the spec's shares exactly, so shares can never be stored unauthorized.
+    private func insertShareGrants(
+        vmID: String, generation: Int64, specJSON: String, grants: [ShareGrantRecord]
+    ) throws {
+        let requested = try Self.specShares(specJSON)
+        guard Set(requested) == Set(grants.map(\.request)),
+              requested.count == grants.count else {
+            throw StateStoreError.invalidInput("GRANT_REQUIRED: share grants must match spec shares")
+        }
+        for grant in grants {
+            try database.execute(
+                """
+                INSERT INTO share_grants
+                  (vm_id,generation,destination,source_path,read_only,device,inode,
+                   owner_uid,mode,authorized_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?);
+                """, [.text(vmID), .integer(generation), .text(grant.destination),
+                       .text(grant.sourcePath), .integer(grant.readOnly ? 1 : 0),
+                       .integer(Int64(bitPattern: grant.device)),
+                       .integer(Int64(bitPattern: grant.inode)),
+                       .integer(Int64(grant.ownerUID)), .integer(Int64(grant.mode)),
+                       .text(grant.authorizedAt)])
+        }
+    }
+
+    static func specShares(_ specJSON: String) throws -> [ShareGrantRequest] {
+        guard let object = try JSONSerialization.jsonObject(
+            with: Data(specJSON.utf8)) as? [String: Any] else {
+            throw StateStoreError.invalidInput("spec must be an object")
+        }
+        guard let shares = object["shares"] else { return [] }
+        guard let list = shares as? [[String: Any]] else {
+            throw StateStoreError.invalidInput("spec shares must be an array")
+        }
+        return try list.map {
+            guard let source = $0["source"] as? String,
+                  let destination = $0["destination"] as? String,
+                  let readOnly = $0["readOnly"] as? Bool else {
+                throw StateStoreError.invalidInput("invalid spec share")
+            }
+            return ShareGrantRequest(source: source, destination: destination, readOnly: readOnly)
+        }
+    }
+
     deinit {
         // Keep the exclusive manager lock held until SQLite has released all
         // database and WAL descriptors.
@@ -115,6 +211,9 @@ public actor StateStore {
                        .text(request.runtimeDigest), .text(request.profileID), .text(request.createdAt)])
             try pinRuntimeSpecIfRegistered(
                 digest: request.runtimeDigest, vmID: request.id, generation: 1)
+            try insertShareGrants(
+                vmID: request.id, generation: 1, specJSON: spec,
+                grants: request.shareGrants)
             try database.execute(
                 """
                 INSERT INTO operations
@@ -171,6 +270,9 @@ public actor StateStore {
             try pinRuntimeSpecIfRegistered(
                 digest: request.runtimeDigest, vmID: request.vmID,
                 generation: generation)
+            try insertShareGrants(
+                vmID: request.vmID, generation: generation, specJSON: spec,
+                grants: request.shareGrants)
             let changed = try database.execute(
                 "UPDATE vms SET current_spec_generation=? WHERE id=? AND current_spec_generation=?;",
                 [.integer(generation), .text(request.vmID), .integer(actual)])
@@ -224,6 +326,9 @@ public actor StateStore {
             try pinRuntimeSpecIfRegistered(
                 digest: request.runtimeDigest, vmID: request.vmID,
                 generation: generation)
+            try insertShareGrants(
+                vmID: request.vmID, generation: generation, specJSON: spec,
+                grants: request.shareGrants)
             guard try database.execute(
                 "UPDATE vms SET current_spec_generation=? WHERE id=? AND current_spec_generation=?;",
                 [.integer(generation), .text(request.vmID), .integer(actual)]) == 1 else {

@@ -746,3 +746,103 @@ private func serveControlResponse(
     await #expect(throws: ManagerError.self) { try await client.status(forgedHandle) }
     try await forgedServer
 }
+
+private func canonicalDirectory(_ url: URL) -> URL {
+    var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    guard realpath(url.path, &buffer) != nil else { return url }
+    return URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
+}
+
+/// Creates a stopped VM whose spec grants one writable host directory, then
+/// applies `mutate` to that directory and attempts a start.
+private func startWithMutatedShare(
+    _ label: String, mutate: (URL, URL) throws -> Void
+) async throws -> (error: Error?, launches: Int, runExists: Bool) {
+    let root = canonicalDirectory(try temporaryRoot("share-\(label)"))
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("project", isDirectory: true)
+    try FileManager.default.createDirectory(
+        at: source, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    let share = ShareGrantRequest(source: source.path, destination: "/work", readOnly: false)
+    let grants = try ShareGrantAuthorizer.authorize(
+        [share], koalaRoots: [root.appendingPathComponent("state")], at: fixedTime)
+    let spec = try JSONSerialization.data(withJSONObject: [
+        "name": label,
+        "shares": [["source": source.path, "destination": "/work", "readOnly": false]],
+    ] as [String: Any], options: [.sortedKeys])
+    let store = try StateStore(root: root.appendingPathComponent("state"))
+    _ = try await store.createVM(VMCreation(
+        id: label, name: label, mode: .environment, cleanupPolicy: .retain,
+        normalizedSpec: spec, imageDigest: "sha256:image", runtimeDigest: "sha256:runtime",
+        profileID: "lean-v1", operationID: "create-\(label)", createdAt: fixedTime,
+        shareGrants: grants))
+    _ = try await store.completeCreation(
+        vmID: label, operationID: "create-\(label)", completedAt: fixedTime)
+    try mutate(source, root)
+
+    let handle = ManagedWorkerHandle(
+        runID: "run-\(label)", workerInstanceID: "worker-\(label)", pid: 4321,
+        processStartIdentity: "4321:1", controlSocket: root.appendingPathComponent("w.sock"),
+        journal: root.appendingPathComponent("j.jsonl"),
+        reconnectSecret: Data(repeating: 7, count: 32))
+    let runtime = FakeRuntime(handle: handle)
+    let manager = LifecycleManager(
+        store: store,
+        admission: try ResourceAdmissionController(
+            store: store, root: root, sampler: FixedSampler(), budget: testBudget()),
+        runtime: runtime,
+        control: FakeControl(
+            status: response(run: handle.runID, worker: handle.workerInstanceID,
+                             phase: .ready, highWater: 2),
+            stop: response(run: handle.runID, worker: handle.workerInstanceID,
+                           phase: .stopped, highWater: 2)),
+        journal: FakeJournal(records: records(["starting", "ready"])),
+        configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1))
+    var failure: Error?
+    do {
+        _ = try await manager.start(ManagerStartRequest(
+            run: runRequest(label), expectedFilesystemDevice: 7))
+    } catch { failure = error }
+    let runExists = (try? await store.run(id: "run-\(label)")) != nil
+    return (failure, await runtime.launchCount, runExists)
+}
+
+@Test func unchangedShareGrantBootsAndMutationsFailBeforeWorkerAuthority() async throws {
+    let unchanged = try await startWithMutatedShare("unchanged") { _, _ in }
+    #expect(unchanged.error == nil && unchanged.launches == 1 && unchanged.runExists)
+
+    let mutations: [(String, (URL, URL) throws -> Void)] = [
+        ("replaced", { source, root in
+            try FileManager.default.moveItem(
+                at: source, to: root.appendingPathComponent("away"))
+            try FileManager.default.createDirectory(
+                at: source, withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700])
+        }),
+        ("renamed", { source, root in
+            try FileManager.default.moveItem(
+                at: source, to: root.appendingPathComponent("away"))
+        }),
+        ("symlink", { source, root in
+            let target = root.appendingPathComponent("target")
+            try FileManager.default.moveItem(at: source, to: target)
+            try FileManager.default.createSymbolicLink(at: source, withDestinationURL: target)
+        }),
+        ("broadened", { source, _ in
+            #expect(chmod(source.path, 0o770) == 0)
+        }),
+        ("file", { source, _ in
+            try FileManager.default.removeItem(at: source)
+            _ = FileManager.default.createFile(atPath: source.path, contents: Data())
+        }),
+    ]
+    for (label, mutate) in mutations {
+        let result = try await startWithMutatedShare(label, mutate: mutate)
+        guard case .grantRequired? = result.error as? ManagerError else {
+            Issue.record("\(label): expected GRANT_REQUIRED, got \(String(describing: result.error))")
+            continue
+        }
+        #expect(result.launches == 0 && !result.runExists, "\(label)")
+    }
+}

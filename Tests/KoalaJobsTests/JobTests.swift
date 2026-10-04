@@ -135,7 +135,7 @@ private func identity(_ suffix: String) -> JobIdentity {
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = try StateStore(root: directory)
     let inspection = try await store.inspect()
-    #expect(inspection.schemaVersion == 5)
+    #expect(inspection.schemaVersion == 6)
     #expect(inspection.integrityCheck == "ok")
     #expect(inspection.foreignKeyViolationCount == 0)
 }

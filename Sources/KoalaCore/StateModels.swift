@@ -64,12 +64,15 @@ public struct VMCreation: Sendable {
     public let profileID: String
     public let operationID: String
     public let createdAt: String
+    public let shareGrants: [ShareGrantRecord]
 
     public init(
         id: String, name: String, mode: VMMode, cleanupPolicy: CleanupPolicy,
         normalizedSpec: Data, imageDigest: String, runtimeDigest: String,
-        profileID: String, operationID: String, createdAt: String
+        profileID: String, operationID: String, createdAt: String,
+        shareGrants: [ShareGrantRecord] = []
     ) {
+        self.shareGrants = shareGrants
         self.id = id
         self.name = name
         self.mode = mode
@@ -91,11 +94,14 @@ public struct SpecAppend: Sendable {
     public let runtimeDigest: String
     public let profileID: String
     public let createdAt: String
+    public let shareGrants: [ShareGrantRecord]
 
     public init(
         vmID: String, expectedGeneration: Int64, normalizedSpec: Data,
-        imageDigest: String, runtimeDigest: String, profileID: String, createdAt: String
+        imageDigest: String, runtimeDigest: String, profileID: String, createdAt: String,
+        shareGrants: [ShareGrantRecord] = []
     ) {
+        self.shareGrants = shareGrants
         self.vmID = vmID
         self.expectedGeneration = expectedGeneration
         self.normalizedSpec = normalizedSpec

@@ -115,15 +115,13 @@ public actor LifecycleManager {
                     return try await makeUnknown(
                         run: run, operationID: request.run.operationID,
                         code: "BOOT_TERMINATION_UNCERTAIN")
-                case .starting:
+                case .starting, .stopping:
+                    // `stopping` during a start is a failed boot being torn
+                    // down; its confirmed `stopped` follows (or the timeout).
                     if attempt + 1 < configuration.readinessAttempts {
                         try await Task.sleep(
                             nanoseconds: configuration.readinessPollNanoseconds)
                     }
-                case .stopping:
-                    return try await makeUnknown(
-                        run: run, operationID: request.run.operationID,
-                        code: "BOOT_STOPPING")
                 }
             }
             return try await makeUnknown(

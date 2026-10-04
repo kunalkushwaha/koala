@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -77,6 +78,17 @@ static int valid_id(const char *value) {
     }
   }
   return 1;
+}
+
+#define MAX_SECRET_VARIABLES 32
+
+/* A secret variable name: POSIX, never PATH or KOALA_* (W06B2). */
+static int valid_secret_name(const char *name) {
+  size_t length = strlen(name);
+  if (length == 0 || length > 128 || isdigit((unsigned char)name[0])) return 0;
+  for (size_t i = 0; i < length; i++)
+    if (!(isalnum((unsigned char)name[i]) || name[i] == '_')) return 0;
+  return strcmp(name, "PATH") != 0 && strncmp(name, "KOALA_", 6) != 0;
 }
 
 static int valid_environment(const char *value) {
@@ -174,8 +186,27 @@ static int run(int argc, char **argv) {
     (void)setpgid(0, 0);
     close(errors[0]);
     int failure = 0;
-    if (setgroups(0, NULL) != 0 || setgid((gid_t)gid_value) != 0 ||
-        setuid((uid_t)uid_value) != 0 || chdir(argv[5]) != 0 || clearenv() != 0) {
+    /* Secret variables arrive in this helper's own environment, named by
+       KOALA_SECRET_VARIABLES, never in argv. They are copied before the
+       environment is cleared and applied after the request's variables. */
+    char *secret_names[MAX_SECRET_VARIABLES], *secret_values[MAX_SECRET_VARIABLES];
+    int secret_count = 0;
+    const char *list = getenv("KOALA_SECRET_VARIABLES");
+    char *names = list ? strdup(list) : NULL;
+    if (list && !names) failure = ENOMEM;
+    for (char *save = NULL, *name = names ? strtok_r(names, ",", &save) : NULL;
+         failure == 0 && name; name = strtok_r(NULL, ",", &save)) {
+      const char *value = getenv(name);
+      if (!valid_secret_name(name) || !value || secret_count == MAX_SECRET_VARIABLES) {
+        failure = EINVAL;
+        break;
+      }
+      secret_names[secret_count] = name;
+      secret_values[secret_count] = strdup(value);
+      if (!secret_values[secret_count]) failure = ENOMEM; else secret_count++;
+    }
+    if (failure == 0 && (setgroups(0, NULL) != 0 || setgid((gid_t)gid_value) != 0 ||
+        setuid((uid_t)uid_value) != 0 || chdir(argv[5]) != 0 || clearenv() != 0)) {
       failure = errno;
     }
     for (uint32_t i = 0; failure == 0 && i < environment_count; i++) {
@@ -183,6 +214,11 @@ static int run(int argc, char **argv) {
       *separator = '\0';
       if (setenv(argv[8 + i], separator + 1, 1) != 0) failure = errno;
       *separator = '=';
+    }
+    for (int i = 0; failure == 0 && i < secret_count; i++) {
+      if (setenv(secret_names[i], secret_values[i], 1) != 0) failure = errno;
+      memset(secret_values[i], 0, strlen(secret_values[i]));
+      free(secret_values[i]);
     }
     if (failure == 0) {
       char **command = &argv[8 + environment_count];

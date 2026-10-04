@@ -1,7 +1,10 @@
 import ContainerizationEXT4
+import CryptoKit
 import Darwin
 import Foundation
 @_spi(Testing) import KoalaCore
+import KoalaConfiguration
+import KoalaExecution
 import KoalaManager
 import KoalaResources
 import KoalaRuntime
@@ -11,8 +14,12 @@ import SystemPackage
 // W06B1: the real signed worker, spawned by ProductionWorkerRuntime under
 // sandbox-exec, receives resolved secrets only on its `secret-input` pipe.
 //
-//   koala-secret-delivery-fixture suite OUTPUT F02 CANARY_FILE
+//   koala-secret-delivery-fixture suite OUTPUT F02 F08 EXEC_STATUS AGENT CANARY_FILE
 //   koala-secret-delivery-fixture worker --run-dir PATH
+//
+// W06B2: the worker installs file secrets on guest tmpfs and gives
+// environment secrets to every execution before readiness, on real lean
+// and full guests; guest checks compare digests, never values.
 
 private enum FixtureError: Error, CustomStringConvertible {
     case invalid(String)
@@ -40,40 +47,86 @@ private struct Sample: HostResourceSampling {
     }
 }
 
-/// A lean F02 plan with a fresh writable layer per run.
-private struct LeanResolver: WorkerLaunchPlanResolving {
+/// Lean (F02 layout, helpers in the writable layer) or full (F08 root)
+/// plans, fresh per run.
+private struct PlanResolver: WorkerLaunchPlanResolving {
     let f02: URL
+    let f08: URL
+    let execStatus: URL
+    let agent: URL
     let scratch: URL
 
     func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan {
         let directory = scratch.appendingPathComponent(request.run.id)
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let writable = directory.appendingPathComponent("writable.ext4")
-        let formatter = try EXT4.Formatter(
-            FilePath(writable.path), minDiskSize: 256 * 1024 * 1024, journal: .default)
-        try formatter.close()
-        guard chmod(writable.path, 0o600) == 0 else { throw FixtureError.invalid("chmod") }
-        let kernel = f02.appendingPathComponent("vmlinux.container")
-        let initial = f02.appendingPathComponent("init.ext4")
+        let full = request.vm.name.hasPrefix("full-")
         let base = f02.appendingPathComponent("base.ext4")
+        let kernel = (full ? f08 : f02).appendingPathComponent("vmlinux.container")
+        let initial: URL
+        let writable = directory.appendingPathComponent("writable.ext4")
+        if full {
+            initial = directory.appendingPathComponent("root.ext4")
+            for (source, target) in [(f08.appendingPathComponent("root-8192.ext4"), initial),
+                                     (f02.appendingPathComponent("writable.ext4"), writable)] {
+                guard clonefile(source.path, target.path, 0) == 0, chmod(target.path, 0o600) == 0 else {
+                    throw FixtureError.invalid("clone")
+                }
+            }
+        } else {
+            initial = f02.appendingPathComponent("init.ext4")
+            let formatter = try EXT4.Formatter(
+                FilePath(writable.path), minDiskSize: 256 * 1024 * 1024, journal: .default)
+            for (path, source) in [("/diff/usr/local/sbin/koala-exec-status", execStatus),
+                                   ("/diff/usr/local/sbin/koala-transfer", agent)] {
+                let stream = InputStream(data: try Data(contentsOf: source)); stream.open()
+                defer { stream.close() }
+                try formatter.create(path: FilePath(path), mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: stream)
+            }
+            try formatter.close()
+            guard chmod(writable.path, 0o600) == 0 else { throw FixtureError.invalid("chmod") }
+        }
         return WorkerLaunchPlan(
-            profile: .lean, runtimeDigest: request.spec.runtimeDigest,
+            profile: full ? .full : .lean, runtimeDigest: request.spec.runtimeDigest,
             kernelPath: kernel.path, kernelIdentity: try .capture(path: kernel.path),
             initialFilesystemPath: initial.path,
             initialFilesystemIdentity: try .capture(path: initial.path),
             rootFilesystemPath: base.path, rootFilesystemIdentity: try .capture(path: base.path),
             writableFilesystemPath: writable.path,
             writableFilesystemIdentity: try .capture(path: writable.path),
-            cpuCount: 1, memoryMiB: 512, bootTimeoutSeconds: 30)
+            cpuCount: full ? 2 : 1, memoryMiB: full ? 2048 : 512,
+            bootTimeoutSeconds: full ? 120 : 30)
+    }
+}
+
+/// Keeps the handle of each launched worker for executions.
+private actor CapturingRuntime: WorkerRuntimeManaging {
+    let base: ProductionWorkerRuntime
+    private(set) var handles: [String: ManagedWorkerHandle] = [:]
+
+    init(base: ProductionWorkerRuntime) { self.base = base }
+
+    func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
+        let handle = try await base.launch(request)
+        handles[request.run.id] = handle
+        return handle
+    }
+    func locate(_ recovery: RecoveryRunSnapshot) async -> WorkerLookupResult {
+        await base.locate(recovery)
+    }
+    func releaseRunScratch(runID: String) async { await base.releaseRunScratch(runID: runID) }
+    func reconcileScratch(keeping runIDs: Set<String>) async {
+        await base.reconcileScratch(keeping: runIDs)
     }
 }
 
 private actor Resolver: GuestSecretResolving {
     private(set) var lookups: [String] = []
-    let values: [String: String]
+    private(set) var values: [String: String]
 
     init(values: [String: String]) { self.values = values }
+
+    func set(_ name: String, _ value: String?) { values[name] = value }
 
     func resolve(_ references: [GuestSecretReference]) async throws -> GuestSecretMaterial {
         lookups += references.map(\.name)
@@ -121,47 +174,94 @@ private func externalPipes(_ lsof: String) -> Set<String> {
     return Set(pipes.filter { !local.contains($0.2) }.map(\.0))
 }
 
+private func sha256Hex(_ text: String) -> String {
+    SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+}
+
+/// One VM's manager-side environment; starts reuse the same state.
+private final class Environment: @unchecked Sendable {
+    let name: String
+    let root: URL
+    let store: StateStore
+    let runtime: CapturingRuntime
+    let resolver: Resolver
+    let admission: ResourceAdmissionController
+    let device: UInt64
+    var lifecycle: LifecycleManager
+    var starts = 0
+
+    init(name: String, root: URL, store: StateStore, runtime: CapturingRuntime, resolver: Resolver,
+         admission: ResourceAdmissionController, device: UInt64) {
+        self.name = name; self.root = root; self.store = store; self.runtime = runtime
+        self.resolver = resolver; self.admission = admission; self.device = device
+        lifecycle = Environment.manager(store: store, admission: admission, runtime: runtime,
+                                        resolver: resolver)
+    }
+
+    static func manager(store: StateStore, admission: ResourceAdmissionController,
+                        runtime: CapturingRuntime, resolver: Resolver) -> LifecycleManager {
+        LifecycleManager(
+            store: store, admission: admission, runtime: runtime,
+            configuration: ManagerConfiguration(
+                readinessAttempts: 3_000, readinessPollNanoseconds: 50_000_000),
+            secrets: resolver)
+    }
+
+    /// A replacement manager on the same state (a manager restart).
+    func restartManager() {
+        lifecycle = Environment.manager(store: store, admission: admission, runtime: runtime,
+                                        resolver: resolver)
+    }
+}
+
 private struct Suite {
     let output: URL
     let f02: URL
+    let f08: URL
+    let execStatus: URL
+    let agent: URL
     let canaries: [String: String]
     let executable: URL
     let runtimeRoot: URL
 
-    func vmSpec(_ name: String, secrets: Bool) throws -> Data {
-        var object: [String: Any] = ["name": name, "mode": "environment", "profile": "lean"]
-        if secrets {
-            object["secrets"] = [
-                ["name": "db-token", "mode": "file", "destination": "/run/secrets/db"],
-                ["name": "api-key", "mode": "environment", "variable": "API_KEY"],
-            ]
-        }
-        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    /// A validated, normalized environment spec (ExecutionService parses it).
+    func vmSpec(_ name: String, secrets: [[String: String]]) throws -> Data {
+        var object: [String: Any] = [
+            "name": name, "mode": "environment", "profile": "lean",
+            "image": ["kind": "oci", "reference": "fixture/secrets", "platform": "linux/arm64"],
+        ]
+        if !secrets.isEmpty { object["secrets"] = secrets }
+        return try ConfigurationParser.validateVMSpec(JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])).canonicalData
     }
 
-    /// Starts one environment VM through LifecycleManager and the real runtime.
-    func start(_ name: String, secrets: Bool, resolver: Resolver?, delay: Duration,
-               whileWaiting: ((Int32, URL) async -> [String: String])? = nil) async throws
-        -> (error: String?, vm: VMSnapshot?, store: StateStore, lifecycle: LifecycleManager,
-            observations: [String: String], runDirectory: URL) {
+    static let standardSecrets: [[String: String]] = [
+        ["name": "db-token", "mode": "file", "destination": "/run/secrets/db"],
+        ["name": "api-key", "mode": "environment", "variable": "API_KEY"],
+    ]
+
+    func environment(_ name: String, secrets: [[String: String]], values: [String: String],
+                     delay: Duration = .zero) async throws -> Environment {
         let root = output.appendingPathComponent(name)
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let store = try StateStore(root: root.appendingPathComponent("state"), managerID: "w06b1-\(name)")
+        let store = try StateStore(root: root.appendingPathComponent("state"), managerID: "secrets-\(name)")
         _ = try await store.createVM(VMCreation(
             id: name, name: name, mode: .environment, cleanupPolicy: .retain,
             normalizedSpec: try vmSpec(name, secrets: secrets),
             imageDigest: "sha256:" + String(repeating: "1", count: 64),
             runtimeDigest: "sha256:" + String(repeating: "e", count: 64),
-            profileID: "lean-v1", operationID: "create-\(name)", createdAt: fixedTime))
+            profileID: name.hasPrefix("full-") ? "full-v1" : "lean-v1",
+            operationID: "create-\(name)", createdAt: fixedTime))
         _ = try await store.completeCreation(vmID: name, operationID: "create-\(name)",
                                              completedAt: fixedTime)
-        let runtime = try ProductionWorkerRuntime(
+        let runtime = CapturingRuntime(base: try ProductionWorkerRuntime(
             configuration: ProductionWorkerRuntimeConfiguration(
                 runtimeRoot: runtimeRoot, executable: executable,
                 codeIdentifier: "dev.koala.secret-delivery-fixture",
                 secretDeliveryDelay: delay),
-            resolver: LeanResolver(f02: f02, scratch: root.appendingPathComponent("scratch")))
+            resolver: PlanResolver(f02: f02, f08: f08, execStatus: execStatus, agent: agent,
+                                   scratch: root.appendingPathComponent("scratch"))))
         var info = stat()
         guard lstat(root.path, &info) == 0 else { throw FixtureError.invalid("stat root") }
         let admission = try ResourceAdmissionController(
@@ -174,21 +274,37 @@ private struct Suite {
                 maximumConcurrentStarts: 1, maximumConcurrentPreparations: 1,
                 sampleMaximumAgeSeconds: 10, pressureStopConcurrency: 1,
                 pressureStopDeadlineSeconds: 5))
-        let lifecycle = LifecycleManager(
-            store: store, admission: admission, runtime: runtime,
-            configuration: ManagerConfiguration(
-                readinessAttempts: 800, readinessPollNanoseconds: 50_000_000),
-            secrets: resolver)
-        let runID = "run-\(name)"
+        return Environment(name: name, root: root, store: store, runtime: runtime,
+                           resolver: Resolver(values: values), admission: admission,
+                           device: UInt64(info.st_dev))
+    }
+
+    struct Started {
+        let error: String?
+        let vm: VMSnapshot?
+        let runID: String
+        let runDirectory: URL
+        let observations: [String: String]
+    }
+
+    /// Starts the environment's VM once more, through LifecycleManager and the
+    /// real runtime; `whileWaiting` sees the spawned worker's pid.
+    func start(_ environment: Environment,
+               whileWaiting: ((Int32, URL) async -> [String: String])? = nil) async -> Started {
+        environment.starts += 1
+        let name = environment.name
+        let runID = "run-\(name)-\(environment.starts)"
         let runDirectory = runtimeRoot.appendingPathComponent(runID)
+        let memory: Int64 = name.hasPrefix("full-") ? 2048 * mib : 512 * mib
         let request = ManagerStartRequest(run: RunCreation(
-            id: runID, vmID: name, operationID: "start-\(name)",
-            ownerInstanceID: "worker-\(name)", createdAt: fixedTime, leases: [],
+            id: runID, vmID: name, operationID: "start-\(runID)",
+            ownerInstanceID: "worker-\(runID)", createdAt: fixedTime, leases: [],
             reservations: [
-                RunReservation(id: "m-\(name)", kind: .guestMemory, bytes: 512 * mib),
-                RunReservation(id: "o-\(name)", kind: .hostOverhead, bytes: 64 * mib),
-                RunReservation(id: "g-\(name)", kind: .diskGrowth, bytes: 64 * mib),
-            ]), expectedFilesystemDevice: UInt64(info.st_dev))
+                RunReservation(id: "m-\(runID)", kind: .guestMemory, bytes: memory),
+                RunReservation(id: "o-\(runID)", kind: .hostOverhead, bytes: 64 * mib),
+                RunReservation(id: "g-\(runID)", kind: .diskGrowth, bytes: 64 * mib),
+            ]), expectedFilesystemDevice: environment.device)
+        let lifecycle = environment.lifecycle
         let started = Task { () -> (String?, VMSnapshot?) in
             do { return (nil, try await lifecycle.start(request)) }
             catch { return ("\(error)", nil) }
@@ -206,23 +322,60 @@ private struct Suite {
             }
         }
         let (error, vm) = await started.value
-        return (error, vm, store, lifecycle, observations, runDirectory)
+        return Started(error: error, vm: vm, runID: runID, runDirectory: runDirectory,
+                       observations: observations)
+    }
+
+    func stop(_ environment: Environment, _ started: Started) async -> Bool {
+        let vm = try? await environment.lifecycle.stop(ManagerStopRequest(
+            vmID: environment.name, runID: started.runID, operationID: "stop-\(started.runID)"))
+        return vm?.observedState == .stopped
+    }
+
+    /// Runs a guest shell script through the manager's ExecutionService;
+    /// returns its exit code. Scripts never carry secret values: they compare
+    /// digests or read patterns from files.
+    func guest(_ environment: Environment, _ started: Started, _ script: String,
+               user: String? = nil) async -> Int32? {
+        let service = ExecutionService(
+            store: environment.store, lifecycle: environment.lifecycle,
+            metadata: FixedImageProcessMetadataProvider(
+                ImageProcessMetadata(process: OCIProcessConfiguration())))
+        do {
+            let receipt = try await service.create(
+                vmID: environment.name, input: AdditionalExecutionInput(
+                    runID: started.runID, arguments: ["/bin/sh", "-c", script], user: user,
+                    timeoutSeconds: 120),
+                idempotencyKey: nil)
+            var view = try await service.get(id: receipt.executionId)
+            for _ in 0..<2_400 where !["completed", "failed"].contains(view.state) {
+                _ = try await environment.lifecycle.withReadyWorker(
+                    vmID: environment.name, runID: started.runID) { [store = environment.store] _, _, handle in
+                    try await ExecutionReconciler(store: store).reconcile(handle)
+                }
+                view = try await service.get(id: receipt.executionId)
+                if !["completed", "failed"].contains(view.state) {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            return view.state == "completed" ? view.exitCode : nil
+        } catch {
+            FileHandle.standardError.write(Data("[w06b] guest execution: \(error)\n".utf8))
+            return nil
+        }
     }
 
     func descriptors(_ pid: Int32) -> String {
         run("/usr/sbin/lsof", ["-nP", "-a", "-p", "\(pid)", "-d", "0-64"])
     }
 
-    func journal(_ runDirectory: URL) -> [[String: Any]] {
+    func kinds(_ runDirectory: URL) -> [String] {
         guard let text = try? String(contentsOf: runDirectory.appendingPathComponent("events.jsonl"),
                                      encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap {
-            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+                .flatMap { $0["kind"] as? String ?? $0["type"] as? String }
         }
-    }
-
-    func kinds(_ runDirectory: URL) -> [String] {
-        journal(runDirectory).compactMap { $0["kind"] as? String ?? $0["type"] as? String }
     }
 
     func payloads(_ runDirectory: URL) -> String {
@@ -231,51 +384,86 @@ private struct Suite {
     }
 }
 
-private func runSuite(output: URL, f02: URL, canaryFile: URL) async throws -> [CaseResult] {
+/// Guest checks for delivered secrets: digests of the file and variable,
+/// mode/owner/tmpfs, no secret bytes in any process argv, no marker leak.
+private func deliveredScript(fileDigest: String, variableDigest: String) -> String {
+    """
+    set -e
+    [ "$(sha256sum < /run/secrets/db | cut -d' ' -f1)" = \(fileDigest) ]
+    [ "$(stat -c %a /run/secrets/db)" = 400 ] && [ "$(stat -c %u /run/secrets/db)" = 0 ]
+    [ "$(stat -c %a /run/secrets)" = 700 ]
+    [ "$(stat -f -c %T /run/secrets)" = tmpfs ]
+    [ "$(printf %s "$API_KEY" | sha256sum | cut -d' ' -f1)" = \(variableDigest) ]
+    [ -z "${KOALA_SECRET_VARIABLES+x}" ]
+    umask 077; printf %s "$API_KEY" > /tmp/.koala-check
+    for p in /proc/[0-9]*; do
+      [ -r "$p/cmdline" ] || continue
+      if tr '\\0' '\\n' < "$p/cmdline" 2>/dev/null | grep -qF -f /run/secrets/db; then rm -f /tmp/.koala-check; exit 11; fi
+      if tr '\\0' '\\n' < "$p/cmdline" 2>/dev/null | grep -qF -f /tmp/.koala-check; then rm -f /tmp/.koala-check; exit 12; fi
+    done
+    rm -f /tmp/.koala-check
+    """
+}
+
+/// As an unprivileged guest user: the file and its directory are closed,
+/// and no other process's environment reveals the secret marker.
+private let unprivilegedScript = """
+    if cat /run/secrets/db >/dev/null 2>&1; then exit 21; fi
+    if ls /run/secrets >/dev/null 2>&1; then exit 22; fi
+    for p in /proc/[0-9]*; do
+      [ "$p" = "/proc/$$" ] && continue
+      if tr '\\0' '\\n' < "$p/environ" 2>/dev/null | grep -q '^KOALA_SECRET_VARIABLES='; then exit 23; fi
+    done
+    exit 0
+    """
+
+private func runSuite(output: URL, f02: URL, f08: URL, execStatus: URL, agent: URL,
+                      canaryFile: URL) async throws -> [CaseResult] {
     let canaries = try JSONSerialization.jsonObject(with: Data(contentsOf: canaryFile)) as? [String: String] ?? [:]
     guard let executable = Bundle.main.executableURL else { throw FixtureError.invalid("executable") }
-    let runtimeRoot = URL(fileURLWithPath: "/tmp/koala-w06b1-\(UUID().uuidString.prefix(8).lowercased())")
-    let suite = Suite(output: output, f02: f02, canaries: canaries, executable: executable,
-                      runtimeRoot: runtimeRoot)
+    let runtimeRoot = URL(fileURLWithPath: "/tmp/koala-w06b-\(UUID().uuidString.prefix(8).lowercased())")
+    let suite = Suite(output: output, f02: f02, f08: f08, execStatus: execStatus, agent: agent,
+                      canaries: canaries, executable: executable, runtimeRoot: runtimeRoot)
     try Data(runtimeRoot.path.utf8).write(to: output.appendingPathComponent("runtime-root.txt"))
     var results: [CaseResult] = []
     func record(_ name: String, _ passed: Bool, _ detail: String, _ observations: [String: String] = [:]) {
-        FileHandle.standardError.write(Data("[w06b1] \(passed ? "PASS" : "FAIL") \(name): \(detail)\n".utf8))
+        FileHandle.standardError.write(Data("[w06b] \(passed ? "PASS" : "FAIL") \(name): \(detail)\n".utf8))
         results.append(CaseResult(name: name, passed: passed, detail: detail, observations: observations))
     }
+    let dbDigest = sha256Hex(canaries["db-token"] ?? "")
+    let apiDigest = sha256Hex(canaries["api-key"] ?? "")
 
-    // AC2: the worker receives the bundle on descriptor 11 only, then refuses
-    // to boot without guest delivery (W06B2).
+    // W06B1 AC2: the bundle arrives on descriptor 11 only (live descriptor
+    // table and argv/environment captured while the worker waits).
     do {
-        let resolver = Resolver(values: canaries)
-        let result = try await suite.start(
-            "valid", secrets: true, resolver: resolver, delay: .seconds(3)) { pid, _ in
+        let environment = try await suite.environment(
+            "valid", secrets: Suite.standardSecrets, values: canaries, delay: .seconds(3))
+        let result = await suite.start(environment) { pid, _ in
             [
                 "lsof": suite.descriptors(pid),
                 "ps": run("/bin/ps", ["-ww", "-E", "-o", "command=", "-p", "\(pid)"]),
             ]
         }
-        let lsof = result.observations["lsof"] ?? ""
-        let fifo = externalPipes(lsof).contains("11")
+        let fifo = externalPipes(result.observations["lsof"] ?? "").contains("11")
         let kinds = suite.kinds(result.runDirectory)
-        let journal = suite.payloads(result.runDirectory)
         let bootstrap = (try? String(contentsOf: result.runDirectory.appendingPathComponent("bootstrap.json"),
                                      encoding: .utf8)) ?? ""
-        let refused = journal.contains("SECRET_DELIVERY_UNSUPPORTED") && kinds.contains("secrets-received")
-            && journal.contains("\"count\":\"2\"") && !kinds.contains("ready")
-        let notReady = result.vm?.observedState == .failed
-        let lookups = await resolver.lookups
+        let lookups = await environment.resolver.lookups
+        let ready = result.vm?.observedState == .running
+        let stopped = ready ? await suite.stop(environment, result) : false
         record("valid-bundle-on-descriptor-11",
-               fifo && refused && notReady && bootstrap.contains("\"secret-input\":11")
+               fifo && ready && stopped && bootstrap.contains("\"secret-input\":11")
+                   && kinds.contains("secrets-received") && kinds.contains("secrets-delivered")
                    && lookups == ["db-token", "api-key"],
-               "fifo=\(fifo) refused=\(refused) state=\(result.vm?.observedState.rawValue ?? result.error ?? "-") " +
-               "lookups=\(lookups) kinds=\(kinds)", result.observations)
+               "fifo=\(fifo) ready=\(ready) stopped=\(stopped) lookups=\(lookups) kinds=\(kinds)",
+               result.observations)
     }
 
-    // AC2: a bundle that arrives after the worker's deadline stops it before boot.
+    // W06B1 AC2: a bundle arriving after the worker's deadline stops it before boot.
     do {
-        let result = try await suite.start(
-            "late", secrets: true, resolver: Resolver(values: canaries), delay: .seconds(13))
+        let environment = try await suite.environment(
+            "late", secrets: Suite.standardSecrets, values: canaries, delay: .seconds(13))
+        let result = await suite.start(environment)
         let journal = suite.payloads(result.runDirectory)
         record("late-bundle-refused",
                journal.contains("SECRET_INPUT_INVALID") && !suite.kinds(result.runDirectory).contains("ready")
@@ -283,42 +471,101 @@ private func runSuite(output: URL, f02: URL, canaryFile: URL) async throws -> [C
                "state=\(result.vm?.observedState.rawValue ?? result.error ?? "-") kinds=\(suite.kinds(result.runDirectory))")
     }
 
-    // AC1: a missing value fails before admission: no run, no worker.
+    // W06B1 AC1: a missing value fails before admission: no run, no worker.
     do {
         var partial = canaries; partial.removeValue(forKey: "api-key")
-        let resolver = Resolver(values: partial)
-        let result = try await suite.start("missing", secrets: true, resolver: resolver, delay: .zero)
-        let run = try? await result.store.run(id: "run-missing")
+        let environment = try await suite.environment(
+            "missing", secrets: Suite.standardSecrets, values: partial)
+        let result = await suite.start(environment)
+        let run = try? await environment.store.run(id: result.runID)
         let spawned = FileManager.default.fileExists(atPath: result.runDirectory.path)
         record("missing-grant-before-admission",
                result.error?.contains("GRANT_REQUIRED") == true && run == nil && !spawned,
                "error=\(result.error ?? "-") run=\(run != nil) spawned=\(spawned)")
     }
 
-    // AC3: a secret-free start looks nothing up, has no descriptor 11 and boots.
+    // W06B1 AC3: a secret-free start looks nothing up, has no external pipe and boots.
     do {
-        let resolver = Resolver(values: canaries)
-        let result = try await suite.start(
-            "secret-free", secrets: false, resolver: resolver, delay: .zero) { pid, _ in
-            ["lsof": suite.descriptors(pid)]
-        }
-        let lsof = result.observations["lsof"] ?? ""
-        let noEleven = externalPipes(lsof).isEmpty
+        let environment = try await suite.environment("secret-free", secrets: [], values: canaries)
+        let result = await suite.start(environment) { pid, _ in ["lsof": suite.descriptors(pid)] }
+        let noExternal = externalPipes(result.observations["lsof"] ?? "").isEmpty
         let bootstrap = (try? String(contentsOf: result.runDirectory.appendingPathComponent("bootstrap.json"),
                                      encoding: .utf8)) ?? ""
         let ready = result.vm?.observedState == .running
-        var stopped = false
-        if ready {
-            let vm = try await result.lifecycle.stop(ManagerStopRequest(
-                vmID: "secret-free", runID: "run-secret-free", operationID: "stop-secret-free"))
-            stopped = vm.observedState == .stopped
-        }
-        let lookups = await resolver.lookups
+        let absent = ready ? await suite.guest(environment, result, "[ ! -e /run/secrets/db ] && [ -z \"${API_KEY+x}\" ]") : nil
+        let stopped = ready ? await suite.stop(environment, result) : false
+        let lookups = await environment.resolver.lookups
         record("secret-free-start",
-               lookups.isEmpty && noEleven && !bootstrap.contains("secret-input") && ready && stopped
-                   && !suite.kinds(result.runDirectory).contains("secrets-received"),
-               "lookups=\(lookups.count) no-external-pipe=\(noEleven) ready=\(ready) stopped=\(stopped) " +
-               "error=\(result.error ?? "-")", result.observations)
+               lookups.isEmpty && noExternal && !bootstrap.contains("secret-input") && ready && stopped
+                   && absent == 0 && !suite.kinds(result.runDirectory).contains("secrets-received"),
+               "lookups=\(lookups.count) no-external-pipe=\(noExternal) ready=\(ready) absent=\(absent ?? -1) " +
+               "stopped=\(stopped) error=\(result.error ?? "-")", result.observations)
+    }
+
+    // W06B2: delivery, rotation, revocation and manager restart on both profiles.
+    for profile in ["lean", "full"] {
+        let environment = try await suite.environment(
+            "\(profile)-guest", secrets: Suite.standardSecrets, values: canaries)
+        let first = await suite.start(environment)
+        let ready = first.vm?.observedState == .running
+        let delivered = ready ? await suite.guest(
+            environment, first, deliveredScript(fileDigest: dbDigest, variableDigest: apiDigest)) : nil
+        let closed = ready ? await suite.guest(environment, first, unprivilegedScript, user: "65534:65534") : nil
+        let kinds = suite.kinds(first.runDirectory)
+        record("\(profile)-delivered-before-ready",
+               ready && delivered == 0 && closed == 0
+                   && kinds.firstIndex(of: "secrets-delivered").map { delivered in
+                       kinds.firstIndex(of: "ready").map { delivered < $0 } ?? false } ?? false,
+               "ready=\(ready) guest=\(delivered ?? -1) unprivileged=\(closed ?? -1) kinds=\(kinds) " +
+               "error=\(first.error ?? "-")")
+
+        // A manager restart neither looks secrets up again nor redelivers.
+        let lookupsBefore = await environment.resolver.lookups.count
+        environment.restartManager()
+        _ = await environment.lifecycle.recover()
+        let afterRestart = await suite.guest(
+            environment, first, deliveredScript(fileDigest: dbDigest, variableDigest: apiDigest))
+        let deliveries = suite.kinds(first.runDirectory).filter { $0 == "secrets-delivered" }.count
+        let lookupsAfter = await environment.resolver.lookups.count
+        record("\(profile)-manager-restart-no-redelivery",
+               afterRestart == 0 && deliveries == 1 && lookupsAfter == lookupsBefore,
+               "guest=\(afterRestart ?? -1) deliveries=\(deliveries) lookups=\(lookupsBefore)->\(lookupsAfter)")
+
+        // Stop and start again resolves the current value; the old one is gone.
+        let stopped = await suite.stop(environment, first)
+        let rotated = "rotated-\(canaries["db-token"] ?? "")"
+        await environment.resolver.set("db-token", rotated)
+        let second = await suite.start(environment)
+        let secondReady = second.vm?.observedState == .running
+        let current = secondReady ? await suite.guest(
+            environment, second, deliveredScript(fileDigest: sha256Hex(rotated), variableDigest: apiDigest)) : nil
+        let stoppedAgain = secondReady ? await suite.stop(environment, second) : false
+        record("\(profile)-restart-resolves-current-value",
+               stopped && secondReady && current == 0 && stoppedAgain,
+               "stopped=\(stopped) ready=\(secondReady) guest=\(current ?? -1) error=\(second.error ?? "-")")
+
+        // A revoked secret fails the next start before admission.
+        await environment.resolver.set("api-key", nil)
+        let revoked = await suite.start(environment)
+        let revokedRun = try? await environment.store.run(id: revoked.runID)
+        record("\(profile)-revoked-before-admission",
+               revoked.error?.contains("GRANT_REQUIRED") == true && revokedRun == nil,
+               "error=\(revoked.error ?? "-") run=\(revokedRun != nil)")
+    }
+
+    // W06B2: a destination that is not on tmpfs fails delivery before readiness.
+    do {
+        let environment = try await suite.environment(
+            "lean-not-tmpfs",
+            secrets: [["name": "db-token", "mode": "file", "destination": "/srv-secret"]],
+            values: canaries)
+        let result = await suite.start(environment)
+        let journal = suite.payloads(result.runDirectory)
+        let kinds = suite.kinds(result.runDirectory)
+        record("not-tmpfs-fails-before-ready",
+               result.vm?.observedState == .failed && journal.contains("SECRET_DELIVERY_FAILED")
+                   && !kinds.contains("ready") && !kinds.contains("secrets-delivered"),
+               "state=\(result.vm?.observedState.rawValue ?? result.error ?? "-") kinds=\(kinds)")
     }
     return results
 }
@@ -334,14 +581,17 @@ struct SecretDeliveryFixture {
                         .standardizedFileURL)
                 exit(0)
             }
-            guard arguments.count == 5, arguments[1] == "suite" else {
+            guard arguments.count == 8, arguments[1] == "suite" else {
                 throw FixtureError.invalid("usage")
             }
             let output = URL(fileURLWithPath: arguments[2], isDirectory: true)
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             let results = try await runSuite(
                 output: output, f02: URL(fileURLWithPath: arguments[3], isDirectory: true),
-                canaryFile: URL(fileURLWithPath: arguments[4]))
+                f08: URL(fileURLWithPath: arguments[4], isDirectory: true),
+                execStatus: URL(fileURLWithPath: arguments[5]),
+                agent: URL(fileURLWithPath: arguments[6]),
+                canaryFile: URL(fileURLWithPath: arguments[7]))
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(results).write(to: output.appendingPathComponent("report.json"))

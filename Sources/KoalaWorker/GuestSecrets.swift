@@ -69,6 +69,35 @@ public final class GuestSecretMaterial: @unchecked Sendable, CustomStringConvert
     public var description: String { "GuestSecretMaterial(\(references.count) entries)" }
 }
 
+/// Delivers resolved secrets into a booted guest before readiness (W06B2).
+public protocol GuestSecretDelivering: Sendable {
+    /// Errors carry fixed reasons only, never secret bytes.
+    func deliverSecrets(_ material: GuestSecretMaterial) async throws
+    /// Forgets environment values held for executions.
+    func clearSecrets() async
+    /// Called before boot when a file secret targets `/run/secrets`, so the
+    /// guest gets a private tmpfs there without granting mount authority to
+    /// any guest helper.
+    func requireSecretDirectory() async
+}
+
+extension GuestSecretMaterial {
+    /// Whether any file secret lives under the default `/run/secrets` tmpfs.
+    public var needsSecretDirectory: Bool {
+        references.contains {
+            if case .file(let destination) = $0.target { return destination.hasPrefix("/run/secrets/") }
+            return false
+        }
+    }
+}
+
+extension GuestSecretRules {
+    /// An environment value must be UTF-8 text without NUL.
+    public static func validEnvironmentValue(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        !bytes.contains(0) && String(validating: bytes, as: UTF8.self) != nil
+    }
+}
+
 /// The run a bundle was resolved for; a worker accepts only its own.
 public struct GuestSecretBinding: Equatable, Sendable {
     public let vmID: String
@@ -158,7 +187,12 @@ public enum GuestSecretBundleCodec {
             guard (1...GuestSecretRules.maximumValueBytes).contains(length) else {
                 throw GuestSecretBundleError.invalid("value size")
             }
-            entries.append((reference, try reader.bytes(length)))
+            let value = try reader.bytes(length)
+            entries.append((reference, value))
+            if case .environment = reference.target,
+               !value.withUnsafeBytes(GuestSecretRules.validEnvironmentValue) {
+                throw GuestSecretBundleError.invalid("environment value")
+            }
         }
         guard reader.offset == bytes.count else { throw GuestSecretBundleError.invalid("trailing bytes") }
         return (binding, GuestSecretMaterial(entries))

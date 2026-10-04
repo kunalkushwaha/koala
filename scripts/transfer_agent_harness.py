@@ -745,6 +745,59 @@ def recover_removes_temporaries():
     return status == 0 and state_files(tid) == [], f"status={status} files={state_files(tid)}"
 
 
+# ---------- Secret files (W06B2) ----------
+
+def on_tmpfs(path):
+    """The filesystem type of PATH's mount, from /proc/self/mountinfo."""
+    best, kind = "", None
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return False
+    target = os.path.realpath(path)
+    for line in lines:
+        left, right = line.split(" - ", 1)
+        mount = left.split()[4]
+        if (target == mount or target.startswith(mount.rstrip("/") + "/")) and len(mount) >= len(best):
+            best, kind = mount, right.split()[0]
+    return kind == "tmpfs"
+
+
+def install(dest, value):
+    result = subprocess.run([AGENT, "install-secret", str(dest)], input=value, capture_output=True)
+    return result.returncode, result.stdout + result.stderr
+
+
+def install_secret_cases():
+    """install-secret: tmpfs only, exclusive, no-follow parents, bounded,
+    and silent: no output ever echoes the value."""
+    case, parent, outside = fresh("install-secret")
+    value = b"canary-" + os.urandom(12).hex().encode()
+    if platform.system() != "Linux":
+        code, output = install(parent / "s", value)
+        return (code == 2 and not os.path.lexists(parent / "s") and value not in output), f"host code={code}"
+    tmpfs = on_tmpfs(parent)
+    code, output = install(parent / "s", value)
+    silent = value not in output
+    if not tmpfs:
+        return (code == 3 and not os.path.lexists(parent / "s") and silent), f"overlay code={code}"
+    st = os.lstat(parent / "s")
+    created = (code == 0 and stat.S_IMODE(st.st_mode) == 0o400 and st.st_uid == os.geteuid()
+               and (parent / "s").read_bytes() == value)
+    again, again_output = install(parent / "s", b"other")
+    kept = again == 4 and (parent / "s").read_bytes() == value
+    oversize, _ = install(parent / "big", b"x" * 65537)
+    empty, _ = install(parent / "empty", b"")
+    os.symlink(outside, parent / "link")
+    linked, _ = install(parent / "link" / "s", value)
+    escaped = os.path.lexists(outside / "s")
+    relative, _ = install("relative/s", value)
+    return (created and kept and oversize == 5 and not os.path.lexists(parent / "big")
+            and empty == 5 and linked != 0 and not escaped and relative == 2 and silent
+            and value not in again_output), \
+        f"code={code} kept={kept} oversize={oversize} empty={empty} linked={linked} relative={relative}"
+
+
 def receive_refuses_after_prepare():
     """A transfer whose earlier attempt may have published cannot restart."""
     case, parent, outside = fresh("receive-refuses-after-prepare")
@@ -1026,6 +1079,7 @@ def main():
     check("recover-temporaries", recover_removes_temporaries)
     check("receive-refuses-after-prepare", receive_refuses_after_prepare)
     check("receive-state-files", completed_receive_leaves_only_the_record)
+    check("install-secret", install_secret_cases)
     check("send-valid-and-round-trip", send_valid)
     send_cases()
     check("send-root-symlink", send_root_symlink)

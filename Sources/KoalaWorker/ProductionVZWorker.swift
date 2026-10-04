@@ -113,7 +113,8 @@ private final class WorkerInterface: Interface, VZInterface, @unchecked Sendable
 }
 
 public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBackend,
-    GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend {
+    GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend,
+    GuestSecretDelivering {
     private struct GuestProcessRecord: Sendable {
         var process: LinuxProcess?
         let input: GuestExecutionInput
@@ -128,8 +129,47 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     private var controlFilesystemMounted = false
     private var guestProcesses: [String: GuestProcessRecord] = [:]
     private var streamHub: ExecutionStreamHub?
+    /// Environment-mode secrets added to every execution in this VM (W06B2).
+    private var secretEnvironment: [(String, String)] = []
+    /// Whether boot mounts a private tmpfs at `/run/secrets` (lean).
+    private var secretDirectory = false
 
     public init() {}
+
+    public func deliverSecrets(_ material: GuestSecretMaterial) async throws {
+        var environment: [(String, String)] = []
+        let files = material.references.compactMap { reference -> String? in
+            if case .file(let destination) = reference.target { return destination }
+            return nil
+        }
+        if files.contains(where: { $0.hasPrefix("/run/secrets/") }) {
+            guard try await runTransferAgent(arguments: ["secrets-dir"]) == 0 else {
+                throw WorkerError.backend("secret directory")
+            }
+        }
+        for (index, reference) in material.references.enumerated() {
+            switch reference.target {
+            case .file(let destination):
+                var value = material.withValue(at: index) { Data($0) }
+                defer { value.resetBytes(in: 0..<value.count) }
+                let agent = try await startTransferAgent(arguments: ["install-secret", destination])
+                do { try await agent.write(value) } catch {
+                    await agent.kill(); throw WorkerError.backend("secret file")
+                }
+                await agent.closeInput()
+                while (try? await agent.read()) ?? nil != nil {}
+                guard await agent.wait() == 0 else { throw WorkerError.backend("secret file") }
+            case .environment(let variable):
+                let value = material.withValue(at: index) { String(decoding: $0, as: UTF8.self) }
+                environment.append((variable, value))
+            }
+        }
+        secretEnvironment = environment
+    }
+
+    public func clearSecrets() async { secretEnvironment = [] }
+
+    public func requireSecretDirectory() async { secretDirectory = true }
 
     public func bind(streamHub: ExecutionStreamHub) throws {
         guard self.streamHub == nil, container == nil else {
@@ -178,6 +218,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         let vmm = WorkerVMM(
             kernel: URL(fileURLWithPath: plan.kernelPath), initialFilesystem: initial,
             full: plan.profile == .full)
+        let mountSecretDirectory = secretDirectory
         let value = try LinuxContainer(
             "koala-\(UUID().uuidString.lowercased())", rootfs: root,
             writableLayer: writable, vmm: vmm,
@@ -203,6 +244,12 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             ]
             config.process.capabilities = .allCapabilities
             config.bootLog = .fileHandle(serialOutput)
+            if mountSecretDirectory, plan.profile == .lean {
+                // Secret files live only in guest memory, closed to other users.
+                config.mounts.append(.any(
+                    type: "tmpfs", source: "tmpfs", destination: "/run/secrets",
+                    options: ["mode=0700", "nosuid", "nodev", "noexec", "size=8m"]))
+            }
             if plan.profile == .full {
                 config.mounts.append(.any(
                     type: "none", source: "/mnt/koala-host/root", destination: "/host",
@@ -245,6 +292,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             configuration = try Self.executionConfiguration(
                 executionID: executionID, profile: profile, spec: spec,
                 controlFilesystemMounted: controlFilesystemMounted,
+                secretEnvironment: secretEnvironment,
                 stdin: input, stdout: stdout, stderr: stderr)
         } catch {
             throw GuestExecutionDispatchError.definitelyNotStarted
@@ -687,6 +735,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     static func executionConfiguration(
         executionID: String, profile: WorkerProfile, spec: WorkerExecutionSpec,
         controlFilesystemMounted: Bool = false,
+        secretEnvironment: [(String, String)] = [],
         stdin: (any ReaderStream)? = nil, stdout: (any Writer)? = nil,
         stderr: (any Writer)? = nil
     ) throws -> LinuxProcessConfiguration {
@@ -715,9 +764,17 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 "/usr/local/sbin/koala-exec-status", "run",
             ] + payload
         }
+        // Secret values reach the guest helper's own environment, never its
+        // argv; the helper applies the named variables after the request's.
+        var variables = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+        if !secretEnvironment.isEmpty {
+            variables += secretEnvironment.map { "\($0.0)=\($0.1)" }
+            variables.append("KOALA_SECRET_VARIABLES="
+                + secretEnvironment.map(\.0).joined(separator: ","))
+        }
         return LinuxProcessConfiguration(
             arguments: arguments,
-            environmentVariables: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+            environmentVariables: variables,
             workingDirectory: "/", user: .init(),
             capabilities: .defaultOCICapabilities, terminal: spec.terminal,
             stdin: stdin, stdout: stdout, stderr: stderr)
@@ -905,16 +962,20 @@ public actor ProductionVZWorker {
         guard phase == .starting else {
             throw WorkerError.invalidPhase(phase.rawValue)
         }
-        if let secrets, !secrets.isEmpty {
-            try journal.append(kind: "secrets-received", payload: ["count": "\(secrets.count)"],
-                               durable: true)
-            // Guest delivery is W06B2; never start a VM without its secrets.
-            secrets.clear()
-            failBeforeBoot(code: "SECRET_DELIVERY_UNSUPPORTED")
-            throw WorkerError.invalidPlan("secret delivery unsupported")
-        }
         guard journal.highWater == 0 else {
             throw WorkerError.invalidPhase(phase.rawValue)
+        }
+        defer { secrets?.clear() }
+        if let secrets, !secrets.isEmpty {
+            guard backend is any GuestSecretDelivering else {
+                failBeforeBoot(code: "SECRET_DELIVERY_UNSUPPORTED")
+                throw WorkerError.invalidPlan("secret delivery unsupported")
+            }
+            try journal.append(kind: "secrets-received", payload: ["count": "\(secrets.count)"],
+                               durable: true)
+            if secrets.needsSecretDirectory {
+                await (backend as? any GuestSecretDelivering)?.requireSecretDirectory()
+            }
         }
         if let network, !network.activated {
             throw WorkerError.invalidPlan("network session is not activated")
@@ -949,6 +1010,13 @@ public actor ProductionVZWorker {
             try journal.append(
                 kind: "persistence-probe-ok",
                 payload: ["profile": plan.profile.rawValue], durable: true)
+            // Secrets are in place before the VM is ever reported ready.
+            if let secrets, !secrets.isEmpty, let delivering = backend as? any GuestSecretDelivering {
+                do { try await delivering.deliverSecrets(secrets) }
+                catch { throw WorkerError.backend("SECRET_DELIVERY_FAILED") }
+                try journal.append(kind: "secrets-delivered",
+                                   payload: ["count": "\(secrets.count)"], durable: true)
+            }
             await waitForPendingSerialData()
             phase = .ready
             try journal.append(kind: "ready", payload: ["profile": plan.profile.rawValue], durable: true)
@@ -968,6 +1036,7 @@ public actor ProductionVZWorker {
         }
         phase = .stopping
         _ = try? journal.append(kind: "stopping", payload: ["forced": "\(force)"], durable: true)
+        await (backend as? any GuestSecretDelivering)?.clearSecrets()
         var usedForce = force
         do {
             if force {

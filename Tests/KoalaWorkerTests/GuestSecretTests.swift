@@ -66,6 +66,8 @@ private func bundle(_ entries: [[UInt8]], count: Int? = nil) -> [UInt8] {
         ("mode", bundle([entry(3, "a", "/run/secrets/a", [1])])),
         ("duplicate destination", bundle([valid, entry(1, "b", "/run/secrets/a", [1])])),
         ("duplicate variable", bundle([entry(2, "a", "X", [1]), entry(2, "b", "X", [1])])),
+        ("environment NUL", bundle([entry(2, "a", "X", [65, 0, 66])])),
+        ("environment not UTF-8", bundle([entry(2, "a", "X", [0xff, 0xfe])])),
     ]
     for (label, bytes) in cases {
         #expect(throws: GuestSecretBundleError.self, "\(label)") {

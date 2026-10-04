@@ -26,6 +26,11 @@ public struct NamedGuestSecretResolver: GuestSecretResolving {
             guard (1...GuestSecretRules.maximumValueBytes).contains(value.count) else {
                 throw ManagerError.grantRequired("secret \(reference.name) has an unsupported size")
             }
+            if case .environment = reference.target,
+               !value.withUnsafeBytes(GuestSecretRules.validEnvironmentValue) {
+                throw ManagerError.grantRequired(
+                    "secret \(reference.name) is not valid environment text")
+            }
             entries.append((reference, [UInt8](value)))
         }
         return GuestSecretMaterial(entries)

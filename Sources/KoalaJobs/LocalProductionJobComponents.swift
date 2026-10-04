@@ -111,11 +111,10 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
             volumes: volumes)
     }
 
-    static func validateMountSupport(_ spec: KoalaVMSpec) throws {
-        guard spec.secrets.isEmpty else {
-            throw ProductionJobComponentError.definite("JOB_SECRETS_UNAVAILABLE")
-        }
-    }
+    /// Shares are authorized with the VM (W05B1). Secrets are resolved by
+    /// the lifecycle manager before admission (W06B): a missing grant or
+    /// resolver fails the start with `GRANT_REQUIRED`, before any run exists.
+    static func validateMountSupport(_ spec: KoalaVMSpec) throws {}
 
     @_spi(Testing) public static func resolveVolumes(
         _ requested: [VMVolume], state: StateStore, vmID: String,

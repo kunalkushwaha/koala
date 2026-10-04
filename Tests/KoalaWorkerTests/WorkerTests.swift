@@ -493,3 +493,20 @@ private actor AbsentBackend: VirtualMachineBackend {
     #expect(ContainerizationVZBackend.volumeMountDestination(
         profile: .full, destination: "/data") == "/host/data")
 }
+
+@Test func secretEnvironmentReachesTheHelperEnvironmentNeverArgv() throws {
+    let id = "22222222-2222-4222-8222-222222222222"
+    let spec = WorkerExecutionSpec(argv: ["/bin/true"], environment: ["A": "plain"])
+    for profile in [WorkerProfile.lean, .full] {
+        let configuration = try ContainerizationVZBackend.executionConfiguration(
+            executionID: id, profile: profile, spec: spec,
+            secretEnvironment: [("API_KEY", "value-in-memory"), ("TOKEN", "second")])
+        #expect(!configuration.arguments.joined(separator: " ").contains("value-in-memory"))
+        #expect(!configuration.arguments.joined(separator: " ").contains("second"))
+        #expect(configuration.environmentVariables.contains("API_KEY=value-in-memory"))
+        #expect(configuration.environmentVariables.contains("KOALA_SECRET_VARIABLES=API_KEY,TOKEN"))
+    }
+    let plain = try ContainerizationVZBackend.executionConfiguration(
+        executionID: id, profile: .lean, spec: spec)
+    #expect(!plain.environmentVariables.contains { $0.hasPrefix("KOALA_SECRET_VARIABLES=") })
+}

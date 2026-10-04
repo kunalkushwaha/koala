@@ -84,12 +84,18 @@ private actor FakeControl: WorkerControlCommunicating {
         statusResponse = status; stopResponse = stop
     }
 
+    /// Responses returned, in order, before `statusResponse`.
+    var statusSequence: [WorkerControlResponse] = []
+
     func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
         if statusDelayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: statusDelayNanoseconds)
         }
+        if !statusSequence.isEmpty { return statusSequence.removeFirst() }
         return statusResponse
     }
+
+    func setStatusSequence(_ value: [WorkerControlResponse]) { statusSequence = value }
 
     func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
         stopResponse
@@ -959,6 +965,17 @@ private func startWithSecrets(
     #expect(launched.map { String(decoding: $0.1, as: UTF8.self) }
         == ["value-of-db-token", "value-of-api.key"])
 
+    // An environment value must be text without NUL.
+    let binary = try await NamedGuestSecretResolver { _ in Data([65, 0, 66]) }.resolve([
+        GuestSecretReference(name: "file-ok", target: .file(destination: "/run/secrets/b")),
+    ])
+    #expect(binary.count == 1)
+    await #expect(throws: ManagerError.self) {
+        _ = try await NamedGuestSecretResolver { _ in Data([65, 0, 66]) }.resolve([
+            GuestSecretReference(name: "env", target: .environment(variable: "ENV_VALUE")),
+        ])
+    }
+
     // A missing value or an absent resolver fails before any run exists.
     for (label, candidate) in [("secret-missing", CountingSecretResolver(missing: ["api.key"])),
                                ("secret-unwired", nil)] {
@@ -970,4 +987,18 @@ private func startWithSecrets(
         #expect(!detail.contains("value-of"), "\(label)")
         #expect(await result.runtime.launchCount == 0 && !result.runExists, "\(label)")
     }
+}
+
+
+@Test func aBootTornDownDuringStartIsAConfirmedFailure() async throws {
+    let value = try await context("teardown", status: .stopped, statusHighWater: 3,
+                                  journalKinds: ["starting", "boot-failed", "stopped"])
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    let stopping = response(run: value.handle.runID, worker: value.handle.workerInstanceID,
+                            phase: .stopping, highWater: 2)
+    await value.control.setStatusSequence([stopping])
+    let vm = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("teardown"), expectedFilesystemDevice: 7))
+    #expect(vm.observedState == .failed)
+    #expect(try await value.store.operation(id: "start-teardown").errorCode == "BOOT_FAILED")
 }

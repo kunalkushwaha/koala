@@ -52,26 +52,26 @@ def main():
     for name in TESTS:
         checks.require(f"✔ Test {name}() passed" in tests, f"{name} passed")
     report = {c["name"]: c for c in json.loads((evidence / "suite" / "report.json").read_text())}
-    checks.require(list(report) == CASES and all(c["passed"] for c in report.values()),
+    checks.require(all(name in report and report[name]["passed"] for name in CASES),
                    f"suite cases {[(n, c['passed']) for n, c in report.items()]}")
 
     # Independent journal reading: kinds and payloads per run.
     def journal(run):
         path = runtime_root / run / "events.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-    valid = journal("run-valid")
-    checks.require([e.get("kind", e.get("type")) for e in valid][:3]
-                   == ["secrets-received", "boot-failed", "stopped"], f"valid journal {valid}")
-    checks.require("SECRET_DELIVERY_UNSUPPORTED" in json.dumps(valid), "valid run refused boot")
-    late = journal("run-late")
+    valid = [e.get("kind", e.get("type")) for e in journal("run-valid-1")]
+    checks.require(valid[:1] == ["secrets-received"] and "secrets-delivered" in valid
+                   and "ready" in valid and valid.index("secrets-delivered") < valid.index("ready"),
+                   f"valid journal {valid}")
+    late = journal("run-late-1")
     checks.require("SECRET_INPUT_INVALID" in json.dumps(late)
                    and "secrets-received" not in json.dumps(late), "late bundle refused")
-    checks.require(not (runtime_root / "run-missing").exists(), "missing grant spawned nothing")
-    bootstrap = json.loads((runtime_root / "run-valid" / "bootstrap.json").read_text())
+    checks.require(not (runtime_root / "run-missing-1").exists(), "missing grant spawned nothing")
+    bootstrap = json.loads((runtime_root / "run-valid-1" / "bootstrap.json").read_text())
     checks.require(bootstrap["descriptors"].get("secret-input") == 11, "secret run names descriptor 11")
-    free = json.loads((runtime_root / "run-secret-free" / "bootstrap.json").read_text())
+    free = json.loads((runtime_root / "run-secret-free-1" / "bootstrap.json").read_text())
     checks.require("secret-input" not in free["descriptors"], "secret-free run has no secret descriptor")
-    free_journal = json.dumps(journal("run-secret-free"))
+    free_journal = json.dumps(journal("run-secret-free-1"))
     checks.require('"ready"' in free_journal and "secrets-received" not in free_journal,
                    "secret-free run booted without secrets")
 

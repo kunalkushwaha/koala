@@ -20,6 +20,8 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/syscall.h>
+#include <sys/mount.h>
+#include <sys/vfs.h>
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE (1 << 0)
 #endif
@@ -1029,6 +1031,78 @@ static int run_recover(char **argv) {
   return fsync(state) == 0 ? 0 : 1;
 }
 
+/* ---------- Secret files (W06B2) ---------- */
+
+/* Exit codes for the secret modes; they never report secret bytes. */
+enum { SECRET_OK = 0, SECRET_IO = 1, SECRET_USAGE = 2, SECRET_NOT_TMPFS = 3,
+       SECRET_EXISTS = 4, SECRET_SIZE = 5 };
+#define MAX_SECRET_BYTES 65536
+
+#ifdef __linux__
+static int is_tmpfs(int fd) {
+  struct statfs info;
+  return fstatfs(fd, &info) == 0 && info.f_type == 0x01021994; /* TMPFS_MAGIC */
+}
+
+/* Ensures /run/secrets is a 0700 directory on tmpfs, mounting a private
+   tmpfs there when it is not; never follows links. */
+static int run_secrets_dir(void) {
+  int root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (root < 0) return SECRET_IO;
+  if (mkdirat(root, "run", 0755) != 0 && errno != EEXIST) return SECRET_IO;
+  int run = openat(root, "run", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (run < 0) return SECRET_IO;
+  if (mkdirat(run, "secrets", 0700) != 0 && errno != EEXIST) return SECRET_IO;
+  int dir = openat(run, "secrets", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (dir < 0) return SECRET_IO;
+  if (!is_tmpfs(dir)) {
+    close(dir);
+    if (mount("tmpfs", "/run/secrets", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+              "mode=0700,size=8m") != 0)
+      return SECRET_IO;
+    dir = openat(run, "secrets", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0 || !is_tmpfs(dir)) return SECRET_NOT_TMPFS;
+  }
+  return fchmod(dir, 0700) == 0 ? SECRET_OK : SECRET_IO;
+}
+
+/* Creates DEST (mode 0400) from at most 64 KiB on stdin. The parent is
+   opened component-wise without following links and must be tmpfs; an
+   existing name is never replaced. The value is never in argv. */
+static int run_install_secret(const char *dest) {
+  char name[MAX_COMPONENT + 1];
+  int parent = open_destination_parent(dest, name, sizeof name);
+  if (parent < 0) return SECRET_USAGE;
+  if (!is_tmpfs(parent)) return SECRET_NOT_TMPFS;
+  static uint8_t value[MAX_SECRET_BYTES + 1];
+  size_t length = 0;
+  for (;;) {
+    ssize_t n = read(STDIN_FILENO, value + length, sizeof value - length);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) { memset(value, 0, sizeof value); return SECRET_IO; }
+    if (n == 0) break;
+    length += (size_t)n;
+    if (length > MAX_SECRET_BYTES) { memset(value, 0, sizeof value); return SECRET_SIZE; }
+  }
+  if (length == 0) return SECRET_SIZE;
+  int fd = openat(parent, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0400);
+  if (fd < 0) { memset(value, 0, sizeof value); return errno == EEXIST ? SECRET_EXISTS : SECRET_IO; }
+  int status = SECRET_OK;
+  for (size_t written = 0; written < length && status == SECRET_OK;) {
+    ssize_t w = write(fd, value + written, length - written);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) status = SECRET_IO; else written += (size_t)w;
+  }
+  memset(value, 0, sizeof value);
+  if (fchmod(fd, 0400) != 0 || close(fd) != 0) status = SECRET_IO;
+  if (status != SECRET_OK) (void)unlinkat(parent, name, 0);
+  return status;
+}
+#else
+static int run_secrets_dir(void) { return SECRET_USAGE; }
+static int run_install_secret(const char *dest) { (void)dest; return SECRET_USAGE; }
+#endif
+
 int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   umask(077);
@@ -1036,11 +1110,15 @@ int main(int argc, char **argv) {
   if (argc == 7 && strcmp(argv[1], "send") == 0) return run_send(argv + 2);
   if (argc == 4 && strcmp(argv[1], "abort") == 0) return run_abort(argv + 2);
   if (argc == 5 && strcmp(argv[1], "recover") == 0) return run_recover(argv + 2);
+  if (argc == 2 && strcmp(argv[1], "secrets-dir") == 0) return run_secrets_dir();
+  if (argc == 3 && strcmp(argv[1], "install-secret") == 0) return run_install_secret(argv[2]);
   fprintf(stderr,
           "usage: koala-transfer receive DEST fail-if-exists|replace ID MAX_ENTRIES MAX_TOTAL "
           "MAX_ENTRY STATE_DIR\n"
           "       koala-transfer send SRC ID MAX_ENTRIES MAX_TOTAL MAX_ENTRY\n"
           "       koala-transfer abort DEST ID\n"
-          "       koala-transfer recover DEST ID STATE_DIR\n");
+          "       koala-transfer recover DEST ID STATE_DIR\n"
+          "       koala-transfer secrets-dir\n"
+          "       koala-transfer install-secret DEST < VALUE\n");
   return 2;
 }

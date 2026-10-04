@@ -6,8 +6,10 @@ import Foundation
 import KoalaConfiguration
 import KoalaExecution
 import KoalaManager
+@_spi(Testing) import KoalaImage
 import KoalaResources
 import KoalaRuntime
+@_spi(Testing) import KoalaSecrets
 import KoalaWorker
 import SystemPackage
 
@@ -123,13 +125,20 @@ private actor CapturingRuntime: WorkerRuntimeManaging {
 private actor Resolver: GuestSecretResolving {
     private(set) var lookups: [String] = []
     private(set) var values: [String: String]
+    /// A real store lookup (W06C1: the Keychain-backed NamedSecretService).
+    private let load: (@Sendable (String) async throws -> Data)?
 
-    init(values: [String: String]) { self.values = values }
+    init(values: [String: String]) { self.values = values; load = nil }
+
+    init(load: @escaping @Sendable (String) async throws -> Data) {
+        values = [:]; self.load = load
+    }
 
     func set(_ name: String, _ value: String?) { values[name] = value }
 
     func resolve(_ references: [GuestSecretReference]) async throws -> GuestSecretMaterial {
         lookups += references.map(\.name)
+        if let load { return try await NamedGuestSecretResolver(load: load).resolve(references) }
         let values = self.values
         return try await NamedGuestSecretResolver { name in
             guard let value = values[name] else { throw CocoaError(.fileNoSuchFile) }
@@ -241,7 +250,7 @@ private struct Suite {
     ]
 
     func environment(_ name: String, secrets: [[String: String]], values: [String: String],
-                     delay: Duration = .zero) async throws -> Environment {
+                     delay: Duration = .zero, resolver: Resolver? = nil) async throws -> Environment {
         let root = output.appendingPathComponent(name)
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -275,7 +284,7 @@ private struct Suite {
                 sampleMaximumAgeSeconds: 10, pressureStopConcurrency: 1,
                 pressureStopDeadlineSeconds: 5))
         return Environment(name: name, root: root, store: store, runtime: runtime,
-                           resolver: Resolver(values: values), admission: admission,
+                           resolver: resolver ?? Resolver(values: values), admission: admission,
                            device: UInt64(info.st_dev))
     }
 
@@ -570,6 +579,162 @@ private func runSuite(output: URL, f02: URL, f08: URL, execStatus: URL, agent: U
     return results
 }
 
+
+// MARK: W06C1 isolation suite
+
+/// A salted digest check: the host sends a salt and sha256(salt || value),
+/// never the value or its plain digest.
+private struct SaltedDigest {
+    let salt: String
+    let digest: String
+
+    init(_ value: String) {
+        salt = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        digest = SHA256.hash(data: Data((salt + value).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private func grantedScript(file: SaltedDigest, variable: SaltedDigest) -> String {
+    """
+    set -e
+    [ "$({ printf %s \(file.salt); cat /run/secrets/db; } | sha256sum | cut -d' ' -f1)" = \(file.digest) ]
+    [ "$({ printf %s \(variable.salt); printf %s "$API_KEY"; } | sha256sum | cut -d' ' -f1)" = \(variable.digest) ]
+    [ "$(stat -c %a /run/secrets/db)" = 400 ] && [ "$(stat -c %u /run/secrets/db)" = 0 ]
+    [ "$(stat -f -c %T /run/secrets)" = tmpfs ]
+    """
+}
+
+/// Guest root writes every environment, argv and secret file it can see to
+/// its persistent disk; the host scans the disk image after stop.
+private let dumpScript = """
+    mkdir -p /var/koala-dump
+    for p in /proc/[0-9]*; do
+      cat "$p/environ" 2>/dev/null; printf '\\n'; cat "$p/cmdline" 2>/dev/null; printf '\\n'
+    done > /var/koala-dump/proc.bin
+    env > /var/koala-dump/env.txt
+    for f in /run/secrets/*; do [ -f "$f" ] && cat "$f"; done > /var/koala-dump/secrets.bin 2>/dev/null || true
+    sync
+    """
+
+/// Guest-root abuse that must not reach the host or cause redelivery.
+private let abuseScript = """
+    A=$(command -v koala-transfer || echo /usr/local/sbin/koala-transfer)
+    printf x | "$A" install-secret /etc/passwd && exit 31
+    printf x | "$A" install-secret /run/koala-control/x && exit 32
+    ln -s /etc /run/secrets/via-link
+    printf x | "$A" install-secret /run/secrets/via-link/hostname && exit 33
+    [ "$(cat /etc/hostname 2>/dev/null)" != x ] || exit 34
+    rm -f /run/secrets/via-link
+    "$A" secrets-dir >/dev/null 2>&1 || true
+    cat /run/secrets/db
+    exit 0
+    """
+
+private func runIsolation(output: URL, f02: URL, f08: URL, execStatus: URL, agent: URL,
+                          canaryFile: URL) async throws -> [CaseResult] {
+    let canaries = try JSONSerialization.jsonObject(with: Data(contentsOf: canaryFile)) as? [String: String] ?? [:]
+    guard let executable = Bundle.main.executableURL,
+          let db = canaries["db-token"], let api = canaries["api-key"],
+          let registrySecret = canaries["registry"], let replaced = canaries["db-token-replaced"]
+    else { throw FixtureError.invalid("canaries") }
+    let runtimeRoot = URL(fileURLWithPath: "/tmp/koala-w06b-\(UUID().uuidString.prefix(8).lowercased())")
+    let suite = Suite(output: output, f02: f02, f08: f08, execStatus: execStatus, agent: agent,
+                      canaries: canaries, executable: executable, runtimeRoot: runtimeRoot)
+    try Data(runtimeRoot.path.utf8).write(to: output.appendingPathComponent("runtime-root.txt"))
+
+    // Real Keychain storage: named secrets (W06A) and a registry credential (C03).
+    let keychainURL = output.appendingPathComponent("isolation.keychain-db")
+    try Data(keychainURL.path.utf8).write(to: output.appendingPathComponent("keychain-path.txt"))
+    let keychain = try TemporaryKeychain(url: keychainURL, password: UUID().uuidString)
+    let named = NamedSecretService(store: KeychainNamedSecretStore(keychain: keychain.reference))
+    _ = try await named.replace(name: "db-token", value: Data(db.utf8))
+    _ = try await named.replace(name: "api-key", value: Data(api.utf8))
+    try KeychainCredentialStore(keychain: keychain.reference).store(RegistryCredential(
+        id: "registry-1", registry: "registry.example", username: "builder",
+        secret: Data(registrySecret.utf8)))
+
+    var results: [CaseResult] = []
+    func record(_ name: String, _ passed: Bool, _ detail: String, _ observations: [String: String] = [:]) {
+        FileHandle.standardError.write(Data("[w06c1] \(passed ? "PASS" : "FAIL") \(name): \(detail)\n".utf8))
+        results.append(CaseResult(name: name, passed: passed, detail: detail, observations: observations))
+    }
+    func images(_ environment: Environment, _ runID: String) -> [String] {
+        let directory = environment.root.appendingPathComponent("scratch/\(runID)")
+        return ["writable.ext4", "root.ext4"].map { directory.appendingPathComponent($0).path }
+            .filter { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    for profile in ["lean", "full"] {
+        // AC1: no grants: nothing named or registry-held reaches the guest.
+        do {
+            let environment = try await suite.environment(
+                "\(profile)-none", secrets: [], values: [:],
+                resolver: Resolver { try await named.load(name: $0).value })
+            let started = await suite.start(environment) { pid, _ in ["lsof": suite.descriptors(pid)] }
+            let ready = started.vm?.observedState == .running
+            let dumped = ready ? await suite.guest(environment, started, dumpScript) : nil
+            let stopped = ready ? await suite.stop(environment, started) : false
+            let lookups = await environment.resolver.lookups
+            record("\(profile)-no-grants",
+                   ready && dumped == 0 && stopped && lookups.isEmpty
+                       && externalPipes(started.observations["lsof"] ?? "").isEmpty
+                       && !suite.kinds(started.runDirectory).contains("secrets-received"),
+                   "ready=\(ready) dumped=\(dumped ?? -1) stopped=\(stopped) lookups=\(lookups.count)",
+                   ["images": images(environment, started.runID).joined(separator: "\n")])
+        }
+
+        // AC1/AC3: grants from the Keychain; abuse, replace and delete.
+        let environment = try await suite.environment(
+            "\(profile)-granted", secrets: Suite.standardSecrets, values: [:],
+            resolver: Resolver { try await named.load(name: $0).value })
+        let first = await suite.start(environment)
+        let ready = first.vm?.observedState == .running
+        let exact = ready ? await suite.guest(environment, first,
+            grantedScript(file: SaltedDigest(db), variable: SaltedDigest(api))) : nil
+        record("\(profile)-keychain-delivery-exact",
+               ready && exact == 0, "ready=\(ready) guest=\(exact ?? -1) error=\(first.error ?? "-")")
+
+        let lookupsBefore = await environment.resolver.lookups.count
+        let abused = ready ? await suite.guest(environment, first, abuseScript) : nil
+        environment.restartManager()
+        _ = await environment.lifecycle.recover()
+        let deliveries = suite.kinds(first.runDirectory).filter { $0 == "secrets-delivered" }.count
+        let lookupsAfter = await environment.resolver.lookups.count
+        record("\(profile)-guest-root-abuse-and-recovery",
+               abused == 0 && deliveries == 1 && lookupsAfter == lookupsBefore,
+               "abuse=\(abused ?? -1) deliveries=\(deliveries) lookups=\(lookupsBefore)->\(lookupsAfter)")
+
+        // Replace while running: the running guest keeps its copy.
+        _ = try await named.replace(name: "db-token", value: Data(replaced.utf8))
+        let kept = await suite.guest(environment, first,
+            grantedScript(file: SaltedDigest(db), variable: SaltedDigest(api)))
+        let dumped = await suite.guest(environment, first, dumpScript)
+        let stopped = await suite.stop(environment, first)
+        let second = await suite.start(environment)
+        let secondReady = second.vm?.observedState == .running
+        let current = secondReady ? await suite.guest(environment, second,
+            grantedScript(file: SaltedDigest(replaced), variable: SaltedDigest(api))) : nil
+        let stoppedAgain = secondReady ? await suite.stop(environment, second) : false
+        record("\(profile)-replace-affects-future-starts-only",
+               kept == 0 && dumped == 0 && stopped && secondReady && current == 0 && stoppedAgain,
+               "kept=\(kept ?? -1) dumped=\(dumped ?? -1) stopped=\(stopped) next=\(current ?? -1)",
+               ["images": images(environment, first.runID).joined(separator: "\n")])
+
+        // Delete: the next start fails before admission.
+        _ = try await named.delete(name: "api-key")
+        let revoked = await suite.start(environment)
+        let revokedRun = try? await environment.store.run(id: revoked.runID)
+        record("\(profile)-delete-before-admission",
+               revoked.error?.contains("GRANT_REQUIRED") == true && revokedRun == nil,
+               "error=\(revoked.error ?? "-") run=\(revokedRun != nil)")
+        // Restore for the next profile, and the original db-token value.
+        _ = try await named.replace(name: "api-key", value: Data(api.utf8))
+        _ = try await named.replace(name: "db-token", value: Data(db.utf8))
+    }
+    _ = keychain
+    return results
+}
+
 @main
 struct SecretDeliveryFixture {
     static func main() async {
@@ -581,17 +746,17 @@ struct SecretDeliveryFixture {
                         .standardizedFileURL)
                 exit(0)
             }
-            guard arguments.count == 8, arguments[1] == "suite" else {
+            guard arguments.count == 8, ["suite", "isolation"].contains(arguments[1]) else {
                 throw FixtureError.invalid("usage")
             }
             let output = URL(fileURLWithPath: arguments[2], isDirectory: true)
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            let results = try await runSuite(
-                output: output, f02: URL(fileURLWithPath: arguments[3], isDirectory: true),
-                f08: URL(fileURLWithPath: arguments[4], isDirectory: true),
-                execStatus: URL(fileURLWithPath: arguments[5]),
-                agent: URL(fileURLWithPath: arguments[6]),
-                canaryFile: URL(fileURLWithPath: arguments[7]))
+            let run = arguments[1] == "suite" ? runSuite : runIsolation
+            let results = try await run(
+                output, URL(fileURLWithPath: arguments[3], isDirectory: true),
+                URL(fileURLWithPath: arguments[4], isDirectory: true),
+                URL(fileURLWithPath: arguments[5]), URL(fileURLWithPath: arguments[6]),
+                URL(fileURLWithPath: arguments[7]))
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(results).write(to: output.appendingPathComponent("report.json"))

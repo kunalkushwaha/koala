@@ -312,8 +312,8 @@ let package = Package(
         .executableTarget(
             name: "KoalaSecretDeliveryFixture",
             dependencies: [
-                "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaManager",
-                "KoalaResources", "KoalaRuntime", "KoalaWorker",
+                "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage", "KoalaManager",
+                "KoalaResources", "KoalaRuntime", "KoalaSecrets", "KoalaWorker",
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]

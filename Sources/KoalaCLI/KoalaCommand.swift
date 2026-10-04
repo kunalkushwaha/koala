@@ -71,6 +71,7 @@ struct Runner {
             }
             case "runtime-update": return try await runtimeUpdate()
             case "logs": return try await logs()
+            case "events": return try await events()
             default: return 2
             }
         } catch let error as ServiceControlError {
@@ -127,6 +128,25 @@ struct Runner {
             }
             emit([pad(field("id"), 37), pad(field("name"), 20), pad(field("mode"), 12),
                   pad(field("observedState"), 18), field("specGeneration")].joined(separator: " "))
+        }
+        return 0
+    }
+
+    /// `koala events [--vm VM] [--follow] [--json]`: SSE audit events.
+    func events() async throws -> Int32 {
+        var query: [String: String] = [:]
+        if let vm = command.vm { query["vmId"] = try await resolve(vm) }
+        if !command.follow { query["follow"] = "false" }
+        for try await block in client.followEvents(query: query) {
+            if interrupt.raised { return 130 }
+            guard let (name, data) = EventRenderer.parse(block) else { continue }
+            if command.json {
+                emit(jsonText(name == "event-gap" ? ["event": name, "data": data] : data))
+                continue
+            }
+            let (out, err) = EventRenderer.render(name: name, data: data)
+            if !out.isEmpty { FileHandle.standardOutput.write(Data(out.utf8)) }
+            if !err.isEmpty { FileHandle.standardError.write(Data(err.utf8)) }
         }
         return 0
     }

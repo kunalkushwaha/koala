@@ -51,6 +51,38 @@ public enum LogRenderer {
     }
 }
 
+/// SSE event blocks for `koala events` (W08B2).
+public enum EventRenderer {
+    /// Parses one block into its `event` name and `data` object.
+    public static func parse(_ block: Data) -> (name: String, data: [String: Any])? {
+        var name = "message"
+        var payload = ""
+        for line in String(decoding: block, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix(":") { continue }
+            if line.hasPrefix("event: ") { name = String(line.dropFirst(7)) }
+            if line.hasPrefix("data: ") { payload += line.dropFirst(6) }
+        }
+        guard !payload.isEmpty,
+              let object = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else {
+            return nil
+        }
+        return (name, object)
+    }
+
+    /// One escaped line per event; gaps are reported for stderr.
+    public static func render(name: String, data: [String: Any]) -> (stdout: String, stderr: String) {
+        if name == "event-gap" {
+            return ("", "[event gap: from \(data["from"] ?? "?"), first available \(data["firstAvailable"] ?? "?")]\n")
+        }
+        var fields = ["\(data["sequence"] ?? "?")", "\(data["recordedAt"] ?? "-")", name]
+        for (key, label) in [("vmId", "vm"), ("runId", "run"), ("operationId", "op"), ("executionId", "exec"),
+                             ("transition", "transition"), ("errorCode", "error"), ("count", "count")] {
+            if let value = data[key] { fields.append("\(label)=\(value)") }
+        }
+        return (TerminalText.escape(fields.joined(separator: " ")) + "\n", "")
+    }
+}
+
 public enum FlagSpec {
     /// The VM spec described by `create` flags (validated by the caller).
     public static func make(_ command: ParsedCommand) -> [String: Any] {
@@ -117,6 +149,8 @@ public struct ParsedCommand: Equatable, Sendable {
     public var serial = false
     public var follow = false
     public var run: String?
+    /// `events` (W08B2).
+    public var vm: String?
 }
 
 public enum CLIUsageError: Error, Equatable {
@@ -127,7 +161,7 @@ public enum CLIArguments {
     public static let verbs: Set<String> = [
         "create", "list", "inspect", "start", "stop", "rm",
         "system-info", "system-start", "system-stop", "config-validate",
-        "image-pull", "image-list", "image-prune", "runtime-update", "logs",
+        "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime"]
 
@@ -161,6 +195,7 @@ public enum CLIArguments {
             case "--serial": command.serial = true
             case "--follow": command.follow = true
             case "--run": command.run = try next()
+            case "--vm": command.vm = try next()
             case "--image": command.image = try next()
             case "--catalog": command.catalog = try next()
             case "--profile": command.profile = try next()
@@ -212,6 +247,8 @@ public enum CLIArguments {
         case "runtime-update":
             try require(count == 1 && command.bundle != nil,
                         "runtime update VM --bundle DIGEST [--rollback]")
+        case "events":
+            try require(count == 0, "events [--vm VM] [--follow] [--json]")
         case "logs":
             try require(count == 1 && (command.execution != nil) != command.serial,
                         "logs VM (--execution ID | --serial) [--run ID] [--follow] [--json]")
@@ -226,14 +263,15 @@ public enum CLIArguments {
         try require(verb == "create" || creationFlags.allSatisfy { $0 == nil },
                     "image, profile, mode and resource flags apply to create")
         try require(command.registryLogin == nil || verb == "image-pull", "--registry-login applies to image pull")
-        try require(verb == "logs" || (command.execution == nil && !command.serial && !command.follow
-                                       && command.run == nil),
-                    "--execution, --serial, --follow and --run apply to logs")
+        try require(verb == "logs" || (command.execution == nil && !command.serial && command.run == nil),
+                    "--execution, --serial and --run apply to logs")
+        try require(!command.follow || ["logs", "events"].contains(verb), "--follow applies to logs and events")
+        try require(command.vm == nil || verb == "events", "--vm applies to events")
         return command
     }
 
     static func usage() -> CLIUsageError {
         .invalid("expected a command: create, list, inspect, start, stop, rm, system info|start|stop, " +
-                 "config validate, image pull|list|prune, runtime update, logs")
+                 "config validate, image pull|list|prune, runtime update, logs, events")
     }
 }

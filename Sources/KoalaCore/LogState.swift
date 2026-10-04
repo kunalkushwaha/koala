@@ -544,6 +544,13 @@ extension StateStore {
         return (events, first)
     }
 
+    /// The highest audit sequence ever assigned (AUTOINCREMENT never
+    /// reuses one), so a reader can tell "pruned" from "nothing yet".
+    public func auditHighWater() throws -> Int64 {
+        try database.rows("SELECT seq FROM sqlite_sequence WHERE name='audit_events';")
+            .first?.integer("seq") ?? 0
+    }
+
     public func pruneAudit(before: String) throws -> Int {
         Int(try database.execute("DELETE FROM audit_events WHERE retain_until<=?;", [.text(before)]))
     }

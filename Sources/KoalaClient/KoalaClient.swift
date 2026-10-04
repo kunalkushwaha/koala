@@ -278,14 +278,27 @@ public final class KoalaClient: Sendable {
         -> AsyncThrowingStream<Data, Error> {
         var parameters = query
         parameters["follow"] = "true"
-        let path = "/v1/vms/\(Self.segment(vmID))/logs?" + Self.encode(parameters)
+        return stream(path: "/v1/vms/\(Self.segment(vmID))/logs?" + Self.encode(parameters),
+                      headers: [:], framing: .ndjson)
+    }
+
+    /// Follows `GET /v1/events`: yields each SSE event block (without the
+    /// blank line), each bounded to 64 KiB.
+    public func followEvents(query: [String: String], lastEventID: String? = nil)
+        -> AsyncThrowingStream<Data, Error> {
+        stream(path: "/v1/events" + (query.isEmpty ? "" : "?" + Self.encode(query)),
+               headers: lastEventID.map { ["Last-Event-ID": $0] } ?? [:], framing: .sse)
+    }
+
+    private func stream(path: String, headers: [String: String], framing: LineStreamHandler.Framing)
+        -> AsyncThrowingStream<Data, Error> {
         let configuration = self.configuration
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     try Self.verifySocket(configuration.socket)
                     let group = MultiThreadedEventLoopGroup.singleton
-                    let lines = LineStreamHandler(continuation: continuation, maximumLineBytes: 1 << 20,
+                    let lines = LineStreamHandler(continuation: continuation, framing: framing,
                                                   maximumErrorBytes: configuration.maximumBodyBytes)
                     let channel = try await ClientBootstrap(group: group)
                         .connectTimeout(configuration.connectTimeout)
@@ -296,6 +309,7 @@ public final class KoalaClient: Sendable {
                     var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path)
                     head.headers.add(name: "Host", value: "koala")
                     head.headers.add(name: "Connection", value: "close")
+                    for (name, value) in headers { head.headers.add(name: name, value: value) }
                     channel.write(HTTPClientRequestPart.head(head), promise: nil)
                     try await channel.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
                     try await withTaskCancellationHandler {
@@ -395,19 +409,23 @@ private final class ResponseCollector: ChannelInboundHandler, @unchecked Sendabl
 }
 
 
-/// Splits a streamed (chunked) body into JSON lines for `followLogs`.
+/// Splits a streamed (chunked) body into NDJSON lines or SSE event blocks.
 private final class LineStreamHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPClientResponsePart
+    enum Framing { case ndjson, sse }
+
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
-    private let maximumLineBytes: Int
+    private let framing: Framing
+    private let maximumUnitBytes: Int
     private let maximumErrorBytes: Int
     private var status = 0
     private var buffer = Data()
     private var finished = false
 
-    init(continuation: AsyncThrowingStream<Data, Error>.Continuation,
-         maximumLineBytes: Int, maximumErrorBytes: Int) {
-        self.continuation = continuation; self.maximumLineBytes = maximumLineBytes
+    init(continuation: AsyncThrowingStream<Data, Error>.Continuation, framing: Framing,
+         maximumErrorBytes: Int) {
+        self.continuation = continuation; self.framing = framing
+        self.maximumUnitBytes = framing == .ndjson ? 1 << 20 : 64 << 10
         self.maximumErrorBytes = maximumErrorBytes
     }
 
@@ -429,18 +447,20 @@ private final class LineStreamHandler: ChannelInboundHandler, @unchecked Sendabl
                 if buffer.count > maximumErrorBytes { finish(KoalaClientError.responseTooLarge, context) }
                 return
             }
-            while let newline = buffer.firstIndex(of: 0x0a) {
-                let line = buffer[buffer.startIndex..<newline]
-                buffer.removeSubrange(buffer.startIndex...newline)
-                guard (try? JSONSerialization.jsonObject(with: Data(line))) is [String: Any] else {
+            let separator = Data(framing == .ndjson ? [0x0a] : [0x0a, 0x0a])
+            while let range = buffer.range(of: separator) {
+                let unit = Data(buffer[buffer.startIndex..<range.lowerBound])
+                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                if framing == .ndjson,
+                   !((try? JSONSerialization.jsonObject(with: unit)) is [String: Any]) {
                     finish(KoalaClientError.malformedResponse("invalid log line"), context); return
                 }
-                continuation.yield(Data(line))
+                continuation.yield(unit)
             }
-            if buffer.count > maximumLineBytes { finish(KoalaClientError.responseTooLarge, context) }
+            if buffer.count > maximumUnitBytes { finish(KoalaClientError.responseTooLarge, context) }
         case .end:
             if status == 200 {
-                finish(buffer.isEmpty ? nil : KoalaClientError.malformedResponse("unterminated line"), context)
+                finish(buffer.isEmpty ? nil : KoalaClientError.malformedResponse("unterminated stream unit"), context)
             } else {
                 finish(KoalaClient.apiError(KoalaHTTPResponse(status: status, headers: [:], body: buffer)), context)
             }

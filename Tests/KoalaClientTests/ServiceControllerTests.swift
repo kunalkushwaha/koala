@@ -152,3 +152,16 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
         #expect(throws: CLIUsageError.self, "\(bad)") { _ = try CLIArguments.parse(bad) }
     }
 }
+
+@Test func eventBlocksParseAndRenderEscaped() throws {
+    let block = Data("id: 7\nevent: operation.failed\ndata: {\"sequence\":7,\"recordedAt\":\"t\",\"kind\":\"operation.failed\",\"vmId\":\"vm-1\",\"errorCode\":\"X\\u001b[2J\"}".utf8)
+    let (name, data) = try #require(EventRenderer.parse(block))
+    #expect(name == "operation.failed" && data["vmId"] as? String == "vm-1")
+    let (out, err) = EventRenderer.render(name: name, data: data)
+    #expect(err.isEmpty && out.hasPrefix("7 t operation.failed vm=vm-1") && !out.contains("\u{1b}"))
+    #expect(EventRenderer.parse(Data(": heartbeat".utf8)) == nil)
+    let gap = try #require(EventRenderer.parse(Data("event: event-gap\ndata: {\"from\":2,\"firstAvailable\":9}".utf8)))
+    #expect(EventRenderer.render(name: gap.name, data: gap.data).stderr == "[event gap: from 2, first available 9]\n")
+    #expect(try CLIArguments.parse(["events", "--vm", "box", "--follow"]).vm == "box")
+    #expect(throws: CLIUsageError.self) { _ = try CLIArguments.parse(["list", "--vm", "box"]) }
+}

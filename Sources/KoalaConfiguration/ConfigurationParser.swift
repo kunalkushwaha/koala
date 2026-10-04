@@ -349,15 +349,33 @@ public enum ConfigurationParser {
         }
         var secretDestinations = Set<String>()
         var secretVariables = Set<String>()
+        let processVariables = Set((spec.process.environment ?? [:]).keys)
         for (index, secret) in spec.secrets.enumerated() {
+            let name: String
+            switch secret {
+            case .file(let value, _), .environment(let value, _): name = value
+            }
+            // The Keychain store cannot hold every schema-valid name (W06A).
+            guard GuestSecretRules.validName(name) else {
+                throw issue(pointer + "/secrets/\(index)/name", "Secret name is not storable.")
+            }
             switch secret {
             case .file(_, let destination):
                 try normalizedAbsolutePath(destination, pointer: pointer + "/secrets/\(index)/destination")
+                guard GuestSecretRules.validDestination(destination) else {
+                    throw issue(pointer + "/secrets/\(index)/destination",
+                                "Secret destination is reserved or invalid.")
+                }
                 guard secretDestinations.insert(destination).inserted else {
                     throw issue(pointer + "/secrets/\(index)/destination", "Secret destination is duplicated.")
                 }
                 mountDestinations.append((destination, pointer + "/secrets/\(index)/destination"))
             case .environment(_, let variable):
+                guard GuestSecretRules.validVariable(variable),
+                      !processVariables.contains(variable) else {
+                    throw issue(pointer + "/secrets/\(index)/variable",
+                                "Secret variable is reserved or already set by the process.")
+                }
                 guard secretVariables.insert(variable).inserted else {
                     throw issue(pointer + "/secrets/\(index)/variable", "Secret variable is duplicated.")
                 }

@@ -39,6 +39,12 @@ public enum ProductionWorkerProcess {
               bootstrap.descriptors["disk-lease"] == 8,
               bootstrap.descriptors["execution-listener"] == 9,
               bootstrap.descriptors["stream-listener"] == 10,
+              bootstrap.descriptors["secret-input"].map({ $0 == 11 }) ?? true,
+              Set(bootstrap.descriptors.keys).subtracting([
+                  "bootstrap-manifest", "auth-secret", "serial-output", "event-output",
+                  "control-listener", "disk-lease", "execution-listener", "stream-listener",
+                  "secret-input",
+              ]).isEmpty,
               secret.count == 32 else {
             throw RuntimeProcessError.invalidConfiguration("inherited worker identity")
         }
@@ -125,9 +131,24 @@ public enum ProductionWorkerProcess {
                 catch { return }
             }
         }
-        do { _ = try await worker.start() }
+        // Secret values arrive only on the anonymous `secret-input` pipe,
+        // read before boot and never written anywhere.
+        var secrets: GuestSecretMaterial?
+        if bootstrap.descriptors["secret-input"] != nil {
+            do {
+                secrets = try GuestSecretInput.read(expected: GuestSecretBinding(
+                    vmID: bootstrap.vmId, runID: bootstrap.runId,
+                    specGeneration: bootstrap.specGeneration))
+            } catch {
+                // A fixed code: the error never reaches the journal.
+                await worker.failBeforeBoot(code: "SECRET_INPUT_INVALID")
+                await awaitObservedFailure(completion)
+                throw RuntimeProcessError.invalidConfiguration("secret input")
+            }
+        }
+        do { _ = try await worker.start(secrets: secrets) }
         catch {
-            await completion.resolve(.bootFailure)
+            await awaitObservedFailure(completion)
             throw error
         }
         switch await completion.wait() {
@@ -136,6 +157,18 @@ public enum ProductionWorkerProcess {
         case .stopped, .bootFailure:
             break
         }
+    }
+
+    /// After a failed start, stays reachable until the manager's status poll
+    /// has observed the stopped phase (the control loop then resolves), so
+    /// the start is recorded as a confirmed boot failure; bounded at 10 s.
+    private static func awaitObservedFailure(_ completion: WorkerProcessCompletion) async {
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(10))
+            await completion.resolve(.bootFailure)
+        }
+        _ = await completion.wait()
+        timeout.cancel()
     }
 
     private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure }

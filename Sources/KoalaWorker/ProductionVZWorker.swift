@@ -883,8 +883,37 @@ public actor ProductionVZWorker {
             streamHub: workerStreamHub)
     }
 
-    public func start(network: WorkerNetworkAttachment? = nil) async throws -> WorkerObservation {
-        guard phase == .starting, journal.highWater == 0 else {
+    /// Ends a start that cannot proceed before any VM exists. Only the fixed
+    /// `code` is journaled; the worker reports stopped.
+    @discardableResult
+    public func failBeforeBoot(code: String) -> WorkerObservation {
+        guard phase == .starting else { return observation() }
+        _ = try? journal.append(kind: "boot-failed", payload: ["code": code], durable: true)
+        termination = WorkerTerminationEvidence(
+            confirmed: true, forced: false, observedState: "absent",
+            serialBytes: 0, serialDiscardedBytes: 0)
+        phase = .stopped
+        _ = try? journal.append(kind: "stopped", payload: ["forced": "false"], durable: true)
+        resolveStopWaiters(termination!)
+        return observation()
+    }
+
+    /// Starts the VM. A run whose spec names secrets passes the material the
+    /// worker read from `secret-input`; only its entry count is journaled.
+    public func start(network: WorkerNetworkAttachment? = nil,
+                      secrets: GuestSecretMaterial? = nil) async throws -> WorkerObservation {
+        guard phase == .starting else {
+            throw WorkerError.invalidPhase(phase.rawValue)
+        }
+        if let secrets, !secrets.isEmpty {
+            try journal.append(kind: "secrets-received", payload: ["count": "\(secrets.count)"],
+                               durable: true)
+            // Guest delivery is W06B2; never start a VM without its secrets.
+            secrets.clear()
+            failBeforeBoot(code: "SECRET_DELIVERY_UNSUPPORTED")
+            throw WorkerError.invalidPlan("secret delivery unsupported")
+        }
+        guard journal.highWater == 0 else {
             throw WorkerError.invalidPhase(phase.rawValue)
         }
         if let network, !network.activated {

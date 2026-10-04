@@ -71,6 +71,9 @@ let package = Package(
             name: "koala-guest-transfer-fixture",
             targets: ["KoalaGuestTransferFixture"]),
         .executable(
+            name: "koala-secret-delivery-fixture",
+            targets: ["KoalaSecretDeliveryFixture"]),
+        .executable(
             name: "koala-stream-fixture",
             targets: ["KoalaStreamFixture"]),
         .executable(
@@ -170,7 +173,7 @@ let package = Package(
         .target(
             name: "KoalaWorker",
             dependencies: [
-                "KoalaAPI", "KoalaNetwork",
+                "KoalaAPI", "KoalaCore", "KoalaNetwork",
                 .product(name: "Containerization", package: "containerization"),
                 .product(name: "ContainerizationExtras", package: "containerization"),
             ],
@@ -302,6 +305,14 @@ let package = Package(
             name: "KoalaGuestExecutionFixture",
             dependencies: [
                 "KoalaWorker",
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
+        .executableTarget(
+            name: "KoalaSecretDeliveryFixture",
+            dependencies: [
+                "KoalaCore", "KoalaManager", "KoalaResources", "KoalaRuntime", "KoalaWorker",
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]

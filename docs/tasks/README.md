@@ -140,6 +140,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W06](W06.md) | Explicit guest secrets and host credential isolation | [C03](C03.md), [W01](W01.md) |
 | [W06A](W06A.md) | Named-secret Keychain store and metadata API | [C03](C03.md), [C02](C02.md) |
 | [W06B](W06B.md) | Memory-only secret resolution and guest delivery | [W06A](W06A.md), [C09](C09.md), [W01](W01.md) |
+| [W06B1](W06B1.md) | Secret resolution and private manager-to-worker delivery | [W06A](W06A.md), [C09](C09.md), [W01](W01.md) |
+| [W06B2](W06B2.md) | Guest secret delivery on real lean and full guests | [W06B1](W06B1.md) |
 | [W06C](W06C.md) | Real secret isolation and zero-secret guest proof | [W06B](W06B.md), [W01C](W01C.md), [F09](F09.md) |
 | [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md), [W02B](W02B.md) |
 | [W07A](W07A.md) | Strict configuration parsing and normalization | [F10](F10.md), [C01](C01.md) |

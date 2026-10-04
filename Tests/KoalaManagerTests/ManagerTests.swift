@@ -48,8 +48,15 @@ private actor FakeRuntime: WorkerRuntimeManaging {
         self.handle = handle; self.lookup = .found(handle)
     }
 
+    private(set) var launchedSecrets: [(GuestSecretReference, [UInt8])]?
+
     func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
         launchCount += 1
+        launchedSecrets = request.secrets.map { material in
+            material.references.indices.map { index in
+                (material.references[index], material.withValue(at: index) { [UInt8]($0) })
+            }
+        }
         if let launchFailure { throw launchFailure }
         return handle
     }
@@ -865,4 +872,102 @@ private func startWithMutatedShare(
     #expect(await value.runtime.releasedScratch == ["run-scratch"])
     _ = await value.manager.recover()
     #expect(await value.runtime.reconciledKeeping.last == [])
+}
+
+
+private actor CountingSecretResolver: GuestSecretResolving {
+    private(set) var requested: [[String]] = []
+    let missing: Set<String>
+
+    init(missing: Set<String> = []) { self.missing = missing }
+
+    func resolve(_ references: [GuestSecretReference]) async throws -> GuestSecretMaterial {
+        requested.append(references.map(\.name))
+        return try await NamedGuestSecretResolver { name in
+            if self.missing.contains(name) { throw CocoaError(.fileNoSuchFile) }
+            return Data("value-of-\(name)".utf8)
+        }.resolve(references)
+    }
+}
+
+private func startWithSecrets(
+    _ label: String, secrets: [[String: String]]?, resolver: CountingSecretResolver?
+) async throws -> (error: Error?, runtime: FakeRuntime, runExists: Bool) {
+    let root = try temporaryRoot(label)
+    defer { try? FileManager.default.removeItem(at: root) }
+    var object: [String: Any] = ["name": label]
+    if let secrets { object["secrets"] = secrets }
+    let spec = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    let store = try StateStore(root: root.appendingPathComponent("state"))
+    _ = try await store.createVM(VMCreation(
+        id: label, name: label, mode: .environment, cleanupPolicy: .retain,
+        normalizedSpec: spec, imageDigest: "sha256:image", runtimeDigest: "sha256:runtime",
+        profileID: "lean-v1", operationID: "create-\(label)", createdAt: fixedTime))
+    _ = try await store.completeCreation(
+        vmID: label, operationID: "create-\(label)", completedAt: fixedTime)
+    let handle = ManagedWorkerHandle(
+        runID: "run-\(label)", workerInstanceID: "worker-\(label)", pid: 4321,
+        processStartIdentity: "4321:1", controlSocket: root.appendingPathComponent("w.sock"),
+        journal: root.appendingPathComponent("j.jsonl"),
+        reconnectSecret: Data(repeating: 7, count: 32))
+    let runtime = FakeRuntime(handle: handle)
+    let manager = LifecycleManager(
+        store: store,
+        admission: try ResourceAdmissionController(
+            store: store, root: root, sampler: FixedSampler(), budget: testBudget()),
+        runtime: runtime,
+        control: FakeControl(
+            status: response(run: handle.runID, worker: handle.workerInstanceID,
+                             phase: .ready, highWater: 2),
+            stop: response(run: handle.runID, worker: handle.workerInstanceID,
+                           phase: .stopped, highWater: 2)),
+        journal: FakeJournal(records: records(["starting", "ready"])),
+        configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
+        secrets: resolver)
+    var failure: Error?
+    do {
+        _ = try await manager.start(ManagerStartRequest(
+            run: runRequest(label), expectedFilesystemDevice: 7))
+    } catch { failure = error }
+    let runExists = (try? await store.run(id: "run-\(label)")) != nil
+    return (failure, runtime, runExists)
+}
+
+@Test func secretsResolveBeforeAdmissionAndOnlyWhenNamed() async throws {
+    let references: [[String: String]] = [
+        ["name": "db-token", "mode": "file", "destination": "/run/secrets/db"],
+        ["name": "api.key", "mode": "environment", "variable": "API_KEY"],
+    ]
+    // A secret-free start looks nothing up and launches with no secrets.
+    let quiet = CountingSecretResolver()
+    let free = try await startWithSecrets("secret-free", secrets: nil, resolver: quiet)
+    #expect(free.error == nil && free.runExists)
+    #expect(await quiet.requested.isEmpty)
+    #expect(await free.runtime.launchCount == 1)
+    #expect(await free.runtime.launchedSecrets == nil)
+
+    // Named secrets are resolved in spec order and reach the launch only.
+    let resolver = CountingSecretResolver()
+    let named = try await startWithSecrets("secret-named", secrets: references, resolver: resolver)
+    #expect(named.error == nil)
+    #expect(await resolver.requested == [["db-token", "api.key"]])
+    let launched = try #require(await named.runtime.launchedSecrets)
+    #expect(launched.map(\.0) == [
+        GuestSecretReference(name: "db-token", target: .file(destination: "/run/secrets/db")),
+        GuestSecretReference(name: "api.key", target: .environment(variable: "API_KEY")),
+    ])
+    #expect(launched.map { String(decoding: $0.1, as: UTF8.self) }
+        == ["value-of-db-token", "value-of-api.key"])
+
+    // A missing value or an absent resolver fails before any run exists.
+    for (label, candidate) in [("secret-missing", CountingSecretResolver(missing: ["api.key"])),
+                               ("secret-unwired", nil)] {
+        let result = try await startWithSecrets(label, secrets: references, resolver: candidate)
+        guard case .grantRequired(let detail)? = result.error as? ManagerError else {
+            Issue.record("\(label): expected GRANT_REQUIRED, got \(String(describing: result.error))")
+            continue
+        }
+        #expect(!detail.contains("value-of"), "\(label)")
+        #expect(await result.runtime.launchCount == 0 && !result.runExists, "\(label)")
+    }
 }

@@ -1,0 +1,63 @@
+#!/bin/bash
+# W06B1: secret resolution before admission and private manager-to-worker
+# delivery through the real signed worker under sandbox-exec.
+set -euo pipefail
+umask 077
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+F02="${KOALA_F02_ARTIFACTS:-$ROOT/.artifacts/f02/runtime}"
+TOKEN="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$TOKEN"
+EVIDENCE="$ROOT/.artifacts/w06b1/evidence/$STAMP"
+BUILD="${KOALA_W06B1_BUILD:-$ROOT/.artifacts/w02c/build}"
+STAGING="$ROOT/.artifacts/w06b1/r/${TOKEN:0:8}"
+mkdir -p "$EVIDENCE" "$STAGING"
+chmod 700 "$EVIDENCE" "$STAGING"
+export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/w06b1/clang-module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/w06b1/swiftpm-module-cache"
+RUNTIME_ROOT=""
+cleanup() {
+  pkill -f -- "--run-dir /tmp/koala-w06b1-" >/dev/null 2>&1 || true
+  if [[ -n "$RUNTIME_ROOT" && "$RUNTIME_ROOT" == /tmp/koala-w06b1-* ]]; then rm -rf "$RUNTIME_ROOT"; fi
+}
+trap cleanup EXIT INT TERM
+
+for filter in KoalaConfigurationTests KoalaWorkerTests KoalaManagerTests KoalaSecretsTests KoalaRuntimeTests; do
+  swift test --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+    --filter "$filter" --no-parallel 2>&1 | tee "$EVIDENCE/$filter.txt"
+done
+swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  -c release --product koala-secret-delivery-fixture 2>&1 | tee "$EVIDENCE/release-build.txt"
+BIN="$STAGING/koala-secret-delivery-fixture"
+cp "$BUILD/arm64-apple-macosx/release/koala-secret-delivery-fixture" "$BIN"
+chmod 700 "$BIN"
+codesign --force --sign - --identifier dev.koala.secret-delivery-fixture \
+  --entitlements "$ROOT/config/koala-worker.entitlements" "$BIN"
+codesign --verify --strict --verbose=4 "$BIN" 2>"$EVIDENCE/codesign-verify.txt"
+
+# Canaries live outside the evidence tree, which is scanned for them.
+printf '{"db-token":"w06b1-canary-db-%s","api-key":"w06b1-canary-api-%s"}' \
+  "$(uuidgen)" "$(uuidgen)" >"$STAGING/canaries.json"
+"$BIN" suite "$EVIDENCE/suite" "$F02" "$STAGING/canaries.json" 2>&1 | tee "$EVIDENCE/suite.stdout"
+RUNTIME_ROOT="$(cat "$EVIDENCE/suite/runtime-root.txt")"
+python3 "$SCRIPT_DIR/validate_w06b1.py" "$EVIDENCE" "$RUNTIME_ROOT" "$STAGING/canaries.json" \
+  | tee "$EVIDENCE/validator.stdout"
+cleanup
+
+"$SCRIPT_DIR/test-w06a.sh" >"$EVIDENCE/w06a-regression.txt" 2>&1
+"$SCRIPT_DIR/test-c03.sh" >"$EVIDENCE/c03-regression.txt" 2>&1
+"$SCRIPT_DIR/test-w01c.sh" >"$EVIDENCE/w01c-regression.txt" 2>&1
+swift test --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  --no-parallel 2>&1 | tee "$EVIDENCE/full-swift-test.txt"
+swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  -c release 2>&1 | tee "$EVIDENCE/full-release-build.txt"
+python3 "$SCRIPT_DIR/generate-f10-contracts.py" --check | tee "$EVIDENCE/contract-check.txt"
+bash -n "$SCRIPT_DIR/test-w06b1.sh"
+PYTHONPYCACHEPREFIX="$ROOT/.artifacts/w06b1/pycache" python3 -m py_compile "$SCRIPT_DIR/validate_w06b1.py"
+git -C "$ROOT" diff --check
+printf 'static checks: pass\n' >"$EVIDENCE/static-checks.txt"
+sw_vers >"$EVIDENCE/sw-vers.txt"
+find "$EVIDENCE" -type f ! -name sha256-manifest.txt -print0 | sort -z | \
+  xargs -0 shasum -a 256 >"$EVIDENCE/sha256-manifest.txt"
+trap - EXIT INT TERM
+printf '%s\n' "$EVIDENCE"

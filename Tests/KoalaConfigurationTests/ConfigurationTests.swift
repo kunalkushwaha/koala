@@ -369,3 +369,40 @@ private func error(_ body: () throws -> Void) -> ConfigurationError? {
     #expect(error { _ = try ConfigurationParser.validate(Data("{} {}".utf8)) }?.code == "INVALID_JSON")
     #expect(error { _ = try ConfigurationParser.validate(Data(#"{"x":"\uD800"}"#.utf8)) }?.code == "INVALID_JSON")
 }
+
+@Test func secretReferencesMustBeStorableAndAvoidControlPaths() throws {
+    func issue(_ secrets: [[String: String]], environment: [String: String]? = nil) throws
+        -> ConfigurationError? {
+        var object = try vmObject()
+        var spec = try #require(object["spec"] as? [String: Any])
+        spec["secrets"] = secrets
+        if let environment {
+            var process = spec["process"] as? [String: Any] ?? [:]
+            process["environment"] = environment
+            spec["process"] = process
+        }
+        object["spec"] = spec
+        return error { _ = try ConfigurationParser.validate(try encode(object)) }
+    }
+    #expect(try issue([
+        ["name": "db.token-1_x", "mode": "file", "destination": "/run/secrets/db"],
+        ["name": "api", "mode": "environment", "variable": "API_KEY"],
+    ]) == nil)
+    let rejected: [([String: String], String)] = [
+        (["name": "team:token", "mode": "file", "destination": "/run/secrets/t"], "/spec/secrets/0/name"),
+        (["name": "t", "mode": "file", "destination": "/run/koala-control/t"], "/spec/secrets/0/destination"),
+        (["name": "t", "mode": "file", "destination": "/var/lib/koala/transfers/x"], "/spec/secrets/0/destination"),
+        (["name": "t", "mode": "file", "destination": "/var"], "/spec/secrets/0/destination"),
+        (["name": "t", "mode": "file", "destination": "/proc/self/environ"], "/spec/secrets/0/destination"),
+        (["name": "t", "mode": "file", "destination": "/run/secrets/a\tb"], "/spec/secrets/0/destination"),
+        (["name": "t", "mode": "environment", "variable": "PATH"], "/spec/secrets/0/variable"),
+        (["name": "t", "mode": "environment", "variable": "KOALA_RUN"], "/spec/secrets/0/variable"),
+    ]
+    for (secret, pointer) in rejected {
+        let found = try issue([secret])
+        #expect(found?.code == "INVALID_SPEC" && found?.pointer == pointer, "\(secret)")
+    }
+    let ambiguous = try issue([["name": "t", "mode": "environment", "variable": "TOKEN"]],
+                              environment: ["TOKEN": "plain"])
+    #expect(ambiguous?.pointer == "/spec/secrets/0/variable")
+}

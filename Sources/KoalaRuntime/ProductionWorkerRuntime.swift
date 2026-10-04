@@ -54,16 +54,43 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         var spawned = false
         var sources: [Int32] = []
         defer { for descriptor in sources where descriptor >= 0 { close(descriptor) } }
+        // The secret pipe's write end and encoded bundle; handed to the
+        // writer after spawn, otherwise closed and zeroed here.
+        var secretWrite: Int32 = -1
+        var secretBundle: [UInt8] = []
+        defer {
+            if secretWrite >= 0 { close(secretWrite) }
+            GuestSecretBundleCodec.zero(&secretBundle)
+        }
         do {
             guard request.spec.generation > 0,
                   let generation = UInt64(exactly: request.spec.generation) else {
                 throw RuntimeProcessError.invalidConfiguration("spec generation")
             }
-            let descriptors = [
+            var descriptors = [
                 "bootstrap-manifest": 3, "auth-secret": 4, "serial-output": 5,
                 "event-output": 6, "control-listener": 7, "disk-lease": 8,
                 "execution-listener": 9, "stream-listener": 10,
             ]
+            // Only a run whose spec names secrets has a secret descriptor.
+            var secretRead: Int32 = -1
+            if let material = request.secrets, !material.isEmpty {
+                secretBundle = try GuestSecretBundleCodec.encode(
+                    material, binding: GuestSecretBinding(
+                        vmID: request.vm.id, runID: request.run.id, specGeneration: generation))
+                var ends: [Int32] = [-1, -1]
+                guard pipe(&ends) == 0 else {
+                    throw RuntimeProcessError.process("create secret pipe")
+                }
+                sources.append(ends[0]); secretWrite = ends[1]
+                guard fcntl(ends[0], F_SETFD, FD_CLOEXEC) == 0,
+                      fcntl(ends[1], F_SETFD, FD_CLOEXEC) == 0,
+                      fcntl(ends[1], F_SETNOSIGPIPE, 1) == 0 else {
+                    throw RuntimeProcessError.process("configure secret pipe")
+                }
+                secretRead = ends[0]
+                descriptors["secret-input"] = Int(GuestSecretInput.descriptor)
+            }
             // The per-run profile names only this run's resources and grants.
             let profile = try WorkerSandboxProfile.make(
                 executable: configuration.executable, plan: plan,
@@ -119,7 +146,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             sources.append(contentsOf: inheritedSources)
             let inheritedStandardError = try RuntimeFiles.duplicate(standardErrorFD)
             sources.append(inheritedStandardError)
-            let mapping: [(Int32, Int32)] = [
+            var mapping: [(Int32, Int32)] = [
                 (inheritedStandardError, 2),
                 (inheritedSources[0], 3), (inheritedSources[1], 4),
                 (inheritedSources[2], 5), (inheritedSources[3], 6),
@@ -127,6 +154,11 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 (inheritedSources[6], 9),
                 (inheritedSources[7], 10),
             ]
+            if secretRead >= 0 {
+                let inheritedSecret = try RuntimeFiles.duplicate(secretRead)
+                sources.append(inheritedSecret)
+                mapping.append((inheritedSecret, GuestSecretInput.descriptor))
+            }
             // sandbox-exec applies the profile, then execs the worker in place,
             // so the PID, descriptors and ownership are the worker's own.
             let pid = try Self.spawn(
@@ -137,6 +169,16 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 ],
                 descriptors: mapping, temporaryDirectory: layout.temporaryDirectory)
             spawned = true
+            if secretWrite >= 0 {
+                // The worker holds the read end now; the parent's copies are
+                // closed by `sources` when launch returns.
+                GuestSecretWriter.start(
+                    descriptor: secretWrite, bytes: secretBundle,
+                    delay: configuration.secretDeliveryDelay,
+                    deadline: configuration.secretDeliveryDeadline)
+                secretWrite = -1
+                GuestSecretBundleCodec.zero(&secretBundle)
+            }
             Self.reapEventually(pid)
             guard let processStartIdentity = try identityReader.identity(pid: pid) else {
                 throw RuntimeProcessError.process("spawned process disappeared")
@@ -307,5 +349,50 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             _ = unlink(url.path)
         }
         _ = rmdir(layout.directory.path)
+    }
+}
+
+/// Writes an encoded secret bundle to the worker's pipe off the lifecycle
+/// actor: nonblocking, within a deadline, then closes and zeroes. A partial
+/// write leaves the worker a truncated bundle, which it rejects.
+enum GuestSecretWriter {
+    static func start(descriptor: Int32, bytes: [UInt8], delay: Duration, deadline: Duration) {
+        let box = SecretBytes(bytes)
+        Thread.detachNewThread {
+            defer { close(descriptor); box.clear() }
+            if delay > .zero {
+                Thread.sleep(forTimeInterval: Double(delay.components.seconds)
+                    + Double(delay.components.attoseconds) / 1e18)
+            }
+            let flags = fcntl(descriptor, F_GETFL)
+            guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { return }
+            let clock = ContinuousClock()
+            let end = clock.now + deadline
+            var offset = 0
+            while offset < box.count {
+                let remaining = end - clock.now
+                guard remaining > .zero else { return }
+                var request = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+                let ready = poll(&request, 1, Int32(min(remaining.components.seconds * 1000 + 1, 1_000)))
+                if ready < 0, errno == EINTR { continue }
+                guard ready >= 0 else { return }
+                if ready == 0 { continue }
+                guard request.revents & Int16(POLLOUT) != 0 else { return }
+                let written = box.write(descriptor, from: offset)
+                if written < 0, errno == EAGAIN || errno == EINTR { continue }
+                guard written > 0 else { return }
+                offset += written
+            }
+        }
+    }
+
+    private final class SecretBytes: @unchecked Sendable {
+        private var bytes: [UInt8]
+        init(_ bytes: [UInt8]) { self.bytes = bytes }
+        var count: Int { bytes.count }
+        func write(_ descriptor: Int32, from offset: Int) -> Int {
+            bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
+        }
+        func clear() { GuestSecretBundleCodec.zero(&bytes) }
     }
 }

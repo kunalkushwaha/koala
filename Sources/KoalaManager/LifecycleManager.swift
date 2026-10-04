@@ -14,6 +14,7 @@ public actor LifecycleManager {
     private let configuration: ManagerConfiguration
     private var busyVMs: Set<String> = []
     private var monitoredPrimaryRuns: Set<String> = []
+    private let secrets: (any GuestSecretResolving)?
 
     public init(
         store: StateStore, admission: ResourceAdmissionController,
@@ -22,12 +23,14 @@ public actor LifecycleManager {
         journal: any WorkerJournalReading = StrictWorkerJournalReader(),
         primary: (any PrimaryExecutionLaunching)? = nil,
         cleanup: (any JobCleanupScheduling)? = nil,
-        configuration: ManagerConfiguration = ManagerConfiguration()
+        configuration: ManagerConfiguration = ManagerConfiguration(),
+        secrets: (any GuestSecretResolving)? = nil
     ) {
         self.store = store; self.admission = admission; self.runtime = runtime
         self.control = control; self.journal = journal; self.primary = primary
         self.cleanup = cleanup
         self.configuration = configuration
+        self.secrets = secrets
     }
 
     public func start(_ request: ManagerStartRequest) async throws -> VMSnapshot {
@@ -47,17 +50,29 @@ public actor LifecycleManager {
             throw ManagerError.grantRequired(error.description)
         }
         defer { for share in heldShares { share.close() } }
+        // Secret values are resolved before any run exists. A secret-free
+        // spec performs no lookup and launches with no secret descriptor.
+        // The same spec snapshot binds the secrets and the launch.
+        let spec = try await store.currentSpec(vmID: request.run.vmID)
+        let references = try SpecSecretReferences.from(normalizedJSON: spec.normalizedJSON)
+        var material: GuestSecretMaterial?
+        if !references.isEmpty {
+            guard let secrets else {
+                throw ManagerError.grantRequired("secret resolution is unavailable")
+            }
+            material = try await secrets.resolve(references)
+        }
+        defer { material?.clear() }
         _ = try await admission.admitRun(
             request.run, expectedFilesystemDevice: request.expectedFilesystemDevice)
         let run = try await store.run(id: request.run.id)
         let vm = try await store.vm(id: request.run.vmID)
-        let spec = try await store.currentSpec(vmID: request.run.vmID)
         let handle: ManagedWorkerHandle
         do {
             handle = try await runtime.launch(
                 WorkerLaunchRequest(
                     vm: vm, run: run, spec: spec,
-                    shareGrants: heldShares.map(\.record)))
+                    shareGrants: heldShares.map(\.record), secrets: material))
         } catch is CancellationError {
             try await cancelAdmittedStart(run: run, knownHandle: nil)
             throw CancellationError()

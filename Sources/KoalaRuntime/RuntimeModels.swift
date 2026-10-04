@@ -23,11 +23,19 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
     public let runtimeRoot: URL
     public let executable: URL
     public let codeIdentifier: String
+    /// The `secret-input` write deadline (W06B1).
+    public let secretDeliveryDeadline: Duration
+    /// Testing only: a pause before the secret write begins.
+    public let secretDeliveryDelay: Duration
 
-    public init(runtimeRoot: URL, executable: URL, codeIdentifier: String) {
+    public init(runtimeRoot: URL, executable: URL, codeIdentifier: String,
+                secretDeliveryDeadline: Duration = .seconds(10),
+                secretDeliveryDelay: Duration = .zero) {
         self.runtimeRoot = runtimeRoot
         self.executable = executable
         self.codeIdentifier = codeIdentifier
+        self.secretDeliveryDeadline = secretDeliveryDeadline
+        self.secretDeliveryDelay = secretDeliveryDelay
     }
 }
 

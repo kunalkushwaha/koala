@@ -59,12 +59,23 @@ public struct WorkerLaunchRequest: Sendable, Equatable {
     public let spec: VMCurrentSpecSnapshot
     /// Share grants revalidated by the manager immediately before this launch.
     public let shareGrants: [ShareGrantRecord]
+    /// Secret values resolved for this launch; nil for a secret-free spec.
+    /// Delivered only through the worker's `secret-input` pipe.
+    public let secrets: GuestSecretMaterial?
 
     public init(
         vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
-        shareGrants: [ShareGrantRecord] = []
+        shareGrants: [ShareGrantRecord] = [], secrets: GuestSecretMaterial? = nil
     ) {
         self.vm = vm; self.run = run; self.spec = spec; self.shareGrants = shareGrants
+        self.secrets = secrets
+    }
+
+    /// Values never take part in equality; only the references do.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.vm == rhs.vm && lhs.run == rhs.run && lhs.spec == rhs.spec
+            && lhs.shareGrants == rhs.shareGrants
+            && lhs.secrets?.references == rhs.secrets?.references
     }
 }
 

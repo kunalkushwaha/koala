@@ -165,8 +165,9 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
                 controlPath = runtimeRoot.url.standardizedFileURL.path
                 controlIdentity = Self.identity(runtimeRoot)
             } else {
-                rootPath = runtimeRoot.url.standardizedFileURL.path
-                rootIdentity = Self.identity(runtimeRoot)
+                let clone = try Self.cloneRuntimeRoot(
+                    runtimeRoot, directory: scratchLayout.directory)
+                rootPath = clone.path; rootIdentity = clone.identity
                 controlPath = nil; controlIdentity = nil
             }
         case .full:
@@ -180,8 +181,8 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             try bundles.revalidate(artifact: writable, in: bundle)
             initialPath = disk.url.path
             initialIdentity = Self.identity(disk.identity)
-            rootPath = root.url.standardizedFileURL.path
-            rootIdentity = Self.identity(root)
+            let clone = try Self.cloneRuntimeRoot(root, directory: scratchLayout.directory)
+            rootPath = clone.path; rootIdentity = clone.identity
             controlPath = nil; controlIdentity = nil
             let scratch = try Self.cloneControlWritable(
                 writable, directory: scratchLayout.directory)
@@ -337,12 +338,45 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             device: value.device, inode: value.inode, sizeBytes: value.sizeBytes)
     }
 
+    /// Containerization attaches the container rootfs to VZ writable and
+    /// remounts it read-only in the guest, so a shared, content-addressed
+    /// runtime image is never attached directly: each run gets its own clone.
+    private static func cloneRuntimeRoot(
+        _ artifact: VerifiedRuntimeArtifact, directory: URL
+    ) throws -> (path: String, identity: WorkerFileIdentity) {
+        try ensureScratchDirectory(directory)
+        let destination = directory.appendingPathComponent("runtime-root.ext4")
+        guard clonefile(artifact.url.path, destination.path, 0) == 0,
+              chmod(destination.path, 0o600) == 0 else {
+            let saved = errno
+            _ = unlink(destination.path)
+            throw RuntimeProcessError.process("runtime root clone errno \(saved)")
+        }
+        var value = stat()
+        guard lstat(destination.path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
+              value.st_uid == geteuid(), Int64(value.st_size) == artifact.identity.sizeBytes else {
+            _ = unlink(destination.path)
+            throw RuntimeProcessError.unsafeRuntimePath("runtime root clone identity")
+        }
+        return (destination.standardizedFileURL.path, WorkerFileIdentity(
+            device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
+            sizeBytes: Int64(value.st_size)))
+    }
+
+    private static func ensureScratchDirectory(_ directory: URL) throws {
+        if mkdir(directory.path, 0o700) == 0 { return }
+        var value = stat()
+        guard errno == EEXIST, lstat(directory.path, &value) == 0,
+              (value.st_mode & S_IFMT) == S_IFDIR, value.st_uid == geteuid(),
+              value.st_mode & 0o077 == 0 else {
+            throw RuntimeProcessError.unsafeRuntimePath("runtime scratch directory")
+        }
+    }
+
     private static func cloneControlWritable(
         _ template: VerifiedRuntimeArtifact, directory: URL
     ) throws -> URL {
-        guard mkdir(directory.path, 0o700) == 0 else {
-            throw RuntimeProcessError.unsafeRuntimePath("control scratch directory")
-        }
+        try ensureScratchDirectory(directory)
         let destination = directory.appendingPathComponent("control-writable.ext4")
         guard clonefile(template.url.path, destination.path, 0) == 0,
               chmod(destination.path, 0o600) == 0 else {

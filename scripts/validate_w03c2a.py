@@ -10,6 +10,10 @@ import sys
 import uuid
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -35,7 +39,7 @@ def open_database(path: Path) -> sqlite3.Connection:
 
 
 def validate_database(database: sqlite3.Connection, checks: Checks, label: str):
-    checks.require(database.execute("pragma user_version").fetchone()[0] == 5,
+    checks.require(database.execute("pragma user_version").fetchone()[0] == CURRENT_SCHEMA,
                    f"{label} schema is not v5")
     checks.require(database.execute("pragma integrity_check").fetchone()[0] == "ok"
                    and not database.execute("pragma foreign_key_check").fetchall(),

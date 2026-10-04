@@ -5,6 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -37,7 +41,7 @@ def main():
     binary = Path(sys.argv[2]).resolve()
     report = load_json(evidence / "hardware" / "report.json")
     checks = Checks()
-    checks.require(report["schemaVersion"] == 5, "schema version")
+    checks.require(report["schemaVersion"] == CURRENT_SCHEMA, "schema version")
     checks.require(binary.is_file(), "signed fixture missing")
     database = Path(report["stateDatabasePath"])
     checks.require(database.is_file(), "state database missing")

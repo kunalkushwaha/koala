@@ -8,6 +8,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -28,7 +32,7 @@ def database(root: Path) -> sqlite3.Connection:
 def validate_store(root: Path, report: dict, checks: Checks):
     db = database(root)
     try:
-        checks.require(db.execute("pragma user_version").fetchone()[0] == 5,
+        checks.require(db.execute("pragma user_version").fetchone()[0] == CURRENT_SCHEMA,
                        f"{root.name} schema changed")
         checks.require(db.execute("pragma integrity_check").fetchone()[0] == "ok"
                        and not db.execute("pragma foreign_key_check").fetchall(),

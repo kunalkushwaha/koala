@@ -260,6 +260,16 @@ private final class ResolverFixture: @unchecked Sendable {
     }
 }
 
+/// A shared runtime image is never attached directly: the plan names a
+/// per-run clone with the same bytes and a different inode.
+private func expectPerRunRootClone(_ plan: WorkerLaunchPlan, run: String) throws {
+    #expect(plan.rootFilesystemPath.hasSuffix("/scratch/\(run)/runtime-root.ext4"))
+    #expect(try WorkerFileIdentity.capture(path: plan.rootFilesystemPath)
+        == plan.rootFilesystemIdentity)
+    var status = stat()
+    #expect(lstat(plan.rootFilesystemPath, &status) == 0 && status.st_mode & 0o777 == 0o600)
+}
+
 @Test func leanResolverBindsSignedArtifactsGenerationResourcesAndC05Disk() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "a")
@@ -268,7 +278,7 @@ private final class ResolverFixture: @unchecked Sendable {
     #expect(plan.profile == .lean && plan.runtimeDigest == digest)
     #expect(plan.cpuCount == 1 && plan.memoryMiB == 384 && plan.bootTimeoutSeconds == 30)
     #expect(plan.initialFilesystemPath.contains("/blobs/sha256/"))
-    #expect(plan.rootFilesystemPath.contains("/blobs/sha256/"))
+    try expectPerRunRootClone(plan, run: "run-lean")
     #expect(plan.writableFilesystemPath.hasSuffix("/vms/vm-lean/writable.ext4"))
     #expect(try WorkerFileIdentity.capture(path: plan.kernelPath) == plan.kernelIdentity)
     #expect(try WorkerFileIdentity.capture(path: plan.writableFilesystemPath)
@@ -365,7 +375,7 @@ private final class ResolverFixture: @unchecked Sendable {
     let plan = try await fixture.resolver(profile: .full).resolve(request)
     #expect(plan.profile == .full && plan.cpuCount == 2 && plan.memoryMiB == 1024)
     #expect(plan.initialFilesystemPath.hasSuffix("/vms/vm-full/writable.ext4"))
-    #expect(plan.rootFilesystemPath.contains("/blobs/sha256/"))
+    try expectPerRunRootClone(plan, run: "run-full")
     #expect(plan.writableFilesystemPath.hasSuffix("/run-full/control-writable.ext4"))
     #expect(plan.initialFilesystemIdentity != plan.writableFilesystemIdentity)
     let bundle = try RuntimeBundleStore(

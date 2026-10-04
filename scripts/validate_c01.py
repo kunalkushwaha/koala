@@ -11,6 +11,10 @@ import stat
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 ROOT = Path(__file__).resolve().parent.parent
 SENTINEL = b"KOALA-C01-MUST-NOT-PERSIST-SECRET"
@@ -66,7 +70,7 @@ def main() -> int:
     checks.require(report["migrationVersionAfterCrash"] == 0
                    and report["migrationTablesAfterCrash"] == 0,
                    "interrupted migration did not roll back")
-    checks.require(report["migratedVersion"] == 5 and report["migrationBackupCount"] == 2,
+    checks.require(report["migratedVersion"] == CURRENT_SCHEMA and report["migrationBackupCount"] == 2,
                    "migration recovery/backup count wrong")
     checks.require(report["unsupportedDowngradeExit"] == 74,
                    "newer schema was not rejected")

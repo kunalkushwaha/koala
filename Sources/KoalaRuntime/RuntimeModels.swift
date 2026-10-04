@@ -84,6 +84,12 @@ public struct RuntimeLayout: Sendable, Equatable {
     public var socket: URL { directory.appendingPathComponent("control.sock") }
     public var executionSocket: URL { directory.appendingPathComponent("execution.sock") }
     public var streamSocket: URL { directory.appendingPathComponent("stream.sock") }
+    public var sandboxProfile: URL { directory.appendingPathComponent("sandbox.sb") }
+    /// The worker's standard error; it is written only on fatal startup errors.
+    public var workerStandardError: URL { directory.appendingPathComponent("worker.stderr") }
+    public var temporaryDirectory: URL {
+        directory.appendingPathComponent("tmp", isDirectory: true)
+    }
 
     private static func validIdentity(_ value: String) -> Bool {
         guard !value.isEmpty, value.utf8.count <= 128,

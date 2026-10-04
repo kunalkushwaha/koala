@@ -110,6 +110,17 @@ and `sandbox-exec` are deprecated, R02 must repeat this exact boundary with the
 Developer ID signed, hardened and notarized package; failure reopens the worker
 sandbox architecture before release.
 
+Production adopts this in [W05A2](tasks/W05A2.md): the manager generates the
+profile from the run's launch plan and revalidated share grants, binds its
+SHA-256 into the worker bootstrap, and launches the worker through
+`sandbox-exec`. The worker refuses to run unless it is sandboxed by exactly
+that profile. Disk images get read access, `file-ioctl` and extension issuance
+on their exact paths, plus in-place writes only for writable images; images can
+never be created, renamed or unlinked. Containerization attaches a container
+rootfs to VZ writable and remounts it read-only in the guest, so a shared,
+content-addressed runtime image is never attached directly: each run boots from
+its own APFS clone.
+
 All processes still run as the controlling user. Until these sandbox profiles are validated, a same-UID process boundary provides crash containment but is not a proven filesystem security boundary after a host-process compromise. A sandbox incompatibility is a design gate, not grounds for describing an unsandboxed build as hardened. Protection against compromised macOS, its hypervisor, or the controlling developer is outside the agreed threat model.
 
 ## VM and workload model

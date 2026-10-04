@@ -1,0 +1,189 @@
+import Darwin
+import Foundation
+import KoalaCore
+@testable import KoalaRuntime
+import KoalaWorker
+import Testing
+
+private struct ProfileFixture {
+    let root: URL
+
+    init() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "koala-w05a2-\(UUID().uuidString.lowercased())")
+        try FileManager.default.createDirectory(
+            at: base, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(base.path, &buffer) != nil else { throw POSIXError(.ENOENT) }
+        root = URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
+    }
+
+    func file(_ name: String) throws -> URL {
+        let url = root.appendingPathComponent(name)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(FileManager.default.createFile(atPath: url.path, contents: Data("x".utf8)))
+        return url
+    }
+
+    func directory(_ name: String) throws -> URL {
+        let url = root.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func plan(profile: WorkerProfile, volumes: [WorkerVolumeFilesystem] = []) throws
+        -> WorkerLaunchPlan
+    {
+        let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
+        return WorkerLaunchPlan(
+            profile: profile, runtimeDigest: "sha256:" + String(repeating: "a", count: 64),
+            kernelPath: try file("blobs/kernel").path, kernelIdentity: identity,
+            initialFilesystemPath: try file(profile == .lean ? "blobs/init" : "vm/private").path,
+            initialFilesystemIdentity: identity,
+            rootFilesystemPath: try file("scratch/root").path, rootFilesystemIdentity: identity,
+            writableFilesystemPath: try file("vm/writable").path,
+            writableFilesystemIdentity: identity, volumeFilesystems: volumes)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+/// The literal lines inside the first `(allow <operations>` block.
+private func block(_ text: String, opening: String) -> [String] {
+    let lines = text.components(separatedBy: "\n")
+    guard let start = lines.firstIndex(of: opening) else { return [] }
+    var result: [String] = []
+    for line in lines[(start + 1)...] {
+        guard line.hasPrefix("  (literal ") || line.hasPrefix("  (subpath ") else { break }
+        result.append(line)
+        if line.hasSuffix("))") { break }
+    }
+    return result
+}
+
+@Test func profileClassifiesImagesByHypervisorAccess() throws {
+    let fixture = try ProfileFixture(); defer { fixture.remove() }
+    let roVolume = try fixture.file("volumes/ro")
+    let rwVolume = try fixture.file("volumes/rw")
+    let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
+    let lean = try fixture.plan(profile: .lean, volumes: [
+        WorkerVolumeFilesystem(path: roVolume.path, identity: identity, destination: "/ro", readOnly: true),
+        WorkerVolumeFilesystem(path: rwVolume.path, identity: identity, destination: "/rw", readOnly: false),
+    ])
+    let run = try fixture.directory("runtime/run-1")
+    let worker = try fixture.file("bin/worker")
+    let text = try WorkerSandboxProfile.make(
+        executable: worker, plan: lean, runDirectory: run, shares: []).text
+
+    #expect(text.hasPrefix("(version 1)\n(deny default)\n(import \"system.sb\")\n"))
+    let readOnly = block(text, opening: "(allow file-read* file-test-existence").joined()
+    let writable = block(text, opening: "(allow file-read* file-write-data file-test-existence").joined()
+    for path in [lean.kernelPath, lean.initialFilesystemPath, roVolume.path] {
+        #expect(readOnly.contains(path) && !writable.contains(path), "\(path)")
+    }
+    // Containerization attaches the container rootfs writable; the resolver
+    // supplies a per-run clone, so only that clone is writable.
+    for path in [lean.rootFilesystemPath, lean.writableFilesystemPath, rwVolume.path] {
+        #expect(writable.contains(path) && !readOnly.contains(path), "\(path)")
+    }
+    #expect(text.contains("(allow file-read* file-write* file-test-existence (subpath \"\(run.path)\"))"))
+    #expect(text.contains("(allow file-read-metadata (literal \"\(run.deletingLastPathComponent().path)\"))"))
+    #expect(text.contains("(allow process-exec (literal \"\(worker.path)\"))"))
+    // No network, no Keychain service, no home-wide rule.
+    #expect(!text.contains("network") && !text.contains("SecurityServer"))
+    #expect(!text.contains("(subpath \"\(FileManager.default.homeDirectoryForCurrentUser.path)\")"))
+
+    let full = try fixture.plan(profile: .full)
+    let fullText = try WorkerSandboxProfile.make(
+        executable: worker, plan: full, runDirectory: run, shares: []).text
+    let fullWritable = block(fullText, opening: "(allow file-read* file-write-data file-test-existence").joined()
+    #expect(fullWritable.contains(full.initialFilesystemPath))
+}
+
+@Test func profileGrantsSharesAtTheirRecordedAccessOnly() throws {
+    let fixture = try ProfileFixture(); defer { fixture.remove() }
+    let plan = try fixture.plan(profile: .lean)
+    let source = try fixture.directory("host/source")
+    let output = try fixture.directory("host/output")
+    let grants = try ShareGrantAuthorizer.authorize([
+        ShareGrantRequest(source: source.path, destination: "/src", readOnly: true),
+        ShareGrantRequest(source: output.path, destination: "/out", readOnly: false),
+    ], koalaRoots: [], at: "2026-10-04T00:00:00.000Z")
+    let text = try WorkerSandboxProfile.make(
+        executable: try fixture.file("bin/worker"), plan: plan,
+        runDirectory: try fixture.directory("runtime/run"), shares: grants).text
+    #expect(text.contains(
+        "(allow file-read* file-test-existence (subpath \"\(source.path)\"))"))
+    #expect(!text.contains("file-write* file-test-existence (subpath \"\(source.path)\")"))
+    #expect(text.contains(
+        "(allow file-read* file-write* file-test-existence (subpath \"\(output.path)\"))"))
+    #expect(text.contains("(extension-class \"com.apple.app-sandbox.read\")\n  (subpath \"\(source.path)\")"))
+    #expect(text.contains("\"com.apple.app-sandbox.read-write\")\n  (subpath \"\(output.path)\")"))
+    #expect(!text.contains("(subpath \"\(fixture.root.appendingPathComponent("host").path)\")"))
+}
+
+@Test func profileRejectsUnsafeResourcesAndEscapesLiterals() throws {
+    let fixture = try ProfileFixture(); defer { fixture.remove() }
+    let plan = try fixture.plan(profile: .lean)
+    let worker = try fixture.file("bin/worker")
+    let run = try fixture.directory("runtime/run")
+
+    // A share recorded through a symlink is not canonical.
+    let real = try fixture.directory("host/real")
+    let link = fixture.root.appendingPathComponent("host/link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    let aliased = ShareGrantRecord(
+        sourcePath: link.path, destination: "/x", readOnly: true, device: 1, inode: 1,
+        ownerUID: getuid(), mode: 0o40700, authorizedAt: "t")
+    #expect(throws: WorkerSandboxError.self) {
+        _ = try WorkerSandboxProfile.make(
+            executable: worker, plan: plan, runDirectory: run, shares: [aliased])
+    }
+    // A file where a directory is required, and a missing image.
+    #expect(throws: WorkerSandboxError.self) {
+        _ = try WorkerSandboxProfile.make(
+            executable: worker, plan: plan, runDirectory: worker, shares: [])
+    }
+    try FileManager.default.removeItem(atPath: plan.kernelPath)
+    #expect(throws: WorkerSandboxError.self) {
+        _ = try WorkerSandboxProfile.make(
+            executable: worker, plan: plan, runDirectory: run, shares: [])
+    }
+    #expect(WorkerSandboxProfile.literal("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"")
+}
+
+@Test func profileWriteIsExclusiveOwnerOnlyAndDigestBound() throws {
+    let fixture = try ProfileFixture(); defer { fixture.remove() }
+    let profile = try WorkerSandboxProfile.make(
+        executable: try fixture.file("bin/worker"), plan: try fixture.plan(profile: .lean),
+        runDirectory: try fixture.directory("runtime/run"), shares: [])
+    let url = fixture.root.appendingPathComponent("sandbox.sb")
+    let digest = try profile.write(to: url)
+    #expect(digest == profile.sha256 && digest.count == 64)
+    var status = stat()
+    #expect(lstat(url.path, &status) == 0 && status.st_mode & 0o777 == 0o600)
+    #expect(try String(contentsOf: url, encoding: .utf8) == profile.text)
+    #expect(throws: WorkerSandboxError.self) { _ = try profile.write(to: url) }
+}
+
+@Test func diskAttachmentsMatchHypervisorAccess() throws {
+    let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
+    let lean = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: "sha256:x", kernelPath: "/k", kernelIdentity: identity,
+        initialFilesystemPath: "/i", initialFilesystemIdentity: identity,
+        rootFilesystemPath: "/r", rootFilesystemIdentity: identity,
+        controlFilesystemPath: "/c", controlFilesystemIdentity: identity,
+        writableFilesystemPath: "/w", writableFilesystemIdentity: identity,
+        volumeFilesystems: [WorkerVolumeFilesystem(
+            path: "/v", identity: identity, destination: "/d", readOnly: true)])
+    #expect(lean.diskAttachments.map { "\($0.path):\($0.readOnly)" }
+        == ["/i:true", "/r:false", "/w:false", "/c:true", "/v:true"])
+    let full = WorkerLaunchPlan(
+        profile: .full, runtimeDigest: "sha256:x", kernelPath: "/k", kernelIdentity: identity,
+        initialFilesystemPath: "/i", initialFilesystemIdentity: identity,
+        rootFilesystemPath: "/r", rootFilesystemIdentity: identity,
+        writableFilesystemPath: "/w", writableFilesystemIdentity: identity)
+    #expect(full.diskAttachments.map(\.readOnly) == [false, false, false])
+}

@@ -11,6 +11,7 @@ import KoalaManager
 import KoalaResources
 @_spi(Testing) import KoalaRuntime
 import KoalaRuntimeBundle
+import KoalaSandboxSupport
 import KoalaStorage
 import KoalaWorker
 import SystemPackage
@@ -323,6 +324,29 @@ private struct PressureFinalEvidence: Codable {
     let namedVolumeAttachments: Int
     let namedVolumeLiveLeases: Int64
     let liveReservationBytes: Int64
+}
+
+private struct SandboxDecision: Codable {
+    let name: String
+    let operation: String
+    let target: String
+    let decision: String
+    let expected: String
+}
+
+private struct SandboxProbeEvidence: Codable {
+    let schemaVersion: Int
+    let workerPID: Int32
+    let workerSandboxed: Bool
+    let managerSandboxed: Bool
+    let holderSandboxed: Bool
+    let bootstrapProfileSHA256: String
+    let appliedProfileSHA256: String
+    let profile: String
+    let shareProfile: String
+    let decisions: [SandboxDecision]
+    let firstRunID: String
+    let secondRunID: String
 }
 
 private struct SleepReadyEvidence: Codable {
@@ -1289,6 +1313,192 @@ private struct Runner {
         return final
     }
 
+    /// W05A2: asks the kernel what the running production worker's sandbox
+    /// allows, then checks share rules on a process confined by the same
+    /// generator with real grants.
+    func runSandboxProbe() async throws -> SandboxProbeEvidence {
+        let environment = try await environment()
+        try await environment.cleanup.start()
+        try await environment.enforcer.start()
+        let token = UUID().uuidString.lowercased()
+        let writable = try await createVolume(
+            name: "probe-rw-\(token.prefix(8))",
+            state: environment.state, storage: environment.storage)
+        let readOnly = try await createVolume(
+            name: "probe-ro-\(token.prefix(8))",
+            state: environment.state, storage: environment.storage)
+        let hold = ["entrypoint": ["/bin/sh", "-c"],
+                    "arguments": ["exec /bin/busybox sleep 600"]] as [String: Any]
+        let first = try await acceptSleepJob(
+            environment: environment, name: "probe-a-\(token.prefix(8))", process: hold,
+            volumes: [
+                ["name": writable.disk.name!, "destination": "/rw", "readOnly": false],
+                ["name": readOnly.disk.name!, "destination": "/ro", "readOnly": true],
+            ])
+        let second = try await acceptSleepJob(
+            environment: environment, name: "probe-b-\(token.prefix(8))", process: hold,
+            volumes: [])
+        let components = LocalProductionJobComponents(
+            state: environment.state, artifacts: environment.leanResolver,
+            admission: environment.admission, storage: environment.storage,
+            lifecycle: environment.lifecycle, executionEnforcer: environment.enforcer,
+            cleanup: environment.cleanup, budget: environment.budget)
+        let backend = ProductionJobBackend(store: environment.state, components: components)
+        let coordinator = JobOrchestrationCoordinator(store: environment.state, backend: backend)
+        await coordinator.schedule(operationID: first.operationID)
+        await coordinator.schedule(operationID: second.operationID)
+        for job in [first, second] {
+            var running = false
+            for _ in 0..<4_800 {
+                if let execution = try? await environment.state.execution(id: job.executionID),
+                   execution.state == .running { running = true; break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            guard running else { throw FixtureError.timeout("probe job running") }
+        }
+
+        let process = try await environment.productionRuntime.inspect(runID: first.runID)
+        let pid = process.pid
+        let layoutA = try RuntimeLayout(root: runtimeRoot, runID: first.runID)
+        let layoutB = try RuntimeLayout(root: runtimeRoot, runID: second.runID)
+        let plan = try JSONDecoder().decode(
+            WorkerLaunchPlan.self, from: Data(contentsOf: layoutA.plan))
+        let planB = try JSONDecoder().decode(
+            WorkerLaunchPlan.self, from: Data(contentsOf: layoutB.plan))
+        let bootstrap = try JSONDecoder().decode(
+            WorkerBootstrap.self, from: Data(contentsOf: layoutA.bootstrap))
+        let profileData = try Data(contentsOf: layoutA.sandboxProfile)
+        let digest = SHA256.hash(data: profileData).map { String(format: "%02x", $0) }.joined()
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let stateDatabase = environment.stateRoot.appendingPathComponent("state.sqlite3").path
+        // sandbox_check matches canonical paths of existing objects.
+        var runBuffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(layoutA.journal.path, &runBuffer) != nil else { throw POSIXError(.ENOENT) }
+        let ownRunTarget = String(cString: runBuffer)
+        let roVolume = plan.volumeFilesystems!.first { $0.readOnly }!.path
+        let rwVolume = plan.volumeFilesystems!.first { !$0.readOnly }!.path
+
+        func path(_ name: String, _ operation: String, _ target: String, expect: String)
+            -> SandboxDecision
+        {
+            let result = koala_sandbox_check_path(pid, operation, target)
+            return SandboxDecision(
+                name: name, operation: operation, target: target,
+                decision: result == 0 ? "allow" : result == 1 ? "deny" : "error",
+                expected: expect)
+        }
+        func mach(_ name: String, _ service: String, expect: String) -> SandboxDecision {
+            let result = koala_sandbox_check_mach(pid, service)
+            return SandboxDecision(
+                name: name, operation: "mach-lookup", target: service,
+                decision: result == 0 ? "allow" : result == 1 ? "deny" : "error",
+                expected: expect)
+        }
+        var decisions = [
+            path("own-private-disk-write", "file-write-data", plan.writableFilesystemPath, expect: "allow"),
+            path("own-rw-volume-write", "file-write-data", rwVolume, expect: "allow"),
+            path("own-ro-volume-read", "file-read-data", roVolume, expect: "allow"),
+            path("own-ro-volume-write", "file-write-data", roVolume, expect: "deny"),
+            path("shared-kernel-write", "file-write-data", plan.kernelPath, expect: "deny"),
+            path("shared-initfs-write", "file-write-data", plan.initialFilesystemPath, expect: "deny"),
+            path("own-private-disk-unlink", "file-write-unlink", plan.writableFilesystemPath, expect: "deny"),
+            path("own-run-directory-write", "file-write-data", ownRunTarget, expect: "allow"),
+            path("other-vm-private-disk-read", "file-read-data", planB.writableFilesystemPath, expect: "deny"),
+            path("other-vm-run-directory-read", "file-read-data", layoutB.bootstrap.path, expect: "deny"),
+            path("runtime-root-list", "file-read-data", runtimeRoot.path, expect: "deny"),
+            path("koala-state-read", "file-read-data", stateDatabase, expect: "deny"),
+            path("home-read", "file-read-data", home + "/.zshrc", expect: "deny"),
+            path("ssh-read", "file-read-data", home + "/.ssh/id_ed25519", expect: "deny"),
+            path("keychain-read", "file-read-data", home + "/Library/Keychains/login.keychain-db", expect: "deny"),
+            mach("vz-service", "com.apple.Virtualization.VirtualMachine", expect: "allow"),
+            mach("security-server", "com.apple.SecurityServer", expect: "deny"),
+            mach("keychain-sharing", "com.apple.securityd.xpc", expect: "deny"),
+        ]
+
+        // Share rules, applied by the same generator to a confined process.
+        let shareRoot = output.appendingPathComponent("shares", isDirectory: true)
+        try Self.directory(shareRoot)
+        let roShare = shareRoot.appendingPathComponent("source", isDirectory: true)
+        let rwShare = shareRoot.appendingPathComponent("output", isDirectory: true)
+        let sibling = shareRoot.appendingPathComponent("sibling", isDirectory: true)
+        for directory in [roShare, rwShare, sibling] { try Self.directory(directory) }
+        func canonicalPath(_ url: URL) throws -> String {
+            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+            guard realpath(url.path, &buffer) != nil else { throw POSIXError(.ENOENT) }
+            return String(cString: buffer)
+        }
+        let roPath = try canonicalPath(roShare)
+        let rwPath = try canonicalPath(rwShare)
+        let siblingPath = try canonicalPath(sibling)
+        let shareParent = try canonicalPath(shareRoot)
+        for target in [roPath + "/file", roPath + "/new", rwPath + "/file", rwPath + "/new",
+                       siblingPath + "/file"] {
+            guard FileManager.default.createFile(
+                atPath: target, contents: Data("probe".utf8),
+                attributes: [.posixPermissions: 0o600]) else { throw POSIXError(.EIO) }
+        }
+        let grants = try ShareGrantAuthorizer.authorize([
+            ShareGrantRequest(source: roPath, destination: "/src", readOnly: true),
+            ShareGrantRequest(source: rwPath, destination: "/out", readOnly: false),
+        ], koalaRoots: [environment.stateRoot], at: observedAt)
+        let holdRun = runtimeRoot.appendingPathComponent("share-probe-\(token.prefix(8))")
+        try Self.directory(holdRun)
+        let shareProfile = try WorkerSandboxProfile.make(
+            executable: executable, plan: plan, runDirectory: holdRun, shares: grants)
+        let shareProfileURL = holdRun.appendingPathComponent("sandbox.sb")
+        _ = try shareProfile.write(to: shareProfileURL)
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        holder.arguments = ["-f", shareProfileURL.path, executable.path, "sandbox-hold"]
+        holder.standardInput = Pipe()
+        try holder.run()
+        defer { holder.terminate() }
+        try await Task.sleep(for: .milliseconds(500))
+        let holderPID = holder.processIdentifier
+        func held(_ name: String, _ operation: String, _ target: String, expect: String)
+            -> SandboxDecision
+        {
+            let result = koala_sandbox_check_path(holderPID, operation, target)
+            return SandboxDecision(
+                name: name, operation: operation, target: target,
+                decision: result == 0 ? "allow" : result == 1 ? "deny" : "error",
+                expected: expect)
+        }
+        decisions += [
+            held("ro-share-read", "file-read-data", roPath + "/file", expect: "allow"),
+            held("ro-share-write", "file-write-data", roPath + "/file", expect: "deny"),
+            held("ro-share-create", "file-write-create", roPath + "/new", expect: "deny"),
+            held("rw-share-write", "file-write-data", rwPath + "/file", expect: "allow"),
+            held("rw-share-create", "file-write-create", rwPath + "/new", expect: "allow"),
+            held("share-sibling-read", "file-read-data", siblingPath + "/file", expect: "deny"),
+            held("share-parent-list", "file-read-data", shareParent, expect: "deny"),
+        ]
+        let holderSandboxed = koala_sandbox_is_sandboxed(holderPID) == 1
+
+        let evidence = SandboxProbeEvidence(
+            schemaVersion: 1, workerPID: pid,
+            workerSandboxed: koala_sandbox_is_sandboxed(pid) == 1,
+            managerSandboxed: koala_sandbox_is_sandboxed(getpid()) == 1,
+            holderSandboxed: holderSandboxed,
+            bootstrapProfileSHA256: bootstrap.sandbox.profileSHA256,
+            appliedProfileSHA256: digest, profile: String(decoding: profileData, as: UTF8.self),
+            shareProfile: shareProfile.text, decisions: decisions,
+            firstRunID: first.runID, secondRunID: second.runID)
+        try Self.write(evidence, to: output.appendingPathComponent("sandbox-probe.json"))
+
+        for job in [first, second] {
+            _ = try await environment.state.requestOperationCancellation(id: job.operationID)
+            await coordinator.operationCancellationRequested(id: job.operationID)
+        }
+        for _ in 0..<4_800 {
+            let a = try await environment.state.jobIntent(operationID: first.operationID)
+            let b = try await environment.state.jobIntent(operationID: second.operationID)
+            if a.state == "done" && b.state == "done" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return evidence
+    }
+
     func runSleepDeadline(controlRoot: URL) async throws -> SleepFinalEvidence {
         guard FileManager.default.fileExists(atPath: controlRoot.path),
               chmod(controlRoot.path, 0o700) == 0 else { throw POSIXError(.EACCES) }
@@ -2221,6 +2431,31 @@ private struct KoalaJobVolumeSuccessFixture {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)
                 FileHandle.standardOutput.write(data)
+            case "sandbox-probe":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "sandbox-probe OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let report = try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runSandboxProbe()
+                let failed = report.decisions.filter { $0.decision != $0.expected }
+                FileHandle.standardOutput.write(Data(
+                    "sandbox decisions: \(report.decisions.count), unexpected: \(failed.count)\n".utf8))
+                guard failed.isEmpty, report.workerSandboxed, report.holderSandboxed,
+                      report.bootstrapProfileSHA256 == report.appliedProfileSHA256 else {
+                    throw FixtureError.invalid("sandbox probe: \(failed.map(\.name))")
+                }
+            case "sandbox-hold":
+                // Confined by a generated profile; holds until stdin closes.
+                _ = FileHandle.standardInput.readDataToEndOfFile()
             case "inspect-volume":
                 guard arguments.count == 2 else {
                     throw FixtureError.invalid("inspect-volume PATH")

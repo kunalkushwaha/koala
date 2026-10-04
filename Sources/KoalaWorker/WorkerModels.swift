@@ -63,7 +63,8 @@ public struct WorkerBootstrap: Codable, Equatable, Sendable {
         vmId: String, runId: String, workerInstanceId: String,
         specGeneration: UInt64, runtimeDigest: String,
         requiredFeatures: [String] = ["exec", "recovery", "execution-v1", "stream-v1"],
-        descriptors: [String: Int]
+        descriptors: [String: Int],
+        sandboxProfileSHA256: String = String(repeating: "2", count: 64)
     ) {
         self.schemaVersion = 1; self.type = "bootstrap"
         self.vmId = vmId; self.runId = runId; self.workerInstanceId = workerInstanceId
@@ -72,7 +73,7 @@ public struct WorkerBootstrap: Codable, Equatable, Sendable {
         self.requiredFeatures = requiredFeatures; self.runtimeDigest = runtimeDigest
         self.deviceProfileMajor = 1
         self.sandbox = .init(
-            mechanism: "seatbelt-per-run", profileSHA256: String(repeating: "2", count: 64))
+            mechanism: "seatbelt-per-run", profileSHA256: sandboxProfileSHA256)
         self.descriptors = descriptors
     }
 }
@@ -180,6 +181,34 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         self.volumeFilesystems = volumeFilesystems.isEmpty ? nil : volumeFilesystems
         self.cpuCount = cpuCount; self.memoryMiB = memoryMiB
         self.bootTimeoutSeconds = bootTimeoutSeconds
+    }
+}
+
+public struct WorkerDiskAttachment: Equatable, Sendable {
+    public let path: String
+    public let readOnly: Bool
+}
+
+extension WorkerLaunchPlan {
+    /// Every disk image the worker attaches to VZ and its hypervisor-level
+    /// access. A full VM boots read-write from its private disk.
+    /// The worker and its sandbox profile both derive from this list.
+    public var diskAttachments: [WorkerDiskAttachment] {
+        var disks = [
+            WorkerDiskAttachment(path: initialFilesystemPath, readOnly: profile == .lean),
+            // Containerization strips "ro" from the container rootfs before
+            // VZ and remounts it read-only in the guest, so it is attached
+            // writable. The resolver always supplies a per-run clone here.
+            WorkerDiskAttachment(path: rootFilesystemPath, readOnly: false),
+            WorkerDiskAttachment(path: writableFilesystemPath, readOnly: false),
+        ]
+        if let path = controlFilesystemPath {
+            disks.append(WorkerDiskAttachment(path: path, readOnly: true))
+        }
+        disks += (volumeFilesystems ?? []).map {
+            WorkerDiskAttachment(path: $0.path, readOnly: $0.readOnly)
+        }
+        return disks
     }
 }
 

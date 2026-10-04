@@ -10,6 +10,10 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 def canonical(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -123,7 +127,7 @@ def main() -> None:
                 "SQLite integrity check passed")
         require(not connection.execute("pragma foreign_key_check").fetchall(),
                 "SQLite foreign keys passed")
-        require(connection.execute("pragma user_version").fetchone()[0] == 5,
+        require(connection.execute("pragma user_version").fetchone()[0] == CURRENT_SCHEMA,
                 "state schema migrated to current version")
         for profile, value in profiles.items():
             vm = dict(connection.execute(

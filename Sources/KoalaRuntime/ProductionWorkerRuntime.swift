@@ -56,11 +56,19 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 "event-output": 6, "control-listener": 7, "disk-lease": 8,
                 "execution-listener": 9, "stream-listener": 10,
             ]
+            // The per-run profile names only this run's resources and grants.
+            let profile = try WorkerSandboxProfile.make(
+                executable: configuration.executable, plan: plan,
+                runDirectory: layout.directory, shares: request.shareGrants)
+            let profileDigest = try profile.write(to: layout.sandboxProfile)
+            guard mkdir(layout.temporaryDirectory.path, 0o700) == 0 else {
+                throw RuntimeProcessError.process("create worker temporary directory")
+            }
             let bootstrap = WorkerBootstrap(
                 vmId: request.vm.id, runId: request.run.id,
                 workerInstanceId: request.run.ownerInstanceID,
                 specGeneration: generation, runtimeDigest: request.spec.runtimeDigest,
-                descriptors: descriptors)
+                descriptors: descriptors, sandboxProfileSHA256: profileDigest)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             var planData = try encoder.encode(plan); planData.append(0x0a)
@@ -81,7 +89,10 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             let serialFD = try RuntimeFiles.createEmpty(layout.serial)
             let journalFD = try RuntimeFiles.createEmpty(layout.journal)
             let leaseFD = try RuntimeFiles.createEmpty(layout.lease)
-            sources.append(contentsOf: [bootstrapFD, secretFD, serialFD, journalFD, leaseFD])
+            let standardErrorFD = try RuntimeFiles.createEmpty(layout.workerStandardError)
+            sources.append(contentsOf: [
+                bootstrapFD, secretFD, serialFD, journalFD, leaseFD, standardErrorFD,
+            ])
             guard flock(leaseFD, LOCK_EX | LOCK_NB) == 0 else {
                 throw RuntimeProcessError.process("new lease unavailable")
             }
@@ -98,17 +109,25 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 executionListener, streamListener,
             ].map { try RuntimeFiles.duplicate($0) }
             sources.append(contentsOf: inheritedSources)
+            let inheritedStandardError = try RuntimeFiles.duplicate(standardErrorFD)
+            sources.append(inheritedStandardError)
             let mapping: [(Int32, Int32)] = [
+                (inheritedStandardError, 2),
                 (inheritedSources[0], 3), (inheritedSources[1], 4),
                 (inheritedSources[2], 5), (inheritedSources[3], 6),
                 (inheritedSources[4], 7), (inheritedSources[5], 8),
                 (inheritedSources[6], 9),
                 (inheritedSources[7], 10),
             ]
+            // sandbox-exec applies the profile, then execs the worker in place,
+            // so the PID, descriptors and ownership are the worker's own.
             let pid = try Self.spawn(
-                executable: configuration.executable,
-                arguments: ["worker", "--run-dir", layout.directory.path],
-                descriptors: mapping)
+                executable: Self.sandboxExec,
+                arguments: [
+                    "-f", layout.sandboxProfile.path, configuration.executable.path,
+                    "worker", "--run-dir", layout.directory.path,
+                ],
+                descriptors: mapping, temporaryDirectory: layout.temporaryDirectory)
             spawned = true
             Self.reapEventually(pid)
             guard let processStartIdentity = try identityReader.identity(pid: pid) else {
@@ -204,8 +223,11 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         throw RuntimeProcessError.process("lease probe errno \(errno)")
     }
 
+    static let sandboxExec = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+
     private static func spawn(
-        executable: URL, arguments: [String], descriptors: [(Int32, Int32)]
+        executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
+        temporaryDirectory: URL
     ) throws -> Int32 {
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
@@ -230,7 +252,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         let values = [executable.path] + arguments
         let environment = [
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-            "TMPDIR=\(NSTemporaryDirectory())",
+            "TMPDIR=\(temporaryDirectory.path)/",
         ]
         var pid: pid_t = 0
         let status = withCStringArray(values) { argv in

@@ -150,6 +150,7 @@ let package = Package(
                 .product(name: "SystemPackage", package: "swift-system"),
             ]
         ),
+        .target(name: "KoalaSandboxSupport"),
         .target(name: "KoalaNetwork"),
         .target(
             name: "KoalaWorker",
@@ -172,7 +173,7 @@ let package = Package(
             name: "KoalaRuntime",
             dependencies: [
                 "KoalaCore", "KoalaManager", "KoalaResources", "KoalaRuntimeBundle",
-                "KoalaStorage", "KoalaWorker",
+                "KoalaSandboxSupport", "KoalaStorage", "KoalaWorker",
             ],
             linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("Security")]
         ),
@@ -350,7 +351,7 @@ let package = Package(
             dependencies: [
                 "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage",
                 "KoalaJobs", "KoalaManager", "KoalaResources", "KoalaRuntime",
-                "KoalaRuntimeBundle", "KoalaStorage", "KoalaWorker",
+                "KoalaRuntimeBundle", "KoalaSandboxSupport", "KoalaStorage", "KoalaWorker",
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]

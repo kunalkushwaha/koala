@@ -57,9 +57,14 @@ public struct WorkerLaunchRequest: Sendable, Equatable {
     public let vm: VMSnapshot
     public let run: RunSnapshot
     public let spec: VMCurrentSpecSnapshot
+    /// Share grants revalidated by the manager immediately before this launch.
+    public let shareGrants: [ShareGrantRecord]
 
-    public init(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot) {
-        self.vm = vm; self.run = run; self.spec = spec
+    public init(
+        vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+        shareGrants: [ShareGrantRecord] = []
+    ) {
+        self.vm = vm; self.run = run; self.spec = spec; self.shareGrants = shareGrants
     }
 }
 

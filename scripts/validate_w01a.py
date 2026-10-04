@@ -4,6 +4,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 def main() -> None:
     if len(sys.argv) != 3:
@@ -35,15 +39,15 @@ def main() -> None:
     require(report["migrationCrashExit"] == 86, "v2 migration crash reached fault point")
     require(report["migrationAfterCrash"] == {"version": 1, "intentTableCount": 0},
             "v2 migration crash rolled back DDL and version")
-    require(report["migratedVersion"] == 5, "v1 store recovered through schema v5")
+    require(report["migratedVersion"] == CURRENT_SCHEMA, "v1 store recovered through current schema")
     require(report["migrationBackupCount"] == 2,
             "each v1 migration attempt retained an integrity-checked backup")
     require(report["migrationIntegrity"] == "ok", "migrated database passed integrity check")
 
     after = sqlite3.connect(root / "fixture/after/state.sqlite3")
     try:
-        require(after.execute("pragma user_version").fetchone()[0] == 5,
-                "accepted database uses current schema v5")
+        require(after.execute("pragma user_version").fetchone()[0] == CURRENT_SCHEMA,
+                "accepted database uses current schema")
         require(after.execute("pragma integrity_check").fetchone()[0] == "ok",
                 "accepted database integrity passed")
         require(not after.execute("pragma foreign_key_check").fetchall(),

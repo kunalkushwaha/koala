@@ -1,8 +1,25 @@
+import CryptoKit
 import Darwin
 import Foundation
+import KoalaSandboxSupport
 import KoalaWorker
 
 public enum ProductionWorkerProcess {
+    /// A production worker runs only inside the exact per-run profile its
+    /// bootstrap names: the process must be sandboxed and the profile file
+    /// must hash to the bootstrap digest.
+    static func verifySandbox(bootstrap: WorkerBootstrap, layout: RuntimeLayout) throws {
+        guard bootstrap.sandbox.mechanism == "seatbelt-per-run",
+              koala_sandbox_is_sandboxed(getpid()) == 1 else {
+            throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed")
+        }
+        let profile = try RuntimeFiles.read(layout.sandboxProfile, limit: 1 << 20)
+        let digest = SHA256.hash(data: profile).map { String(format: "%02x", $0) }.joined()
+        guard digest == bootstrap.sandbox.profileSHA256 else {
+            throw RuntimeProcessError.invalidConfiguration("sandbox profile digest")
+        }
+    }
+
     public static func run(runDirectory: URL) async throws {
         let layout = try RuntimeLayout(
             root: runDirectory.deletingLastPathComponent(),
@@ -28,6 +45,7 @@ public enum ProductionWorkerProcess {
         guard flock(8, LOCK_EX | LOCK_NB) == 0 else {
             throw RuntimeProcessError.process("inherited disk lease unavailable")
         }
+        try verifySandbox(bootstrap: bootstrap, layout: layout)
         let worker = try ProductionVZWorker(
             bootstrap: bootstrap, plan: plan, journalURL: layout.journal,
             inheritedJournalDescriptor: 6, inheritedSerialDescriptor: 5)

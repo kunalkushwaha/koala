@@ -14,9 +14,11 @@ enum RuntimeFiles {
         try ensureDirectory(layout.directory, create: false)
     }
 
+    /// Verifies, without modifying, the directories a worker runs in. The
+    /// sandboxed worker may not change its manager's directories.
     static func ensureExistingRun(_ layout: RuntimeLayout) throws {
-        try ensureDirectory(layout.root, create: false)
-        try ensureDirectory(layout.directory, create: false)
+        try ensureDirectory(layout.root, create: false, repair: false)
+        try ensureDirectory(layout.directory, create: false, repair: false)
     }
 
     static func writeNew(_ data: Data, to url: URL, mode: mode_t = 0o600) throws {
@@ -135,7 +137,9 @@ enum RuntimeFiles {
             ?? Data("{\"source\":\"runtime\"}".utf8)
     }
 
-    private static func ensureDirectory(_ url: URL, create: Bool) throws {
+    private static func ensureDirectory(
+        _ url: URL, create: Bool, repair: Bool = true
+    ) throws {
         if create && mkdir(url.path, 0o700) != 0 && errno != EEXIST {
             throw RuntimeProcessError.unsafeRuntimePath("create directory errno \(errno)")
         }
@@ -144,7 +148,7 @@ enum RuntimeFiles {
               (info.st_mode & S_IFMT) == S_IFDIR,
               info.st_uid == geteuid(),
               info.st_mode & 0o077 == 0,
-              chmod(url.path, 0o700) == 0,
+              !repair || chmod(url.path, 0o700) == 0,
               url.resolvingSymlinksInPath().path == url.standardizedFileURL.path else {
             throw RuntimeProcessError.unsafeRuntimePath("owned directory required")
         }

@@ -524,16 +524,10 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 }
             }
         }
-        var disks = [
-            (plan.initialFilesystemPath, plan.profile == .lean),
-            (plan.rootFilesystemPath, true), (plan.writableFilesystemPath, false),
-        ]
-        if let path = plan.controlFilesystemPath { disks.append((path, true)) }
-        disks.append(contentsOf: volumes.map { ($0.path, $0.readOnly) })
-        for (path, readOnly) in disks {
+        for disk in plan.diskAttachments {
             do {
                 _ = try VZDiskImageStorageDeviceAttachment(
-                    url: URL(fileURLWithPath: path), readOnly: readOnly)
+                    url: URL(fileURLWithPath: disk.path), readOnly: disk.readOnly)
             } catch { throw WorkerError.invalidPlan("disk attachment: \(error)") }
         }
     }

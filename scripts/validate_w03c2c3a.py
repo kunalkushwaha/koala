@@ -5,6 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -38,7 +42,8 @@ def main():
     hardware = evidence if (evidence / "report.json").is_file() else evidence / "hardware"
     report = load(hardware / "report.json")
     checks = Checks()
-    checks.require(report["schemaVersion"] == 5, "schema version")
+    # Reused on stored evidence: v5 introduced the job ledger this case needs.
+    checks.require(5 <= report["schemaVersion"] <= CURRENT_SCHEMA, "schema version")
     checks.require(binary.is_file(), "signed fixture missing")
     checks.require(report["workerPID"] > 1, "worker PID")
     checks.require(bool(report["workerStartIdentity"]), "worker start identity")

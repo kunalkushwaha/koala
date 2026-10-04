@@ -5,6 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 class Checks:
     def __init__(self):
@@ -67,7 +71,7 @@ def main():
     hardware = evidence if (evidence / "report.json").is_file() else evidence / "hardware"
     report = load_json(hardware / "report.json")
     checks = Checks()
-    checks.require(report["schemaVersion"] == 5, "schema version")
+    checks.require(report["schemaVersion"] == CURRENT_SCHEMA, "schema version")
     checks.require(binary.is_file(), "signed fixture missing")
     checks.require(len(report["cases"]) == 10, "case count")
     keys = {(case["profile"], case["scenario"]) for case in report["cases"]}

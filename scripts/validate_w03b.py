@@ -6,6 +6,10 @@ import sqlite3
 import stat
 import sys
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 def main() -> None:
     if len(sys.argv) != 3:
@@ -21,7 +25,7 @@ def main() -> None:
             raise SystemExit(f"FAIL: {label}")
         checks.append(label)
 
-    require(report["schemaVersion"] == 1 and report["migratedVersion"] == 5,
+    require(report["schemaVersion"] == 1 and report["migratedVersion"] == CURRENT_SCHEMA,
             "fixture installed current state schema")
     success = report["success"]
     require(success["vmState"] == "Deleted" and success["cleanupState"] == "done",
@@ -63,7 +67,7 @@ def main() -> None:
     for case in ("success", "retry", "retained"):
         database = sqlite3.connect(fixture / case / "state/state.sqlite3")
         try:
-            require(database.execute("pragma user_version").fetchone()[0] == 5,
+            require(database.execute("pragma user_version").fetchone()[0] == CURRENT_SCHEMA,
                     f"{case} database uses current schema")
             require(database.execute("pragma integrity_check").fetchone()[0] == "ok",
                     f"{case} database integrity passed")

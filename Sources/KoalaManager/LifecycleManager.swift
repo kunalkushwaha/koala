@@ -55,7 +55,9 @@ public actor LifecycleManager {
         let handle: ManagedWorkerHandle
         do {
             handle = try await runtime.launch(
-                WorkerLaunchRequest(vm: vm, run: run, spec: spec))
+                WorkerLaunchRequest(
+                    vm: vm, run: run, spec: spec,
+                    shareGrants: heldShares.map(\.record)))
         } catch is CancellationError {
             try await cancelAdmittedStart(run: run, knownHandle: nil)
             throw CancellationError()

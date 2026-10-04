@@ -8,6 +8,10 @@ import re
 import sys
 from pathlib import Path
 
+from koala_schema import current_schema_version
+
+CURRENT_SCHEMA = current_schema_version()
+
 
 def main() -> int:
     evidence = Path(sys.argv[1])
@@ -45,7 +49,7 @@ def main() -> int:
             "optimized KoalaExecution target built")
 
     ledger = json.loads((evidence / "ledger/report.json").read_text())
-    require(ledger.get("schemaVersion") == 1 and ledger.get("migratedVersion") == 5,
+    require(ledger.get("schemaVersion") == 1 and ledger.get("migratedVersion") == CURRENT_SCHEMA,
             "W01A ledger fixture retained migration and acceptance evidence")
     require(ledger.get("after", {}).get("replayed") is True and
             ledger.get("migrationIntegrity") == "ok",

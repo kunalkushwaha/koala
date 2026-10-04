@@ -354,6 +354,13 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         try? await process.kill(.kill)
     }
 
+    /// Copies a text file to stdout using only POSIX shell builtins,
+    /// including a final line without a newline.
+    @_spi(Testing) public static let shellReadScript =
+        "exec < \"$1\" || exit 1; " +
+        "while IFS= read -r line; do printf '%s\\n' \"$line\"; done; " +
+        "[ -z \"$line\" ] || printf '%s' \"$line\""
+
     @_spi(Testing) public func readGuestFile(
         _ path: String, limit: Int = 4096
     ) async throws -> Data {
@@ -367,9 +374,11 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         let process = try await container.exec("read-\(UUID().uuidString.lowercased())") { config in
             switch profile {
             case .lean:
+                // A lean environment root may ship only a shell, so the read
+                // uses shell builtins and reproduces the text exactly.
                 config.arguments = isolated
                     ? ["/run/koala-control/bin/busybox", "cat", path]
-                    : ["/bin/cat", path]
+                    : ["/bin/sh", "-c", Self.shellReadScript, "koala-read", path]
             case .full:
                 config.arguments = [
                     "/bin/busybox", "chroot", "/host", "/bin/cat", path,

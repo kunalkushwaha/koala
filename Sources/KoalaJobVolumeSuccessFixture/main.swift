@@ -370,6 +370,26 @@ private struct ShareMatrixReport: Codable {
     let replacement: ShareReplacementCase
 }
 
+private struct ShareLifecycleStep: Codable {
+    let name: String
+    let outcome: String
+    let vmState: String
+}
+
+private struct ShareLifecycleReport: Codable {
+    let schemaVersion: Int
+    let sharePath: String
+    let marker: String
+    let steps: [ShareLifecycleStep]
+    let readback: String?
+    let markerAfterCrash: String?
+    let killedWorkerPID: Int32
+    let runIDs: [String]
+    let inspection: ShareInspectionView
+    let outsideBytes: Int64
+    let outsidePath: String
+}
+
 private struct SandboxDecision: Codable {
     let name: String
     let operation: String
@@ -1412,6 +1432,167 @@ private struct Runner {
                 + reservations.diskGrowthBytes)
         try Self.write(final, to: controlRoot.appendingPathComponent("pressure-final.json"))
         return final
+    }
+
+    /// W05B2: a persistent VM's share across stop, restart, source swap and
+    /// a real worker crash.
+    func runShareLifecycle() async throws -> ShareLifecycleReport {
+        let environment = try await environment()
+        try await environment.enforcer.start()
+        let storageRoot = await environment.storage.root
+        let hosts = output.appendingPathComponent("hosts-lifecycle", isDirectory: true)
+        try Self.directory(hosts)
+        let shareURL = hosts.appendingPathComponent("output", isDirectory: true)
+        try Self.directory(shareURL)
+        let sharePath = try Self.canonicalPath(shareURL)
+        let marker = "koala-share-life-\(UUID().uuidString.lowercased().prefix(8))"
+        let object: [String: Any] = [
+            "name": "share-life-\(marker.suffix(8))", "mode": "environment", "profile": "lean",
+            "image": ["kind": "oci", "reference": "fixture/lean", "platform": "linux/arm64"],
+            "runtime": ["bundleDigest": environment.leanRuntimeDigest],
+            "resources": ["vcpus": 1, "memoryMiB": 512, "diskMiB": 256],
+            "shares": [["source": sharePath, "destination": "/out", "readOnly": false]],
+        ]
+        let parsed = try ConfigurationParser.validateVMSpec(JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
+        let grants = try ShareGrantAuthorizer.authorize(
+            [ShareGrantRequest(source: sharePath, destination: "/out", readOnly: false)],
+            koalaRoots: [environment.stateRoot, storageRoot, runtimeRoot,
+                         output.appendingPathComponent("artifacts"),
+                         output.appendingPathComponent("scratch")],
+            at: observedAt)
+        let vmID = UUID().uuidString.lowercased()
+        let createOperation = UUID().uuidString.lowercased()
+        let diskID = UUID().uuidString.lowercased()
+        _ = try await environment.state.createVM(VMCreation(
+            id: vmID, name: parsed.spec.name, mode: .environment, cleanupPolicy: .retain,
+            normalizedSpec: parsed.canonicalData,
+            imageDigest: "sha256:" + String(repeating: "a", count: 64),
+            runtimeDigest: environment.leanRuntimeDigest, profileID: "lean",
+            operationID: createOperation, createdAt: observedAt, shareGrants: grants))
+        _ = try await environment.storage.createWritableDisk(
+            id: diskID, vmID: vmID, capacityBytes: 256 * mib, operationID: createOperation)
+        _ = try await environment.state.completeCreation(
+            vmID: vmID, operationID: createOperation, completedAt: observedAt)
+
+        var status = stat()
+        guard lstat(storageRoot.path, &status) == 0 else { throw POSIXError(.ENOENT) }
+        let device = UInt64(status.st_dev)
+        let service = ExecutionService(
+            store: environment.state, lifecycle: environment.lifecycle,
+            metadata: FixedImageProcessMetadataProvider(
+                ImageProcessMetadata(process: OCIProcessConfiguration())),
+            enforcer: environment.enforcer)
+        var steps: [ShareLifecycleStep] = []
+        var runIDs: [String] = []
+        func vmState() async -> String {
+            (try? await environment.state.vm(id: vmID).observedState.rawValue) ?? "missing"
+        }
+        func start(_ name: String) async -> String? {
+            let runID = UUID().uuidString.lowercased()
+            let outcome: String
+            do {
+                let vm = try await environment.lifecycle.start(ManagerStartRequest(
+                    run: RunCreation(
+                        id: runID, vmID: vmID, operationID: UUID().uuidString.lowercased(),
+                        ownerInstanceID: UUID().uuidString.lowercased(), createdAt: observedAt,
+                        leases: [RunLease(id: "run-disk-\(runID)", diskID: diskID)],
+                        reservations: [
+                            RunReservation(id: "mem-\(runID)", kind: .guestMemory, bytes: 512 * mib),
+                            RunReservation(id: "ovh-\(runID)", kind: .hostOverhead, bytes: 64 * mib),
+                            RunReservation(id: "grow-\(runID)", kind: .diskGrowth, bytes: 64 * mib),
+                        ]),
+                    expectedFilesystemDevice: device))
+                outcome = "started:\(vm.observedState.rawValue)"
+            } catch ManagerError.grantRequired {
+                outcome = "GRANT_REQUIRED"
+            } catch {
+                outcome = "refused:\(error)"
+            }
+            steps.append(ShareLifecycleStep(name: name, outcome: outcome, vmState: await vmState()))
+            if outcome.hasPrefix("started") { runIDs.append(runID); return runID }
+            return nil
+        }
+        func exec(_ name: String, runID: String, _ command: String) async throws {
+            let receipt = try await service.create(
+                vmID: vmID, input: AdditionalExecutionInput(
+                    runID: runID, arguments: ["/bin/sh", "-c", command], timeoutSeconds: 60),
+                idempotencyKey: nil)
+            var view = try await service.get(id: receipt.executionId)
+            for _ in 0..<2_400 where !["completed", "failed"].contains(view.state) {
+                _ = try await environment.lifecycle.withReadyWorker(vmID: vmID, runID: runID) {
+                    [state = environment.state] _, _, handle in
+                    try await ExecutionReconciler(store: state).reconcile(handle)
+                }
+                view = try await service.get(id: receipt.executionId)
+                if !["completed", "failed"].contains(view.state) {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            steps.append(ShareLifecycleStep(
+                name: name, outcome: "\(view.state):\(view.exitCode.map(String.init) ?? "-")",
+                vmState: await vmState()))
+        }
+        func stop(_ name: String, runID: String) async throws {
+            let vm = try await environment.lifecycle.stop(ManagerStopRequest(
+                vmID: vmID, runID: runID, operationID: UUID().uuidString.lowercased()))
+            steps.append(ShareLifecycleStep(
+                name: name, outcome: "stopped:\(vm.observedState.rawValue)", vmState: await vmState()))
+        }
+
+        guard let first = await start("start-1") else { throw FixtureError.invalid("first start") }
+        try await exec("write-marker", runID: first, "echo \(marker) > /out/marker; sync")
+        try await stop("stop-1", runID: first)
+        guard let second = await start("restart-revalidated") else {
+            throw FixtureError.invalid("restart")
+        }
+        try await exec("read-marker", runID: second, "cat /out/marker > /out/readback; sync")
+        // Guest-planted hostile links toward a large host file outside the share.
+        let outside = hosts.appendingPathComponent("outside-large.bin")
+        try Data(repeating: 0x5a, count: 16 << 20).write(to: outside)
+        let outsidePath = try Self.canonicalPath(outside)
+        try await exec("plant-links", runID: second,
+            "ln -s \(outsidePath) /out/abs-large; ln -s ../outside-large.bin /out/rel-large; " +
+            "ln -s / /out/root-link; mkdir -p /out/nested; ln -s /out /out/nested/loop; sync")
+        try await stop("stop-2", runID: second)
+        guard let grant = try await environment.state.shareGrants(vmID: vmID).first else {
+            throw FixtureError.invalid("share grant missing")
+        }
+        let inspection = ShareInspectionView.inspect(grant)
+
+        let away = hosts.appendingPathComponent("original-away")
+        try FileManager.default.moveItem(at: shareURL, to: away)
+        try Self.directory(shareURL)
+        _ = await start("start-after-swap")
+        try FileManager.default.removeItem(at: shareURL)
+        try FileManager.default.moveItem(at: away, to: shareURL)
+        guard let third = await start("start-after-restore") else {
+            throw FixtureError.invalid("start after restore")
+        }
+        let process = try await environment.productionRuntime.inspect(runID: third)
+        guard kill(process.pid, SIGKILL) == 0 else { throw POSIXError(.ESRCH) }
+        for _ in 0..<400 where kill(process.pid, 0) == 0 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        steps.append(ShareLifecycleStep(
+            name: "worker-killed", outcome: "pid-\(process.pid)-gone:\(kill(process.pid, 0) != 0)",
+            vmState: await vmState()))
+        _ = await start("start-while-unconfirmed")
+        let recovered = await environment.lifecycle.recover()
+        steps.append(ShareLifecycleStep(
+            name: "recover",
+            outcome: recovered.map { "\($0.state.rawValue):\($0.error ?? "-")" }.joined(separator: ","),
+            vmState: await vmState()))
+        _ = await start("start-after-recover")
+
+        let report = ShareLifecycleReport(
+            schemaVersion: 1, sharePath: sharePath, marker: marker, steps: steps,
+            readback: try Self.readNoFollow(sharePath + "/readback"),
+            markerAfterCrash: try Self.readNoFollow(sharePath + "/marker"),
+            killedWorkerPID: process.pid, runIDs: runIDs, inspection: inspection,
+            outsideBytes: 16 << 20, outsidePath: outsidePath)
+        try Self.write(report, to: output.appendingPathComponent("share-lifecycle.json"))
+        return report
     }
 
     /// W05B1: real lean and full guests against RO/RW VirtioFS shares.
@@ -2769,6 +2950,25 @@ private struct KoalaJobVolumeSuccessFixture {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 var data = try encoder.encode(report); data.append(0x0a)
                 FileHandle.standardOutput.write(data)
+            case "share-lifecycle":
+                guard arguments.count == 8 else {
+                    throw FixtureError.invalid(
+                        "share-lifecycle OUTPUT F02 F08 BUSYBOX HELPER EXECUTABLE RUNTIME_ROOT")
+                }
+                let report = try await Runner(
+                    output: URL(fileURLWithPath: arguments[1], isDirectory: true),
+                    f02: URL(fileURLWithPath: arguments[2], isDirectory: true),
+                    f08: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                    busybox: URL(fileURLWithPath: arguments[4]),
+                    helper: URL(fileURLWithPath: arguments[5]),
+                    executable: URL(fileURLWithPath: arguments[6]).standardizedFileURL,
+                    runtimeRoot: URL(
+                        fileURLWithPath: arguments[7], isDirectory: true).standardizedFileURL)
+                    .runShareLifecycle()
+                for step in report.steps {
+                    FileHandle.standardOutput.write(Data(
+                        "\(step.name): \(step.outcome) [\(step.vmState)]\n".utf8))
+                }
             case "share-matrix":
                 guard arguments.count == 8 else {
                     throw FixtureError.invalid(

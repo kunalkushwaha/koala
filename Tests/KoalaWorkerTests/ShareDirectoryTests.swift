@@ -66,3 +66,32 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
     #expect(plan(shares: [directory], volumes: [volume]).schemaVersion == 4)
     #expect(plan(shares: [], volumes: []).shareDirectories == nil)
 }
+
+@Test func shellReadScriptReproducesTextExactly() throws {
+    let root = try canonicalTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let samples = [
+        "", "one\n", "no newline", "{\"state\":\"completed\",\"exitCode\":0}\n",
+        "  leading spaces\n\ttab\\backslash\n\nblank above\nlast",
+    ]
+    for (index, sample) in samples.enumerated() {
+        let file = root.appendingPathComponent("sample-\(index)")
+        try Data(sample.utf8).write(to: file)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", ContainerizationVZBackend.shellReadScript, "koala-read", file.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run(); process.waitUntilExit()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        #expect(process.terminationStatus == 0)
+        #expect(String(decoding: output, as: UTF8.self) == sample, "sample \(index)")
+    }
+    let missing = Process()
+    missing.executableURL = URL(fileURLWithPath: "/bin/sh")
+    missing.arguments = ["-c", ContainerizationVZBackend.shellReadScript, "koala-read",
+                         root.appendingPathComponent("absent").path]
+    missing.standardError = Pipe()
+    try missing.run(); missing.waitUntilExit()
+    #expect(missing.terminationStatus != 0)
+}

@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W05A/W05A1–W05A2, W05B1, W06A and W07A are Complete**; phases 1 and 2 are closed.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03A–W03B, W03C2C1, W03C2C2, W03C2C3A–W03C2C3D, W05 (W05A1–W05A2, W05B1–W05B2), W06A and W07A are Complete**; phases 1 and 2 are closed.
 
-Next: implement **[W05B2 — share lifecycle and host no-follow tools](W05B2.md)**, which
+Next: implement **W03C2C3E — share retention for disposable jobs**, now unblocked by W05, which
 unblocks W03C2C3E under **[W03C2C3](W03C2C3.md)**.
 W03C1, W03C2A, W03C2B, W03C2C1 and the complete
 [W03C2C2](W03C2C2.md) catalog, volume and controlled-outcome branch are
@@ -79,6 +79,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C09B](C09B.md) | Manager and worker-process composition | [C09A](C09A.md), [C07](C07.md), [C08](C08.md) |
 | [C09C](C09C.md) | Production launchd worker ownership and recovery | [C09B](C09B.md), [C07](C07.md), [F03](F03.md) |
 | [C09D](C09D.md) | Per-run runtime scratch cleanup (gap found in W05A2) | [C09B](C09B.md), [W03B](W03B.md), [C10C](C10C.md) |
+| [C09E](C09E.md) | Restart of a persistent VM after confirmed failure (gap found in W05B2) | [C09B](C09B.md), [C09C](C09C.md) |
 | [C10](C10.md) | Stopped-VM runtime updates and rollback | [C09](C09.md) |
 | [C10A](C10A.md) | Signed runtime bundle verification and compatibility | [C04](C04.md), [F10](F10.md) |
 | [C10B](C10B.md) | Runtime selection and rollback transaction | [C10A](C10A.md), [C09](C09.md), [C04](C04.md), [F10](F10.md) |

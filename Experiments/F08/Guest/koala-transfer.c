@@ -642,8 +642,20 @@ static void write_record(int state, const char *id, const uint8_t digest[32]) {
     fail("TRANSFER_IO");
 }
 
+/* The destination parent path must still name the directory held open; a
+   parent renamed or swapped during the transfer is never published into. */
+static void require_parent_unmoved(const char *dest, int parent) {
+  char name[MAX_COMPONENT + 1];
+  int again = open_destination_parent(dest, name, sizeof name);
+  struct stat held, current;
+  int same = again >= 0 && fstat(parent, &held) == 0 && fstat(again, &current) == 0 &&
+             held.st_dev == current.st_dev && held.st_ino == current.st_ino;
+  if (again >= 0) close(again);
+  if (!same) fail("TRANSFER_PARENT_MOVED");
+}
+
 static void commit(receive_t *r, size_t length, int staging, int parent, const char *name,
-                   int replace, int state, const char *id) {
+                   int replace, int state, const char *id, const char *dest) {
   if (length != 1 + 32 + 16) fail("TRANSFER_PROTOCOL");
   if (r->open_entry) fail("TRANSFER_OFFSET");
   uint8_t digest[32];
@@ -665,6 +677,7 @@ static void commit(receive_t *r, size_t length, int staging, int parent, const c
   if (fchmod(staging, 0755) != 0 || fsync(staging) != 0) fail("TRANSFER_IO");
   checkpoint("dirs-fsynced");
   checkpoint("before-publish");
+  require_parent_unmoved(dest, parent);
   /* The staging name must still be the directory written above; a swapped
      name (for example a symlink) is never published. */
   struct stat opened, named;
@@ -728,7 +741,7 @@ static int run_receive(char **argv) {
       break;
     case F_CANCEL: fail("TRANSFER_CANCELLED");
     case F_MANIFEST:
-      commit(&r, length, staging, parent, name, replace, state, id);
+      commit(&r, length, staging, parent, name, replace, state, id, dest);
       return 0;
     default: fail("TRANSFER_PROTOCOL");
     }

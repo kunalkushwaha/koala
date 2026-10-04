@@ -19,6 +19,7 @@ REQUIRED = [
     "receive-cancel", "receive-eof-mid-file", "receive-eof-mid-frame", "receive-terminal-record",
     "receive-parent-symlink", "receive-stale-symlinked-staging", "receive-swap-depth1",
     "receive-swap-depth2", "receive-swap-depth3", "receive-swap-staging-root",
+    "receive-parent-moved",
     "abort-only-removes-staging", "send-valid-and-round-trip", "send-fifo", "send-socket",
     "send-hardlink", "send-symlink-escape", "send-symlink-absolute", "send-name-newline",
     "send-root-symlink", "send-changed-substitute", "send-changed-grow", "send-cancel",

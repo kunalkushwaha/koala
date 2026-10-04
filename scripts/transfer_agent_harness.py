@@ -611,6 +611,30 @@ def receive_swap_staging_root():
             and snapshot(outside) == before), f"{code} {error_of(replies)}"
 
 
+def receive_parent_moved():
+    """The destination parent renamed before publish: nothing is published there."""
+    case, parent, outside = fresh("receive-parent-moved")
+    tree = Tree().file("f", b"payload")
+    frames = tree.frames()
+    tid = new_id()
+    agent = Agent(["receive", str(parent / "dest"), "fail-if-exists", tid, "100",
+                   str(1 << 24), str(1 << 24), str(WORK / "state")], FAULT_AGENT,
+                  {"KOALA_TRANSFER_PAUSE": "before-publish"})
+    for data in frames[:-1]:
+        agent.send(data); agent.read_frame()
+    agent.send(frames[-1])
+    os.waitpid(agent.proc.pid, os.WUNTRACED)
+    moved = case / "moved-parent"
+    os.rename(parent, moved)
+    parent.mkdir()  # a different directory now has the original name
+    os.kill(agent.proc.pid, signal.SIGCONT)
+    replies = agent.finish()
+    error = error_of(replies)
+    return (error == "TRANSFER_PARENT_MOVED" and not os.path.lexists(parent / "dest")
+            and not os.path.lexists(moved / "dest") and stagings(moved) == []
+            and stagings(parent) == []), f"error={error}"
+
+
 CHECKPOINTS = ["entry-created", "content-written", "file-fsynced", "dirs-fsynced",
                "before-publish", "after-publish", "after-record"]
 
@@ -889,6 +913,7 @@ def main():
     for depth in (1, 2, 3):
         check(f"receive-swap-depth{depth}", receive_swap(depth))
     check("receive-swap-staging-root", receive_swap_staging_root)
+    check("receive-parent-moved", receive_parent_moved)
     for checkpoint in CHECKPOINTS:
         for with_preexisting in (True, False):
             check(f"receive-kill-{checkpoint}-{'replace' if with_preexisting else 'absent'}",

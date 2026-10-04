@@ -253,6 +253,25 @@ private func waitFor(_ service: FileTransferService, _ id: String,
     #expect(failed.acknowledgedBytes == 65_536)
 }
 
+@Test func resumeRightAfterAnEntryCountsThatEntry() async throws {
+    let h = try await Harness(); defer { h.remove() }
+    let id = try await h.service.create(vmID: h.vmID, body: h.body(), idempotencyKey: nil).transfer.id
+    _ = try await h.service.openToGuest(id: id, runID: h.runID)
+    let frames = tree()
+    let channel = try #require(h.opener.channel(id) as? ReceiverChannel)
+    await channel.setHold(true)
+    // Only the directory entry was sent: no bytes are outstanding.
+    try await h.service.pushToGuest(id: id, frame: frames[0])
+    let resume = try await h.service.openToGuest(id: id, runID: h.runID)
+    #expect(resume.acknowledgedBytes == 0 && resume.acknowledgedEntries == 1)
+    #expect(resume.openEntryPath == nil)
+    await channel.setHold(false)
+    for frame in frames.dropFirst(Int(resume.acknowledgedEntries)) {
+        try await h.service.pushToGuest(id: id, frame: frame)
+    }
+    #expect(try await waitFor(h.service, id, .completed).state == .completed)
+}
+
 @Test func resumedStreamCompletesWithoutDuplicates() async throws {
     let h = try await Harness(); defer { h.remove() }
     let id = try await h.service.create(vmID: h.vmID, body: h.body(), idempotencyKey: nil).transfer.id

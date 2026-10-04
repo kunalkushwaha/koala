@@ -233,7 +233,10 @@ public actor FileTransferService {
         if let existing = sessions[id] {
             session = existing
             try await existing.channel.send(.query)
-            await waitForAcknowledgement(session, bytes: session.shadow.transferOffset)
+            // Both totals: after an entry frame no bytes are outstanding, but
+            // the entry may not yet be acknowledged.
+            await waitForAcknowledgement(session, bytes: session.shadow.transferOffset,
+                                         entries: Int64(session.shadow.entries.count))
         } else {
             // Without a live session the receiver's position is unknown.
             guard record.state == .pending else { throw FileTransferServiceError.channelLost }
@@ -430,8 +433,9 @@ public actor FileTransferService {
         }
     }
 
-    private func waitForAcknowledgement(_ session: Session, bytes: Int64) async {
-        while session.acknowledgedBytes < bytes, sessions.values.contains(where: { $0 === session }) {
+    private func waitForAcknowledgement(_ session: Session, bytes: Int64, entries: Int64 = 0) async {
+        while session.acknowledgedBytes < bytes || session.acknowledgedEntries < entries,
+              sessions.values.contains(where: { $0 === session }) {
             await withCheckedContinuation { session.ackWaiters.append($0) }
         }
     }

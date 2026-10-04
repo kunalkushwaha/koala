@@ -675,6 +675,27 @@ def receive_kill(checkpoint, with_preexisting):
     return run
 
 
+def receive_host_gone(variant):
+    """The host stops reading mid-transfer: the agent's next write fails, and
+    it still removes its staging tree and leaves the destination intact."""
+    def run():
+        case, parent, outside = fresh(f"receive-host-gone-{variant}")
+        before = preexisting(parent)
+        frames = standard_tree().frames()
+        agent = Agent(["receive", str(parent / "dest"), "replace", new_id(), "100",
+                       str(1 << 24), str(1 << 24), str(WORK / "state")])
+        agent.send(frames[0]); agent.read_frame()
+        agent.proc.stdout.close()
+        if variant == "write":
+            agent.send(frames[1])   # its acknowledgement cannot be delivered
+        else:
+            agent.close_input()     # end of input; its error report cannot be delivered
+        code = agent.proc.wait(timeout=30)
+        return (code != 0 and stagings(parent) == [] and snapshot(parent / "dest") == before), \
+            f"code={code} stagings={stagings(parent)}"
+    return run
+
+
 def recover_identity_mismatch():
     """Published, then the destination was replaced before recovery: the
     other directory at the name is not this transfer's tree."""
@@ -999,6 +1020,8 @@ def main():
                   receive_kill(checkpoint, with_preexisting))
     check("abort-only-removes-staging", abort_only_removes_staging)
     check("recover-identity-mismatch", recover_identity_mismatch)
+    check("receive-host-gone-write", receive_host_gone("write"))
+    check("receive-host-gone-eof", receive_host_gone("eof"))
     check("recover-forged-prepared", recover_forged_prepared)
     check("recover-temporaries", recover_removes_temporaries)
     check("receive-refuses-after-prepare", receive_refuses_after_prepare)

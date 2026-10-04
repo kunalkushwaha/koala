@@ -16,6 +16,8 @@ import SystemPackage
 //   koala-guest-transfer-fixture job OUTPUT F02 EXEC_STATUS AGENT BUSYBOX
 //   koala-guest-transfer-fixture restart OUTPUT AGENT FAULT_AGENT
 //   koala-guest-transfer-fixture manager STATE_ROOT RUN_ID STREAM_SOCKET API_SOCKET
+//   koala-guest-transfer-fixture copy OUTPUT F02 F08 EXEC_STATUS AGENT HOST_HELPER
+//   koala-guest-transfer-fixture client push|pull API VM RUN HELPER STATE FROM TO
 
 enum FixtureError: Error, CustomStringConvertible {
     case invalid(String)
@@ -424,7 +426,7 @@ private func runHost(output: URL, agent: String, faultAgent: String) async throw
 
 // MARK: Lean mode: a real VM
 
-private struct LeanGuest {
+struct LeanGuest {
     let worker: ProductionVZWorker
     let backend: ContainerizationVZBackend
     let runID: String
@@ -854,6 +856,7 @@ struct GuestTransferFixture {
         // Host-mode agents are pipes: a write after the agent exits must fail, not kill.
         signal(SIGPIPE, SIG_IGN)
         let arguments = CommandLine.arguments
+        if arguments.count == 10, arguments[1] == "client" { try? await runClient(Array(arguments.dropFirst())) }
         if arguments.count == 6, arguments[1] == "manager" {
             do {
                 try await runManager(state: URL(fileURLWithPath: arguments[2]), runID: arguments[3],
@@ -881,6 +884,13 @@ struct GuestTransferFixture {
             case "restart" where arguments.count == 5:
                 cases = try await runRestart(output: output, agent: arguments[3],
                                              faultAgent: arguments[4])
+            case "copy" where arguments.count == 8:
+                cases = try await runCopy(
+                    output: output, f02: URL(fileURLWithPath: arguments[3]),
+                    f08: URL(fileURLWithPath: arguments[4]),
+                    execStatus: URL(fileURLWithPath: arguments[5]),
+                    agent: URL(fileURLWithPath: arguments[6]),
+                    hostHelper: URL(fileURLWithPath: arguments[7]))
             case "lean" where arguments.count == 6:
                 cases = try await runLean(
                     output: output, f02: URL(fileURLWithPath: arguments[3]),

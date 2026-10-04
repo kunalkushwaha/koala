@@ -117,12 +117,23 @@ static char prepared_name[96];
 
 static int remove_tree(int dirfd, const char *name, dev_t dev);
 
+/* Removes what an unpublished receive created; nothing once published. */
+static void cleanup_unpublished(void) {
+  if (staging_parent >= 0) (void)remove_tree(staging_parent, staging_name, staging_dev);
+  if (prepared_state >= 0) (void)unlinkat(prepared_state, prepared_name, 0);
+}
+
 static void write_all(int fd, const void *data, size_t n) {
   const uint8_t *p = data;
   while (n > 0) {
     ssize_t w = write(fd, p, n);
     if (w < 0 && errno == EINTR) continue;
-    if (w <= 0) _exit(3); /* The host channel is gone; nothing more to report. */
+    if (w <= 0) {
+      /* The host channel is gone; nothing more to report, but staging
+         must not outlive it. */
+      cleanup_unpublished();
+      _exit(3);
+    }
     p += w; n -= (size_t)w;
   }
 }
@@ -153,8 +164,7 @@ static void send_frame(uint8_t type, const void *payload, size_t n) {
 /* Reports a stable error, removes only this transfer's staging, exits. */
 __attribute__((noreturn)) static void fail(const char *code) {
   send_frame(F_ERROR, code, strlen(code));
-  if (staging_parent >= 0) (void)remove_tree(staging_parent, staging_name, staging_dev);
-  if (prepared_state >= 0) (void)unlinkat(prepared_state, prepared_name, 0);
+  cleanup_unpublished();
   _exit(1);
 }
 

@@ -21,6 +21,7 @@ REQUIRED = [
     "receive-swap-depth2", "receive-swap-depth3", "receive-swap-staging-root",
     "receive-parent-moved",
     "abort-only-removes-staging", "recover-identity-mismatch", "recover-forged-prepared", "recover-temporaries",
+    "receive-host-gone-write", "receive-host-gone-eof",
     "receive-refuses-after-prepare", "receive-state-files", "send-valid-and-round-trip", "send-fifo", "send-socket",
     "send-hardlink", "send-symlink-escape", "send-symlink-absolute", "send-name-newline",
     "send-root-symlink", "send-changed-substitute", "send-changed-grow", "send-cancel",

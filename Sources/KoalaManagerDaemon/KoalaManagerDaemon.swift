@@ -136,7 +136,8 @@ struct Manager {
         let definitions = VMDefinitionService(
             state: state, operations: operations,
             components: try components([.environment, .service]), cleanup: cleanup,
-            diagnostics: { log($0) })
+            diagnostics: { log($0) },
+            networkPresence: { await network.hasSession(runID: $0) })
         let vmLifecycle = try VMLifecycleService(
             state: state, operations: operations, lifecycle: lifecycle, budget: .production,
             storageRoot: url(c.storageRoot), diagnostics: { log($0) })
@@ -155,6 +156,7 @@ struct Manager {
             directory: url(c.stateRoot).appendingPathComponent("logs", isDirectory: true),
             index: state, policy: try c.logPolicy())
         log("log spool recovered: \(logRecovery)")
+        await network.setAudit { event in _ = try? await spool.audit(event) }
         let recovered = await lifecycle.recover()
         log("recovered \(recovered.count) live runs")
         _ = try await transfers.recover()

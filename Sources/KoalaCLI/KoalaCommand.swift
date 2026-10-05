@@ -222,6 +222,7 @@ struct Runner {
         for key in ["id", "name", "mode", "observedState", "specGeneration", "currentRunId", "cleanupPolicy"] {
             emit("\(key): \(TerminalText.escape("\(vm[key] ?? "-")"))")
         }
+        for line in InspectRenderer.networkLines(vm["network"]) { emit(line) }
         return 0
     }
 

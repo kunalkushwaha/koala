@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -103,9 +104,25 @@ func runProduction(packetFD, lifecycleFD int) error {
 	networkSession, err := session.New(compiled, packet, events, nil)
 	if err != nil {
 		_ = packet.Close()
+		reportStartFailure(events, err)
 		return err
 	}
 	return networkSession.Run(reader)
+}
+
+// reportStartFailure tells the manager why the session never became ready
+// (for example a publish bind collision) with a `closed` event, so the
+// failure is attributable rather than a bare lifecycle EOF.
+func reportStartFailure(events io.Writer, err error) {
+	message := err.Error()
+	if len(message) > 512 {
+		message = message[:512]
+	}
+	encoded, marshalErr := json.Marshal(map[string]any{
+		"kind": "closed", "reason": "start-failed", "error": message})
+	if marshalErr == nil {
+		_, _ = events.Write(encoded)
+	}
 }
 
 func main() {

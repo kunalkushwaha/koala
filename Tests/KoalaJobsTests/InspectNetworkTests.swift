@@ -40,3 +40,32 @@ private func view(_ allow: String) throws -> [String: Any] {
     let error = try #require(network["policyError"] as? [String: String])
     #expect(error["pointer"] == "/network/allow/0/cidr" && (network["aliases"] as? [Any])?.isEmpty == true)
 }
+
+// S01B2B: published listeners appear only while the session is attached.
+private func attachedView(attached: Bool) throws -> [String: Any] {
+    let spec = try ConfigurationParser.validateVMSpec(Data("""
+    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+     "network":{"internet":false,"allow":[],"publish":[{"protocol":"tcp","scope":"loopback","hostPort":0,"guestPort":8080}]}}
+    """.utf8)).canonicalData
+    var detail = VMDetailView(id: "vm-1", name: "box", mode: "environment", observedState: "Running",
+                              specGeneration: 1, currentRunId: "run-1", cleanupPolicy: "retain", spec: spec,
+                              etag: "\"k1.x\"")
+    detail.attached = attached
+    detail.publishedJSON = """
+    [{"guestPort":8080,"hostAddress":"127.0.0.1","hostPort":54321,"protocol":"tcp","scope":"loopback"}]
+    """
+    let object = try #require(try JSONSerialization.jsonObject(with: detail.json()) as? [String: Any])
+    return try #require(object["network"] as? [String: Any])
+}
+
+@Test func inspectShowsActualListenersOnlyWhileAttached() throws {
+    let live = try attachedView(attached: true)
+    #expect(live["attached"] as? Bool == true)
+    let published = try #require(live["published"] as? [[String: Any]])
+    #expect(published.count == 1)
+    #expect(published.first?["hostPort"] as? Int == 54321, "the kernel-chosen port, not the requested 0")
+    #expect(published.first?["hostAddress"] as? String == "127.0.0.1")
+    let lost = try attachedView(attached: false)
+    #expect(lost["attached"] as? Bool == false)
+    #expect((lost["published"] as? [Any])?.isEmpty == true, "a closed session publishes nothing")
+}

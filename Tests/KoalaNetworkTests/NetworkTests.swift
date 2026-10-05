@@ -92,3 +92,28 @@ private func activation(run: String = "run-1") -> NetworkActivation {
         }
     }
 }
+
+// S01B2B: a helper that cannot start (a publish bind collision) closes with
+// its reason, and activation reports that reason instead of a bare EOF.
+@Test func activationReportsTheHelpersCloseReason() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = root.appendingPathComponent("helper.sh")
+    let event = #"{"schemaVersion":1,"runId":"run-1","sequence":1,"kind":"closed","routeRevision":1,"#
+        + #""detail":{"reason":"start-failed","error":"listen tcp 127.0.0.1:9: bind: address already in use"}}"#
+    try Data("#!/bin/sh\nread line <&4\nprintf '%s\\n' '\(event)' >&4\n".utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"))
+    let opened = try await provider.openSession(activation())
+    do {
+        _ = try await provider.activate(opened.handle)
+        Issue.record("activation succeeded without ready")
+    } catch let error as NetworkProviderError {
+        #expect(error == .helperFailed(
+            "closed before ready: start-failed: listen tcp 127.0.0.1:9: bind: address already in use"))
+    }
+    try? await provider.closeSession(opened.handle)
+}

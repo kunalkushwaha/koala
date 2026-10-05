@@ -16,6 +16,8 @@ private final class LiveNetworkSession: @unchecked Sendable {
     var denialEvents: UInt64 = 0
     var failure: String?
     var published: [NetworkPublishedPort] = []
+    /// S01B2B: the helper's stated reason when it closes (`reason: error`).
+    var closeReason: String?
     var reserved = true
     var reaped = false
 
@@ -134,6 +136,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             try Self.writeAll(record.lifecycleFD, data)
             let event = try await readEvent(record, timeoutMilliseconds: 10_000)
             guard event == "ready" else {
+                // A helper that cannot start (a publish bind collision) says why.
+                if event == "closed", let reason = record.closeReason {
+                    throw NetworkProviderError.helperFailed("closed before ready: \(reason)")
+                }
                 throw NetworkProviderError.protocolViolation("first event was \(event)")
             }
             guard sessions[handle] === record else { throw NetworkProviderError.staleHandle }
@@ -311,7 +317,12 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         case "flow-open": record.activeFlows += 1; record.openedFlows += 1
         case "flow-close": record.activeFlows = max(0, record.activeFlows - 1); record.closedFlows += 1
         case "frame-denied": record.denialEvents += 1
-        case "closed": record.activeFlows = 0
+        case "closed":
+            record.activeFlows = 0
+            if let detail = object["detail"] as? [String: Any] {
+                let parts = [detail["reason"], detail["error"]].compactMap { $0 as? String }
+                if !parts.isEmpty { record.closeReason = String(parts.joined(separator: ": ").prefix(600)) }
+            }
         default: break
         }
         return kind

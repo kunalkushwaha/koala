@@ -35,6 +35,10 @@ public struct VMDetailView: Sendable {
     public let cleanupPolicy: String
     public let spec: Data
     public let etag: String
+    /// S01B2B: whether the live run has a network session in this manager,
+    /// and its bound listeners (`run_networks.published_json`) when it does.
+    public var attached = false
+    public var publishedJSON = "[]"
 
     /// S01A2: the host-service aliases the guest will see, derived from the
     /// spec alone; a policy the compiler refuses is reported instead.
@@ -65,7 +69,12 @@ public struct VMDetailView: Sendable {
             "specGeneration": specGeneration, "cleanupPolicy": cleanupPolicy, "spec": specObject,
         ]
         object["currentRunId"] = currentRunId ?? NSNull()
-        object["network"] = network(specObject)
+        var network = network(specObject)
+        network["attached"] = attached
+        network["published"] = attached
+            ? (try? JSONSerialization.jsonObject(with: Data(publishedJSON.utf8))) as? [Any] ?? []
+            : []
+        object["network"] = network
         return try JSONSerialization.data(
             withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
@@ -92,6 +101,9 @@ public actor VMDefinitionService {
     private let removalPoll: Duration
     /// Optional operator diagnostics for failed background work.
     private let diagnostics: (@Sendable (String) -> Void)?
+    /// S01B2B: whether a run has a live network session (the manager's
+    /// session table); absent when no helper is configured.
+    private let networkPresence: (@Sendable (String) async -> Bool)?
 
     /// `components` must use resolvers configured for environment and service
     /// modes; `cleanup` must be running (it performs removals).
@@ -99,11 +111,13 @@ public actor VMDefinitionService {
         state: StateStore, operations: OperationService,
         components: LocalProductionJobComponents, cleanup: JobCleanupCoordinator,
         cursors: CursorCodec = CursorCodec(), removalPoll: Duration = .milliseconds(200),
-        diagnostics: (@Sendable (String) -> Void)? = nil
+        diagnostics: (@Sendable (String) -> Void)? = nil,
+        networkPresence: (@Sendable (String) async -> Bool)? = nil
     ) {
         self.state = state; self.operations = operations; self.components = components
         self.cleanup = cleanup; self.cursors = cursors; self.removalPoll = removalPoll
         self.diagnostics = diagnostics
+        self.networkPresence = networkPresence
     }
 
     // MARK: Create
@@ -240,12 +254,19 @@ public actor VMDefinitionService {
         guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
         let spec = try await state.currentSpec(vmID: id)
         let run = try await state.recoveryInventory().first { $0.vm.id == id }?.run.id
-        return VMDetailView(
+        var detail = VMDetailView(
             id: vm.id, name: vm.name, mode: vm.mode.rawValue,
             observedState: vm.observedState.rawValue, specGeneration: spec.generation,
             currentRunId: run, cleanupPolicy: vm.cleanupPolicy.rawValue,
             spec: Data(spec.normalizedJSON.utf8),
             etag: VMGenerationETag.value(vmID: vm.id, generation: spec.generation))
+        // Presence is the manager's live session, never inferred from state.
+        if let run, let networkPresence, await networkPresence(run),
+           let record = try await state.runNetwork(runID: run) {
+            detail.attached = true
+            detail.publishedJSON = record.publishedJSON
+        }
+        return detail
     }
 
     // MARK: Spec replacement

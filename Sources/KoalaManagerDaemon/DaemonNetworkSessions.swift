@@ -11,6 +11,8 @@ actor DaemonNetworkSessions: RunNetworkSessions {
     private let provider: DedicatedNetworkSessionProvider?
     private var sessions: [String: NetworkSessionHandle] = [:]
     private var failed: Set<String> = []
+    /// S01B2B: receives `network.attached` at activation.
+    private var audit: (@Sendable (AuditEventInput) async -> Void)?
 
     static let guest = NetworkEndpoint(ipv4: "192.168.127.2", mac: "5a:94:ef:e4:0c:ee")
     static let gateway = NetworkEndpoint(ipv4: "192.168.127.1", mac: "5a:94:ef:e4:0c:dd")
@@ -25,6 +27,9 @@ actor DaemonNetworkSessions: RunNetworkSessions {
                     maxAggregateSocketBytes: 64 * 2 * (5 << 20), maxAggregateDescriptors: 64 * 5))
         }
     }
+
+    /// Installed once the log spool is open, before the API serves.
+    func setAudit(_ sink: @escaping @Sendable (AuditEventInput) async -> Void) { audit = sink }
 
     func open(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot) async throws
         -> RunNetworkAttachment? {
@@ -58,6 +63,12 @@ actor DaemonNetworkSessions: RunNetworkSessions {
             let active = try await provider.activate(opened.handle)
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             let published = String(decoding: try encoder.encode(active.published), as: UTF8.self)
+            // The digest covers every published address, scope and port request.
+            if let audit, let event = try? AuditEventInput(
+                kind: .networkAttached, vmID: vm.id, runID: run.id,
+                grantDigest: policy.digest, count: Int64(active.published.count)) {
+                await audit(event)
+            }
             return RunNetworkAttachment(packet: opened.packetEndpoint.fileHandle,
                                         policyDigest: policy.digest, publishedJSON: published)
         } catch {

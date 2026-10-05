@@ -57,6 +57,8 @@ def main():
 
     collision = report["collision"]
     require(collision["error"] != "", "a held port fails activation")
+    require("address already in use" in collision["error"],
+            f"the activation error names the bind failure (S01B2B): {collision['error']}")
     logs = "".join(p.read_text() for p in (evidence / "helper-diagnostics").glob("*.stderr.log"))
     require(f"127.0.0.1:{collision['heldPort']}: bind: address already in use" in logs,
             f"the helper names the held port: {logs!r}")

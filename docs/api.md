@@ -110,6 +110,14 @@ Possible network grants are:
 
 These examples are separate from the VM example above. Host-service grants map to controlled aliases rather than relying on the guest's loopback address. Peer-VM destinations are blocked and `vm-service` grants are rejected as unsupported in v0.1. Internet disablement does not erase explicit local grants. GPU grants are also rejected as unsupported, not accepted as no-ops.
 
+`GET /v1/vms/{id}` reports the VM's network in `network`:
+
+- `aliases`: the host-service aliases the guest sees, derived from the spec. A spec the compiler refuses reports `policyError` (`pointer`, `reason`) instead.
+- `attached`: true only while the live run has a network session in the running manager.
+- `published`: while `attached`, the bound listeners (`protocol`, `scope`, `hostAddress`, `hostPort`, `guestPort`). A requested port `0` is shown as the port the host actually bound. Otherwise `published` is `[]`.
+
+A helper loss or manager restart marks the VM `Degraded`, closes its listeners and reports `attached: false`. Restarting the VM restores networking.
+
 Secret entries name an existing secret and a guest destination, for example `{"name":"build-token","destination":"/run/secrets/build-token","mode":"file"}`. Environment mode additionally names the variable. Secret values never appear in a VM response. API input for a secret value is a bounded binary stream from the trusted host client to Keychain, without request-body logging.
 
 ### Host broker integration without guest secrets

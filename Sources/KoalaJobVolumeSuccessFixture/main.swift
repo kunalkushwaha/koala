@@ -817,10 +817,14 @@ private final class ArtifactFactory {
         if FileManager.default.fileExists(atPath: target.path) { return target }
         let formatter = try EXT4.Formatter(
             FilePath(target.path), minDiskSize: 256 * 1024 * 1024, journal: .default)
+        // S01B2B: test-only static binaries (colon-separated paths) are added
+        // under /usr/local/bin; lean workloads run from this filesystem.
+        let extras = (ProcessInfo.processInfo.environment["KOALA_FIXTURE_LEAN_EXTRAS"] ?? "")
+            .split(separator: ":").map { URL(fileURLWithPath: String($0)) }
         for (path, source) in [
             ("/bin/busybox", busybox), ("/bin/sh", busybox),
             ("/usr/local/sbin/koala-exec-status", helper),
-        ] {
+        ] + extras.map({ ("/usr/local/bin/\($0.lastPathComponent)", $0) }) {
             let stream = InputStream(url: source)!; stream.open(); defer { stream.close() }
             try formatter.create(
                 path: FilePath(path), mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: stream)

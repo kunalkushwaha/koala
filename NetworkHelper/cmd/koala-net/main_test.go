@@ -144,8 +144,23 @@ func TestHelperCollisionFailsBeforeReady(t *testing.T) {
 	helper := startHelper(t, fmt.Sprintf(`[{"protocol":"udp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":%d,"guestPort":53},`+
 		`{"protocol":"tcp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":%d,"guestPort":80}]`, freePort, port))
 	_ = helper.lifecycle.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if line, err := helper.events.ReadBytes('\n'); err == nil {
-		t.Fatalf("helper emitted %s despite a collision", line)
+	// S01B2B: the only event is `closed`, naming the bind failure; never ready.
+	line, err := helper.events.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("no closed event: %v; stderr %s", err, helper.stderr.String())
+	}
+	var event struct {
+		Kind     string            `json:"kind"`
+		Sequence int               `json:"sequence"`
+		Detail   map[string]string `json:"detail"`
+	}
+	if err := json.Unmarshal(line, &event); err != nil || event.Kind != "closed" || event.Sequence != 1 ||
+		event.Detail["reason"] != "start-failed" ||
+		!strings.Contains(event.Detail["error"], fmt.Sprintf("127.0.0.1:%d: bind: address already in use", port)) {
+		t.Fatalf("collision event %s (%v)", line, err)
+	}
+	if extra, err := helper.events.ReadBytes('\n'); err == nil {
+		t.Fatalf("helper emitted %s after closing", extra)
 	}
 	state, _ := helper.cmd.Process.Wait()
 	if state == nil || state.Success() || !strings.Contains(helper.stderr.String(), "address already in use") {

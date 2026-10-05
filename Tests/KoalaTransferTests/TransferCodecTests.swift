@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import KoalaTransfer
+@testable import KoalaTransferHost
 
 func digest(_ data: Data) -> String {
     "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -190,4 +191,25 @@ private func tree() -> (frames: [TransferFrame], entries: [TransferEntry]) {
             $0[$0.count - 1] = .manifest(digest: d, entries: e - 1, bytes: b)
         }
     }?.code == "TRANSFER_MANIFEST")
+}
+
+// W09A2B: the CLI's resume rule over a re-walked source.
+@Test func resumeSkipsAcknowledgedEntriesAndTrimsAStraddlingFrame() {
+    var filter = TransferResumeFilter(acknowledgedEntries: 2, acknowledgedBytes: 100)
+    let a = TransferEntry(path: "a", type: .directory, mode: 0o755)
+    let b = TransferEntry(path: "a/b", type: .regular, mode: 0o644, size: 160, sha256: "sha256:" + String(repeating: "0", count: 64))
+    let c = TransferEntry(path: "a/c", type: .regular, mode: 0o644, size: 0, sha256: "sha256:" + String(repeating: "0", count: 64))
+    #expect(filter.next(.entry(a)) == nil)
+    #expect(filter.next(.entry(b)) == nil, "both acknowledged entries are skipped")
+    #expect(filter.next(.content(transferOffset: 0, entryOffset: 0, bytes: Data(repeating: 1, count: 64))) == nil)
+    let straddling = filter.next(.content(transferOffset: 64, entryOffset: 64, bytes: Data(0..<64)))
+    #expect(straddling == .content(transferOffset: 100, entryOffset: 100, bytes: Data(36..<64)),
+            "the frame across the acknowledged byte is trimmed to start exactly there")
+    let after = TransferFrame.content(transferOffset: 128, entryOffset: 128, bytes: Data(repeating: 2, count: 32))
+    #expect(filter.next(after) == after)
+    #expect(filter.next(.entry(c)) == .entry(c), "the first unacknowledged entry is sent")
+    let manifest = TransferFrame.manifest(digest: "sha256:" + String(repeating: "1", count: 64), entries: 3, bytes: 160)
+    #expect(filter.next(manifest) == manifest)
+    var fresh = TransferResumeFilter(acknowledgedEntries: 0, acknowledgedBytes: 0)
+    #expect(fresh.next(.entry(a)) == .entry(a), "a fresh stream sends everything")
 }

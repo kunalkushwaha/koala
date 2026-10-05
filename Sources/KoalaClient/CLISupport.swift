@@ -273,6 +273,43 @@ public struct ParsedCommand: Equatable, Sendable {
     public var volumes: [String] = []
     public var mounts: [String] = []
     public var size: String?
+    /// `cp` (W09A2B).
+    public var replace = false
+    public var transferHelper: String?
+}
+
+/// W09A2B: one side of `cp`. A VM side is `VM:/absolute/path`, where `VM`
+/// has the shape of a VM name or ID; anything else is a host path (write
+/// `./a:b` for a host name containing a colon).
+public enum CopySide: Equatable, Sendable {
+    case host(String)
+    case guest(vm: String, path: String)
+
+    public static func parse(_ text: String) throws -> CopySide {
+        guard let colon = text.firstIndex(of: ":") else { return .host(text) }
+        let vm = String(text[..<colon])
+        guard vm.range(of: "^[a-z0-9][a-z0-9-]{0,63}$", options: .regularExpression) != nil else {
+            return .host(text)
+        }
+        let path = String(text[text.index(after: colon)...])
+        guard path.hasPrefix("/") else {
+            throw CLIUsageError.invalid("the guest path in \(text) must be absolute (write ./\(text) for a host path)")
+        }
+        guard path == "/" || !path.hasSuffix("/") else {
+            throw CLIUsageError.invalid("the guest path in \(text) names the entry itself; drop the trailing /")
+        }
+        return .guest(vm: vm, path: path)
+    }
+
+    /// The (host, guest) pair and the direction; exactly one side is a VM.
+    public static func pair(_ source: String, _ destination: String) throws
+        -> (host: String, vm: String, guestPath: String, toGuest: Bool) {
+        switch (try parse(source), try parse(destination)) {
+        case (.host(let host), .guest(let vm, let path)): return (host, vm, path, true)
+        case (.guest(let vm, let path), .host(let host)): return (host, vm, path, false)
+        default: throw CLIUsageError.invalid("cp needs exactly one VM:/path side")
+        }
+    }
 }
 
 /// W09A2A: volume sizes, `<n>MiB` or `<n>GiB` (a bare number is MiB), from
@@ -363,7 +400,7 @@ public enum CLIArguments {
         "system-info", "system-start", "system-stop", "config-validate",
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
-        "volume-create", "volume-list", "volume-rm", "console", "stats",
+        "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume"]
 
@@ -409,6 +446,8 @@ public enum CLIArguments {
             case "--volume": command.volumes.append(try next())
             case "--mount": command.mounts.append(try next())
             case "--size": command.size = try next()
+            case "--replace": command.replace = true
+            case "--transfer-helper": command.transferHelper = try next()
             case "-f", "--file": command.file = try next()
             case "--stop-vms": command.stopVMs = true
             case "--export": command.export = true
@@ -503,6 +542,9 @@ public enum CLIArguments {
             try require(count == 1, "console [--follow] [--json] VM")
         case "stats":
             try require(count == 1, "stats [--json] VM")
+        case "cp":
+            try require(count == 2, "cp [--replace] [--transfer-helper PATH] [--json] SRC DST (one side VM:/path)")
+            _ = try CopySide.pair(positional[0], positional[1])
         default:
             try require(count == 1, "\(verb) VM")
         }
@@ -539,12 +581,14 @@ public enum CLIArguments {
                         || (command.publish.isEmpty && command.volumes.isEmpty && command.mounts.isEmpty),
                     "authority flags apply to flag-based creation, not -f FILE")
         try require(command.vm == nil || verb == "events", "--vm applies to events")
+        try require((!command.replace && command.transferHelper == nil) || verb == "cp",
+                    "--replace and --transfer-helper apply to cp")
         return command
     }
 
     static func usage() -> CLIUsageError {
         .invalid("expected a command: create, list, inspect, start, stop, rm, run, exec, attach, " +
-                 "execution inspect|cancel, console, stats, volume create|list|rm, system info|start|stop, " +
+                 "execution inspect|cancel, cp, console, stats, volume create|list|rm, system info|start|stop, " +
                  "config validate, image pull|list|prune, runtime update, logs, events")
     }
 }

@@ -6,6 +6,7 @@ import KoalaAPI
 import KoalaWorker
 import Testing
 @testable import KoalaTransfer
+@testable import KoalaTransferHost
 
 private let createdAt = "2026-10-04T00:00:00.000Z"
 private let secret = Data(repeating: 0x42, count: 32)

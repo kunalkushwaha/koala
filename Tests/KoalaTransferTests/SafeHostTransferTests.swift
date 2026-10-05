@@ -4,6 +4,7 @@ import Foundation
 import KoalaCore
 import Testing
 @testable import KoalaTransfer
+@testable import KoalaTransferHost
 
 /// The helper built from the audited source for this test process.
 private enum Helper {

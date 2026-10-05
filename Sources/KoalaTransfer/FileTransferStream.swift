@@ -1,6 +1,7 @@
 import Foundation
 import KoalaAPI
 import KoalaCore
+@_exported import KoalaTransferHost
 import KoalaManager
 
 // The client file-transfer stream (docs/contracts/file-transfer-websocket.md):

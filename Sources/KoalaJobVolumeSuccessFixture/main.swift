@@ -821,10 +821,14 @@ private final class ArtifactFactory {
         // under /usr/local/bin; lean workloads run from this filesystem.
         let extras = (ProcessInfo.processInfo.environment["KOALA_FIXTURE_LEAN_EXTRAS"] ?? "")
             .split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        // W09A2B: guest agents (koala-transfer) go under /usr/local/sbin.
+        let agents = (ProcessInfo.processInfo.environment["KOALA_FIXTURE_LEAN_SBIN"] ?? "")
+            .split(separator: ":").map { URL(fileURLWithPath: String($0)) }
         for (path, source) in [
             ("/bin/busybox", busybox), ("/bin/sh", busybox),
             ("/usr/local/sbin/koala-exec-status", helper),
-        ] + extras.map({ ("/usr/local/bin/\($0.lastPathComponent)", $0) }) {
+        ] + extras.map({ ("/usr/local/bin/\($0.lastPathComponent)", $0) })
+            + agents.map({ ("/usr/local/sbin/\($0.lastPathComponent)", $0) }) {
             let stream = InputStream(url: source)!; stream.open(); defer { stream.close() }
             try formatter.create(
                 path: FilePath(path), mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: stream)

@@ -108,21 +108,31 @@ extension KoalaClient {
     /// a `gap` event.
     public func attach(executionID: String, runID: String, write: Bool, cursor: UInt64? = nil)
         async throws -> ExecutionAttachment {
-        try Self.verifySocket(configuration.socket)
         var query = "runId=\(Self.query(runID))&write=\(write ? "true" : "false")"
         if let cursor { query += "&cursor=\(cursor)" }
         let path = "/v1/executions/\(Self.segment(executionID))/attach?\(query)"
         let (events, continuation) = AsyncThrowingStream.makeStream(of: AttachEvent.self)
+        let frames = AttachFrameHandler(continuation: continuation)
+        let channel = try await openWebSocket(path: path, handler: frames)
+        channel.closeFuture.whenComplete { _ in frames.finish() }
+        return ExecutionAttachment(channel: channel, events: events)
+    }
+
+    /// Upgrades `path` on the manager socket to a WebSocket whose frames go
+    /// to `handler`. A non-101 answer is `AttachError.refused` with the API
+    /// envelope's code.
+    func openWebSocket<Handler: ChannelHandler & Sendable>(path: String, handler: Handler)
+        async throws -> Channel {
+        try Self.verifySocket(configuration.socket)
         let upgraded = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: Void.self)
         let refusal = RefusalCollector(promise: upgraded)
-        let frames = AttachFrameHandler(continuation: continuation)
         var keyBytes = [UInt8](repeating: 0, count: 16)
         for index in keyBytes.indices { keyBytes[index] = UInt8.random(in: 0...255) }
         let upgrader = NIOWebSocketClientUpgrader(
             requestKey: Data(keyBytes).base64EncodedString(), maxFrameSize: 1 << 20,
             automaticErrorHandling: false
         ) { channel, _ in
-            channel.pipeline.addHandler(frames).map { upgraded.succeed(()) }
+            channel.pipeline.addHandler(handler).map { upgraded.succeed(()) }
         }
         let configuration = NIOHTTPClientUpgradeConfiguration(upgraders: [upgrader]) { channel in
             _ = channel.pipeline.removeHandler(refusal)
@@ -150,8 +160,7 @@ extension KoalaClient {
             try? await channel.close().get()
             throw error
         }
-        channel.closeFuture.whenComplete { _ in frames.finish() }
-        return ExecutionAttachment(channel: channel, events: events)
+        return channel
     }
 }
 

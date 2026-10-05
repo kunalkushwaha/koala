@@ -93,6 +93,7 @@ struct Runner {
                 var serial = command; serial.verb = "logs"; serial.serial = true; serial.execution = nil
                 return try await Runner(command: serial, client: client).logs()
             case "stats": return try await stats()
+            case "cp": return try await copy()
             default: return 2
             }
         } catch let error as ServiceControlError {
@@ -217,7 +218,7 @@ struct Runner {
     /// Submits once with one idempotency key, retrying only an uncertain
     /// outcome, like `mutate`. A refusal propagates (exit 1); an outcome that
     /// stays unknown is reported and returns nil (a lost start, exit 125).
-    private func submitOnce(_ submit: (String) async throws -> [String: Any]) async throws -> [String: Any]? {
+    func submitOnce(_ submit: (String) async throws -> [String: Any]) async throws -> [String: Any]? {
         let key = UUID().uuidString.lowercased()
         var lastReason = ""
         for attempt in 1...3 {
@@ -694,6 +695,7 @@ struct KoalaCommand {
                 "  exec [-it] VM -- ARGV... | run --image REF [--detach] -- ARGV... | attach EXECUTION\n" +
                 "  execution inspect EXECUTION | execution cancel EXECUTION | console [--follow] VM | stats VM\n" +
                 "  volume create NAME --size <n>MiB|<n>GiB | volume list | volume rm NAME\n" +
+                "  cp [--replace] [--transfer-helper PATH] SRC DST (one side VM:/path)\n" +
                 "  create flags: --publish [ADDR:]HOST:GUEST[/tcp|/udp] --volume NAME:/path[:ro] --mount /host:/guest[:rw]")
             exit(2)
         } catch { exit(2) }

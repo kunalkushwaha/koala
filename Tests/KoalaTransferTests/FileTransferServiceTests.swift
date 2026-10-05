@@ -2,6 +2,7 @@ import Foundation
 @_spi(Testing) import KoalaCore
 import Testing
 @testable import KoalaTransfer
+@testable import KoalaTransferHost
 
 private let createdAt = "2026-10-04T00:00:00.000Z"
 

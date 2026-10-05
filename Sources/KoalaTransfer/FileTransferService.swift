@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import KoalaCore
+@_exported import KoalaTransferHost
 
 /// A reliable, ordered frame channel to the transfer's other side (the guest
 /// agent through the worker; W04A2). Breaking it fails the transfer.

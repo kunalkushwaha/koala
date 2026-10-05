@@ -1,6 +1,7 @@
 import Foundation
 import KoalaAPI
 import KoalaCore
+@_exported import KoalaTransferHost
 
 /// `FileTransferView` as published by the API contract.
 public struct FileTransferView: Codable, Equatable, Sendable {

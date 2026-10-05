@@ -136,6 +136,10 @@ public final class KoalaClient: Sendable {
         if let body {
             head.headers.add(name: "Content-Type", value: "application/json")
             head.headers.add(name: "Content-Length", value: String(body.count))
+        } else if method != "GET" {
+            // Without a length NIO frames a bodyless POST as chunked, which the
+            // server refuses (W09A2B: `file-transfers/{id}/cancel`).
+            head.headers.add(name: "Content-Length", value: "0")
         }
         do {
             channel.write(HTTPClientRequestPart.head(head), promise: nil)
@@ -283,6 +287,23 @@ public final class KoalaClient: Sendable {
     public func cancelExecution(id: String, idempotencyKey: String) async throws -> [String: Any] {
         try await call(method: "POST", path: "/v1/executions/\(Self.segment(id))/cancel",
                        headers: ["Idempotency-Key": idempotencyKey], body: Data("{}".utf8)).json()
+    }
+
+    /// `POST /v1/vms/{id}/file-transfers`; the answer is the transfer view.
+    public func createFileTransfer(vmID: String, body: [String: Any], idempotencyKey: String)
+        async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/vms/\(Self.segment(vmID))/file-transfers",
+                       headers: ["Idempotency-Key": idempotencyKey],
+                       body: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])).json()
+    }
+
+    public func fileTransfer(id: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/file-transfers/\(Self.segment(id))").json()
+    }
+
+    /// A transfer that is already terminal answers 409 `TRANSFER_TERMINAL`.
+    public func cancelFileTransfer(id: String) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/file-transfers/\(Self.segment(id))/cancel").json()
     }
 
     /// `POST /v1/jobs`; the receipt carries `vmId`, `runId` and `executionId`.

@@ -24,6 +24,7 @@ let package = Package(
         .library(name: "KoalaJobs", targets: ["KoalaJobs"]),
         .library(name: "KoalaClient", targets: ["KoalaClient"]),
         .executable(name: "koala", targets: ["KoalaCLI"]),
+        .executable(name: "koala-transfer", targets: ["KoalaTransferHelper"]),
         .executable(name: "koala-manager", targets: ["KoalaManagerDaemon"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
@@ -183,8 +184,23 @@ let package = Package(
         ),
         .target(name: "KoalaSandboxSupport"),
         .target(
+            name: "KoalaTransferHost",
+            dependencies: ["KoalaCore"]
+        ),
+        .target(
             name: "KoalaTransfer",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaManager", "KoalaWorker"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaManager", "KoalaTransferHost", "KoalaWorker"]
+        ),
+        .executableTarget(
+            name: "KoalaTransferHelper",
+            path: "Experiments/F08/Guest",
+            exclude: [
+                "Dockerfile", "containerd.toml", "daemon.json", "koala-agent-wrapper",
+                "koala-exec-status.c", "koala-guest-agent.service", "koala-host-exec.c",
+                "koala-host-exec.service", "koala-network.service", "koala-sample.service",
+                "koala-subreaper.c", "resolv.conf", "var-lib-containerd.mount", "var-lib-docker.mount",
+            ],
+            sources: ["koala-transfer.c"]
         ),
         .executableTarget(
             name: "KoalaTransferFixture",
@@ -240,7 +256,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaCLI",
-            dependencies: ["KoalaClient", "KoalaConfiguration"]
+            dependencies: ["KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaTransferHost"]
         ),
         .target(
             name: "KoalaRuntimeUpdate",
@@ -445,7 +461,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaTransferTests",
-            dependencies: ["KoalaTransfer", "KoalaCore", "KoalaAPI"]
+            dependencies: ["KoalaTransfer", "KoalaTransferHost", "KoalaCore", "KoalaAPI"]
         ),
         .testTarget(
             name: "KoalaCoreTests",

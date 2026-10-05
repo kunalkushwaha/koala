@@ -165,7 +165,7 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 | `POST /v1/executions/{id}/cancel` | Bounded cancellation and potential VM-stop escalation; returns operation |
 | `GET /v1/executions/{id}/attach` | WebSocket upgrade for stdin/stdout/stderr/PTY and session events |
 | `GET /v1/vms/{id}/logs` | Paginated logs; `follow=true` streams with sequence cursors and gap markers |
-| `GET /v1/vms/{id}/logs?source=serial` | Read-only serial output over the bounded log stream contract (W08B1); `koala console` composes it; works before guest-agent readiness |
+| `GET /v1/vms/{id}/console` | Read-only serial output over the same bounded stream contract; require expected run ID; works before guest-agent readiness. Until this route is served, `koala console` reads the same serial ring through `GET /v1/vms/{id}/logs` with the serial source (W08B1) |
 | `POST /v1/vms/{id}/file-transfers` | Authorize transfer direction/path/limits; return transfer ID and stream endpoint |
 | `GET /v1/file-transfers/{id}/stream` | WebSocket for bounded file chunks and entry metadata; completion and cancellation are explicit |
 | `GET /v1/file-transfers/{id}` | Transfer progress and terminal result after stream disconnection |

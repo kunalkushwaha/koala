@@ -6,6 +6,7 @@ import Foundation
 import KoalaConfiguration
 import KoalaExecution
 import KoalaManager
+import KoalaNetwork
 @_spi(Testing) import KoalaImage
 import KoalaResources
 import KoalaRuntime
@@ -196,30 +197,34 @@ private final class Environment: @unchecked Sendable {
     let resolver: Resolver
     let admission: ResourceAdmissionController
     let device: UInt64
+    /// W06C2: real network sessions (nil: the VM boots without a NIC).
+    let network: (any RunNetworkSessions)?
     var lifecycle: LifecycleManager
     var starts = 0
 
     init(name: String, root: URL, store: StateStore, runtime: CapturingRuntime, resolver: Resolver,
-         admission: ResourceAdmissionController, device: UInt64) {
+         admission: ResourceAdmissionController, device: UInt64, network: (any RunNetworkSessions)? = nil) {
         self.name = name; self.root = root; self.store = store; self.runtime = runtime
         self.resolver = resolver; self.admission = admission; self.device = device
+        self.network = network
         lifecycle = Environment.manager(store: store, admission: admission, runtime: runtime,
-                                        resolver: resolver)
+                                        resolver: resolver, network: network)
     }
 
     static func manager(store: StateStore, admission: ResourceAdmissionController,
-                        runtime: CapturingRuntime, resolver: Resolver) -> LifecycleManager {
+                        runtime: CapturingRuntime, resolver: Resolver,
+                        network: (any RunNetworkSessions)? = nil) -> LifecycleManager {
         LifecycleManager(
             store: store, admission: admission, runtime: runtime,
             configuration: ManagerConfiguration(
                 readinessAttempts: 3_000, readinessPollNanoseconds: 50_000_000),
-            secrets: resolver)
+            secrets: resolver, network: network)
     }
 
     /// A replacement manager on the same state (a manager restart).
     func restartManager() {
         lifecycle = Environment.manager(store: store, admission: admission, runtime: runtime,
-                                        resolver: resolver)
+                                        resolver: resolver, network: network)
     }
 }
 
@@ -234,12 +239,13 @@ private struct Suite {
     let runtimeRoot: URL
 
     /// A validated, normalized environment spec (ExecutionService parses it).
-    func vmSpec(_ name: String, secrets: [[String: String]]) throws -> Data {
+    func vmSpec(_ name: String, secrets: [[String: String]], network: [String: Any]? = nil) throws -> Data {
         var object: [String: Any] = [
             "name": name, "mode": "environment", "profile": "lean",
             "image": ["kind": "oci", "reference": "fixture/secrets", "platform": "linux/arm64"],
         ]
         if !secrets.isEmpty { object["secrets"] = secrets }
+        if let network { object["network"] = network }
         return try ConfigurationParser.validateVMSpec(JSONSerialization.data(
             withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])).canonicalData
     }
@@ -250,14 +256,16 @@ private struct Suite {
     ]
 
     func environment(_ name: String, secrets: [[String: String]], values: [String: String],
-                     delay: Duration = .zero, resolver: Resolver? = nil) async throws -> Environment {
+                     delay: Duration = .zero, resolver: Resolver? = nil,
+                     network: (any RunNetworkSessions)? = nil, networkSpec: [String: Any]? = nil
+    ) async throws -> Environment {
         let root = output.appendingPathComponent(name)
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let store = try StateStore(root: root.appendingPathComponent("state"), managerID: "secrets-\(name)")
         _ = try await store.createVM(VMCreation(
             id: name, name: name, mode: .environment, cleanupPolicy: .retain,
-            normalizedSpec: try vmSpec(name, secrets: secrets),
+            normalizedSpec: try vmSpec(name, secrets: secrets, network: networkSpec),
             imageDigest: "sha256:" + String(repeating: "1", count: 64),
             runtimeDigest: "sha256:" + String(repeating: "e", count: 64),
             profileID: name.hasPrefix("full-") ? "full-v1" : "lean-v1",
@@ -285,7 +293,7 @@ private struct Suite {
                 pressureStopDeadlineSeconds: 5))
         return Environment(name: name, root: root, store: store, runtime: runtime,
                            resolver: resolver ?? Resolver(values: values), admission: admission,
-                           device: UInt64(info.st_dev))
+                           device: UInt64(info.st_dev), network: network)
     }
 
     struct Started {
@@ -630,6 +638,116 @@ private let abuseScript = """
     exit 0
     """
 
+/// W06C2: production network sessions for the in-process lifecycle, exactly
+/// as the daemon wires them (S01B2A/S01C1), over the real signed helper.
+private actor FixtureNetworkSessions: RunNetworkSessions {
+    private let table: NetworkSessionTable
+
+    init(helper: URL, diagnostics: URL) throws {
+        let provider = try DedicatedNetworkSessionProvider(
+            helper: helper, diagnosticsRoot: diagnostics,
+            limits: NetworkProviderLimits(
+                maxSessions: 4, maxAggregateFlows: 1_024, maxAggregatePendingDials: 128,
+                maxAggregateSocketBytes: 64 << 20, maxAggregateDescriptors: 20))
+        table = NetworkSessionTable(
+            provider: provider, routes: HostRouteRevisions(initial: try HostRouteScanner.classify()).current)
+    }
+
+    func open(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot) async throws
+        -> RunNetworkAttachment? {
+        let network = try ConfigurationParser.validateVMSpec(Data(spec.normalizedJSON.utf8)).spec.network
+        let attachment = try await table.open(
+            vmID: vm.id, runID: run.id, specGeneration: UInt64(spec.generation), network: network)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        return RunNetworkAttachment(
+            packet: attachment.packet, policyDigest: attachment.policyDigest,
+            publishedJSON: String(decoding: try encoder.encode(attachment.published), as: UTF8.self))
+    }
+    func close(runID: String) async { await table.close(runID: runID) }
+    func failedRuns() async -> [String] { await table.failedRuns() }
+    func hasSession(runID: String) async -> Bool { await table.hasSession(runID: runID) }
+}
+
+/// Fetches over HTTP with whatever the guest profile has (busybox on lean;
+/// curl or wget on full), with a short timeout.
+private let guestFetch = """
+    fetch() {
+      if [ -x /bin/busybox ]; then /bin/busybox wget -q -O- -T 5 "$1"
+      elif command -v curl >/dev/null 2>&1; then curl -s -m 5 "$1"
+      else wget -q -O- -T 5 "$1"; fi
+    }
+
+    """
+
+/// W06C2 AC4: a secret-free agent VM reaches only its granted broker, with no
+/// Keychain lookup, no delivery descriptor and no guest secret artifact.
+private func runBroker(output: URL, f02: URL, f08: URL, execStatus: URL, agent: URL,
+                       helper: URL) async throws -> [CaseResult] {
+    let environmentValues = ProcessInfo.processInfo.environment
+    guard let executable = Bundle.main.executableURL,
+          let brokerPort = environmentValues["KOALA_W06C2_BROKER_PORT"].flatMap({ Int($0) }),
+          let otherPort = environmentValues["KOALA_W06C2_OTHER_PORT"].flatMap({ Int($0) })
+    else { throw FixtureError.invalid("broker ports") }
+    let runtimeRoot = URL(fileURLWithPath: "/tmp/koala-w06b-\(UUID().uuidString.prefix(8).lowercased())")
+    let suite = Suite(output: output, f02: f02, f08: f08, execStatus: execStatus, agent: agent,
+                      canaries: [:], executable: executable, runtimeRoot: runtimeRoot)
+    try Data(runtimeRoot.path.utf8).write(to: output.appendingPathComponent("runtime-root.txt"))
+    let network = try FixtureNetworkSessions(
+        helper: helper, diagnostics: output.appendingPathComponent("network-diagnostics"))
+    var results: [CaseResult] = []
+    func record(_ name: String, _ passed: Bool, _ detail: String, _ observations: [String: String] = [:]) {
+        FileHandle.standardError.write(Data("[w06c2] \(passed ? "PASS" : "FAIL") \(name): \(detail)\n".utf8))
+        results.append(CaseResult(name: name, passed: passed, detail: detail, observations: observations))
+    }
+    let grant: [String: Any] = [
+        "internet": false,
+        "allow": [["kind": "host-service", "address": "127.0.0.1", "protocol": "tcp", "ports": [brokerPort]]],
+    ]
+    for profile in ["lean", "full"] {
+        let marker = "w06c2-\(profile)-\(UUID().uuidString.lowercased())"
+        let environment = try await suite.environment(
+            "\(profile)-broker", secrets: [], values: ["db-token": "never-read"],
+            network: network, networkSpec: grant)
+        let started = await suite.start(environment) { pid, directory in
+            ["lsof": suite.descriptors(pid),
+             "bootstrap": (try? String(contentsOf: directory.appendingPathComponent("bootstrap.json"),
+                                       encoding: .utf8)) ?? ""]
+        }
+        let ready = started.vm?.observedState == .running
+        let reached = ready ? await suite.guest(environment, started, guestFetch + """
+            fetch "http://198.19.0.1:\(brokerPort)/token?m=\(marker)" | grep -qx broker-ok
+            """) : nil
+        let refused = ready ? await suite.guest(environment, started, guestFetch + """
+            fetch "http://198.19.0.1:\(otherPort)/?m=\(marker)-ungranted" >/dev/null 2>&1 && exit 11
+            fetch "http://192.168.127.1:\(brokerPort)/?m=\(marker)-gateway" >/dev/null 2>&1 && exit 12
+            fetch "http://example.com/?m=\(marker)-internet" >/dev/null 2>&1 && exit 13
+            exit 0
+            """) : nil
+        let clean = ready ? await suite.guest(environment, started, """
+            [ -z "${KOALA_SECRET_VARIABLES+x}" ] || exit 21
+            if [ -d /run/secrets ]; then [ -z "$(ls -A /run/secrets 2>/dev/null)" ] || exit 22; fi
+            for p in /proc/[0-9]*; do
+              if tr '\\0' '\\n' < "$p/environ" 2>/dev/null | grep -q '^KOALA_SECRET_VARIABLES='; then exit 23; fi
+            done
+            exit 0
+            """) : nil
+        let stopped = ready ? await suite.stop(environment, started) : false
+        let lookups = await environment.resolver.lookups
+        let bootstrap = started.observations["bootstrap"] ?? ""
+        let noExternal = externalPipes(started.observations["lsof"] ?? "").isEmpty
+        let kinds = suite.kinds(started.runDirectory)
+        record("\(profile)-broker-path",
+               ready && reached == 0 && refused == 0 && clean == 0 && stopped && lookups.isEmpty
+                   && !bootstrap.contains("secret-input") && bootstrap.contains("\"network-packet\":12")
+                   && noExternal && !kinds.contains("secrets-received") && !kinds.contains("secrets-delivered"),
+               "ready=\(ready) reached=\(reached ?? -1) refused=\(refused ?? -1) clean=\(clean ?? -1) "
+                   + "stopped=\(stopped) lookups=\(lookups.count) no-external-pipe=\(noExternal) "
+                   + "kinds=\(kinds) error=\(started.error ?? "-")",
+               started.observations.merging(["marker": marker]) { $1 })
+    }
+    return results
+}
+
 private func runIsolation(output: URL, f02: URL, f08: URL, execStatus: URL, agent: URL,
                           canaryFile: URL) async throws -> [CaseResult] {
     let canaries = try JSONSerialization.jsonObject(with: Data(contentsOf: canaryFile)) as? [String: String] ?? [:]
@@ -746,12 +864,16 @@ struct SecretDeliveryFixture {
                         .standardizedFileURL)
                 exit(0)
             }
-            guard arguments.count == 8, ["suite", "isolation"].contains(arguments[1]) else {
+            guard arguments.count == 8, ["suite", "isolation", "broker"].contains(arguments[1]) else {
                 throw FixtureError.invalid("usage")
             }
             let output = URL(fileURLWithPath: arguments[2], isDirectory: true)
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            let run = arguments[1] == "suite" ? runSuite : runIsolation
+            let run = switch arguments[1] {
+            case "suite": runSuite
+            case "isolation": runIsolation
+            default: runBroker  // the last argument is the signed koala-net
+            }
             let results = try await run(
                 output, URL(fileURLWithPath: arguments[3], isDirectory: true),
                 URL(fileURLWithPath: arguments[4], isDirectory: true),

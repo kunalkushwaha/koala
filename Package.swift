@@ -359,7 +359,7 @@ let package = Package(
             name: "KoalaSecretDeliveryFixture",
             dependencies: [
                 "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage", "KoalaManager",
-                "KoalaResources", "KoalaRuntime", "KoalaSecrets", "KoalaWorker",
+                "KoalaNetwork", "KoalaResources", "KoalaRuntime", "KoalaSecrets", "KoalaWorker",
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]

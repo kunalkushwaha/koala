@@ -1,6 +1,7 @@
 import Darwin
 import CryptoKit
 import Foundation
+import SQLite3
 import KoalaCore
 import KoalaResources
 import KoalaWorker
@@ -49,9 +50,14 @@ private actor FakeRuntime: WorkerRuntimeManaging {
     }
 
     private(set) var launchedSecrets: [(GuestSecretReference, [UInt8])]?
+    private(set) var launchedNetworkDigest: String?
+    var onLaunch: (@Sendable () async -> Void)?
+    func setOnLaunch(_ value: @escaping @Sendable () async -> Void) { onLaunch = value }
 
     func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
         launchCount += 1
+        launchedNetworkDigest = request.network?.policyDigest
+        await onLaunch?()
         launchedSecrets = request.secrets.map { material in
             material.references.indices.map { index in
                 (material.references[index], material.withValue(at: index) { [UInt8]($0) })
@@ -219,7 +225,8 @@ private struct Context {
 
 private func context(
     _ id: String, status: WorkerControlPhase = .ready,
-    statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"]
+    statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"],
+    network: (any RunNetworkSessions)? = nil
 ) async throws -> Context {
     let root = try temporaryRoot(id)
     let store = try StateStore(root: root)
@@ -239,7 +246,8 @@ private func context(
     let manager = LifecycleManager(
         store: store, admission: admission, runtime: runtime, control: control,
         journal: FakeJournal(records: records(journalKinds)),
-        configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1))
+        configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
+        network: network)
     return Context(
         root: root, store: store, manager: manager, runtime: runtime,
         control: control, handle: handle)
@@ -1120,4 +1128,157 @@ private actor Gate {
     #expect(await value.manager.checkLiveness() == ["liveness"])
     #expect(try await value.store.vm(id: "liveness").observedState == .failed)
     #expect(try await value.store.run(id: "run-liveness").liveReservationBytes == 0)
+}
+
+
+// S01B2A: per-run network sessions owned by the manager.
+private actor FakeNetwork: RunNetworkSessions {
+    private(set) var log: [String] = []
+    private var sessions: Set<String> = []
+    private var failed: Set<String> = []
+    var openError: RunNetworkError?
+    var openDelay: Duration = .zero
+
+    func setOpenError(_ value: RunNetworkError?) { openError = value }
+    func setOpenDelay(_ value: Duration) { openDelay = value }
+    func fail(_ runID: String) { failed.insert(runID) }
+    func note(_ entry: String) { log.append(entry) }
+
+    func open(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot) async throws
+        -> RunNetworkAttachment? {
+        log.append("open \(run.id)")
+        if openDelay > .zero { try await Task.sleep(for: openDelay) }
+        if let openError { throw openError }
+        sessions.insert(run.id)
+        let pipe = Pipe()
+        return RunNetworkAttachment(packet: pipe.fileHandleForReading,
+                                    policyDigest: "sha256:" + String(repeating: "a", count: 64),
+                                    publishedJSON: "[]")
+    }
+    func close(runID: String) async {
+        log.append("close \(runID)"); sessions.remove(runID); failed.remove(runID)
+    }
+    func failedRuns() async -> [String] { Array(failed) }
+    func hasSession(runID: String) async -> Bool { sessions.contains(runID) && !failed.contains(runID) }
+}
+
+@Test func networkSessionIsActivatedBeforeLaunchAndClosedAtTermination() async throws {
+    let network = FakeNetwork()
+    let value = try await context("net-order", network: network)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    await value.runtime.setOnLaunch { await network.note("launch") }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("net-order"), expectedFilesystemDevice: 7))
+    #expect(await network.log == ["open run-net-order", "launch"], "listeners are bound before any worker exists")
+    #expect(await value.runtime.launchedNetworkDigest == "sha256:" + String(repeating: "a", count: 64))
+    let record = try await value.store.runNetwork(runID: "run-net-order")
+    #expect(record?.policyDigest.hasPrefix("sha256:") == true && record?.publishedJSON == "[]")
+    _ = try await value.manager.stop(ManagerStopRequest(vmID: "net-order", runID: "run-net-order", operationID: "stop-net"))
+    #expect(try await value.store.vm(id: "net-order").observedState == .stopped)
+    #expect(await network.log.last == "close run-net-order", "termination closes the session")
+}
+
+private func terminationEvidence(root: URL, runID: String) -> String {
+    var database: OpaquePointer?
+    defer { sqlite3_close(database) }
+    var statement: OpaquePointer?
+    defer { sqlite3_finalize(statement) }
+    guard sqlite3_open_v2(root.appendingPathComponent("state.sqlite3").path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+          sqlite3_prepare_v2(database, "SELECT termination_evidence FROM runs WHERE id=?", -1, &statement, nil) == SQLITE_OK,
+          sqlite3_bind_text(statement, 1, runID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+          sqlite3_step(statement) == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else { return "" }
+    return String(cString: text)
+}
+
+@Test func networkRefusalFailsTheRunBeforeAnyWorker() async throws {
+    for (id, error) in [("net-unavailable", RunNetworkError.unavailable("no network helper is configured")),
+                        ("net-policy", RunNetworkError.policyInvalid(pointer: "/network/allow/0/cidr", reason: "overlaps"))] {
+        let network = FakeNetwork()
+        await network.setOpenError(error)
+        let value = try await context(id, network: network)
+        defer { try? FileManager.default.removeItem(at: value.root) }
+        let vm = try await value.manager.start(ManagerStartRequest(run: runRequest(id), expectedFilesystemDevice: 7))
+        #expect(vm.observedState == .failed)
+        #expect(await value.runtime.launchCount == 0, "no worker is launched")
+        #expect(try await value.store.operation(id: "start-\(id)").errorCode == error.code)
+        #expect(try await value.store.runNetwork(runID: "run-\(id)") == nil)
+        #expect(try await value.store.run(id: "run-\(id)").liveReservationBytes == 0)
+        let evidence = terminationEvidence(root: value.root, runID: "run-\(id)")
+        let expected = id == "net-policy" ? "/network/allow/0/cidr: overlaps" : "no network helper is configured"
+        #expect(evidence.contains(expected), "the refusal's pointer and reason are recorded: \(evidence)")
+    }
+}
+
+@Test func cancellationDuringNetworkOpenCancelsTheStart() async throws {
+    let network = FakeNetwork()
+    await network.setOpenDelay(.seconds(30))
+    let value = try await context("net-cancel", network: network)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    let start = Task {
+        try await value.manager.start(ManagerStartRequest(run: runRequest("net-cancel"), expectedFilesystemDevice: 7))
+    }
+    for _ in 0..<200 {
+        if await network.log.contains("open run-net-cancel") { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    start.cancel()
+    await #expect(throws: CancellationError.self) { try await start.value }
+    #expect(try await value.store.operation(id: "start-net-cancel").state == .cancelled,
+            "a cancelled open is a cancelled start, not a network failure")
+    #expect(try await value.store.vm(id: "net-cancel").observedState == .stopped)
+    #expect(await value.runtime.launchCount == 0)
+    #expect(await network.log.contains("close run-net-cancel"))
+    #expect(try await value.store.runNetwork(runID: "run-net-cancel") == nil)
+}
+
+@Test func lostNetworkSessionsDegradeTheRunAndCloseIt() async throws {
+    let network = FakeNetwork()
+    let value = try await context("net-lost", network: network)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("net-lost"), expectedFilesystemDevice: 7))
+    #expect(await value.manager.checkNetwork().isEmpty, "a healthy session changes nothing")
+    await network.fail("run-net-lost")
+    let degraded = await value.manager.checkNetwork()
+    #expect(degraded.map(\.runID) == ["run-net-lost"])
+    #expect(try await value.store.vm(id: "net-lost").observedState == .degraded)
+    #expect(await network.log.last == "close run-net-lost", "the failed session is closed, releasing listeners")
+
+    // A manager restart: the run had a session; the new manager has none.
+    let restarted = FakeNetwork()
+    let other = try await context("net-restart", network: network)
+    defer { try? FileManager.default.removeItem(at: other.root) }
+    _ = try await other.manager.start(ManagerStartRequest(run: runRequest("net-restart"), expectedFilesystemDevice: 7))
+    let admission = try ResourceAdmissionController(
+        store: other.store, root: other.root, sampler: FixedSampler(), budget: testBudget())
+    let second = LifecycleManager(
+        store: other.store, admission: admission, runtime: other.runtime, control: other.control,
+        journal: FakeJournal(records: records(["starting", "ready"])),
+        configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
+        network: restarted)
+    #expect(await second.checkNetwork().map(\.runID) == ["run-net-restart"])
+    #expect(try await other.store.vm(id: "net-restart").observedState == .degraded)
+}
+
+@Test func workerLossClosesTheNetworkSession() async throws {
+    let network = FakeNetwork()
+    let value = try await context("net-worker", network: network)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("net-worker"), expectedFilesystemDevice: 7))
+    await value.runtime.setLookup(.confirmedAbsent(evidence: Data("{\"test\":\"gone\"}".utf8)))
+    #expect(await value.manager.checkLiveness() == ["net-worker"])
+    #expect(await network.log.last == "close run-net-worker")
+}
+
+@Test func runNetworkRecordsOnlyLiveRunsOnce() async throws {
+    let value = try await context("net-record")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("net-record"), expectedFilesystemDevice: 7))
+    let record = RunNetworkRecord(runID: "run-net-record", policyDigest: "sha256:" + String(repeating: "b", count: 64),
+                                  publishedJSON: "[]", attachedAt: fixedTime)
+    try await value.store.recordRunNetwork(record)
+    #expect(try await value.store.runNetwork(runID: "run-net-record") == record)
+    await #expect(throws: (any Error).self) { try await value.store.recordRunNetwork(record) }
+    await #expect(throws: (any Error).self) {
+        try await value.store.recordRunNetwork(RunNetworkRecord(
+            runID: "run-net-record", policyDigest: "md5:x", publishedJSON: "[]", attachedAt: fixedTime))
+    }
 }

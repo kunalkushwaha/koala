@@ -16,6 +16,11 @@
       "sizeBytes": 397
     },
     {
+      "path": "state-v11.sql",
+      "sha256": "3113e35aa29483606ee8115c9ef5322bd76b34ee26fcf415aec0f1d3c7478b32",
+      "sizeBytes": 582
+    },
+    {
       "path": "state-v2.sql",
       "sha256": "184543b710e094a5369542652c3fde38a9822d9c4c63794fe7f70791134b7b6f",
       "sizeBytes": 545

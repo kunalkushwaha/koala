@@ -29,6 +29,7 @@ public actor LifecycleManager {
     /// Recovered runs still booting or stopping, resumed after `recover()`.
     private var interrupted: [RecoveryRunSnapshot] = []
     private let secrets: (any GuestSecretResolving)?
+    private let network: (any RunNetworkSessions)?
 
     public init(
         store: StateStore, admission: ResourceAdmissionController,
@@ -38,13 +39,15 @@ public actor LifecycleManager {
         primary: (any PrimaryExecutionLaunching)? = nil,
         cleanup: (any JobCleanupScheduling)? = nil,
         configuration: ManagerConfiguration = ManagerConfiguration(),
-        secrets: (any GuestSecretResolving)? = nil
+        secrets: (any GuestSecretResolving)? = nil,
+        network: (any RunNetworkSessions)? = nil
     ) {
         self.store = store; self.admission = admission; self.runtime = runtime
         self.control = control; self.journal = journal; self.primary = primary
         self.cleanup = cleanup
         self.configuration = configuration
         self.secrets = secrets
+        self.network = network
     }
 
     public func start(_ request: ManagerStartRequest) async throws -> VMSnapshot {
@@ -81,12 +84,44 @@ public actor LifecycleManager {
             request.run, expectedFilesystemDevice: request.expectedFilesystemDevice)
         let run = try await store.run(id: request.run.id)
         let vm = try await store.vm(id: request.run.vmID)
+        // S01B2A: the session is activated (every published listener bound)
+        // before any worker exists; a refusal fails the run with no worker.
+        var attachment: RunNetworkAttachment?
+        if let network {
+            do {
+                attachment = try await network.open(vm: vm, run: run, spec: spec)
+                if let attachment {
+                    try await store.recordRunNetwork(RunNetworkRecord(
+                        runID: run.id, policyDigest: attachment.policyDigest,
+                        publishedJSON: attachment.publishedJSON, attachedAt: Self.timestamp()))
+                }
+            } catch is CancellationError {
+                await network.close(runID: run.id)
+                try await cancelAdmittedStart(run: run, knownHandle: nil, launched: false)
+                throw CancellationError()
+            } catch {
+                await network.close(runID: run.id)
+                let code = (error as? RunNetworkError)?.code ?? "NETWORK_UNAVAILABLE"
+                // The refusal's pointer and reason stay with the run.
+                let detail: String
+                switch error as? RunNetworkError {
+                case .policyInvalid(let pointer, let reason): detail = "\(pointer): \(reason)"
+                case .unavailable(let reason): detail = reason
+                case nil: detail = String(describing: error)
+                }
+                return try await confirm(
+                    run: run, operationID: request.run.operationID,
+                    evidence: Self.evidence(source: "network", detail: detail),
+                    disposition: .failed, failureCode: code)
+            }
+        }
         let handle: ManagedWorkerHandle
         do {
             handle = try await runtime.launch(
                 WorkerLaunchRequest(
                     vm: vm, run: run, spec: spec,
-                    shareGrants: heldShares.map(\.record), secrets: material))
+                    shareGrants: heldShares.map(\.record), secrets: material,
+                    network: attachment))
         } catch is CancellationError {
             try await cancelAdmittedStart(run: run, knownHandle: nil)
             throw CancellationError()
@@ -129,6 +164,39 @@ public actor LifecycleManager {
         try await enterExclusive(request.vmID)
         defer { leave(request.vmID) }
         return try await stopLocked(request)
+    }
+
+    /// S01B2A: a run whose network session failed (helper exit, protocol
+    /// violation) is marked Degraded and its session closed, so the OS
+    /// releases its listeners. A running run that had a session but has
+    /// none in this manager (manager restart) is Degraded the same way.
+    /// Networking is never restored without a new run.
+    @discardableResult
+    public func checkNetwork() async -> [(vmID: String, runID: String)] {
+        guard let network, let inventory = try? await store.recoveryInventory() else { return [] }
+        let failed = Set(await network.failedRuns())
+        var degraded: [(vmID: String, runID: String)] = []
+        for item in inventory where item.vm.observedState == .running && !busyVMs.contains(item.vm.id) {
+            let lost: Bool
+            if failed.contains(item.run.id) {
+                lost = true
+            } else if (try? await store.runNetwork(runID: item.run.id)) != nil {
+                lost = await !network.hasSession(runID: item.run.id)
+            } else {
+                lost = false
+            }
+            guard lost else { continue }
+            do {
+                try enter(item.vm.id)
+                defer { leave(item.vm.id) }
+                _ = try await store.markRunDegraded(runID: item.run.id, ownerInstanceID: item.run.ownerInstanceID)
+                await network.close(runID: item.run.id)
+                degraded.append((item.vm.id, item.run.id))
+            } catch {
+                continue
+            }
+        }
+        return degraded
     }
 
     /// Notices workers that died while their VM was idle (W08C). A run whose
@@ -276,8 +344,10 @@ public actor LifecycleManager {
         }
     }
 
+    /// `launched: false` means no worker was ever launched for the run, so its
+    /// absence is certain and is confirmed without a runtime lookup.
     private func cancelAdmittedStart(
-        run: RunSnapshot, knownHandle: ManagedWorkerHandle?
+        run: RunSnapshot, knownHandle: ManagedWorkerHandle?, launched: Bool = true
     ) async throws {
         let now = Self.timestamp()
         try await store.advanceOperation(
@@ -290,6 +360,13 @@ public actor LifecycleManager {
         guard let item = try await store.recoveryInventory().first(where: {
             $0.run.id == run.id
         }) else { throw ManagerError.invalidIdentity("cancelled run disappeared") }
+        guard launched else {
+            _ = try await confirm(
+                run: item.run, operationID: cancelID,
+                evidence: Self.evidence(source: "cancelled-before-launch"),
+                disposition: .stopped, failureCode: nil)
+            return
+        }
         _ = try await resolveStop(
             item: item, operationID: cancelID, knownHandle: knownHandle)
     }
@@ -672,8 +749,10 @@ public actor LifecycleManager {
             disposition: disposition, failureCode: failureCode,
             markNonterminalExecutionsLost:
                 confirmedLoss || markNonterminalExecutionsLost)
-        // Termination is durably confirmed; the run's scratch clones are unused.
+        // Termination is durably confirmed; the run's scratch clones and its
+        // network session (and so every published listener) are unused.
         await runtime.releaseRunScratch(runID: run.id)
+        await network?.close(runID: run.id)
         if vm.mode == .job { await cleanup?.notifyCleanup(vmID: vm.id) }
         return vm
     }

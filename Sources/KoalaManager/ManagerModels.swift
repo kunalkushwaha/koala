@@ -53,6 +53,53 @@ public struct ManagedWorkerHandle: Sendable, Equatable {
     }
 }
 
+/// S01B2A: an activated network session for one run. The packet endpoint
+/// is the worker's only network authority (inherited as `network-packet`).
+public struct RunNetworkAttachment: @unchecked Sendable {
+    public let packet: FileHandle
+    public let policyDigest: String
+    /// The listeners the helper bound, as canonical JSON.
+    public let publishedJSON: String
+
+    public init(packet: FileHandle, policyDigest: String, publishedJSON: String) {
+        self.packet = packet; self.policyDigest = policyDigest; self.publishedJSON = publishedJSON
+    }
+}
+
+public enum RunNetworkError: Error, Equatable, Sendable, CustomStringConvertible {
+    /// No helper is configured, or it could not be started or activated.
+    case unavailable(String)
+    /// The spec does not compile into a session activation.
+    case policyInvalid(pointer: String, reason: String)
+
+    public var code: String {
+        switch self {
+        case .unavailable: "NETWORK_UNAVAILABLE"
+        case .policyInvalid: "NETWORK_POLICY_INVALID"
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .unavailable(let reason): "network unavailable: \(reason)"
+        case .policyInvalid(let pointer, let reason): "network policy invalid at \(pointer): \(reason)"
+        }
+    }
+}
+
+/// Dedicated per-run network sessions, owned by the manager (S01B2A).
+public protocol RunNetworkSessions: Sendable {
+    /// Opens and activates the run's session: nil means the run gets no NIC
+    /// (no helper configured and the spec requests no grant or publication).
+    func open(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot) async throws
+        -> RunNetworkAttachment?
+    /// Closes the run's session; idempotent.
+    func close(runID: String) async
+    /// Drains helper events and returns the runs whose session has failed.
+    func failedRuns() async -> [String]
+    func hasSession(runID: String) async -> Bool
+}
+
 public struct WorkerLaunchRequest: Sendable, Equatable {
     public let vm: VMSnapshot
     public let run: RunSnapshot
@@ -62,13 +109,16 @@ public struct WorkerLaunchRequest: Sendable, Equatable {
     /// Secret values resolved for this launch; nil for a secret-free spec.
     /// Delivered only through the worker's `secret-input` pipe.
     public let secrets: GuestSecretMaterial?
+    /// The run's activated network session, if any.
+    public let network: RunNetworkAttachment?
 
     public init(
         vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
-        shareGrants: [ShareGrantRecord] = [], secrets: GuestSecretMaterial? = nil
+        shareGrants: [ShareGrantRecord] = [], secrets: GuestSecretMaterial? = nil,
+        network: RunNetworkAttachment? = nil
     ) {
         self.vm = vm; self.run = run; self.spec = spec; self.shareGrants = shareGrants
-        self.secrets = secrets
+        self.secrets = secrets; self.network = network
     }
 
     /// Values never take part in equality; only the references do.
@@ -76,6 +126,7 @@ public struct WorkerLaunchRequest: Sendable, Equatable {
         lhs.vm == rhs.vm && lhs.run == rhs.run && lhs.spec == rhs.spec
             && lhs.shareGrants == rhs.shareGrants
             && lhs.secrets?.references == rhs.secrets?.references
+            && lhs.network?.policyDigest == rhs.network?.policyDigest
     }
 }
 

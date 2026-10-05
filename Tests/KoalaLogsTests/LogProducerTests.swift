@@ -240,3 +240,10 @@ private extension FileHandle {
     #expect(try StateStore.bundledMigrationData(version: 10) == Data(
         contentsOf: repository.appendingPathComponent("docs/contracts/state-v10.sql")))
 }
+
+@Test func stateV11MatchesFrozenContract() throws {
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    #expect(try StateStore.bundledMigrationData(version: 11) == Data(
+        contentsOf: repository.appendingPathComponent("docs/contracts/state-v11.sql")))
+}

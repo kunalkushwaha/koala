@@ -125,6 +125,7 @@ let package = Package(
                 .copy("Resources/state-v8.sql"),
                 .copy("Resources/state-v9.sql"),
                 .copy("Resources/state-v10.sql"),
+                .copy("Resources/state-v11.sql"),
             ]
         ),
         .target(
@@ -231,8 +232,8 @@ let package = Package(
             name: "KoalaManagerDaemon",
             dependencies: [
                 "KoalaAPI", "KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
-                "KoalaImage", "KoalaJobs", "KoalaLogs", "KoalaManager", "KoalaResources", "KoalaRuntime",
-                "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSecrets", "KoalaStorage",
+                "KoalaImage", "KoalaJobs", "KoalaLogs", "KoalaManager", "KoalaNetwork", "KoalaResources",
+                "KoalaRuntime", "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSecrets", "KoalaStorage",
                 "KoalaTransfer", "KoalaWorker",
             ]
         ),

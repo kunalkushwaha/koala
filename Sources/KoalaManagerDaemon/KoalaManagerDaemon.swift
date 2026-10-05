@@ -90,11 +90,17 @@ struct Manager {
         let metadata = ContentStoreImageProcessMetadataProvider(content: content)
         let cleanup = JobCleanupCoordinator(store: state, storage: storage)
         let named = NamedSecretService(store: KeychainNamedSecretStore())
+        // S01B2A: dedicated per-run network sessions, owned by the manager.
+        let networkDiagnostics = url(c.stateRoot).appendingPathComponent("network-diagnostics")
+        let network = try DaemonNetworkSessions(
+            helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics)
+        if c.networkHelper == nil { log("no network helper configured: VMs boot without a NIC") }
         let lifecycle = LifecycleManager(
             store: state, admission: admission, runtime: runtime,
             primary: PrimaryExecutionCoordinator(store: state, metadata: metadata),
             cleanup: cleanup,
-            secrets: NamedGuestSecretResolver { try await named.load(name: $0).value })
+            secrets: NamedGuestSecretResolver { try await named.load(name: $0).value },
+            network: network)
         responder.install(lifecycle)
         let enforcer = ExecutionEnforcer(store: state, lifecycle: lifecycle)
         let executions = ExecutionService(
@@ -214,7 +220,18 @@ struct Manager {
                 await spool.flush()
                 _ = try? await projector.tick()
                 if ticks % 240 == 0 { _ = try? await spool.prune() }
-                if ticks % 8 == 0 { await lifecycle.checkLiveness() }
+                if ticks % 8 == 0 {
+                    await lifecycle.checkLiveness()
+                    // A lost helper degrades its run; never a silent fallback.
+                    for lost in await lifecycle.checkNetwork() {
+                        log("network session lost for run \(lost.runID): Degraded")
+                        if let event = try? AuditEventInput(
+                            kind: .vmDegraded, vmID: lost.vmID, runID: lost.runID,
+                            errorCode: "NETWORK_HELPER_LOST") {
+                            _ = try? await spool.audit(event)
+                        }
+                    }
+                }
                 ticks += 1
                 try? await Task.sleep(for: .milliseconds(250))
             }

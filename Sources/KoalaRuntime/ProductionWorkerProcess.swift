@@ -40,10 +40,11 @@ public enum ProductionWorkerProcess {
               bootstrap.descriptors["execution-listener"] == 9,
               bootstrap.descriptors["stream-listener"] == 10,
               bootstrap.descriptors["secret-input"].map({ $0 == 11 }) ?? true,
+              bootstrap.descriptors["network-packet"].map({ $0 == 12 }) ?? true,
               Set(bootstrap.descriptors.keys).subtracting([
                   "bootstrap-manifest", "auth-secret", "serial-output", "event-output",
                   "control-listener", "disk-lease", "execution-listener", "stream-listener",
-                  "secret-input",
+                  "secret-input", "network-packet",
               ]).isEmpty,
               secret.count == 32 else {
             throw RuntimeProcessError.invalidConfiguration("inherited worker identity")
@@ -146,7 +147,22 @@ public enum ProductionWorkerProcess {
                 throw RuntimeProcessError.invalidConfiguration("secret input")
             }
         }
-        do { _ = try await worker.start(secrets: secrets) }
+        // S01B2A: the packet endpoint of the manager-owned session. The
+        // worker only attaches it to the VM; it holds no network authority.
+        var network: WorkerNetworkAttachment?
+        if bootstrap.descriptors["network-packet"] != nil {
+            var socketType: Int32 = 0
+            var length = socklen_t(MemoryLayout.size(ofValue: socketType))
+            guard getsockopt(12, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
+                  socketType == SOCK_DGRAM else {
+                await worker.failBeforeBoot(code: "NETWORK_PACKET_INVALID")
+                await awaitObservedFailure(completion)
+                throw RuntimeProcessError.invalidConfiguration("network packet descriptor")
+            }
+            network = WorkerNetworkAttachment(
+                fileHandle: FileHandle(fileDescriptor: 12, closeOnDealloc: true), activated: true)
+        }
+        do { _ = try await worker.start(network: network, secrets: secrets) }
         catch {
             await awaitObservedFailure(completion)
             throw error

@@ -37,6 +37,9 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         await resolver.reconcileScratch(keeping: runIDs)
     }
 
+    /// The inherited packet socket of a run with a network session (S01B2A).
+    public static let networkPacketDescriptor: Int32 = 12
+
     public func launch(_ request: WorkerLaunchRequest) async throws -> ManagedWorkerHandle {
         let layout: RuntimeLayout
         let plan: WorkerLaunchPlan
@@ -90,6 +93,10 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 }
                 secretRead = ends[0]
                 descriptors["secret-input"] = Int(GuestSecretInput.descriptor)
+            }
+            // S01B2A: the run's packet endpoint is its only network authority.
+            if request.network != nil {
+                descriptors["network-packet"] = Int(Self.networkPacketDescriptor)
             }
             // The per-run profile names only this run's resources and grants.
             let profile = try WorkerSandboxProfile.make(
@@ -158,6 +165,11 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 let inheritedSecret = try RuntimeFiles.duplicate(secretRead)
                 sources.append(inheritedSecret)
                 mapping.append((inheritedSecret, GuestSecretInput.descriptor))
+            }
+            if let network = request.network {
+                let inheritedPacket = try RuntimeFiles.duplicate(network.packet.fileDescriptor)
+                sources.append(inheritedPacket)
+                mapping.append((inheritedPacket, Self.networkPacketDescriptor))
             }
             // sandbox-exec applies the profile, then execs the worker in place,
             // so the PID, descriptors and ownership are the worker's own.

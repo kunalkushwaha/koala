@@ -28,12 +28,15 @@ struct DaemonConfiguration: Decodable {
     let registryLeafSHA256: String?
     /// Log spool bounds and retention (W08A3); defaults when absent.
     let logs: LogSettings?
+    /// The signed `koala-net` (S01B2A). Absent: VMs boot without a NIC, and a
+    /// spec with grants or publication is refused with NETWORK_UNAVAILABLE.
+    let networkHelper: String?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
-        case maximumActiveConnections, registryLeafSHA256, logs
+        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {

@@ -111,6 +111,11 @@ public enum AuditKind: String, Codable, CaseIterable, Sendable {
     case vmStopped = "vm.stopped"
     case vmFailed = "vm.failed"
     case vmTerminationUnknown = "vm.termination-unknown"
+    /// S01B2A: the run lost its network session (error NETWORK_HELPER_LOST).
+    case vmDegraded = "vm.degraded"
+    /// S01B2: a run's network session was activated (grant digest: policy
+    /// digest; count: published listeners).
+    case networkAttached = "network.attached"
     case vmDeleted = "vm.deleted"
     case operationFailed = "operation.failed"
     case executionTerminal = "execution.terminal"

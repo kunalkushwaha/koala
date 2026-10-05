@@ -28,7 +28,7 @@ private func parse(_ line: String) throws -> ParsedCommand {
                 "exec --json dev -- true", "run --image a --json -- true", "attach", "attach --json e-1",
                 "exec --env NOEQUALS dev -- true", "create x --image a --detach", "stop --user root dev",
                 "exec -t --json dev -- sh"] {
-        #expect(throws: CLIUsageError.self, "\(bad)") { _ = try parse(bad) }
+        #expect(throws: CLIUsageError.self, Comment(rawValue: bad)) { _ = try parse(bad) }
     }
     #expect((try? parse("exec --json --result-file r.json dev -- true")) != nil, "--json with a result file is allowed")
     #expect((try? parse("exec -t --json --result-file r dev -- sh")) != nil,

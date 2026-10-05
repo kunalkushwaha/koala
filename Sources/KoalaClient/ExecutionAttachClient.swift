@@ -225,7 +225,7 @@ private final class AttachFrameHandler: ChannelInboundHandler, @unchecked Sendab
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        var frame = unwrapInboundIn(data)
+        let frame = unwrapInboundIn(data)
         guard frame.fin, !frame.rsv1, !frame.rsv2, !frame.rsv3 else { return fail(context, "fragmented or extended frame") }
         var payload = frame.unmaskedData
         switch frame.opcode {
@@ -280,7 +280,6 @@ private final class AttachFrameHandler: ChannelInboundHandler, @unchecked Sendab
         default:
             return fail(context, "unsupported opcode")
         }
-        _ = frame.data.readableBytes
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {

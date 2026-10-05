@@ -269,6 +269,35 @@ public actor VMDefinitionService {
         return detail
     }
 
+    // MARK: Stats (W09A2A)
+
+    /// `GET /v1/vms/{id}/stats`: the manager's admitted reservations for the
+    /// live run, with provenance and a timestamp. These are what the host set
+    /// aside, not measurements; guest metrics have no channel yet and are
+    /// reported as unavailable rather than invented.
+    public func stats(id: String) async throws -> Data {
+        let vm = try await state.vm(id: id)
+        guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
+        let live = try await state.recoveryInventory().first { $0.vm.id == id }
+        var object: [String: Any] = [
+            "vmId": vm.id, "name": vm.name, "observedState": vm.observedState.rawValue,
+            "sampledAt": Self.timestamp(Date()), "provenance": "manager-reservations",
+            "guest": ["available": false, "reason": "no guest metrics channel in v0.1"],
+        ]
+        object["currentRunId"] = live?.run.id ?? NSNull()
+        if let live, let reservation = try await state.resourceReservations().runs.first(where: { $0.runID == live.run.id }) {
+            object["host"] = [
+                "mode": reservation.mode.rawValue, "startedAt": reservation.startedAt,
+                "guestMemoryBytes": reservation.guestMemoryBytes,
+                "hostOverheadBytes": reservation.hostOverheadBytes,
+                "diskGrowthBytes": reservation.diskGrowthBytes,
+            ] as [String: Any]
+        } else {
+            object["host"] = NSNull()
+        }
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
     // MARK: Spec replacement
 
     /// Replaces a stopped VM's spec. The If-Match tag must name the current

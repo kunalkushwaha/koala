@@ -79,6 +79,20 @@ struct Runner {
             case "execution-cancel": return try await mutate(resource: nil) { key in
                 try await client.cancelExecution(id: command.arguments[0], idempotencyKey: key)
             }
+            case "volume-create": return try await mutate(resource: nil) { key in
+                try await client.createVolume(name: command.arguments[0],
+                                              sizeMiB: VolumeSize.parseMiB(command.size ?? "") ?? 0,
+                                              idempotencyKey: key)
+            }
+            case "volume-list": return try await volumeList()
+            case "volume-rm":
+                let id = try await resolveVolume(command.arguments[0])
+                return try await mutate(resource: nil) { key in try await client.deleteVolume(id: id, idempotencyKey: key) }
+            case "console":
+                // The read-only serial ring (W08B1), current-run-bound and escaped.
+                var serial = command; serial.verb = "logs"; serial.serial = true; serial.execution = nil
+                return try await Runner(command: serial, client: client).logs()
+            case "stats": return try await stats()
             default: return 2
             }
         } catch let error as ServiceControlError {
@@ -136,6 +150,65 @@ struct Runner {
             emit([pad(field("id"), 37), pad(field("name"), 20), pad(field("mode"), 12),
                   pad(field("observedState"), 18), field("specGeneration")].joined(separator: " "))
         }
+        return 0
+    }
+
+    // MARK: Volumes and stats (W09A2A)
+
+    func volumeList() async throws -> Int32 {
+        let page = try await client.volumes()
+        if command.json { emit(jsonText(page)); return 0 }
+        let items = page["items"] as? [[String: Any]] ?? []
+        emit("NAME                 STATE      CAPACITY     USED         ATTACHED  LEASED")
+        for item in items {
+            func field(_ key: String) -> String { TerminalText.escape("\(item[key] ?? "-")") }
+            func pad(_ text: String, _ width: Int) -> String {
+                text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
+            }
+            func mib(_ key: String) -> String {
+                (item[key] as? NSNumber).map { "\($0.int64Value / (1 << 20)) MiB" } ?? "-"
+            }
+            let attached = (item["attachments"] as? [Any])?.count ?? 0
+            emit([pad(field("name"), 20), pad(field("state"), 10), pad(mib("capacityBytes"), 12),
+                  pad(mib("allocatedBytes"), 12), pad("\(attached)", 9),
+                  item["leased"] as? Bool == true ? "yes" : "no"].joined(separator: " "))
+        }
+        return 0
+    }
+
+    /// An ID wins; otherwise exactly one exact name must match.
+    func resolveVolume(_ reference: String) async throws -> String {
+        let items = (try await client.volumes()["items"] as? [[String: Any]] ?? []).compactMap { item -> (id: String, name: String)? in
+            guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
+            return (id, name)
+        }
+        switch NameResolution.resolve(reference, among: items) {
+        case .resolved(let id): return id
+        case .notFound:
+            throw KoalaClientError.api(status: 404, code: "NOT_FOUND", message: "no volume has that ID or name",
+                                       retryable: false, requestID: nil, details: [:])
+        case .ambiguous(let ids):
+            throw KoalaClientError.api(status: 409, code: "AMBIGUOUS_NAME",
+                                       message: "several volumes have that name: " + ids.joined(separator: ", "),
+                                       retryable: false, requestID: nil, details: [:])
+        }
+    }
+
+    /// `koala stats [--json] VM`: the manager's reservations with provenance.
+    func stats() async throws -> Int32 {
+        let id = try await resolve(command.arguments[0])
+        let view = try await client.stats(vmID: id)
+        if command.json { emit(jsonText(view)); return 0 }
+        for key in ["vmId", "name", "observedState", "currentRunId", "provenance", "sampledAt"] {
+            emit("\(key): \(TerminalText.escape("\(view[key] ?? "-")"))")
+        }
+        if let host = view["host"] as? [String: Any] {
+            for key in ["mode", "startedAt", "guestMemoryBytes", "hostOverheadBytes", "diskGrowthBytes"] {
+                emit("host.\(key): \(TerminalText.escape("\(host[key] ?? "-")"))")
+            }
+        } else { emit("host: none (no live run)") }
+        let guest = view["guest"] as? [String: Any] ?? [:]
+        emit("guest: \(guest["available"] as? Bool == true ? "available" : "unavailable") (\(TerminalText.escape("\(guest["reason"] ?? "-")")))")
         return 0
     }
 
@@ -378,7 +451,24 @@ struct Runner {
             }
             spec = fileSpec
         } else {
-            spec = FlagSpec.make(command)
+            var rendered = try FlagSpec.make(command)
+            // A --mount host path is canonicalized here, on the host that owns
+            // it (share grants require canonical roots); the authority line
+            // shows what will actually be granted.
+            if let shares = rendered["shares"] as? [[String: Any]] {
+                rendered["shares"] = try shares.map { share -> [String: Any] in
+                    var share = share
+                    guard let source = share["source"] as? String, let resolved = realpath(source, nil) else {
+                        throw CLIUsageError.invalid("--mount host path does not exist: \(share["source"] ?? "")")
+                    }
+                    defer { free(resolved) }
+                    share["source"] = String(cString: resolved)
+                    return share
+                }
+            }
+            // What the spec asks the host for, before anything is submitted.
+            for line in FlagSpec.authorityLines(rendered) { say(line) }
+            spec = rendered
         }
         let canonical = try ConfigurationParser.validateVMSpec(
             JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys])).canonicalData
@@ -602,7 +692,9 @@ struct KoalaCommand {
                 "  config validate -f FILE | image pull REF [--registry-login ID] | image list | image prune\n" +
                 "  runtime update VM --bundle DIGEST [--rollback] | logs VM (--execution ID | --serial) | events\n" +
                 "  exec [-it] VM -- ARGV... | run --image REF [--detach] -- ARGV... | attach EXECUTION\n" +
-                "  execution inspect EXECUTION | execution cancel EXECUTION")
+                "  execution inspect EXECUTION | execution cancel EXECUTION | console [--follow] VM | stats VM\n" +
+                "  volume create NAME --size <n>MiB|<n>GiB | volume list | volume rm NAME\n" +
+                "  create flags: --publish [ADDR:]HOST:GUEST[/tcp|/udp] --volume NAME:/path[:ro] --mount /host:/guest[:rw]")
             exit(2)
         } catch { exit(2) }
         var configuration = KoalaClientConfiguration()

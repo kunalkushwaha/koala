@@ -43,7 +43,10 @@ public enum LogRenderer {
         guard let encoded = entry["data"] as? String, let data = Data(base64Encoded: encoded) else {
             return ("", "")
         }
-        let text = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+        // Serial consoles end lines with CR LF, which Swift treats as one
+        // Character; normalize it so lines split instead of being escaped.
+        let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
             .map { line in
                 line.split(separator: "\t", omittingEmptySubsequences: false)
                     .map { TerminalText.escape(String($0)) }.joined(separator: "\t")
@@ -102,7 +105,7 @@ public enum InspectRenderer {
 
 public enum FlagSpec {
     /// The VM spec described by `create` flags (validated by the caller).
-    public static func make(_ command: ParsedCommand) -> [String: Any] {
+    public static func make(_ command: ParsedCommand) throws -> [String: Any] {
         var spec: [String: Any] = ["name": command.arguments[0], "mode": command.mode ?? "environment"]
         // `--image catalog:NAME` is the documented spelling of `--catalog NAME`.
         let catalog = command.catalog
@@ -117,7 +120,85 @@ public enum FlagSpec {
             spec["resources"] = ["vcpus": command.cpus ?? 1, "memoryMiB": command.memoryMiB ?? 512,
                                  "diskMiB": command.diskMiB ?? 1024]
         }
+        if !command.publish.isEmpty { spec["network"] = ["publish": try command.publish.map(publish)] }
+        if !command.volumes.isEmpty { spec["volumes"] = try command.volumes.map(volume) }
+        if !command.mounts.isEmpty { spec["shares"] = try command.mounts.map(mount) }
         return spec
+    }
+
+    // MARK: Authority flags (W09A2A)
+
+    /// `[ADDR:]HOSTPORT:GUESTPORT[/tcp|/udp]`; ADDR defaults to 127.0.0.1 and a
+    /// non-loopback ADDR (including 0.0.0.0) is `scope: lan`, as S01B1 requires.
+    public static func publish(_ text: String) throws -> [String: Any] {
+        var body = text, proto = "tcp"
+        if let slash = body.lastIndex(of: "/") {
+            proto = String(body[body.index(after: slash)...]); body = String(body[..<slash])
+        }
+        guard ["tcp", "udp"].contains(proto) else { throw CLIUsageError.invalid("--publish protocol must be tcp or udp") }
+        var address = "127.0.0.1", ports = body
+        if body.hasPrefix("[") {
+            guard let close = body.firstIndex(of: "]"), body[body.index(after: close)...].hasPrefix(":") else {
+                throw CLIUsageError.invalid("--publish takes [ADDR:]HOSTPORT:GUESTPORT[/tcp|/udp]")
+            }
+            address = String(body[body.index(after: body.startIndex)..<close])
+            ports = String(body[body.index(close, offsetBy: 2)...])
+        } else {
+            let parts = body.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            if parts.count == 3 { address = parts[0]; ports = parts[1] + ":" + parts[2] }
+            else if parts.count != 2 { throw CLIUsageError.invalid("--publish takes [ADDR:]HOSTPORT:GUESTPORT[/tcp|/udp]") }
+        }
+        let numbers = ports.split(separator: ":", omittingEmptySubsequences: false)
+        guard numbers.count == 2, let host = Int(numbers[0]), let guest = Int(numbers[1]),
+              (0...65_535).contains(host), (1...65_535).contains(guest) else {
+            throw CLIUsageError.invalid("--publish ports: HOSTPORT 0-65535 (0 lets the host choose), GUESTPORT 1-65535")
+        }
+        let loopback = address.hasPrefix("127.") || address == "::1"
+        return ["protocol": proto, "scope": loopback ? "loopback" : "lan", "hostAddress": address,
+                "hostPort": host, "guestPort": guest]
+    }
+
+    /// `NAME:/guest/path[:ro|:rw]` (default rw).
+    public static func volume(_ text: String) throws -> [String: Any] {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (2...3).contains(parts.count), !parts[0].isEmpty, parts[1].hasPrefix("/"),
+              let readOnly = Self.readOnly(parts.count == 3 ? parts[2] : "rw") else {
+            throw CLIUsageError.invalid("--volume takes NAME:/guest/path[:ro|:rw]")
+        }
+        return ["name": parts[0], "destination": parts[1], "readOnly": readOnly]
+    }
+
+    /// `/host/dir:/guest/path[:ro|:rw]` (default ro); the host path is absolute.
+    public static func mount(_ text: String) throws -> [String: Any] {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (2...3).contains(parts.count), parts[0].hasPrefix("/"), parts[1].hasPrefix("/"),
+              let readOnly = Self.readOnly(parts.count == 3 ? parts[2] : "ro") else {
+            throw CLIUsageError.invalid("--mount takes /host/dir:/guest/path[:ro|:rw]")
+        }
+        return ["source": parts[0], "destination": parts[1], "readOnly": readOnly]
+    }
+
+    private static func readOnly(_ mode: String) -> Bool? {
+        switch mode { case "ro": true; case "rw": false; default: nil }
+    }
+
+    /// What the spec asks the host for, one line per entry, printed before
+    /// submission; values are escaped.
+    public static func authorityLines(_ spec: [String: Any]) -> [String] {
+        func text(_ value: Any?) -> String { TerminalText.escape("\(value ?? "-")") }
+        var lines: [String] = []
+        for case let entry as [String: Any] in (spec["network"] as? [String: Any])?["publish"] as? [Any] ?? [] {
+            let address = text(entry["hostAddress"])
+            lines.append("publish \(text(entry["protocol"])) \(address.contains(":") ? "[\(address)]" : address):" +
+                         "\(text(entry["hostPort"])) -> \(text(entry["guestPort"])) (\(text(entry["scope"])))")
+        }
+        for case let entry as [String: Any] in spec["volumes"] as? [Any] ?? [] {
+            lines.append("volume \(text(entry["name"])) -> \(text(entry["destination"])) (\(entry["readOnly"] as? Bool == true ? "ro" : "rw"))")
+        }
+        for case let entry as [String: Any] in spec["shares"] as? [Any] ?? [] {
+            lines.append("mount \(text(entry["source"])) -> \(text(entry["destination"])) (\(entry["readOnly"] as? Bool == true ? "ro" : "rw"))")
+        }
+        return lines
     }
 }
 
@@ -187,6 +268,27 @@ public struct ParsedCommand: Equatable, Sendable {
     public var cursor: UInt64?
     public var remove = false
     public var hasTimeout = false
+    /// `create` authority flags and `volume create` (W09A2A).
+    public var publish: [String] = []
+    public var volumes: [String] = []
+    public var mounts: [String] = []
+    public var size: String?
+}
+
+/// W09A2A: volume sizes, `<n>MiB` or `<n>GiB` (a bare number is MiB), from
+/// the storage layer's 128 MiB minimum to 1 TiB.
+public enum VolumeSize {
+    public static let minimumMiB: Int64 = 128
+    public static func parseMiB(_ text: String) -> Int64? {
+        let lower = text.lowercased()
+        let (digits, unit): (Substring, Int64) =
+            lower.hasSuffix("gib") ? (lower.dropLast(3), 1024)
+            : lower.hasSuffix("mib") ? (lower.dropLast(3), 1)
+            : (Substring(lower), 1)
+        guard let value = Int64(digits), value > 0,
+              value <= Int64.max / unit, (minimumMiB...(1 << 20)).contains(value * unit) else { return nil }
+        return value * unit
+    }
 }
 
 /// W09A1: shell exit codes for a durable execution result. The result's
@@ -261,8 +363,9 @@ public enum CLIArguments {
         "system-info", "system-start", "system-stop", "config-validate",
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
+        "volume-create", "volume-list", "volume-rm", "console", "stats",
     ]
-    static let groups: Set<String> = ["system", "config", "image", "runtime", "execution"]
+    static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume"]
 
     public static func parse(_ arguments: [String]) throws -> ParsedCommand {
         var command = ParsedCommand(verb: "")
@@ -302,6 +405,10 @@ public enum CLIArguments {
             case "--cursor":
                 guard let value = UInt64(try next()) else { throw CLIUsageError.invalid("--cursor takes an integer") }
                 command.cursor = value
+            case "--publish": command.publish.append(try next())
+            case "--volume": command.volumes.append(try next())
+            case "--mount": command.mounts.append(try next())
+            case "--size": command.size = try next()
             case "-f", "--file": command.file = try next()
             case "--stop-vms": command.stopVMs = true
             case "--export": command.export = true
@@ -355,6 +462,10 @@ public enum CLIArguments {
                          || (count == 1 && command.file == nil && (command.image != nil) != (command.catalog != nil)),
                          "create -f FILE | create NAME (--image REF | --catalog NAME) [--profile P] " +
                          "[--mode M] [--cpus N] [--memory MiB] [--disk MiB]")
+            // Authority flags are validated here so a usage error is immediate.
+            _ = try command.publish.map(FlagSpec.publish)
+            _ = try command.volumes.map(FlagSpec.volume)
+            _ = try command.mounts.map(FlagSpec.mount)
         case "config-validate":
             try require(count == 0 && command.file != nil, "config validate -f FILE")
         case "list", "system-info", "system-start", "system-stop", "image-list", "image-prune":
@@ -381,6 +492,17 @@ public enum CLIArguments {
             try require(count == 1, "attach [--no-stdin] [--cursor N] [--result-file PATH] EXECUTION")
         case "execution-inspect", "execution-cancel":
             try require(count == 1, "execution inspect|cancel EXECUTION")
+        case "volume-create":
+            try require(count == 1 && command.size != nil, "volume create NAME --size <n>MiB|<n>GiB")
+            try require(VolumeSize.parseMiB(command.size ?? "") != nil, "--size takes <n>MiB or <n>GiB, 128 MiB to 1 TiB")
+        case "volume-list":
+            try require(count == 0, "volume list [--json]")
+        case "volume-rm":
+            try require(count == 1, "volume rm NAME|ID")
+        case "console":
+            try require(count == 1, "console [--follow] [--json] VM")
+        case "stats":
+            try require(count == 1, "stats [--json] VM")
         default:
             try require(count == 1, "\(verb) VM")
         }
@@ -409,14 +531,20 @@ public enum CLIArguments {
         try require(command.registryLogin == nil || verb == "image-pull", "--registry-login applies to image pull")
         try require(verb == "logs" || (command.execution == nil && !command.serial && command.run == nil),
                     "--execution, --serial and --run apply to logs")
-        try require(!command.follow || ["logs", "events"].contains(verb), "--follow applies to logs and events")
+        try require(!command.follow || ["logs", "events", "console"].contains(verb), "--follow applies to logs, events and console")
+        try require((command.publish.isEmpty && command.volumes.isEmpty && command.mounts.isEmpty) || verb == "create",
+                    "--publish, --volume and --mount apply to create")
+        try require(command.size == nil || verb == "volume-create", "--size applies to volume create")
+        try require(verb != "create" || command.file == nil
+                        || (command.publish.isEmpty && command.volumes.isEmpty && command.mounts.isEmpty),
+                    "authority flags apply to flag-based creation, not -f FILE")
         try require(command.vm == nil || verb == "events", "--vm applies to events")
         return command
     }
 
     static func usage() -> CLIUsageError {
         .invalid("expected a command: create, list, inspect, start, stop, rm, run, exec, attach, " +
-                 "execution inspect|cancel, system info|start|stop, config validate, " +
-                 "image pull|list|prune, runtime update, logs, events")
+                 "execution inspect|cancel, console, stats, volume create|list|rm, system info|start|stop, " +
+                 "config validate, image pull|list|prune, runtime update, logs, events")
     }
 }

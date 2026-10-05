@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, S01C2, W09A1, C02A, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, S01C2, W09A1, W09A2A, C02A, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete.
 
-Next: **S01C3** (privileged route/VPN/sleep evidence) needs the developer present; meanwhile **W09A2** (cp, volume, console, stats, creation flags) is next; W09A1 is Complete. W09A1–W09A3 and W09B lead to S02–S04 and the release phase.
+Next: **S01C3** (privileged route/VPN/sleep evidence) needs the developer present; meanwhile **W09A2B** (`cp`) is next; W09A1 and W09A2A are Complete. W09A1–W09A3 and W09B lead to S02–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -170,6 +170,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W09A](W09A.md) | Complete developer CLI command composition | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A1](W09A1.md) | run, exec and attach | [W02B](W02B.md), [W07C](W07C.md), [W08B1](W08B1.md) |
 | [W09A2](W09A2.md) | cp, volume, console, stats and creation flags | [W09A1](W09A1.md) |
+| [W09A2A](W09A2A.md) | volume, console, stats and creation flags | [W09A1](W09A1.md) |
+| [W09A2B](W09A2B.md) | cp over the transfer WebSocket | [W09A2A](W09A2A.md) |
 | [W09A3](W09A3.md) | registry login/logout and secret set/inspect/rm | [W09A1](W09A1.md) |
 | [W09B](W09B.md) | Production developer workflows end to end | [W09A](W09A.md), [W02C](W02C.md), [W03C](W03C.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W07C](W07C.md), [W08C](W08C.md), [S01C](S01C.md) |
 

@@ -115,12 +115,12 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
 
 @Test func createFlagsBuildTheSpec() throws {
     let flags = try CLIArguments.parse(["create", "dev", "--image", "catalog:ubuntu", "--profile", "full"])
-    #expect(NSDictionary(dictionary: FlagSpec.make(flags)) == NSDictionary(dictionary: [
+    #expect(NSDictionary(dictionary: try FlagSpec.make(flags)) == NSDictionary(dictionary: [
         "name": "dev", "mode": "environment", "profile": "full",
         "image": ["kind": "catalog", "reference": "ubuntu", "platform": "linux/arm64"]]))
     let oci = try CLIArguments.parse(["create", "job1", "--image", "r.example/a:1", "--mode", "job",
                                       "--cpus", "2", "--memory", "1024"])
-    #expect(NSDictionary(dictionary: FlagSpec.make(oci)) == NSDictionary(dictionary: [
+    #expect(NSDictionary(dictionary: try FlagSpec.make(oci)) == NSDictionary(dictionary: [
         "name": "job1", "mode": "job",
         "image": ["kind": "oci", "reference": "r.example/a:1", "platform": "linux/arm64"],
         "resources": ["vcpus": 2, "memoryMiB": 1024, "diskMiB": 1024]]))

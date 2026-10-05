@@ -53,6 +53,15 @@ public enum VMRoutes {
                         headers: ["X-Request-ID": request.requestID])
                 } catch { return map(error, request) }
             },
+            APIRoute(method: "GET", pathPattern: "/v1/vms/{id}/stats") { request in
+                guard let id = request.pathParameters["id"], request.query.isEmpty else { return invalid(request) }
+                do {
+                    return APIResponse(
+                        status: 200,
+                        headers: ["Content-Type": "application/json", "X-Request-ID": request.requestID],
+                        body: try await service.stats(id: id))
+                } catch { return map(error, request) }
+            },
             APIRoute(method: "GET", pathPattern: "/v1/vms/{id}") { request in
                 guard let id = request.pathParameters["id"] else { return invalid(request) }
                 do {

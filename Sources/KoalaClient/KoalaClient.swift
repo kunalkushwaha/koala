@@ -291,6 +291,28 @@ public final class KoalaClient: Sendable {
                        headers: ["Idempotency-Key": idempotencyKey], body: spec).json()
     }
 
+    // MARK: Volumes and stats (W09A2A)
+
+    public func volumes() async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/volumes").json()
+    }
+
+    public func createVolume(name: String, sizeMiB: Int64, idempotencyKey: String) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/volumes", headers: ["Idempotency-Key": idempotencyKey],
+                       body: try JSONSerialization.data(withJSONObject: ["name": name, "sizeMiB": sizeMiB],
+                                                        options: [.sortedKeys])).json()
+    }
+
+    public func deleteVolume(id: String, idempotencyKey: String) async throws -> [String: Any] {
+        try await call(method: "DELETE", path: "/v1/volumes/\(Self.segment(id))",
+                       headers: ["Idempotency-Key": idempotencyKey]).json()
+    }
+
+    /// `GET /v1/vms/{id}/stats`: the manager's reservations with provenance.
+    public func stats(vmID: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/vms/\(Self.segment(vmID))/stats").json()
+    }
+
     public func logsPage(vmID: String, query: [String: String]) async throws -> [String: Any] {
         try await call(method: "GET", path: "/v1/vms/\(Self.segment(vmID))/logs?" + Self.encode(query)).json()
     }

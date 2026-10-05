@@ -3318,6 +3318,15 @@ public actor StateStore {
             logsTruncated: logs == 1, vmStoppedForEnforcement: stopped == 1)
     }
 
+    /// Timestamps are written with fractional seconds; a peer may omit them.
+    private static func parseTimestamp(_ value: String) -> Date? {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = parser.date(from: value) { return date }
+        parser.formatOptions = [.withInternetDateTime]
+        return parser.date(from: value)
+    }
+
     private func enforcementSnapshot(
         executionID: String? = nil, operationID: String? = nil
     ) throws -> ExecutionEnforcementSnapshot? {
@@ -3470,21 +3479,21 @@ public actor StateStore {
         id: String, runID: String?, requestDigest: String,
         evidence: ExecutionResultEvidence, allowLost: Bool = false
     ) throws {
+        var evidence = evidence
         guard allowLost || evidence.reason != .lost else {
             throw StateStoreError.invalidInput(
                 "lost requires confirmed run termination")
         }
-        let guestObserved = [ExecutionReason.exited, .signaled].contains(evidence.reason)
         guard (evidence.reason == .exited) == (evidence.exitCode != nil),
               (evidence.reason == .signaled) == (evidence.signal != nil),
               evidence.exitCode == nil || evidence.signal == nil else {
             throw StateStoreError.invalidInput("execution result fields")
         }
-        let destination: ExecutionState = guestObserved ? .completed : .failed
         guard let row = try database.rows(
             """
             SELECT e.run_id,e.operation_id,e.state,e.reason,e.exit_code,e.signal,
-                   e.observed_exit_code,e.observed_signal,e.finished_at,i.request_digest
+                   e.observed_exit_code,e.observed_signal,e.finished_at,e.deadline_at,
+                   i.request_digest
             FROM executions e JOIN execution_intents i ON i.execution_id=e.id
             WHERE e.id=?;
             """, [.text(id)]).first,
@@ -3494,6 +3503,22 @@ public actor StateStore {
               let operationID = row.text("operation_id") else {
             throw StateStoreError.invalidInput("execution result identity")
         }
+        // A signal observed at or after the host-managed deadline is the
+        // deadline's effect (W09A1): the reason is timed_out, labelled
+        // independently of the observed signal, which is kept as the
+        // observation (api.md). Whichever side delivered the signal first,
+        // the record never reads as an ordinary signal death.
+        var deadlineSignal: Int32?
+        if evidence.reason == .signaled, let deadline = row.text("deadline_at"),
+           let deadlineDate = Self.parseTimestamp(deadline),
+           let observedDate = Self.parseTimestamp(evidence.observedAt), observedDate >= deadlineDate {
+            deadlineSignal = evidence.signal
+            evidence = ExecutionResultEvidence(
+                reason: .timedOut, observedAt: evidence.observedAt,
+                idempotencyExpiresAt: evidence.idempotencyExpiresAt)
+        }
+        let guestObserved = [ExecutionReason.exited, .signaled].contains(evidence.reason)
+        let destination: ExecutionState = guestObserved ? .completed : .failed
         if try database.scalarInt(
             "SELECT count(*) FROM execution_enforcements WHERE execution_id=? AND checkpoint<>'completed';",
             [.text(id)]) == 1 {
@@ -3513,7 +3538,7 @@ public actor StateStore {
                     observed_exit_code=COALESCE(observed_exit_code,?),
                     observed_signal=COALESCE(observed_signal,?) WHERE id=?;
                 """, [evidence.exitCode.map { .integer(Int64($0)) } ?? .null,
-                       evidence.signal.map { .integer(Int64($0)) } ?? .null,
+                       (evidence.signal ?? deadlineSignal).map { .integer(Int64($0)) } ?? .null,
                        .text(id)])
             return
         }
@@ -3535,12 +3560,14 @@ public actor StateStore {
         }
         try database.execute(
             """
-            UPDATE executions SET state=?,reason=?,exit_code=?,signal=?,finished_at=?
+            UPDATE executions SET state=?,reason=?,exit_code=?,signal=?,finished_at=?,
+                observed_signal=COALESCE(observed_signal,?)
             WHERE id=? AND state IN ('pending','running');
             """, [.text(destination.rawValue), .text(evidence.reason.rawValue),
                    evidence.exitCode.map { .integer(Int64($0)) } ?? .null,
                    evidence.signal.map { .integer(Int64($0)) } ?? .null,
-                   .text(evidence.observedAt), .text(id)])
+                   .text(evidence.observedAt),
+                   deadlineSignal.map { .integer(Int64($0)) } ?? .null, .text(id)])
         let resultNode = JSONNode.object([
             "executionId": .string(id), "state": .string(destination.rawValue),
             "reason": .string(evidence.reason.rawValue),

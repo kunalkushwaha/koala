@@ -175,6 +175,80 @@ public struct ParsedCommand: Equatable, Sendable {
     public var run: String?
     /// `events` (W08B2).
     public var vm: String?
+    /// `run`, `exec`, `attach` (W09A1).
+    public var interactive = false
+    public var terminal = false
+    public var user: String?
+    public var workdir: String?
+    public var environment: [String: String] = [:]
+    public var resultFile: String?
+    public var detach = false
+    public var noStdin = false
+    public var cursor: UInt64?
+    public var remove = false
+    public var hasTimeout = false
+}
+
+/// W09A1: shell exit codes for a durable execution result. The result's
+/// `reason` is always kept beside the code, so collisions stay visible.
+public enum ExecutionExit {
+    public static let timedOut: Int32 = 124
+    public static let uncertain: Int32 = 125
+    public static let cancelled: Int32 = 130
+
+    public static func code(reason: String?, exitCode: Int?, signal: Int?) -> Int32 {
+        switch reason {
+        case "exited": return Int32(clamping: max(0, min(exitCode ?? 0, 255)))
+        case "signaled": return Int32(clamping: 128 + max(1, min(signal ?? 1, 127)))
+        case "timed_out": return timedOut
+        case "cancelled": return cancelled
+        default: return uncertain
+        }
+    }
+
+    public static func code(result: [String: Any]) -> Int32 {
+        code(reason: result["reason"] as? String, exitCode: (result["exitCode"] as? NSNumber)?.intValue,
+             signal: (result["signal"] as? NSNumber)?.intValue)
+    }
+}
+
+/// W09A1: the PTY detach escape, `Ctrl-]` then `d`. Bytes that are not the
+/// sequence are forwarded unchanged, including a lone `Ctrl-]`.
+public struct DetachEscape: Sendable {
+    public static let prefix: UInt8 = 0x1d
+    private var pending = false
+    public init() {}
+
+    public mutating func feed(_ bytes: [UInt8]) -> (forward: [UInt8], detach: Bool) {
+        var forward: [UInt8] = []
+        forward.reserveCapacity(bytes.count)
+        for byte in bytes {
+            if pending {
+                pending = false
+                if byte == UInt8(ascii: "d") { return (forward, true) }
+                forward.append(Self.prefix)
+                if byte == Self.prefix { pending = true; continue }
+                forward.append(byte)
+            } else if byte == Self.prefix {
+                pending = true
+            } else {
+                forward.append(byte)
+            }
+        }
+        return (forward, false)
+    }
+}
+
+/// W09A1: `--json` may never share stdout with workload bytes.
+public enum ExecutionOutputPolicy {
+    public static func jsonAllowed(verb: String, detach: Bool, resultFile: String?) -> Bool {
+        switch verb {
+        case "execution-inspect", "execution-cancel": return true
+        case "run": return detach || resultFile != nil
+        case "exec", "attach": return resultFile != nil
+        default: return true
+        }
+    }
 }
 
 public enum CLIUsageError: Error, Equatable {
@@ -186,8 +260,9 @@ public enum CLIArguments {
         "create", "list", "inspect", "start", "stop", "rm",
         "system-info", "system-start", "system-stop", "config-validate",
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
+        "run", "exec", "attach", "execution-inspect", "execution-cancel",
     ]
-    static let groups: Set<String> = ["system", "config", "image", "runtime"]
+    static let groups: Set<String> = ["system", "config", "image", "runtime", "execution"]
 
     public static func parse(_ arguments: [String]) throws -> ParsedCommand {
         var command = ParsedCommand(verb: "")
@@ -208,7 +283,25 @@ public enum CLIArguments {
                 guard let seconds = Int(try next()), (1...86_400).contains(seconds) else {
                     throw CLIUsageError.invalid("--timeout takes 1...86400 seconds")
                 }
-                command.timeoutSeconds = seconds
+                command.timeoutSeconds = seconds; command.hasTimeout = true
+            case "-i": command.interactive = true
+            case "-t": command.terminal = true
+            case "-it", "-ti": command.interactive = true; command.terminal = true
+            case "--user": command.user = try next()
+            case "--workdir": command.workdir = try next()
+            case "--env":
+                let pair = try next()
+                guard let equals = pair.firstIndex(of: "="), equals != pair.startIndex else {
+                    throw CLIUsageError.invalid("--env takes KEY=VALUE")
+                }
+                command.environment[String(pair[..<equals])] = String(pair[pair.index(after: equals)...])
+            case "--result-file": command.resultFile = try next()
+            case "--detach": command.detach = true
+            case "--no-stdin": command.noStdin = true
+            case "--rm": command.remove = true
+            case "--cursor":
+                guard let value = UInt64(try next()) else { throw CLIUsageError.invalid("--cursor takes an integer") }
+                command.cursor = value
             case "-f", "--file": command.file = try next()
             case "--stop-vms": command.stopVMs = true
             case "--export": command.export = true
@@ -276,6 +369,18 @@ public enum CLIArguments {
         case "logs":
             try require(count == 1 && (command.execution != nil) != command.serial,
                         "logs VM (--execution ID | --serial) [--run ID] [--follow] [--json]")
+        case "exec":
+            try require(count >= 2, "exec [-it] [--user U] [--workdir DIR] [--env K=V] [--timeout S] " +
+                        "[--result-file PATH] VM -- ARGV...")
+        case "run":
+            try require(count >= 1 && command.image != nil && command.catalog == nil && command.file == nil,
+                        "run [-it] --image REF [--profile P] [--cpus N] [--memory MiB] [--disk MiB] " +
+                        "[--timeout S] [--detach] [--result-file PATH] -- ARGV...")
+            try require(!(command.detach && (command.interactive || command.terminal)), "--detach excludes -i and -t")
+        case "attach":
+            try require(count == 1, "attach [--no-stdin] [--cursor N] [--result-file PATH] EXECUTION")
+        case "execution-inspect", "execution-cancel":
+            try require(count == 1, "execution inspect|cancel EXECUTION")
         default:
             try require(count == 1, "\(verb) VM")
         }
@@ -284,8 +389,23 @@ public enum CLIArguments {
         try require(!command.rollback || verb == "runtime-update", "--rollback applies to runtime update")
         let creationFlags: [Any?] = [command.image, command.catalog, command.profile, command.mode,
                                      command.cpus, command.memoryMiB, command.diskMiB]
-        try require(verb == "create" || creationFlags.allSatisfy { $0 == nil },
-                    "image, profile, mode and resource flags apply to create")
+        try require(["create", "run"].contains(verb) || creationFlags.allSatisfy { $0 == nil },
+                    "image, profile, mode and resource flags apply to create and run")
+        try require(command.mode == nil || verb == "create", "--mode applies to create")
+        try require(!(command.interactive || command.terminal) || ["exec", "run"].contains(verb),
+                    "-i and -t apply to exec and run")
+        try require((command.user == nil && command.workdir == nil && command.environment.isEmpty) || verb == "exec",
+                    "--user, --workdir and --env apply to exec")
+        try require(command.resultFile == nil || ["exec", "run", "attach"].contains(verb),
+                    "--result-file applies to exec, run and attach")
+        try require(!command.detach || verb == "run", "--detach applies to run")
+        try require(!command.remove || verb == "run", "--rm applies to run")
+        try require((!command.noStdin && command.cursor == nil) || verb == "attach",
+                    "--no-stdin and --cursor apply to attach")
+        try require(!command.json || ExecutionOutputPolicy.jsonAllowed(
+                        verb: verb, detach: command.detach, resultFile: command.resultFile),
+                    "--json cannot share stdout with workload bytes; use --result-file or --detach")
+        try require(!command.terminal || !command.json || command.resultFile != nil, "-t with --json needs --result-file")
         try require(command.registryLogin == nil || verb == "image-pull", "--registry-login applies to image pull")
         try require(verb == "logs" || (command.execution == nil && !command.serial && command.run == nil),
                     "--execution, --serial and --run apply to logs")
@@ -295,7 +415,8 @@ public enum CLIArguments {
     }
 
     static func usage() -> CLIUsageError {
-        .invalid("expected a command: create, list, inspect, start, stop, rm, system info|start|stop, " +
-                 "config validate, image pull|list|prune, runtime update, logs, events")
+        .invalid("expected a command: create, list, inspect, start, stop, rm, run, exec, attach, " +
+                 "execution inspect|cancel, system info|start|stop, config validate, " +
+                 "image pull|list|prune, runtime update, logs, events")
     }
 }

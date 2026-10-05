@@ -266,6 +266,31 @@ public final class KoalaClient: Sendable {
 
     // MARK: Logs (W08B1)
 
+    // MARK: Executions and jobs (W09A1)
+
+    /// `POST /v1/vms/{id}/executions`; the receipt carries `executionId`.
+    public func createExecution(vmID: String, body: [String: Any], idempotencyKey: String)
+        async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/vms/\(Self.segment(vmID))/executions",
+                       headers: ["Idempotency-Key": idempotencyKey],
+                       body: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])).json()
+    }
+
+    public func execution(id: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/executions/\(Self.segment(id))").json()
+    }
+
+    public func cancelExecution(id: String, idempotencyKey: String) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/executions/\(Self.segment(id))/cancel",
+                       headers: ["Idempotency-Key": idempotencyKey], body: Data("{}".utf8)).json()
+    }
+
+    /// `POST /v1/jobs`; the receipt carries `vmId`, `runId` and `executionId`.
+    public func submitJob(spec: Data, idempotencyKey: String) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/jobs",
+                       headers: ["Idempotency-Key": idempotencyKey], body: spec).json()
+    }
+
     public func logsPage(vmID: String, query: [String: String]) async throws -> [String: Any] {
         try await call(method: "GET", path: "/v1/vms/\(Self.segment(vmID))/logs?" + Self.encode(query)).json()
     }

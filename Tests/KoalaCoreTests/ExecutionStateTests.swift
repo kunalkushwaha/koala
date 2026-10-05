@@ -321,3 +321,38 @@ private struct ExecutionStateFixture {
     #expect(inspection.schemaVersion == StateStore.supportedSchemaVersion && inspection.backupCount == 1)
     #expect(inspection.integrityCheck == "ok" && inspection.foreignKeyViolationCount == 0)
 }
+
+// W09A1: a host-managed deadline labels the reason independently of the
+// observed signal, whichever side delivered the signal first.
+@Test func aSignalAtOrAfterTheDeadlineIsLabelledTimedOut() async throws {
+    let fixture = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let deadline = "2027-01-01T00:00:10.000Z"
+    func finish(_ request: ExecutionAcceptance, _ evidence: ExecutionResultEvidence) async throws -> ExecutionSnapshot {
+        _ = try await fixture.store.beginExecution(request)
+        _ = try await fixture.store.markExecutionRunning(
+            id: request.id, requestDigest: request.requestDigest, observedAt: "2027-01-01T00:00:05.000Z")
+        return try await fixture.store.finishExecution(id: request.id, requestDigest: request.requestDigest, evidence: evidence)
+    }
+    let late = fixture.acceptance(deadlineAt: deadline)
+    let timedOut = try await finish(late, ExecutionResultEvidence(
+        reason: .signaled, signal: 15, observedAt: "2027-01-01T00:00:10Z",  // no fractional seconds
+        idempotencyExpiresAt: "2027-01-02T00:00:10.000Z"))
+    #expect(timedOut.state == .failed && timedOut.reason == .timedOut)
+    #expect(timedOut.signal == 15 && timedOut.exitCode == nil, "the observed signal is kept as the observation")
+    #expect(try await fixture.store.operation(id: late.operationID).state == .failed)
+    // The same evidence replays idempotently.
+    _ = try await fixture.store.finishExecution(id: late.id, requestDigest: late.requestDigest, evidence: ExecutionResultEvidence(
+        reason: .signaled, signal: 15, observedAt: "2027-01-01T00:00:10Z", idempotencyExpiresAt: "2027-01-02T00:00:10.000Z"))
+    // Before the deadline a signal is a signal; after it an exit is an exit.
+    let early = try await finish(fixture.acceptance(deadlineAt: deadline), ExecutionResultEvidence(
+        reason: .signaled, signal: 9, observedAt: "2027-01-01T00:00:09.999Z", idempotencyExpiresAt: "2027-01-02T00:00:09.999Z"))
+    #expect(early.state == .completed && early.reason == .signaled && early.signal == 9)
+    let exited = try await finish(fixture.acceptance(deadlineAt: deadline), ExecutionResultEvidence(
+        reason: .exited, exitCode: 3, observedAt: "2027-01-01T00:00:11.000Z", idempotencyExpiresAt: "2027-01-02T00:00:11.000Z"))
+    #expect(exited.state == .completed && exited.reason == .exited && exited.exitCode == 3)
+    // Without a deadline nothing changes.
+    let plain = try await finish(fixture.acceptance(), ExecutionResultEvidence(
+        reason: .signaled, signal: 15, observedAt: "2027-01-01T00:00:12.000Z", idempotencyExpiresAt: "2027-01-02T00:00:12.000Z"))
+    #expect(plain.reason == .signaled && plain.state == .completed)
+}

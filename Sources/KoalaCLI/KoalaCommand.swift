@@ -72,6 +72,13 @@ struct Runner {
             case "runtime-update": return try await runtimeUpdate()
             case "logs": return try await logs()
             case "events": return try await events()
+            case "exec": return try await exec()
+            case "run": return try await runJob()
+            case "attach": return try await attach()
+            case "execution-inspect": return try await executionInspect()
+            case "execution-cancel": return try await mutate(resource: nil) { key in
+                try await client.cancelExecution(id: command.arguments[0], idempotencyKey: key)
+            }
             default: return 2
             }
         } catch let error as ServiceControlError {
@@ -128,6 +135,138 @@ struct Runner {
             }
             emit([pad(field("id"), 37), pad(field("name"), 20), pad(field("mode"), 12),
                   pad(field("observedState"), 18), field("specGeneration")].joined(separator: " "))
+        }
+        return 0
+    }
+
+    // MARK: Executions (W09A1)
+
+    /// Submits once with one idempotency key, retrying only an uncertain
+    /// outcome, like `mutate`. A refusal propagates (exit 1); an outcome that
+    /// stays unknown is reported and returns nil (a lost start, exit 125).
+    private func submitOnce(_ submit: (String) async throws -> [String: Any]) async throws -> [String: Any]? {
+        let key = UUID().uuidString.lowercased()
+        var lastReason = ""
+        for attempt in 1...3 {
+            do { return try await submit(key) }
+            catch KoalaClientError.uncertain(let reason) {
+                lastReason = reason
+                if attempt < 3 { try? await Task.sleep(for: .milliseconds(250 * attempt)) }
+            }
+        }
+        say("koala: outcome unknown after 3 attempts (\(TerminalText.escape(lastReason))); idempotency key \(key)")
+        return nil
+    }
+
+    /// Waits until an execution exists and has left `pending`, or until the
+    /// deadline; a job's execution is visible before its VM has booted, and
+    /// a not-yet-visible one (404) is treated as pending.
+    private func waitForExecution(_ executionID: String, deadline: Date) async throws -> [String: Any]? {
+        var cancelled = false
+        while true {
+            do {
+                let view = try await client.execution(id: executionID)
+                if view["state"] as? String != "pending" { return view }
+            } catch KoalaClientError.api(status: 404, _, _, _, _, _) {}
+            if interrupt.raised, !cancelled {
+                cancelled = true
+                say("koala: cancelling execution \(executionID)")
+                _ = try? await client.cancelExecution(id: executionID, idempotencyKey: UUID().uuidString.lowercased())
+            }
+            guard Date() < deadline else { return nil }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    /// `koala exec [-it] [--user U] [--workdir DIR] [--env K=V]... [--timeout S]
+    /// [--result-file PATH] VM -- ARGV...`
+    func exec() async throws -> Int32 {
+        let argv = Array(command.arguments.dropFirst())
+        if command.terminal, isatty(0) != 1 || isatty(1) != 1 {
+            say("koala: -t needs a terminal on stdin and stdout"); return 2
+        }
+        let id = try await resolve(command.arguments[0])
+        let (vm, _) = try await client.inspectVM(id: id)
+        guard vm["observedState"] as? String == "Running", let runID = vm["currentRunId"] as? String else {
+            say("koala: the VM is not running (\(TerminalText.escape("\(vm["observedState"] ?? "-")")))"); return 1
+        }
+        var body: [String: Any] = ["runId": runID, "arguments": argv, "terminal": command.terminal]
+        if let user = command.user { body["user"] = user }
+        if let workdir = command.workdir { body["workingDirectory"] = workdir }
+        if !command.environment.isEmpty { body["environment"] = command.environment }
+        if command.hasTimeout { body["timeoutSeconds"] = command.timeoutSeconds }
+        guard let receipt = try await submitOnce({ try await client.createExecution(vmID: id, body: body, idempotencyKey: $0) }),
+              let executionID = receipt["executionId"] as? String else { return ExecutionExit.uncertain }
+        say("execution \(TerminalText.escape(executionID))")
+        return await AttachLoop(client: client, executionID: executionID, runID: runID, write: true,
+                                interactive: command.interactive, resultFile: command.resultFile,
+                                json: command.json, cursor: nil).run()
+    }
+
+    /// `koala run [--rm] [-it] --image REF [--profile P] [--cpus N] [--memory MiB]
+    /// [--disk MiB] [--timeout S] [--detach] [--result-file PATH] -- ARGV...`
+    func runJob() async throws -> Int32 {
+        if command.terminal, isatty(0) != 1 || isatty(1) != 1 {
+            say("koala: -t needs a terminal on stdin and stdout"); return 2
+        }
+        let image = command.image ?? ""
+        var spec: [String: Any] = [
+            "name": "run-\(UUID().uuidString.prefix(8).lowercased())", "mode": "job",
+            "image": image.hasPrefix("catalog:")
+                ? ["kind": "catalog", "reference": String(image.dropFirst(8)), "platform": "linux/arm64"]
+                : ["kind": "oci", "reference": image, "platform": "linux/arm64"],
+            "resources": ["vcpus": command.cpus ?? 1, "memoryMiB": command.memoryMiB ?? 512,
+                          "diskMiB": command.diskMiB ?? 1024],
+        ]
+        if let profile = command.profile { spec["profile"] = profile }
+        var process: [String: Any] = ["arguments": command.arguments, "terminal": command.terminal]
+        if command.hasTimeout { process["timeoutSeconds"] = command.timeoutSeconds }
+        spec["process"] = process
+        let data = try JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys, .withoutEscapingSlashes])
+        guard let receipt = try await submitOnce({ try await client.submitJob(spec: data, idempotencyKey: $0) }),
+              let executionID = receipt["executionId"] as? String, let runID = receipt["runId"] as? String,
+              let vmID = receipt["vmId"] as? String else { return ExecutionExit.uncertain }
+        say("accepted job \(TerminalText.escape("\(receipt["operationId"] ?? "")")) vm \(TerminalText.escape(vmID)) " +
+            "execution \(TerminalText.escape(executionID))")
+        if command.detach {
+            if command.json { emit(jsonText(receipt)) }
+            return 0
+        }
+        // The job's VM boots first; attach once the execution has started.
+        let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds + 300))
+        guard let view = try await waitForExecution(executionID, deadline: deadline) else {
+            say("koala: the job did not start in time; execution \(executionID)"); return ExecutionExit.uncertain
+        }
+        if ["completed", "failed"].contains(view["state"] as? String ?? "") {
+            return await AttachLoop(client: client, executionID: executionID, runID: runID, write: false,
+                                    interactive: false, resultFile: command.resultFile, json: command.json,
+                                    cursor: nil).run()
+        }
+        return await AttachLoop(client: client, executionID: executionID, runID: runID, write: true,
+                                interactive: command.interactive, resultFile: command.resultFile,
+                                json: command.json, cursor: nil).run()
+    }
+
+    /// `koala attach [--no-stdin] [--cursor N] [--result-file PATH] EXECUTION`
+    func attach() async throws -> Int32 {
+        let executionID = command.arguments[0]
+        guard let view = try await waitForExecution(
+            executionID, deadline: Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))) else {
+            say("koala: execution \(TerminalText.escape(executionID)) did not start in time"); return ExecutionExit.uncertain
+        }
+        guard let runID = view["runId"] as? String else { say("koala: the execution has no run"); return 1 }
+        return await AttachLoop(client: client, executionID: executionID, runID: runID, write: !command.noStdin,
+                                interactive: !command.noStdin, resultFile: command.resultFile,
+                                json: command.json, cursor: command.cursor).run()
+    }
+
+    /// `koala execution inspect [--json] EXECUTION`
+    func executionInspect() async throws -> Int32 {
+        let view = try await client.execution(id: command.arguments[0])
+        if command.json { emit(jsonText(view)); return 0 }
+        for key in ["executionId", "vmId", "runId", "kind", "state", "reason", "exitCode", "signal",
+                    "startedAt", "finishedAt", "deadlineAt", "logsTruncated"] {
+            emit("\(key): \(TerminalText.escape("\(view[key] ?? "-")"))")
         }
         return 0
     }
@@ -461,7 +600,9 @@ struct KoalaCommand {
                 "  create -f FILE | list | inspect VM [--export] | start VM | stop VM | rm VM\n" +
                 "  system info | system start | system stop [--stop-vms]\n" +
                 "  config validate -f FILE | image pull REF [--registry-login ID] | image list | image prune\n" +
-                "  runtime update VM --bundle DIGEST [--rollback]")
+                "  runtime update VM --bundle DIGEST [--rollback] | logs VM (--execution ID | --serial) | events\n" +
+                "  exec [-it] VM -- ARGV... | run --image REF [--detach] -- ARGV... | attach EXECUTION\n" +
+                "  execution inspect EXECUTION | execution cancel EXECUTION")
             exit(2)
         } catch { exit(2) }
         var configuration = KoalaClientConfiguration()

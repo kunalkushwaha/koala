@@ -222,11 +222,31 @@ public enum VMNetworkGrant: Codable, Equatable, Sendable {
     }
 }
 
+/// One inbound publication. Normalization fills `hostAddress` (127.0.0.1)
+/// and `scope` (loopback), so a stored spec states its exposure.
 public struct VMPublishedPort: Codable, Equatable, Sendable {
     public let `protocol`: String
     public let hostAddress: String
+    public let scope: String
     public let hostPort: Int
     public let guestPort: Int
+
+    private enum CodingKeys: String, CodingKey { case `protocol`, hostAddress, scope, hostPort, guestPort }
+
+    public init(protocol: String, hostAddress: String = "127.0.0.1", scope: String = "loopback",
+                hostPort: Int, guestPort: Int) {
+        self.protocol = `protocol`; self.hostAddress = hostAddress; self.scope = scope
+        self.hostPort = hostPort; self.guestPort = guestPort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocol = try values.decode(String.self, forKey: .protocol)
+        hostAddress = try values.decodeIfPresent(String.self, forKey: .hostAddress) ?? "127.0.0.1"
+        scope = try values.decodeIfPresent(String.self, forKey: .scope) ?? "loopback"
+        hostPort = try values.decode(Int.self, forKey: .hostPort)
+        guestPort = try values.decode(Int.self, forKey: .guestPort)
+    }
 }
 
 public struct VMShare: Codable, Equatable, Sendable {

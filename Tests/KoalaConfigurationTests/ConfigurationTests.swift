@@ -406,3 +406,63 @@ private func error(_ body: () throws -> Void) -> ConfigurationError? {
                               environment: ["TOKEN": "plain"])
     #expect(ambiguous?.pointer == "/spec/secrets/0/variable")
 }
+
+// S01B1: publication defaults to loopback and states broader exposure.
+private func publishing(_ entries: [[String: Any]]) throws -> Data {
+    var document = try vmObject()
+    var spec = try #require(document["spec"] as? [String: Any])
+    var network = try #require(spec["network"] as? [String: Any])
+    network["publish"] = entries
+    spec["network"] = network
+    return try encode(spec)
+}
+
+@Test func publicationDefaultsToLoopbackAndNormalizesExposure() throws {
+    let validated = try ConfigurationParser.validateVMSpec(try publishing([
+        ["protocol": "tcp", "hostPort": 8080, "guestPort": 80],
+        ["protocol": "tcp", "hostAddress": "::1", "hostPort": 8080, "guestPort": 80],
+        ["protocol": "udp", "scope": "lan", "hostAddress": "0.0.0.0", "hostPort": 0, "guestPort": 53],
+        ["protocol": "tcp", "scope": "lan", "hostAddress": "192.168.1.20", "hostPort": 2222, "guestPort": 22],
+    ]))
+    let ports = validated.spec.network.publish
+    #expect(ports.map(\.hostAddress) == ["127.0.0.1", "::1", "0.0.0.0", "192.168.1.20"])
+    #expect(ports.map(\.scope) == ["loopback", "loopback", "lan", "lan"])
+    let canonical = try #require(JSONSerialization.jsonObject(with: validated.canonicalData) as? [String: Any])
+    let stored = try #require((canonical["network"] as? [String: Any])?["publish"] as? [[String: Any]])
+    #expect(stored[0]["hostAddress"] as? String == "127.0.0.1" && stored[0]["scope"] as? String == "loopback",
+            "the stored spec states the resolved exposure")
+}
+
+@Test func publicationRefusalsCarryPointers() throws {
+    let cases: [([String: Any], String)] = [
+        (["protocol": "tcp", "hostAddress": "0.0.0.0", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "hostAddress": "192.168.1.20", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "scope": "lan", "hostAddress": "127.0.0.1", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "scope": "lan", "hostAddress": "::1", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "scope": "lan", "hostAddress": "169.254.3.4", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "udp", "scope": "lan", "hostAddress": "239.1.1.1", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "scope": "lan", "hostAddress": "::", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "hostAddress": "localhost", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "hostAddress": "127.0.0.01", "hostPort": 1, "guestPort": 1], "/network/publish/0/hostAddress"),
+        (["protocol": "tcp", "scope": "public", "hostPort": 1, "guestPort": 1], "/network/publish/0/scope"),
+        (["protocol": "tcp", "hostPort": 1, "guestPort": 0], "/network/publish/0/guestPort"),
+    ]
+    for (entry, pointer) in cases {
+        let issue = error { _ = try ConfigurationParser.validateVMSpec(try publishing([entry])) }
+        #expect(issue?.pointer == pointer, "\(entry): \(String(describing: issue))")
+    }
+    for pair in [
+        [["protocol": "tcp", "hostPort": 9000, "guestPort": 1], ["protocol": "tcp", "hostPort": 9000, "guestPort": 2]],
+        [["protocol": "udp", "hostPort": 9000, "guestPort": 1],
+         ["protocol": "udp", "scope": "lan", "hostAddress": "0.0.0.0", "hostPort": 9000, "guestPort": 2]],
+    ] as [[[String: Any]]] {
+        let issue = error { _ = try ConfigurationParser.validateVMSpec(try publishing(pair)) }
+        #expect(issue?.pointer == "/network/publish/1")
+    }
+    // Different protocols, families and kernel-chosen ports do not overlap.
+    _ = try ConfigurationParser.validateVMSpec(try publishing([
+        ["protocol": "tcp", "hostPort": 9000, "guestPort": 1], ["protocol": "udp", "hostPort": 9000, "guestPort": 1],
+        ["protocol": "tcp", "hostAddress": "::1", "hostPort": 9000, "guestPort": 1],
+        ["protocol": "tcp", "hostPort": 0, "guestPort": 1], ["protocol": "tcp", "hostPort": 0, "guestPort": 2],
+    ]))
+}

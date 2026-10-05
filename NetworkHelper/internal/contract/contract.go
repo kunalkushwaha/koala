@@ -38,6 +38,16 @@ type Alias struct {
 	FinalAddress string `json:"finalAddress"`
 }
 
+// Publish is one requested inbound listener (S01B1). HostPort 0 asks the
+// kernel for a port; the ready event reports the actual one.
+type Publish struct {
+	Protocol    policy.Protocol `json:"protocol"`
+	Scope       string          `json:"scope"`
+	HostAddress string          `json:"hostAddress"`
+	HostPort    uint16          `json:"hostPort"`
+	GuestPort   uint16          `json:"guestPort"`
+}
+
 type Quotas struct {
 	MaxFlows        int `json:"maxFlows"`
 	MaxPendingDials int `json:"maxPendingDials"`
@@ -61,6 +71,7 @@ type Activation struct {
 	DNS                 DNS            `json:"dns"`
 	Aliases             []Alias        `json:"aliases"`
 	Quotas              Quotas         `json:"quotas"`
+	Publish             []Publish      `json:"publish,omitempty"`
 	Descriptors         map[string]int `json:"descriptors"`
 }
 
@@ -105,13 +116,21 @@ func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
 		aliases = append(aliases, policy.Alias{Name: alias.Name,
 			GuestAddress: alias.GuestAddress, FinalAddress: alias.FinalAddress})
 	}
+	if len(activation.Publish) > 64 {
+		return activation, nil, errors.New("activation quota exceeded")
+	}
+	publish := make([]policy.Publish, 0, len(activation.Publish))
+	for _, entry := range activation.Publish {
+		publish = append(publish, policy.Publish{Protocol: entry.Protocol, Scope: entry.Scope,
+			HostAddress: entry.HostAddress, HostPort: entry.HostPort, GuestPort: entry.GuestPort})
+	}
 	compiled, err := policy.Compile(policy.Policy{
 		SchemaVersion: policy.SchemaVersion, VMID: activation.VMID, RunID: activation.RunID,
 		SpecGeneration: activation.SpecGeneration, RouteRevision: activation.RouteRevision,
 		Internet: activation.Internet, GuestAddress: activation.Guest.IPv4, GuestMAC: activation.Guest.MAC,
 		GatewayAddress: activation.Gateway.IPv4, GatewayMAC: activation.Gateway.MAC,
 		ProhibitedPrefixes: activation.ProhibitedPrefixes, ProtectedPrefixes: activation.ProtectedPrefixes,
-		HostPrefixes: activation.HostPrefixes, Grants: grants, Aliases: aliases,
+		HostPrefixes: activation.HostPrefixes, Grants: grants, Aliases: aliases, Publish: publish,
 		MaxActiveFlows:  activation.Quotas.MaxFlows,
 		MaxPendingDials: activation.Quotas.MaxPendingDials, MaxDNSAnswers: activation.DNS.MaxAnswers,
 		DNSTimeoutMillis: activation.DNS.QueryTimeoutMillis, MaxDNSLookups: activation.DNS.MaxConcurrentLookups,

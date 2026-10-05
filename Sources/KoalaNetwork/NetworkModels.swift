@@ -80,6 +80,24 @@ public struct NetworkAlias: Codable, Equatable, Sendable {
     }
 }
 
+public enum NetworkPublishScope: String, Codable, Sendable { case loopback, lan }
+
+/// One inbound listener (S01B1). In an activation `hostPort` 0 asks the
+/// kernel for a port; in an observation it is the port actually bound.
+public struct NetworkPublishedPort: Codable, Equatable, Sendable {
+    public let protocolName: NetworkProtocol
+    public let scope: NetworkPublishScope
+    public let hostAddress: String
+    public let hostPort: UInt16
+    public let guestPort: UInt16
+    enum CodingKeys: String, CodingKey { case protocolName = "protocol", scope, hostAddress, hostPort, guestPort }
+    public init(protocolName: NetworkProtocol, scope: NetworkPublishScope, hostAddress: String,
+                hostPort: UInt16, guestPort: UInt16) {
+        self.protocolName = protocolName; self.scope = scope; self.hostAddress = hostAddress
+        self.hostPort = hostPort; self.guestPort = guestPort
+    }
+}
+
 public struct NetworkQuotas: Codable, Equatable, Sendable {
     public let maxFlows: Int
     public let maxPendingDials: Int
@@ -122,6 +140,7 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
     public let aliases: [NetworkAlias]
     public let dns: NetworkDNSBounds
     public let quotas: NetworkQuotas
+    public let publish: [NetworkPublishedPort]
     public let descriptors: NetworkDescriptorRoles
 
     public init(
@@ -129,7 +148,7 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
         policyDigest: String, internet: Bool = true, guest: NetworkEndpoint, gateway: NetworkEndpoint,
         prohibitedPrefixes: [String], protectedPrefixes: [String] = [], hostPrefixes: [String] = [],
         grants: [NetworkGrant], aliases: [NetworkAlias], dns: NetworkDNSBounds = NetworkDNSBounds(),
-        quotas: NetworkQuotas
+        quotas: NetworkQuotas, publish: [NetworkPublishedPort] = []
     ) {
         self.schemaVersion = 2; self.policySchemaVersion = 2
         self.vmId = vmId; self.runId = runId; self.specGeneration = specGeneration
@@ -138,7 +157,7 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
         self.guest = guest; self.gateway = gateway
         self.prohibitedPrefixes = prohibitedPrefixes; self.protectedPrefixes = protectedPrefixes
         self.hostPrefixes = hostPrefixes; self.grants = grants
-        self.aliases = aliases; self.dns = dns; self.quotas = quotas
+        self.aliases = aliases; self.dns = dns; self.quotas = quotas; self.publish = publish
         self.descriptors = NetworkDescriptorRoles()
     }
 }
@@ -176,6 +195,8 @@ public struct NetworkSessionObservation: Codable, Equatable, Sendable {
     public let closedFlows: UInt64
     public let denialEvents: UInt64
     public let failure: String?
+    /// The listeners the helper bound before ready, with actual ports.
+    public let published: [NetworkPublishedPort]
 }
 
 public struct NetworkProviderLimits: Equatable, Sendable {

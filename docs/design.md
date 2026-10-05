@@ -380,7 +380,7 @@ Internet-enabled guests can communicate with internet services and can use an al
 
 ### Publishing and cross-VM access
 
-Publish only explicit TCP/UDP mappings. Bind the exact requested host address, defaulting to `127.0.0.1`; `::1` is a separate explicit or dual-loopback binding. Reject port collisions before VM readiness. Wildcard/LAN binding requires an explicit grant and is visible in inspect output. No API control port is ever published to a guest.
+Publish only explicit TCP/UDP mappings. Bind the exact requested host address, defaulting to `127.0.0.1`; `::1` is a separate explicit or dual-loopback binding. Reject port collisions before VM readiness. Wildcard/LAN binding requires an explicit `scope: lan` on the entry and is visible in inspect output. The helper binds without sharing a port with any existing listener, in exact, wildcard or specific form. No API control port is ever published to a guest.
 
 Cross-VM grants and live user-policy replacement are deferred beyond v0.1 under [ADR 0003](decisions/0003-release-scope.md). Reject VM-service grants and keep peer destinations blocked. Explicit host-service grants remain available for developer brokers; published peer ports receive no implicit access. Network-helper failure removes connectivity/listeners for its sessions and marks affected VMs Degraded; recovery never substitutes unrestricted networking. Future peer channels will bind destination UUID and service port through authenticated sessions.
 

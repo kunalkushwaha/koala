@@ -254,13 +254,61 @@ public enum ConfigurationParser {
             }
         }
         let published = try array(network["publish"], pointer: pointer + "/publish", maximum: 64)
+        var binds: [(protocolName: String, address: String, port: Int64, index: Int)] = []
         for (index, value) in published.enumerated() {
             let itemPointer = pointer + "/publish/\(index)"
-            let item = try object(value, pointer: itemPointer, required: ["protocol", "hostAddress", "hostPort", "guestPort"], optional: [], code: "INVALID_SPEC")
-            _ = try enumString(item["protocol"], pointer: itemPointer + "/protocol", allowed: ["tcp", "udp"])
-            _ = try enumString(item["hostAddress"], pointer: itemPointer + "/hostAddress", allowed: ["127.0.0.1", "::1"])
-            _ = try integer(item["hostPort"], pointer: itemPointer + "/hostPort", range: 0...65_535, code: "INVALID_SPEC")
+            let item = try object(value, pointer: itemPointer, required: ["protocol", "hostPort", "guestPort"],
+                                  optional: ["hostAddress", "scope"], code: "INVALID_SPEC")
+            let protocolName = try enumString(item["protocol"], pointer: itemPointer + "/protocol", allowed: ["tcp", "udp"])
+            let scope = try item["scope"].map {
+                try enumString($0, pointer: itemPointer + "/scope", allowed: ["loopback", "lan"])
+            } ?? "loopback"
+            let address = try item["hostAddress"].map {
+                try boundedString($0, pointer: itemPointer + "/hostAddress", minimum: 1, maximum: 45)
+            } ?? "127.0.0.1"
+            try validateBindAddress(address, scope: scope, pointer: itemPointer + "/hostAddress")
+            let hostPort = try integer(item["hostPort"], pointer: itemPointer + "/hostPort", range: 0...65_535, code: "INVALID_SPEC")
             _ = try integer(item["guestPort"], pointer: itemPointer + "/guestPort", range: 1...65_535, code: "INVALID_SPEC")
+            if hostPort != 0, let earlier = binds.first(where: {
+                $0.protocolName == protocolName && $0.port == hostPort
+                    && ($0.address == address || (address != "::1" && $0.address != "::1"
+                        && ($0.address == "0.0.0.0" || address == "0.0.0.0")))
+            }) {
+                throw issue(itemPointer, "Publication overlaps /network/publish/\(earlier.index) on the same host port.")
+            }
+            binds.append((protocolName, address, hostPort, index))
+        }
+    }
+
+    /// S01B1: a bind address is a numeric literal. Loopback scope takes
+    /// 127.0.0.0/8 or ::1; any other address (including 0.0.0.0) must say
+    /// `scope: lan`, and link-local, multicast and reserved addresses are
+    /// never bindable. No name resolution decides bind authority.
+    private static func validateBindAddress(_ address: String, scope: String, pointer: String) throws {
+        if address == "::1" {
+            guard scope == "loopback" else { throw issue(pointer, "::1 is loopback; use scope loopback.") }
+            return
+        }
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = parts.compactMap { part -> Int? in
+            guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
+                  part == "0" || part.first != "0", let value = Int(part), value <= 255 else { return nil }
+            return value
+        }
+        guard parts.count == 4, octets.count == 4 else {
+            throw issue(pointer, "Host address must be a dotted-quad IPv4 literal or ::1.")
+        }
+        switch scope {
+        case "loopback":
+            guard octets[0] == 127 else {
+                throw issue(pointer, "A non-loopback host address requires scope lan.")
+            }
+        default:
+            if address == "0.0.0.0" { return }
+            guard octets[0] != 127 else { throw issue(pointer, "Loopback addresses use scope loopback.") }
+            guard octets[0] != 0, octets[0] < 224, !(octets[0] == 169 && octets[1] == 254) else {
+                throw issue(pointer, "Host address is not a bindable unicast address.")
+            }
         }
     }
 
@@ -426,6 +474,14 @@ public enum ConfigurationParser {
             if network["internet"] == nil { network["internet"] = .bool(true) }
             if network["allow"] == nil { network["allow"] = .array([]) }
             if network["publish"] == nil { network["publish"] = .array([]) }
+            if case .array(let entries)? = network["publish"] {
+                network["publish"] = .array(entries.map { entry in
+                    guard case .object(var item) = entry else { return entry }
+                    if item["hostAddress"] == nil { item["hostAddress"] = .string("127.0.0.1") }
+                    if item["scope"] == nil { item["scope"] = .string("loopback") }
+                    return .object(item)
+                })
+            }
             spec["network"] = .object(network)
         }
         if spec["shares"] == nil { spec["shares"] = .array([]) }

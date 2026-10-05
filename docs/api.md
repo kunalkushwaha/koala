@@ -86,6 +86,17 @@ grants or published ports. Omitted shares, volumes, secrets and labels normalize
 to empty collections. Explicit empty values remain explicit where process
 inheritance distinguishes them.
 
+Each `publish` entry names `protocol`, `hostPort` (0 lets the kernel choose)
+and `guestPort`. `hostAddress` is a numeric literal and defaults to
+`127.0.0.1`; `scope` defaults to `loopback`. `::1` binds the IPv6 loopback
+only. Any other address, including the wildcard `0.0.0.0`, requires an
+explicit `"scope": "lan"`. Link-local, multicast, reserved and non-loopback
+IPv6 addresses are refused, as are two entries that would contend for one host
+port. The stored spec shows the resolved address and scope. Every listener is
+bound before the VM is reported ready: a port collision fails the start and
+leaves no listener. Inspect shows the actual bound ports. Publication grants
+the guest no outbound access.
+
 `readOnly` is required on share and volume attachments. Host shares require canonical absolute paths and explicit grants. Guest destinations must be absolute and may not shadow reserved init/control mounts. Reject duplicate or overlapping mount destinations where semantics would be ambiguous. A VM's `diskMiB` covers its private writable disk; named volumes and host shares are accounted separately.
 
 Possible network grants are:

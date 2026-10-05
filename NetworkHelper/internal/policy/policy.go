@@ -55,14 +55,15 @@ type Policy struct {
 	ProtectedPrefixes []string `json:"protectedPrefixes"`
 	// HostPrefixes are the host's own addresses: only an exact host-service
 	// grant reaches them, never a LAN grant.
-	HostPrefixes     []string `json:"hostPrefixes"`
-	Grants           []Grant  `json:"grants"`
-	Aliases          []Alias  `json:"aliases"`
-	MaxActiveFlows   int      `json:"maxActiveFlows"`
-	MaxPendingDials  int      `json:"maxPendingDials,omitempty"`
-	MaxDNSAnswers    int      `json:"maxDNSAnswers"`
-	DNSTimeoutMillis int      `json:"dnsTimeoutMilliseconds,omitempty"`
-	MaxDNSLookups    int      `json:"maxConcurrentLookups,omitempty"`
+	HostPrefixes     []string  `json:"hostPrefixes"`
+	Grants           []Grant   `json:"grants"`
+	Aliases          []Alias   `json:"aliases"`
+	Publish          []Publish `json:"publish,omitempty"`
+	MaxActiveFlows   int       `json:"maxActiveFlows"`
+	MaxPendingDials  int       `json:"maxPendingDials,omitempty"`
+	MaxDNSAnswers    int       `json:"maxDNSAnswers"`
+	DNSTimeoutMillis int       `json:"dnsTimeoutMilliseconds,omitempty"`
+	MaxDNSLookups    int       `json:"maxConcurrentLookups,omitempty"`
 }
 
 type compiledGrant struct {
@@ -204,6 +205,10 @@ func Compile(p Policy) (*Compiled, error) {
 		}
 		c.aliases[guestAddress] = finalAddress
 		c.dnsAliases[name] = guestAddress
+	}
+
+	if err := validatePublish(p.Publish); err != nil {
+		return nil, err
 	}
 
 	canonical, err := json.Marshal(p)

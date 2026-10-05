@@ -30,6 +30,13 @@ private struct SuiteReport: Codable {
             if arguments.contains("--production") {
                 try maliciousHelper(); return
             }
+            if arguments.count == 3, arguments[0] == "published" {
+                let report = try await published(helper: URL(fileURLWithPath: arguments[1]),
+                                                 work: URL(fileURLWithPath: arguments[2]))
+                FileHandle.standardOutput.write(
+                    try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
+                return
+            }
             if arguments.count == 3, arguments[0] == "compiled" {
                 let report = try await compiled(helper: URL(fileURLWithPath: arguments[1]),
                                                 work: URL(fileURLWithPath: arguments[2]))
@@ -109,6 +116,79 @@ private struct SuiteReport: Codable {
             refused = ["pointer": error.pointer, "reason": error.reason]
         }
         return ["cases": results, "refused": refused]
+    }
+
+    /// S01B1: a compiled publication is bound by the real helper before
+    /// ready; the provider reports actual ports; close releases them; a
+    /// collision fails activation and leaves no listener behind.
+    private static func published(helper: URL, work: URL) async throws -> [String: Any] {
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let provider = try DedicatedNetworkSessionProvider(
+            helper: helper, diagnosticsRoot: work.appendingPathComponent("diagnostics"),
+            limits: NetworkProviderLimits(
+                maxSessions: 2, maxAggregateFlows: 16, maxAggregatePendingDials: 8,
+                maxAggregateSocketBytes: 64 << 20, maxAggregateDescriptors: 20))
+        let routes = NetworkRouteSnapshot(routeRevision: 1, prohibitedPrefixes: [],
+                                          protectedPrefixes: ["192.168.127.0/24"], hostPrefixes: [])
+        func session(_ run: String, _ publish: [VMPublishedPort]) async throws
+            -> (NetworkSessionOpenResult, Result<NetworkSessionObservation, Error>) {
+            let policy = try NetworkPolicyCompiler.compile(
+                VMNetwork(internet: false, allow: [], publish: publish), routes: routes)
+            let activation = policy.activation(
+                vmId: "vm-\(run)", runId: run, specGeneration: 1, routes: routes,
+                guest: NetworkEndpoint(ipv4: "192.168.127.2", mac: "5a:94:ef:e4:0c:ee"),
+                gateway: NetworkEndpoint(ipv4: "192.168.127.1", mac: "5a:94:ef:e4:0c:dd"),
+                quotas: NetworkQuotas(maxFlows: 4, maxPendingDials: 2))
+            let opened = try await provider.openSession(activation)
+            do {
+                let active = try await provider.activate(opened.handle)
+                return (opened, .success(active))
+            } catch { return (opened, .failure(error)) }
+        }
+        func describe(_ ports: [NetworkPublishedPort]) -> [[String: Any]] {
+            ports.map { ["protocol": $0.protocolName.rawValue, "scope": $0.scope.rawValue,
+                         "hostAddress": $0.hostAddress, "hostPort": Int($0.hostPort), "guestPort": Int($0.guestPort)] }
+        }
+        let (opened, result) = try await session("run-published", [
+            VMPublishedPort(protocol: "tcp", hostPort: 0, guestPort: 80),
+            VMPublishedPort(protocol: "udp", hostPort: 0, guestPort: 53),
+            VMPublishedPort(protocol: "tcp", hostAddress: "::1", hostPort: 0, guestPort: 8080),
+        ])
+        let active = try result.get()
+        let ports = describe(active.published)
+        let ownedWhileActive = try process("/usr/sbin/lsof", ["-nP", "-a", "-p", "\(active.helperPID)", "-i"])
+        try await provider.closeSession(opened.handle)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let ownedAfterClose = (try? process("/usr/sbin/lsof", ["-nP", "-a", "-p", "\(active.helperPID)", "-i"])) ?? ""
+
+        // A collision: the first entry is free, the second is held.
+        let holder = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in(); address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1"); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(holder, $0, length) } }
+        _ = listen(holder, 1)
+        _ = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(holder, $0, &length) }
+        }
+        let heldPort = Int(UInt16(bigEndian: address.sin_port))
+        let freePort = (ports.first?["hostPort"] as? Int) ?? 0  // released by the close above
+        let (collisionOpened, collision) = try await session("run-collision", [
+            VMPublishedPort(protocol: "tcp", hostPort: freePort, guestPort: 80),
+            VMPublishedPort(protocol: "tcp", hostPort: heldPort, guestPort: 81),
+        ])
+        var collisionError = ""
+        if case .failure(let error) = collision { collisionError = String(describing: error) }
+        let failedObservation = try? await provider.observe(collisionOpened.handle)
+        close(holder)
+        return [
+            "published": ports, "helperPID": Int(active.helperPID),
+            "lsofWhileActive": ownedWhileActive, "lsofAfterClose": ownedAfterClose,
+            "collision": ["heldPort": heldPort, "freePort": freePort, "error": collisionError,
+                          "phase": failedObservation?.phase.rawValue ?? "unobservable",
+                          "published": describe(failedObservation?.published ?? []),
+                          "helperPID": Int(collisionOpened.helperPID)],
+        ]
     }
 
     private static func suite(helper: URL, work: URL) async throws -> SuiteReport {

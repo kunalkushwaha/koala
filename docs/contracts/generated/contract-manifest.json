@@ -82,8 +82,8 @@
     },
     {
       "path": "schemas/network-session.schema.json",
-      "sha256": "93b42c05bcbf97ca85cc4aaa6a15f484fc54920819700440d6dc53c9ac70cdec",
-      "sizeBytes": 9880
+      "sha256": "05a50f734fcc93d2aff04e1a1529b9391880d61f2063ee40d991d31b6f58e297",
+      "sizeBytes": 11203
     },
     {
       "path": "schemas/public-api.schema.json",
@@ -97,8 +97,8 @@
     },
     {
       "path": "schemas/vm-spec.schema.json",
-      "sha256": "02966f0a1c2de6d1ec3b559e127d86d0c3bd2a2832884500f8571d7b701d7d49",
-      "sizeBytes": 11709
+      "sha256": "92484e878d25aa9c75a431b93347fd69538057194198973f955d64c2ca8a7849",
+      "sizeBytes": 13524
     },
     {
       "path": "schemas/worker-execution.schema.json",
@@ -126,6 +126,21 @@
       "sizeBytes": 880
     },
     {
+      "path": "fixtures/api/invalid/publish-hostname.json",
+      "sha256": "bb78f415e356010b28c34b659576cce8bece222d84b1bdc93fc9513cebbd1efb",
+      "sizeBytes": 1006
+    },
+    {
+      "path": "fixtures/api/invalid/publish-implicit-wildcard.json",
+      "sha256": "cb20543bbc38c329e9c841a9f8b21885dd73aeeb4ef89f7c2c898dc446cc8f81",
+      "sizeBytes": 1004
+    },
+    {
+      "path": "fixtures/api/invalid/publish-lan-link-local.json",
+      "sha256": "fdeb963276a9150684f65362b883894666d0b7812f71507aa0abfda6ac5afc51",
+      "sizeBytes": 1035
+    },
+    {
       "path": "fixtures/api/valid/execution.json",
       "sha256": "9c3e2425bddc1a9b3895ac6622059ce305a9fe9bdc994591f1b13cd7c09ee53a",
       "sizeBytes": 438
@@ -139,6 +154,11 @@
       "path": "fixtures/api/valid/system.json",
       "sha256": "9e8d5c1254e91a92a05cd862e63d7caee013baec8187df35e42f0bf1203369aa",
       "sizeBytes": 313
+    },
+    {
+      "path": "fixtures/api/valid/vm-create-publish.json",
+      "sha256": "7446f07650dae0f363ef2d9786aa587e9a7286ed00e07be9a477c58baf8d1d25",
+      "sizeBytes": 1178
     },
     {
       "path": "fixtures/api/valid/vm-create.json",
@@ -231,9 +251,14 @@
       "sizeBytes": 1210
     },
     {
+      "path": "fixtures/network/invalid/publish-without-scope.json",
+      "sha256": "bdea8dbb5be0139e49d0436dcae206c7656115c3da47ee08db439018922f098c",
+      "sizeBytes": 1495
+    },
+    {
       "path": "fixtures/network/valid/activation.json",
-      "sha256": "5001685fd35173a9a5b6b1aed8dada3426754057bd73d7d9953caff65bcd57b8",
-      "sizeBytes": 1270
+      "sha256": "f412caa16da6b29514885668a391f0dbb147cc63573cc08f09b441f16628ff58",
+      "sizeBytes": 1451
     },
     {
       "path": "fixtures/worker/invalid/wrong-major.json",

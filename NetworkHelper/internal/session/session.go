@@ -51,6 +51,9 @@ type Session struct {
 	// dnsSlots bounds concurrent host lookups.
 	resolver Resolver
 	dnsSlots chan struct{}
+	// published listeners are bound before New returns (S01B1).
+	published []*published
+	udpIdle   time.Duration
 }
 
 type controlMessage struct {
@@ -120,6 +123,14 @@ func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Di
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
 	udpForwarder := udp.NewForwarder(s, session.forwardUDP)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
+	if session.published, err = bindPublished(compiled.Publish); err != nil {
+		cancel()
+		for _, closer := range session.dnsClosers {
+			_ = closer.Close()
+		}
+		s.Close()
+		return nil, err
+	}
 	return session, nil
 }
 
@@ -132,8 +143,13 @@ func aliasStrings(compiled *policy.Compiled) []string {
 }
 
 func (s *Session) Run(control io.Reader) error {
+	s.servePublished()
+	reports := make([]map[string]any, 0, len(s.published))
+	for _, listener := range s.published {
+		reports = append(reports, listener.report())
+	}
 	s.events.emit("ready", map[string]any{"vmID": s.policy.VMID, "runID": s.policy.RunID,
-		"policyDigest": s.policy.Digest(), "routeRevision": s.policy.RouteRevision})
+		"policyDigest": s.policy.Digest(), "routeRevision": s.policy.RouteRevision, "published": reports})
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -153,6 +169,10 @@ func (s *Session) Run(control io.Reader) error {
 
 func (s *Session) Close(reason string) {
 	s.closeOnce.Do(func() {
+		// Listeners close first: no new inbound connection after this.
+		for _, listener := range s.published {
+			_ = listener.Close()
+		}
 		s.cancel()
 		closed := s.flows.closeAll()
 		for _, closer := range s.dnsClosers {

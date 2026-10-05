@@ -15,6 +15,7 @@ private final class LiveNetworkSession: @unchecked Sendable {
     var closedFlows: UInt64 = 0
     var denialEvents: UInt64 = 0
     var failure: String?
+    var published: [NetworkPublishedPort] = []
     var reserved = true
     var reaped = false
 
@@ -301,6 +302,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
               kind != "flow-close" || record.activeFlows > 0 else {
             throw NetworkProviderError.protocolViolation("invalid event transition")
         }
+        if kind == "ready" {
+            record.published = try Self.boundListeners(
+                (object["detail"] as? [String: Any])?["published"], requested: record.activation.publish)
+        }
         record.lastSequence = sequence; record.routeRevision = revision
         switch kind {
         case "flow-open": record.activeFlows += 1; record.openedFlows += 1
@@ -310,6 +315,32 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         default: break
         }
         return kind
+    }
+
+    /// S01B1: the ready report must name exactly the requested listeners,
+    /// in order, each with an actual port (the requested one, if fixed).
+    static func boundListeners(
+        _ value: Any?, requested: [NetworkPublishedPort]
+    ) throws -> [NetworkPublishedPort] {
+        let reports = value as? [Any] ?? (value == nil && requested.isEmpty ? [] : nil)
+        guard let reports, reports.count == requested.count else {
+            throw NetworkProviderError.protocolViolation("ready does not report the requested listeners")
+        }
+        return try zip(reports, requested).map { report, request in
+            guard let object = report as? [String: Any],
+                  Set(object.keys) == ["protocol", "scope", "hostAddress", "hostPort", "guestPort"],
+                  object["protocol"] as? String == request.protocolName.rawValue,
+                  object["scope"] as? String == request.scope.rawValue,
+                  object["hostAddress"] as? String == request.hostAddress,
+                  positiveInteger(object["guestPort"]) == UInt64(request.guestPort),
+                  let port = positiveInteger(object["hostPort"]), port <= 65_535,
+                  request.hostPort == 0 || port == UInt64(request.hostPort) else {
+                throw NetworkProviderError.protocolViolation("ready reports a listener that was not requested")
+            }
+            return NetworkPublishedPort(protocolName: request.protocolName, scope: request.scope,
+                                        hostAddress: request.hostAddress, hostPort: UInt16(port),
+                                        guestPort: request.guestPort)
+        }
     }
 
     private func checkProcess(_ record: LiveNetworkSession) -> NetworkSessionObservation {
@@ -352,7 +383,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             lastSequence: record.lastSequence, routeRevision: record.routeRevision,
             activeFlows: record.activeFlows, openedFlows: record.openedFlows,
             closedFlows: record.closedFlows, denialEvents: record.denialEvents,
-            failure: record.failure)
+            failure: record.failure, published: record.phase == .failed ? [] : record.published)
     }
 
     private func send(_ control: LifecycleControl, to record: LiveNetworkSession) throws {
@@ -521,7 +552,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         }
         guard (1...4096).contains(value.quotas.maxFlows),
               (1...256).contains(value.quotas.maxPendingDials),
-              value.grants.count <= 8192, value.aliases.count <= 1024,
+              value.grants.count <= 8192, value.aliases.count <= 1024, value.publish.count <= 64,
+              value.publish.allSatisfy({ $0.guestPort > 0 }),
               (1...64).contains(value.dns.maxAnswers),
               (1...5_000).contains(value.dns.queryTimeoutMilliseconds),
               (1...64).contains(value.dns.maxConcurrentLookups) else {

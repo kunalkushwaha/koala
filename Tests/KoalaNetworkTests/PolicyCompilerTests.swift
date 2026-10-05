@@ -114,3 +114,42 @@ private func refusal(_ allow: [VMNetworkGrant]) -> NetworkPolicyError? {
         #expect(flipped.digest != first.digest, "the internet flag is part of the digest")
     }
 }
+
+// S01B1: publication compiles in spec order and joins the digest only when
+// present, so existing policies keep their digest.
+@Test func publicationCompilesIntoTheActivationAndDigest() throws {
+    let base = network([.hostService(address: "93.184.215.14", protocolName: "tcp", ports: [443])])
+    let plain = try NetworkPolicyCompiler.compile(base, routes: routes)
+    #expect(plain.publish.isEmpty)
+    #expect(plain.digest == NetworkPolicyCompiler.digest(internet: false, grants: plain.grants, aliases: plain.aliases))
+    let published = VMNetwork(internet: false, allow: base.allow, publish: [
+        VMPublishedPort(protocol: "tcp", hostPort: 8080, guestPort: 80),
+        VMPublishedPort(protocol: "udp", hostAddress: "0.0.0.0", scope: "lan", hostPort: 0, guestPort: 53),
+    ])
+    let compiled = try NetworkPolicyCompiler.compile(published, routes: routes)
+    #expect(compiled.publish == [
+        NetworkPublishedPort(protocolName: .tcp, scope: .loopback, hostAddress: "127.0.0.1", hostPort: 8080, guestPort: 80),
+        NetworkPublishedPort(protocolName: .udp, scope: .lan, hostAddress: "0.0.0.0", hostPort: 0, guestPort: 53),
+    ])
+    #expect(compiled.digest != plain.digest)
+    #expect(try NetworkPolicyCompiler.compile(published, routes: routes).digest == compiled.digest)
+    let activation = compiled.activation(
+        vmId: "vm", runId: "run", specGeneration: 1, routes: routes,
+        guest: NetworkEndpoint(ipv4: "192.168.127.2", mac: "5a:94:ef:e4:0c:ee"),
+        gateway: NetworkEndpoint(ipv4: "192.168.127.1", mac: "5a:94:ef:e4:0c:dd"),
+        quotas: NetworkQuotas(maxFlows: 8, maxPendingDials: 2))
+    #expect(activation.publish == compiled.publish)
+    for (entries, pointer) in [
+        ([VMPublishedPort(protocol: "tcp", hostAddress: "0.0.0.0", hostPort: 1, guestPort: 1)], "/network/publish/0/hostAddress"),
+        ([VMPublishedPort(protocol: "tcp", hostAddress: "224.0.0.1", scope: "lan", hostPort: 1, guestPort: 1)], "/network/publish/0/hostAddress"),
+        ([VMPublishedPort(protocol: "tcp", hostPort: 5, guestPort: 1),
+          VMPublishedPort(protocol: "tcp", hostAddress: "0.0.0.0", scope: "lan", hostPort: 5, guestPort: 2)], "/network/publish/1"),
+    ] {
+        do {
+            _ = try NetworkPolicyCompiler.compile(VMNetwork(internet: false, allow: [], publish: entries), routes: routes)
+            Issue.record("\(entries) compiled")
+        } catch let error as NetworkPolicyError {
+            #expect(error.pointer == pointer)
+        }
+    }
+}

@@ -44,6 +44,15 @@
     "protectedPrefixes": [
       "192.0.2.0/24"
     ],
+    "publish": [
+      {
+        "guestPort": 8080,
+        "hostAddress": "127.0.0.1",
+        "hostPort": 0,
+        "protocol": "tcp",
+        "scope": "loopback"
+      }
+    ],
     "quotas": {
       "maxFlows": 256,
       "maxPendingDials": 32

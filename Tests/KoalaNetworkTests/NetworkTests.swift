@@ -28,7 +28,9 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     let observation = NetworkSessionObservation(
         handle: NetworkSessionHandle(rawValue: "opaque"), runId: "run-1", helperPID: 42,
         phase: .active, helperAlive: true, lastSequence: 3, routeRevision: 2,
-        activeFlows: 1, openedFlows: 2, closedFlows: 1, denialEvents: 4, failure: nil)
+        activeFlows: 1, openedFlows: 2, closedFlows: 1, denialEvents: 4, failure: nil,
+        published: [NetworkPublishedPort(protocolName: .tcp, scope: .loopback, hostAddress: "127.0.0.1",
+                                         hostPort: 49152, guestPort: 80)])
     #expect(try JSONDecoder().decode(
         NetworkSessionObservation.self, from: JSONEncoder().encode(observation)) == observation)
 }
@@ -50,8 +52,43 @@ private func activation(run: String = "run-1") -> NetworkActivation {
         hostPrefixes: ["192.168.1.5/32"],
         grants: [NetworkGrant(protocolName: .tcp, address: "127.0.0.1", port: 443),
                  .lan(protocolName: .udp, cidr: "192.168.1.0/24", port: 5353)],
-        aliases: [], quotas: NetworkQuotas(maxFlows: 256, maxPendingDials: 32))
+        aliases: [], quotas: NetworkQuotas(maxFlows: 256, maxPendingDials: 32),
+        publish: [NetworkPublishedPort(protocolName: .tcp, scope: .loopback, hostAddress: "127.0.0.1",
+                                       hostPort: 0, guestPort: 8080)])
     let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
     #expect(Set(encoded.keys) == Set(expected.keys))
     #expect(NSDictionary(dictionary: encoded).isEqual(to: expected), "\(encoded)")
+}
+
+// S01B1: the provider accepts only a ready report naming exactly the
+// requested listeners with actual ports.
+@Test func readyReportMustMatchTheRequestedListeners() throws {
+    let requested = [
+        NetworkPublishedPort(protocolName: .tcp, scope: .loopback, hostAddress: "127.0.0.1", hostPort: 0, guestPort: 80),
+        NetworkPublishedPort(protocolName: .udp, scope: .lan, hostAddress: "0.0.0.0", hostPort: 5353, guestPort: 53),
+    ]
+    func report(_ edits: (inout [[String: Any]]) -> Void = { _ in }) -> [[String: Any]] {
+        var value: [[String: Any]] = [
+            ["protocol": "tcp", "scope": "loopback", "hostAddress": "127.0.0.1", "hostPort": 49152, "guestPort": 80],
+            ["protocol": "udp", "scope": "lan", "hostAddress": "0.0.0.0", "hostPort": 5353, "guestPort": 53],
+        ]
+        edits(&value)
+        return value
+    }
+    let bound = try DedicatedNetworkSessionProvider.boundListeners(report(), requested: requested)
+    #expect(bound.map(\.hostPort) == [49152, 5353])
+    #expect(try DedicatedNetworkSessionProvider.boundListeners(nil, requested: []).isEmpty)
+    #expect(try DedicatedNetworkSessionProvider.boundListeners([Any](), requested: []).isEmpty)
+    let bad: [Any?] = [
+        nil, [Any](), Array(report().prefix(1)), Array(report().reversed()),
+        report { $0[0]["hostPort"] = 0 }, report { $0[0]["hostPort"] = 70000 },
+        report { $0[1]["hostPort"] = 5354 }, report { $0[0]["guestPort"] = 81 },
+        report { $0[0]["hostAddress"] = "0.0.0.0" }, report { $0[0]["scope"] = "lan" },
+        report { $0[0]["extra"] = true }, report { $0[0]["hostPort"] = true },
+    ]
+    for value in bad {
+        #expect(throws: NetworkProviderError.self) {
+            _ = try DedicatedNetworkSessionProvider.boundListeners(value, requested: requested)
+        }
+    }
 }

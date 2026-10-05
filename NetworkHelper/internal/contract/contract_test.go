@@ -82,3 +82,62 @@ func TestFrozenV2FixtureDecodesAndCompiles(t *testing.T) {
 		}
 	}
 }
+
+// S01B1: the helper re-validates every publish rule on its own.
+func TestActivationRevalidatesPublication(t *testing.T) {
+	good := validActivation()
+	good.Publish = []Publish{
+		{Protocol: "tcp", Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 8080, GuestPort: 80},
+		{Protocol: "tcp", Scope: "loopback", HostAddress: "::1", HostPort: 8080, GuestPort: 80},
+		{Protocol: "udp", Scope: "lan", HostAddress: "0.0.0.0", HostPort: 8080, GuestPort: 53},
+		{Protocol: "tcp", Scope: "lan", HostAddress: "192.168.1.20", HostPort: 0, GuestPort: 22},
+	}
+	raw, _ := json.Marshal(good)
+	if _, _, err := ReadActivation(bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	for name, entry := range map[string]Publish{
+		"loopback scope, LAN address": {Protocol: "tcp", Scope: "loopback", HostAddress: "192.168.1.20", HostPort: 1, GuestPort: 1},
+		"implicit wildcard":           {Protocol: "tcp", Scope: "loopback", HostAddress: "0.0.0.0", HostPort: 1, GuestPort: 1},
+		"lan scope, loopback":         {Protocol: "tcp", Scope: "lan", HostAddress: "127.0.0.1", HostPort: 1, GuestPort: 1},
+		"missing scope":               {Protocol: "tcp", HostAddress: "127.0.0.1", HostPort: 1, GuestPort: 1},
+		"link-local":                  {Protocol: "tcp", Scope: "lan", HostAddress: "169.254.1.1", HostPort: 1, GuestPort: 1},
+		"multicast":                   {Protocol: "udp", Scope: "lan", HostAddress: "224.0.0.251", HostPort: 1, GuestPort: 1},
+		"broadcast":                   {Protocol: "udp", Scope: "lan", HostAddress: "255.255.255.255", HostPort: 1, GuestPort: 1},
+		"zero network":                {Protocol: "tcp", Scope: "lan", HostAddress: "0.1.2.3", HostPort: 1, GuestPort: 1},
+		"ipv6 wildcard":               {Protocol: "tcp", Scope: "lan", HostAddress: "::", HostPort: 1, GuestPort: 1},
+		"ipv6 global":                 {Protocol: "tcp", Scope: "lan", HostAddress: "2001:db8::1", HostPort: 1, GuestPort: 1},
+		"mapped":                      {Protocol: "tcp", Scope: "loopback", HostAddress: "::ffff:127.0.0.1", HostPort: 1, GuestPort: 1},
+		"hostname":                    {Protocol: "tcp", Scope: "loopback", HostAddress: "localhost", HostPort: 1, GuestPort: 1},
+		"non-canonical":               {Protocol: "tcp", Scope: "loopback", HostAddress: "127.000.0.1", HostPort: 1, GuestPort: 1},
+		"zero guest port":             {Protocol: "tcp", Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 1, GuestPort: 0},
+		"protocol":                    {Protocol: "sctp", Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 1, GuestPort: 1},
+	} {
+		activation := validActivation()
+		activation.Publish = []Publish{entry}
+		raw, _ := json.Marshal(activation)
+		if _, _, err := ReadActivation(bytes.NewReader(raw)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	for name, pair := range map[string][2]Publish{
+		"same address":             {{Protocol: "tcp", Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 9, GuestPort: 1}, {Protocol: "tcp", Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 9, GuestPort: 2}},
+		"wildcard over a specific": {{Protocol: "udp", Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 9, GuestPort: 1}, {Protocol: "udp", Scope: "lan", HostAddress: "0.0.0.0", HostPort: 9, GuestPort: 2}},
+	} {
+		activation := validActivation()
+		activation.Publish = pair[:]
+		raw, _ := json.Marshal(activation)
+		if _, _, err := ReadActivation(bytes.NewReader(raw)); err == nil {
+			t.Errorf("%s overlap accepted", name)
+		}
+	}
+	tooMany := validActivation()
+	for i := 0; i < 65; i++ {
+		tooMany.Publish = append(tooMany.Publish, Publish{Protocol: "tcp", Scope: "loopback",
+			HostAddress: "127.0.0.1", HostPort: 0, GuestPort: 1})
+	}
+	raw, _ = json.Marshal(tooMany)
+	if _, _, err := ReadActivation(bytes.NewReader(raw)); err == nil {
+		t.Error("65 publications accepted")
+	}
+}

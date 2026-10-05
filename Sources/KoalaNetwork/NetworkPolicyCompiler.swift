@@ -42,7 +42,10 @@ public struct CompiledNetworkPolicy: Equatable, Sendable {
     public let grants: [NetworkGrant]
     public let aliases: [NetworkAlias]
     public let aliasViews: [NetworkAliasView]
-    /// `sha256:` over the user policy only (internet, grants, aliases).
+    /// Inbound listeners in spec order (S01B1).
+    public let publish: [NetworkPublishedPort]
+    /// `sha256:` over the user policy only (internet, grants, aliases and,
+    /// when present, publication).
     public let digest: String
 
     public func activation(
@@ -53,7 +56,8 @@ public struct CompiledNetworkPolicy: Equatable, Sendable {
             vmId: vmId, runId: runId, specGeneration: specGeneration, routeRevision: routes.routeRevision,
             policyDigest: digest, internet: internet, guest: guest, gateway: gateway,
             prohibitedPrefixes: routes.prohibitedPrefixes, protectedPrefixes: routes.protectedPrefixes,
-            hostPrefixes: routes.hostPrefixes, grants: grants, aliases: aliases, quotas: quotas)
+            hostPrefixes: routes.hostPrefixes, grants: grants, aliases: aliases, quotas: quotas,
+            publish: publish)
     }
 }
 
@@ -151,13 +155,65 @@ public enum NetworkPolicyCompiler {
                 name: name, guestAddress: guest, finalAddress: final,
                 grants: hosts.filter { $0.0 == address }.map { "\($0.1.rawValue)/\($0.2)" }.sorted()))
         }
+        let publish = try compilePublish(network.publish)
         return CompiledNetworkPolicy(
-            internet: network.internet, grants: grants, aliases: aliases, aliasViews: views,
-            digest: digest(internet: network.internet, grants: grants, aliases: aliases))
+            internet: network.internet, grants: grants, aliases: aliases, aliasViews: views, publish: publish,
+            digest: digest(internet: network.internet, grants: grants, aliases: aliases, publish: publish))
+    }
+
+    /// S01B1: the parser's publication rules, repeated so the compiler never
+    /// emits a listener the spec could not have allowed.
+    static func compilePublish(_ entries: [VMPublishedPort]) throws -> [NetworkPublishedPort] {
+        guard entries.count <= 64 else {
+            throw NetworkPolicyError(pointer: "/network/publish", reason: "at most 64 published ports")
+        }
+        var result: [NetworkPublishedPort] = []
+        for (index, entry) in entries.enumerated() {
+            let pointer = "/network/publish/\(index)"
+            guard let proto = NetworkProtocol(rawValue: entry.protocol) else {
+                throw NetworkPolicyError(pointer: pointer + "/protocol", reason: "unsupported protocol")
+            }
+            guard let scope = NetworkPublishScope(rawValue: entry.scope) else {
+                throw NetworkPolicyError(pointer: pointer + "/scope", reason: "unsupported scope")
+            }
+            guard (0...65_535).contains(entry.hostPort), (1...65_535).contains(entry.guestPort) else {
+                throw NetworkPolicyError(pointer: pointer, reason: "ports out of range")
+            }
+            let address = entry.hostAddress
+            let loopback = address == "::1" || IPv4.parse(address).map { $0 >> 24 == 127 } == true
+            switch scope {
+            case .loopback:
+                guard loopback else {
+                    throw NetworkPolicyError(pointer: pointer + "/hostAddress",
+                                             reason: "a non-loopback address requires scope lan")
+                }
+            case .lan:
+                guard let value = IPv4.parse(address), !loopback else {
+                    throw NetworkPolicyError(pointer: pointer + "/hostAddress",
+                                             reason: "scope lan takes a non-loopback IPv4 address")
+                }
+                if value != 0, neverGrantable.contains(where: { Prefix($0)!.contains(value) }) {
+                    throw NetworkPolicyError(pointer: pointer + "/hostAddress",
+                                             reason: "not a bindable unicast address")
+                }
+            }
+            let port = NetworkPublishedPort(protocolName: proto, scope: scope, hostAddress: address,
+                                            hostPort: UInt16(entry.hostPort), guestPort: UInt16(entry.guestPort))
+            if port.hostPort != 0, let earlier = result.firstIndex(where: {
+                $0.protocolName == proto && $0.hostPort == port.hostPort
+                    && ($0.hostAddress == address || ($0.hostAddress != "::1" && address != "::1"
+                        && ($0.hostAddress == "0.0.0.0" || address == "0.0.0.0")))
+            }) {
+                throw NetworkPolicyError(pointer: pointer, reason: "overlaps /network/publish/\(earlier)")
+            }
+            result.append(port)
+        }
+        return result
     }
 
     /// Canonical JSON of the user policy: sorted keys and grants.
-    static func digest(internet: Bool, grants: [NetworkGrant], aliases: [NetworkAlias]) -> String {
+    static func digest(internet: Bool, grants: [NetworkGrant], aliases: [NetworkAlias],
+                       publish: [NetworkPublishedPort] = []) -> String {
         // Sorted by an explicit key: dictionary descriptions are unordered.
         let canonicalGrants = grants.sorted {
             ($0.kind.rawValue, $0.protocolName.rawValue, $0.address ?? "", $0.cidr ?? "", $0.port)
@@ -169,10 +225,17 @@ public enum NetworkPolicyCompiler {
             if let cidr = grant.cidr { object["cidr"] = cidr }
             return object
         }
-        let document: [String: Any] = [
+        var document: [String: Any] = [
             "version": 1, "internet": internet, "grants": canonicalGrants,
             "aliases": aliases.map { ["name": $0.name, "guestAddress": $0.guestAddress, "finalAddress": $0.finalAddress] },
         ]
+        // Absent when empty, so policies without publication keep their digest.
+        if !publish.isEmpty {
+            document["publish"] = publish.map {
+                ["protocol": $0.protocolName.rawValue, "scope": $0.scope.rawValue, "hostAddress": $0.hostAddress,
+                 "hostPort": Int($0.hostPort), "guestPort": Int($0.guestPort)] as [String: Any]
+            }
+        }
         let data = (try? JSONSerialization.data(withJSONObject: document, options: [.sortedKeys])) ?? Data()
         return "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }

@@ -1,6 +1,6 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, S01C2, W09A1, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, S01C2, W09A1, C02A, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete.
 
 Next: **S01C3** (privileged route/VPN/sleep evidence) needs the developer present; meanwhile **W09A2** (cp, volume, console, stats, creation flags) is next; W09A1 is Complete. W09A1–W09A3 and W09B lead to S02–S04 and the release phase.
 Every task follows
@@ -64,6 +64,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | --- | --- | --- |
 | [C01](C01.md) | Durable state store and migrations | [F11](F11.md) |
 | [C02](C02.md) | Private local API and durable operations | [C01](C01.md) |
+| [C02A](C02A.md) | Local API server stop under a saturated default-QoS pool (gap found in W09A2A) | [C02](C02.md) |
 | [C03](C03.md) | OCI fetch and private-registry credentials | [C02](C02.md) |
 | [C04](C04.md) | OCI extraction and immutable image cache | [C03](C03.md) |
 | [C05](C05.md) | Managed disks, volume leases and cleanup primitives | [C01](C01.md), [C04](C04.md) |

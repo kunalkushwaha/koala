@@ -87,7 +87,7 @@ public final class LocalAPIServer: @unchecked Sendable {
             }
             completed = true
         } catch {
-            try? eventLoops.syncShutdownGracefully()
+            Self.shutDown(eventLoops)
             _ = unlink(socketURL.path)
             throw error
         }
@@ -104,8 +104,19 @@ public final class LocalAPIServer: @unchecked Sendable {
                 return value
             }
         if let channel = stopped.0 { try? channel.close().wait() }
-        if let group = stopped.1 { try? group.syncShutdownGracefully() }
+        if let group = stopped.1 { Self.shutDown(group) }
         if let identity = stopped.2 { unlinkSocket(matching: identity) }
+    }
+
+    /// `syncShutdownGracefully` completes on `DispatchQueue.global()`, which
+    /// never runs when every default-QoS thread is blocked here (C02A). A
+    /// private serial queue is overcommit and always gets a thread.
+    private static let shutdownQueue = DispatchQueue(label: "koala.local-api.shutdown")
+
+    private static func shutDown(_ group: MultiThreadedEventLoopGroup) {
+        let done = DispatchSemaphore(value: 0)
+        group.shutdownGracefully(queue: shutdownQueue) { _ in done.signal() }
+        done.wait()
     }
 
     deinit { stop() }

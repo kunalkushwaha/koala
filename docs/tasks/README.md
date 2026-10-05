@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, S01C2, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete.
 
-Next: **S01C2** (guest-root adversarial matrix) is ready; **S01C3** (privileged route/VPN/sleep evidence) needs the developer present. W06C2 waits for S01C, and W09 waits for S01 and W06. These lead to S02–S04 and the release phase.
+Next: **S01C3** (privileged route/VPN/sleep evidence) needs the developer present; meanwhile **W06C2** (which waited on S01C's mechanics) and **W09** proceed. W06C2 waits for S01C, and W09 waits for S01 and W06. These lead to S02–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 

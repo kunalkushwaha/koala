@@ -9,6 +9,7 @@ import KoalaImage
 import KoalaJobs
 import KoalaLogs
 import KoalaManager
+import KoalaNetwork
 import KoalaResources
 import KoalaRuntime
 import KoalaRuntimeBundle
@@ -92,9 +93,32 @@ struct Manager {
         let named = NamedSecretService(store: KeychainNamedSecretStore())
         // S01B2A: dedicated per-run network sessions, owned by the manager.
         let networkDiagnostics = url(c.stateRoot).appendingPathComponent("network-diagnostics")
+        // S01C1: sessions activate against the monitored host routes. A
+        // failed initial scan starts uncertain, so sessions stay suspended
+        // until a complete snapshot exists.
+        var initialRouteFailure: String?
+        let initialRoutes: HostRouteClassification
+        do { initialRoutes = try HostRouteScanner.classify() } catch {
+            initialRoutes = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [])
+            initialRouteFailure = "initial route scan failed: \(error)"
+        }
         let network = try DaemonNetworkSessions(
-            helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics)
+            helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics,
+            routes: HostRouteRevisions(initial: initialRoutes).current)
         if c.networkHelper == nil { log("no network helper configured: VMs boot without a NIC") }
+        let routeMonitor = HostRouteMonitor(initial: initialRoutes) { event in
+            switch event {
+            case .uncertain(let reason): log("host routes uncertain (\(reason)): sessions suspended")
+            case .snapshot(let snapshot):
+                log("host routes revision \(snapshot.routeRevision): \(snapshot.prohibitedPrefixes.count) prohibited, \(snapshot.hostPrefixes.count) host")
+            }
+            await network.routeEvent(event)
+        }
+        if c.networkHelper != nil {
+            try await routeMonitor.start()
+            log("host routes revision 1: \(initialRoutes.prohibitedPrefixes.joined(separator: ",")); host \(initialRoutes.hostPrefixes.joined(separator: ",")); vpn [\(initialRoutes.vpnInterfaces.joined(separator: ","))]")
+            if let initialRouteFailure { await network.routeEvent(.uncertain(initialRouteFailure)); await routeMonitor.rescanNow() }
+        }
         let lifecycle = LifecycleManager(
             store: state, admission: admission, runtime: runtime,
             primary: PrimaryExecutionCoordinator(store: state, metadata: metadata),

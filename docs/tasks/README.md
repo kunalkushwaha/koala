@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06A, W06B (W06B1–W06B2), W06C1, W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete.
 
-Next: **S01C** (route/VPN reclassification and adversarial network proof) is ready. W06C2 waits for S01C, and W09 waits for S01 and W06. These lead to S02–S04 and the release phase.
+Next: **S01C2** (guest-root adversarial matrix) is ready; **S01C3** (privileged route/VPN/sleep evidence) needs the developer present. W06C2 waits for S01C, and W09 waits for S01 and W06. These lead to S02–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -183,6 +183,9 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S01B2A](S01B2A.md) | Production network sessions | [S01B1](S01B1.md), [C06](C06.md), [C09](C09.md) |
 | [S01B2B](S01B2B.md) | Production publication, inspect and the real-VM matrix | [S01B2A](S01B2A.md) |
 | [S01C](S01C.md) | Route/VPN reclassification and adversarial network proof | [S01B](S01B.md), [C06](C06.md), [C09](C09.md) |
+| [S01C1](S01C1.md) | Host route monitor and fail-closed transitions | [S01B](S01B.md) |
+| [S01C2](S01C2.md) | Guest-root adversarial matrix on the production path | [S01C1](S01C1.md) |
+| [S01C3](S01C3.md) | Privileged route/VPN and sleep/wake evidence | [S01C1](S01C1.md) |
 | [S02](S02.md) | Integrated guest-root adversarial and parser suite | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md) |
 | [S02A](S02A.md) | Trust-boundary parser fuzz and regression suite | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md), [C03](C03.md), [C04](C04.md) |
 | [S02B](S02B.md) | Production malicious-guest isolation matrix | [S02A](S02A.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W08C](W08C.md), [S01C](S01C.md), [W09B](W09B.md) |

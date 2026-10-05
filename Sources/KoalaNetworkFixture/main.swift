@@ -44,6 +44,17 @@ private struct SuiteReport: Codable {
                     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
                 return
             }
+            if arguments.count == 1, arguments[0] == "routes-snapshot" {
+                FileHandle.standardOutput.write(try routesSnapshot() + Data([0x0a]))
+                return
+            }
+            if arguments.count == 3, arguments[0] == "routes" {
+                let report = try await routes(helper: URL(fileURLWithPath: arguments[1]),
+                                              work: URL(fileURLWithPath: arguments[2]))
+                FileHandle.standardOutput.write(
+                    try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
+                return
+            }
             guard arguments.count == 3, arguments[0] == "suite" else { usage() }
             let report = try await suite(
                 helper: URL(fileURLWithPath: arguments[1]),
@@ -68,6 +79,86 @@ private struct SuiteReport: Codable {
             grants: [NetworkGrant(protocolName: .tcp, address: "127.0.0.1", port: 443)],
             aliases: [], quotas: NetworkQuotas(
                 maxFlows: flows, maxPendingDials: pendingDials))
+    }
+
+    /// S01C1: the live host scan (unprivileged), for independent comparison
+    /// with `netstat -rn -f inet` and `ifconfig`.
+    private static func routesSnapshot() throws -> Data {
+        let routes = try HostRouteTableParser.parse(
+            try HostRouteScanner.routeTable(), interfaceName: HostRouteScanner.interfaceName)
+        let value = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: routes)
+        let object: [String: Any] = [
+            "prohibitedPrefixes": value.prohibitedPrefixes, "hostPrefixes": value.hostPrefixes,
+            "protectedPrefixes": value.protectedPrefixes, "vpnInterfaces": value.vpnInterfaces,
+            "routes": routes.map {
+                ["destination": HostRouteClassifier.format($0.destination), "prefixLength": $0.prefixLength,
+                 "flags": Int($0.flags), "interface": $0.interface] as [String: Any]
+            },
+            "interfaces": HostRouteScanner.interfaces().map {
+                ["interface": $0.interface, "address": HostRouteClassifier.format($0.address),
+                 "mask": HostRouteClassifier.format($0.mask)]
+            },
+        ]
+        return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// S01C1 AC1/AC3 with real helpers: two sessions under the session table
+    /// move through revisions in order; uncertainty keeps both suspended;
+    /// a helper killed before a transition fails only its own session.
+    private static func routes(helper: URL, work: URL) async throws -> [String: Any] {
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let provider = try DedicatedNetworkSessionProvider(
+            helper: helper, diagnosticsRoot: work.appendingPathComponent("diagnostics"),
+            limits: NetworkProviderLimits(
+                maxSessions: 2, maxAggregateFlows: 512, maxAggregatePendingDials: 64,
+                maxAggregateSocketBytes: 64 << 20, maxAggregateDescriptors: 10))
+        let host = try HostRouteScanner.classify()
+        var revisions = HostRouteRevisions(initial: host)
+        let table = NetworkSessionTable(provider: provider, routes: revisions.current)
+        _ = try await table.open(vmID: "vm-a", runID: "run-a", specGeneration: 1,
+                                 network: VMNetwork(internet: true, allow: [], publish: []))
+        _ = try await table.open(vmID: "vm-b", runID: "run-b", specGeneration: 1, network: VMNetwork(
+            internet: false, allow: [.hostService(address: "127.0.0.1", protocolName: "tcp", ports: [8080])],
+            publish: []))
+        func observe(_ run: String) async -> [String: Any] {
+            guard let handle = await table.handle(runID: run),
+                  let value = try? await provider.observe(handle) else { return ["phase": "gone"] }
+            return ["phase": value.phase.rawValue, "routeRevision": Int(value.routeRevision),
+                    "helperAlive": value.helperAlive, "helperPID": Int(value.helperPID)]
+        }
+        func phase(_ name: String) async -> [String: Any] {
+            ["step": name, "a": await observe("run-a"), "b": await observe("run-b"),
+             "table": ["a": (await table.state(runID: "run-a")).map { "\($0.phase.rawValue)@\($0.revision)" } ?? "none",
+                       "b": (await table.state(runID: "run-b")).map { "\($0.phase.rawValue)@\($0.revision)" } ?? "none"]]
+        }
+        var steps: [[String: Any]] = [await phase("activated")]
+        // A VPN-like route appears: revision 2 everywhere, acknowledged.
+        let vpn = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [
+            HostRouteEntry(destination: 0x0AFA_0000, prefixLength: 16, flags: RTF_UP | RTF_STATIC, interface: "utun9"),
+        ] + (try HostRouteTableParser.parse(try HostRouteScanner.routeTable(), interfaceName: HostRouteScanner.interfaceName)))
+        await table.routeEvent(.snapshot(revisions.next(vpn, afterUncertainty: false)!))
+        await table.settle()
+        steps.append(await phase("revision-2"))
+        // Uncertainty with no snapshot: both stay suspended.
+        await table.routeEvent(.uncertain("fixture notification overflow"))
+        await table.settle()
+        try await Task.sleep(for: .seconds(1))
+        steps.append(await phase("uncertain"))
+        await table.routeEvent(.snapshot(revisions.next(host, afterUncertainty: true)!))
+        await table.settle()
+        steps.append(await phase("revision-3"))
+        // Helper A dies; the next transition fails A alone.
+        let killedPID = (await observe("run-a"))["helperPID"] as? Int ?? 0
+        if let handle = await table.handle(runID: "run-a") { try await provider.killHelper(handle) }
+        try await Task.sleep(for: .milliseconds(300))
+        await table.routeEvent(.snapshot(revisions.next(host, afterUncertainty: true)!))
+        await table.settle()
+        let failed = await table.failedRuns()
+        steps.append(await phase("revision-4"))
+        await table.close(runID: "run-a"); await table.close(runID: "run-b")
+        return ["steps": steps, "failedRuns": failed, "killedPID": killedPID,
+                "killedAlive": Darwin.kill(pid_t(killedPID), 0) == 0,
+                "vpnPrefixPresent": vpn.prohibitedPrefixes.contains("10.250.0.0/16")]
     }
 
     /// S01A2: compiled activations are accepted and activated by the real

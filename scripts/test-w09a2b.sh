@@ -243,7 +243,15 @@ glist guest-tree /tmp/t
 kcase tree-from -- cp --json web:/tmp/t "$H/back"
 kcase one-to -- cp "$H/one" web:/tmp/one
 kcase guest-one -- exec web -- /bin/sh -c 'cat /tmp/one/a.txt'
+# W04C: single files both ways, with their mode, and a single-file replace.
+chmod 0640 "$H/one/a.txt"
 kcase single-file -- cp "$H/one/a.txt" web:/tmp/a.txt
+kcase guest-single -- exec web -- /bin/sh -c 'stat -c %a /tmp/a.txt; cat /tmp/a.txt'
+kcase single-exists -- cp "$H/two/a.txt" web:/tmp/a.txt
+kcase single-replace -- cp --replace "$H/two/a.txt" web:/tmp/a.txt
+kcase guest-single-replaced -- exec web -- /bin/sh -c 'cat /tmp/a.txt'
+kcase single-from -- cp web:/tmp/t/bin.dat "$H/bin-back.dat"
+python3 -c 'import os,sys,hashlib;p=sys.argv[1];print(oct(os.stat(p).st_mode&0o777)[2:],hashlib.sha256(open(p,"rb").read()).hexdigest())' "$H/bin-back.dat" >"$EVIDENCE/cases/single-from.host" 2>&1 || true
 kcase missing-parent -- cp "$H/one" web:/nope/one
 
 # AC2: existing destinations, replacement, hostile guest sources, the helper.
@@ -259,6 +267,7 @@ ls -a "$H/exists" >"$EVIDENCE/cases/replace-from.ls"; cat "$H/exists/a.txt" >"$E
 kcase escaping-link -- cp web:/tmp/t/sub "$H/sub-only"
 kcase hostile-make -- exec web -- /bin/sh -c 'mkdir -p /tmp/h1 /tmp/h2 /tmp/h3 && echo a >/tmp/h1/a && ln /tmp/h1/a /tmp/h1/b && mkfifo /tmp/h2/fifo && ln -s /etc/passwd /tmp/h3/out'
 for h in h1 h2 h3; do kcase "hostile-$h" -- cp "web:/tmp/$h" "$H/$h"; done
+kcase hostile-fifo-root -- cp web:/tmp/h2/fifo "$H/fifo"
 mkdir -p "$RUN/badhelper"; cp "$RUN/koala-transfer" "$RUN/badhelper/koala-transfer"; chmod 775 "$RUN/badhelper/koala-transfer"
 kcase helper-untrusted -- cp --transfer-helper "$RUN/badhelper/koala-transfer" "$H/one" web:/tmp/never
 kcase helper-missing -- cp --transfer-helper "$RUN/none/koala-transfer" "$H/one" web:/tmp/never

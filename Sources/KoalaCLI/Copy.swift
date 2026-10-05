@@ -4,7 +4,7 @@ import KoalaClient
 import KoalaCore
 import KoalaTransferHost
 
-// W09A2B: `koala cp SRC DST`. Host files are read and written only by the
+// W09A2B: `koala cp SRC DST` (a tree, or since W04C a single file). Host files are read and written only by the
 // `koala-transfer` helper (SafeHostTransfer); the manager sees the guest
 // path alone. See docs/tasks/W09A2B.md for the flow.
 
@@ -36,13 +36,8 @@ extension Runner {
             : FileManager.default.currentDirectoryPath + "/" + sides.host
         do {
             if sides.toGuest {
-                // A transfer's root is a directory (W04A1); single files arrive with W04C.
-                var info = stat()
-                guard stat(try SafeHostTransfer.canonicalSource(hostPath), &info) == 0,
-                      (info.st_mode & S_IFMT) == S_IFDIR else {
-                    say("koala: cp copies a directory tree; \(TerminalText.escape(sides.host)) is not a directory")
-                    return 1
-                }
+                // A directory tree or a single file (W04C); the helper refuses other types.
+                _ = try SafeHostTransfer.canonicalSource(hostPath)
             } else {
                 _ = try SafeHostTransfer.canonicalDestination(hostPath)
             }

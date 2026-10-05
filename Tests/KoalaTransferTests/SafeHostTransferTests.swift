@@ -237,3 +237,26 @@ private func copy(_ area: Area, from source: String, to destination: String,
         _ = try SafeHostTransfer.canonicalDestination("/definitely-missing-parent/x")
     }
 }
+
+// W04C: single files round-trip through the helper with mode and bytes.
+@Test func hostFilesRoundTripThroughTheHelperAsFileRoots() async throws {
+    let area = try Area(); defer { area.remove() }
+    let source = area.path("file.bin")
+    try Data((0..<150_000).map { UInt8($0 % 233) }).write(to: URL(fileURLWithPath: source))
+    chmod(source, 0o640)
+    let (sent, acked) = try await copy(area, from: source, to: area.path("copy.bin"))
+    #expect(sent != nil && sent == acked)
+    var info = stat()
+    #expect(lstat(area.path("copy.bin"), &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG && info.st_mode & 0o777 == 0o640)
+    #expect(FileManager.default.contents(atPath: area.path("copy.bin")) == FileManager.default.contents(atPath: source))
+    // An existing file is kept without replace and swapped with it; no staging remains.
+    try Data("other".utf8).write(to: URL(fileURLWithPath: area.path("other.txt")))
+    await #expect(throws: SafeHostTransferError.self) {
+        _ = try await copy(area, from: area.path("other.txt"), to: area.path("copy.bin"))
+    }
+    #expect(FileManager.default.contents(atPath: area.path("copy.bin")) == FileManager.default.contents(atPath: source))
+    _ = try await copy(area, from: area.path("other.txt"), to: area.path("copy.bin"), replacement: .replace)
+    #expect(FileManager.default.contents(atPath: area.path("copy.bin")) == Data("other".utf8))
+    let leftovers = try FileManager.default.contentsOfDirectory(atPath: area.root.path).filter { $0.hasPrefix(".koala-transfer-") }
+    #expect(leftovers.isEmpty)
+}

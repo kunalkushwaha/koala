@@ -25,7 +25,11 @@ REQUIRED = [
     "receive-refuses-after-prepare", "receive-state-files", "send-valid-and-round-trip", "send-fifo", "send-socket",
     "send-hardlink", "send-symlink-escape", "send-symlink-absolute", "send-name-newline",
     "send-root-symlink", "send-changed-substitute", "send-changed-grow", "send-cancel",
-] + [f"receive-kill-{c}-{m}" for c in CHECKPOINTS for m in ("replace", "absent")]
+    # W04C: single-file roots.
+    "receive-file-root", "receive-file-root-policies", "receive-file-root-rejections",
+    "send-file-root", "send-file-root-rejections", "send-file-root-changed",
+] + [f"receive-kill-{c}-{m}" for c in CHECKPOINTS for m in ("replace", "absent")] \
+  + [f"receive-file-root-kill-{c}-{m}" for c in CHECKPOINTS for m in ("replace", "absent")]
 
 
 class Checks:

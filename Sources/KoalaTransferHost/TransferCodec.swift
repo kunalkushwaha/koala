@@ -103,9 +103,17 @@ public struct TransferEntry: Codable, Equatable, Sendable {
         self.size = size; self.sha256 = sha256; self.target = target
     }
 
+    /// W04C: the empty path names the transfer root itself, which a
+    /// single-file transfer sends as its only entry.
+    public var isFileRoot: Bool { path.isEmpty }
+
     /// Structural validation independent of transfer state.
     public func validate(maxEntryBytes: Int64) throws {
-        _ = try TransferPath.components(path)
+        if isFileRoot {
+            guard type == .regular else { throw TransferError.invalidPath("an empty path names a file root") }
+        } else {
+            _ = try TransferPath.components(path)
+        }
         // Portable permission bits only: no setuid, setgid or sticky bits.
         guard (0...0o777).contains(mode) else { throw TransferError.invalidEntry("mode \(path)") }
         switch type {
@@ -336,6 +344,10 @@ public struct TransferReceiver: Sendable {
 
     private mutating func open(_ entry: TransferEntry) throws {
         guard current == nil else { throw TransferError.invalidFrame("entry before content end") }
+        // A file root is the first and only entry (W04C).
+        guard entries.first?.isFileRoot != true, !entry.isFileRoot || entries.isEmpty else {
+            throw TransferError.invalidPath("a file root is the only entry")
+        }
         try entry.validate(maxEntryBytes: limits.maxEntryBytes)
         guard Int64(entries.count) < limits.maxEntries else {
             throw TransferError.budget("entry count")
@@ -344,7 +356,7 @@ public struct TransferReceiver: Sendable {
         guard collisionKeys.insert(key).inserted else {
             throw TransferError.invalidEntry("duplicate or colliding path \(entry.path)")
         }
-        let parts = try TransferPath.components(entry.path)
+        let parts = entry.isFileRoot ? [] : try TransferPath.components(entry.path)
         if parts.count > 1 {
             let parent = TransferPath.collisionKey(parts.dropLast().joined(separator: "/"))
             guard directories.contains(parent) else {

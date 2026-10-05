@@ -34,6 +34,24 @@ JSON objects of at most 256 KiB. Every text object has a `kind`:
 - **Content** is a binary frame: transfer offset (u64 BE), entry offset
   (u64 BE), then 1–65 536 bytes, for at most 65 552 bytes in total.
 
+### Roots
+
+A transfer copies either a directory tree or a single file. The guest path
+(and the host side the client chooses) names the root.
+
+- **Tree root.** Entries are relative paths beneath the root. The root
+  itself has no entry and is published with mode 0755.
+- **File root (W04C).** The stream carries exactly one `regular` entry
+  with the empty path `""`, its content and the manifest. The empty path
+  is valid only as the first and only entry, and only for a regular file;
+  otherwise it fails with `TRANSFER_INVALID_PATH`. The file is published
+  with its declared mode. A symlink root is `TRANSFER_INVALID_PATH`; a
+  FIFO, socket, device or multiply-linked root is
+  `TRANSFER_INVALID_ENTRY`.
+- **Replacement.** `fail-if-exists` refuses any existing destination.
+  `replace` atomically swaps whatever exists for the new root, whatever its
+  type.
+
 The first server frame is always:
 
 ```json
@@ -50,7 +68,7 @@ The first server frame is always:
    receiver progress changes.
 3. The stream ends with `{"kind":"completed","manifestDigest":"sha256:…"}` or
    `{"kind":"error","code":"TRANSFER_…"}`, followed by a normal close (1000).
-4. Completion is reported only after the guest agent has published the tree
+4. Completion is reported only after the guest agent has published the root
    and acknowledged the manifest.
 
 On reconnect, `attached` carries the resume point: the acknowledged totals
@@ -62,7 +80,7 @@ from exactly there; any other offset fails the transfer with
 
 1. The server sends `entry`/`manifest` text frames and binary content.
 2. The client acknowledges materialized progress with `ack` frames and the
-   final tree with `{"kind":"manifest-ack","digest":…}`.
+   final root with `{"kind":"manifest-ack","digest":…}`.
 3. The server answers with `completed` or `error` and closes.
 
 ## Bounds and disconnects
@@ -92,7 +110,7 @@ When a manager stops while transfers are in flight, its replacement settles
 them before it serves:
 
 - A to-guest transfer that was `committing` is reconciled with the guest.
-  The guest proves publication by finding its prepared tree at the
+  The guest proves publication by finding its prepared root at the
   destination. The transfer then reports `completed` with the manifest
   digest, or `failed` with `TRANSFER_INTERRUPTED` if nothing was published.
   Status therefore always matches the guest destination.

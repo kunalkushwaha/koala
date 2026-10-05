@@ -1043,6 +1043,141 @@ def send_cancel():
         f"{code} {error}"
 
 
+# ---------- W04C: single-file roots ----------
+
+FILE_DATA = bytes((i * 13) % 256 for i in range(200_000))
+
+
+def file_root(data=FILE_DATA, mode=0o640):
+    return Tree().file("", data, mode)
+
+
+def receive_file_root():
+    case, parent, _ = fresh("receive-file-root")
+    tree = file_root()
+    tid, replies, code = run_receive(parent / "dest", tree.frames())
+    digest = tree.manifest()[0]
+    record_text = (WORK / "state" / f"{tid}.committed").read_text()
+    return (code == 0 and replies[-1] == (F_MANIFEST_ACK, digest)
+            and snapshot(parent / "dest") == ("file", 0o640, FILE_DATA) and stagings(parent) == []
+            and record_text == f"v1 committed sha256:{digest.hex()}\n"), \
+        f"code={code} last={replies[-1:]} snapshot={str(snapshot(parent / 'dest'))[:60]}"
+
+
+def receive_file_root_policies():
+    case, parent, _ = fresh("receive-file-root-policies")
+    (parent / "dest").write_bytes(b"old")
+    os.chmod(parent / "dest", 0o600)
+    _, refused, code1 = run_receive(parent / "dest", file_root().frames())
+    kept = snapshot(parent / "dest") == ("file", 0o600, b"old")
+    _, replaced, code2 = run_receive(parent / "dest", file_root(b"new", 0o755).frames(), policy="replace")
+    swapped = snapshot(parent / "dest") == ("file", 0o755, b"new")
+    (parent / "dir").mkdir(); (parent / "dir" / "x").write_bytes(b"x")
+    _, over_dir, code3 = run_receive(parent / "dir", file_root(b"f", 0o644).frames(), policy="replace")
+    return (error_of(refused) == "TRANSFER_EXISTS" and kept and code2 == 0 and swapped and code3 == 0
+            and snapshot(parent / "dir") == ("file", 0o644, b"f") and stagings(parent) == []), \
+        f"refused={error_of(refused)} kept={kept} swapped={swapped} over_dir={snapshot(parent / 'dir')}"
+
+
+def receive_file_root_rejections():
+    results = []
+    data = b"payload"
+    digest, total = manifest_lines([(b"", REG, 0o644, len(data), hashlib.sha256(data).digest(), None)])
+    after = [entry("", REG, 0o644, data=data), content(0, 0, data), entry("x", REG, 0o644, data=b"")]
+    variants = {
+        "extra-entry": (after, "TRANSFER_INVALID_PATH"),
+        "empty-dir": ([entry("", DIR, 0o755)], "TRANSFER_INVALID_PATH"),
+        "empty-link": ([entry("", LNK, 0o777, target="x")], "TRANSFER_INVALID_PATH"),
+        "empty-after-others": ([entry("a", REG, 0o644, data=b""), entry("", REG, 0o644, data=b"")],
+                               "TRANSFER_INVALID_PATH"),
+        "second-root": ([entry("", REG, 0o644, data=b""), entry("", REG, 0o644, data=b"")],
+                        "TRANSFER_INVALID_PATH"),
+    }
+    for name, (frames, expected) in variants.items():
+        case, parent, _ = fresh(f"receive-file-root-reject-{name}")
+        _, replies, code = run_receive(parent / "dest", frames)
+        results.append((name, error_of(replies) == expected and snapshot(parent / "dest") is None
+                        and stagings(parent) == [], error_of(replies)))
+    return all(ok for _, ok, _ in results), str([(n, e) for n, ok, e in results if not ok])
+
+
+def receive_file_root_kill(checkpoint, with_preexisting):
+    """Killed at each commit step: recover settles a file root by identity."""
+    def run():
+        label = f"receive-file-root-kill-{checkpoint}-{'replace' if with_preexisting else 'absent'}"
+        case, parent, _ = fresh(label)
+        if with_preexisting:
+            (parent / "dest").write_bytes(b"before")
+        before = snapshot(parent / "dest")
+        tree = file_root()
+        tid, replies, code = run_receive(
+            parent / "dest", tree.frames(), policy="replace", binary=FAULT_AGENT,
+            env={"KOALA_TRANSFER_FAULT": checkpoint})
+        after = snapshot(parent / "dest")
+        published = checkpoint in ("after-publish", "after-record")
+        killed = code == -signal.SIGKILL
+        consistent = after == (("file", 0o640, FILE_DATA) if published else before)
+        status = recover(parent / "dest", tid)
+        recorded = state_files(tid) == ([f"{tid}.committed"] if published else [])
+        again = recover(parent / "dest", tid)
+        cleaned = (status == 0 and again == 0 and stagings(parent) == []
+                   and snapshot(parent / "dest") == after)
+        return (killed and consistent and recorded and cleaned), \
+            f"killed={killed} consistent={consistent} recorded={recorded} cleaned={cleaned}"
+    return run
+
+
+def send_file_root():
+    case, parent, _ = fresh("send-file-root")
+    src = parent / "src.bin"
+    src.write_bytes(FILE_DATA)
+    os.chmod(src, 0o640)
+    frames, code = run_send(src)
+    items, files = parse_send(frames)
+    ok = (code == 0 and items == [(b"", REG, 0o640, len(FILE_DATA), hashlib.sha256(FILE_DATA).digest(), None)]
+          and bytes(files[b""]) == FILE_DATA)
+    # The stream received as a file root reproduces the file exactly.
+    _, replies, rcode = run_receive(parent / "copy", [frame(k, p) for k, p in frames])
+    return (ok and rcode == 0 and snapshot(parent / "copy") == ("file", 0o640, FILE_DATA)), \
+        f"code={code} items={items[:1]} rcode={rcode}"
+
+
+def send_file_root_rejections():
+    results = []
+    def hardlink(p):
+        p.write_bytes(b"x"); os.link(p, p.parent / "other")
+    def fifo(p): os.mkfifo(p)
+    def symlink(p):
+        (p.parent / "real").write_bytes(b"x"); os.symlink("real", p)
+    for name, prepare, expected in [("hardlink", hardlink, "TRANSFER_INVALID_ENTRY"),
+                                    ("fifo", fifo, "TRANSFER_INVALID_ENTRY"),
+                                    ("symlink", symlink, "TRANSFER_INVALID_PATH")]:
+        case, parent, _ = fresh(f"send-file-root-{name}")
+        prepare(parent / "src")
+        frames, code = run_send(parent / "src")
+        error = next((p.decode() for k, p in frames if k == F_ERROR), None)
+        results.append((name, error == expected and all(k != F_MANIFEST for k, _ in frames), error))
+    return all(ok for _, ok, _ in results), str([(n, e) for n, ok, e in results if not ok])
+
+
+def send_file_root_changed():
+    """A file root that grows between hashing and sending is refused, as an
+    entry is (the fault build pauses at `send-hashed`)."""
+    case, parent, _ = fresh("send-file-root-changed")
+    src = parent / "src"
+    src.write_bytes(b"a" * 100_000)
+
+    def interact(agent):
+        os.waitpid(agent.proc.pid, os.WUNTRACED)
+        with open(src, "ab") as handle:
+            handle.write(b"more")
+        os.kill(agent.proc.pid, signal.SIGCONT)
+    frames, code = run_send(src, binary=FAULT_AGENT, env={"KOALA_TRANSFER_PAUSE": "send-hashed"},
+                            interact=interact)
+    error = next((p.decode() for k, p in frames if k == F_ERROR), None)
+    return (error == "TRANSFER_CHECKSUM" and all(k != F_MANIFEST for k, _ in frames)), f"{code} {error}"
+
+
 def main():
     global AGENT, FAULT_AGENT, WORK
     AGENT, FAULT_AGENT, WORK = sys.argv[1], sys.argv[2], Path(sys.argv[3]).resolve()
@@ -1086,6 +1221,16 @@ def main():
     check("send-changed-substitute", send_changed("substitute"))
     check("send-changed-grow", send_changed("grow"))
     check("send-cancel", send_cancel)
+    check("receive-file-root", receive_file_root)
+    check("receive-file-root-policies", receive_file_root_policies)
+    check("receive-file-root-rejections", receive_file_root_rejections)
+    for checkpoint in CHECKPOINTS:
+        for with_preexisting in (True, False):
+            check(f"receive-file-root-kill-{checkpoint}-{'replace' if with_preexisting else 'absent'}",
+                  receive_file_root_kill(checkpoint, with_preexisting))
+    check("send-file-root", send_file_root)
+    check("send-file-root-rejections", send_file_root_rejections)
+    check("send-file-root-changed", send_file_root_changed)
     failed = [r for r in RESULTS if not r["passed"]]
     uname = platform.uname()
     Path(sys.argv[4]).write_text(json.dumps({

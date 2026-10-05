@@ -213,3 +213,30 @@ private func tree() -> (frames: [TransferFrame], entries: [TransferEntry]) {
     var fresh = TransferResumeFilter(acknowledgedEntries: 0, acknowledgedBytes: 0)
     #expect(fresh.next(.entry(a)) == .entry(a), "a fresh stream sends everything")
 }
+
+// W04C: a single-file root is one regular entry with the empty path.
+@Test func aFileRootIsTheFirstAndOnlyRegularEntry() throws {
+    let data = Data((0..<70_000).map { UInt8($0 % 199) })
+    let root = regular("", data, mode: 0o640)
+    let frames: [TransferFrame] = [
+        .entry(root),
+        .content(transferOffset: 0, entryOffset: 0, bytes: data.prefix(65_536)),
+        .content(transferOffset: 65_536, entryOffset: 65_536, bytes: data.dropFirst(65_536)),
+        .manifest(digest: TransferManifest.digest([root]), entries: 1, bytes: Int64(data.count)),
+    ]
+    var receiver = TransferReceiver(maxEntries: 10, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20)
+    for frame in frames { try receiver.accept(frame) }
+    #expect(receiver.manifestDigest == TransferManifest.digest([root]))
+    #expect(root.manifestLine.hasPrefix("regular\t\t640\t70000\tsha256:"), "the agent's manifest line")
+    func refused(_ frames: [TransferFrame]) -> Bool {
+        var receiver = TransferReceiver(maxEntries: 10, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20)
+        do { for frame in frames { try receiver.accept(frame) }; return false } catch { return true }
+    }
+    let empty = regular("", Data())
+    #expect(refused([.entry(empty), .entry(regular("x", Data()))]), "nothing follows a file root")
+    #expect(refused([.entry(regular("x", Data())), .entry(empty)]), "a file root is first")
+    #expect(refused([.entry(empty), .entry(empty)]), "one file root")
+    #expect(refused([.entry(TransferEntry(path: "", type: .directory, mode: 0o755))]), "only a regular file")
+    #expect(refused([.entry(TransferEntry(path: "", type: .symlink, mode: 0o777, target: "x"))]))
+    #expect(throws: TransferError.self, "paths keep their rules") { _ = try TransferPath.components("") }
+}

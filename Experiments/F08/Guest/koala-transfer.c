@@ -525,6 +525,11 @@ typedef struct {
   sha256_t open_hash;
 } receive_t;
 
+/* W04C: a file root is staged as `file` inside the staging directory. */
+#define FILE_ROOT_NAME "file"
+static int file_root;
+static struct stat file_root_identity;
+
 static void send_ack(const receive_t *r) {
   uint8_t payload[16];
   put_u64(payload, r->received);
@@ -561,7 +566,13 @@ static void receive_entry(receive_t *r, size_t length, int staging) {
 
   static const uint8_t zero[32];
   if (kind > K_SYMLINK || mode > 0777) fail("TRANSFER_INVALID_ENTRY");
-  if (!valid_path(path, path_len)) fail("TRANSFER_INVALID_PATH");
+  /* W04C: an empty path is a file root, valid only as the first and only
+     entry and only for a regular file. */
+  if (file_root) fail("TRANSFER_INVALID_PATH");
+  if (path_len == 0) {
+    if (kind != K_REGULAR || entry_count != 0) fail("TRANSFER_INVALID_PATH");
+    file_root = 1;
+  } else if (!valid_path(path, path_len)) fail("TRANSFER_INVALID_PATH");
   if (kind != K_REGULAR && (size != 0 || memcmp(digest, zero, 32) != 0))
     fail("TRANSFER_INVALID_ENTRY");
   if ((kind == K_SYMLINK) != (target_len > 0)) fail("TRANSFER_INVALID_ENTRY");
@@ -586,8 +597,8 @@ static void receive_entry(receive_t *r, size_t length, int staging) {
     fail("TRANSFER_INVALID_ENTRY");
   commit_entry();
 
-  const char *last;
-  int parent = open_entry_parent(staging, e->path, &last);
+  const char *last = FILE_ROOT_NAME;
+  int parent = file_root ? dup(staging) : open_entry_parent(staging, e->path, &last);
   if (parent < 0) fail("TRANSFER_INVALID_PATH");
   if (kind == K_DIR) {
     if (mkdirat(parent, last, 0700) != 0) fail(errno == EEXIST ? "TRANSFER_INVALID_ENTRY" : "TRANSFER_IO");
@@ -597,6 +608,7 @@ static void receive_entry(receive_t *r, size_t length, int staging) {
   } else {
     int fd = openat(parent, last, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) fail(errno == EEXIST ? "TRANSFER_INVALID_ENTRY" : "TRANSFER_IO");
+    if (file_root && fstat(fd, &file_root_identity) != 0) fail("TRANSFER_IO");
     r->declared += size;
     r->open_fd = fd;
     r->open_entry = e;
@@ -631,15 +643,17 @@ static void receive_content(receive_t *r, size_t length) {
   send_ack(r);
 }
 
-static int publish(int parent, const char *name, int replace) {
+/* Moves FROM_DIR/FROM_NAME to PARENT/NAME without replacing, or by an atomic
+   exchange when REPLACE; the exchanged-out object is left at the source. */
+static int publish(int from_dir, const char *from_name, int parent, const char *name, int replace) {
 #ifdef __linux__
-  if (syscall(SYS_renameat2, parent, staging_name, parent, name, RENAME_NOREPLACE) == 0) return 0;
+  if (syscall(SYS_renameat2, from_dir, from_name, parent, name, RENAME_NOREPLACE) == 0) return 0;
   if (errno != EEXIST || !replace) return -1;
-  return (int)syscall(SYS_renameat2, parent, staging_name, parent, name, RENAME_EXCHANGE);
+  return (int)syscall(SYS_renameat2, from_dir, from_name, parent, name, RENAME_EXCHANGE);
 #else
-  if (renameatx_np(parent, staging_name, parent, name, RENAME_EXCL) == 0) return 0;
+  if (renameatx_np(from_dir, from_name, parent, name, RENAME_EXCL) == 0) return 0;
   if (errno != EEXIST || !replace) return -1;
-  return renameatx_np(parent, staging_name, parent, name, RENAME_SWAP);
+  return renameatx_np(from_dir, from_name, parent, name, RENAME_SWAP);
 #endif
 }
 
@@ -735,11 +749,21 @@ static void commit(receive_t *r, size_t length, int staging, int parent, const c
     staging_parent = -1; /* do not touch whatever now holds the name */
     fail("TRANSFER_STAGING");
   }
+  /* A file root publishes the staged file, which must still be the one
+     written; a tree publishes the staging directory itself. */
+  if (file_root) {
+    struct stat staged;
+    if (fstatat(staging, FILE_ROOT_NAME, &staged, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(staged.st_mode) ||
+        staged.st_ino != file_root_identity.st_ino || staged.st_dev != file_root_identity.st_dev)
+      fail("TRANSFER_STAGING");
+    opened = staged;
+  }
   snprintf(prepared_name, sizeof prepared_name, "%s.prepared", id);
   write_prepared(state, digest, &opened);
   checkpoint("after-prepare");
-  if (publish(parent, name, replace) != 0) fail(errno == EEXIST || errno == ENOTEMPTY
-                                                    ? "TRANSFER_EXISTS" : "TRANSFER_IO");
+  int published = file_root ? publish(staging, FILE_ROOT_NAME, parent, name, replace)
+                            : publish(parent, staging_name, parent, name, replace);
+  if (published != 0) fail(errno == EEXIST || errno == ENOTEMPTY ? "TRANSFER_EXISTS" : "TRANSFER_IO");
   /* Published: from here on failure must not remove the new destination or
      the intent record that proves it. The staging name now holds the
      replaced tree, if any. */
@@ -967,11 +991,32 @@ static int run_send(char **argv) {
   if (!valid_id(argv[1]) || !parse_u64(argv[2], &s.max_entries) ||
       !parse_u64(argv[3], &s.max_total) || !parse_u64(argv[4], &s.max_entry))
     return 2;
-  int root = open_absolute_dir(argv[0]);
   struct stat st;
-  if (root < 0 || fstat(root, &st) != 0) fail("TRANSFER_INVALID_PATH");
-  s.dev = st.st_dev;
-  walk(&s, root, "");
+  /* W04C: a regular file is sent as a file root (one empty-path entry). */
+  char name[MAX_COMPONENT + 1];
+  int holder = strcmp(argv[0], "/") == 0 ? -1 : open_destination_parent(argv[0], name, sizeof name);
+  if (holder >= 0 && fstatat(holder, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode)) {
+    s.dev = st.st_dev;
+    if (s.max_entries < 1) fail("TRANSFER_BUDGET");
+    entry_t *e = add_entry();
+    e->path = strdup("");
+    if (!e->path) fail("TRANSFER_BUDGET");
+    commit_entry();
+    e->kind = K_REGULAR;
+    send_regular(&s, holder, name, &st, e);
+    close(holder);
+  } else {
+    /* FIFOs, sockets and devices are refused as entries are; a symlinked
+       root stays an invalid path (it is never followed). */
+    int special = holder >= 0 && fstatat(holder, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                  !S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode);
+    if (holder >= 0) close(holder);
+    if (special) fail("TRANSFER_INVALID_ENTRY");
+    int root = open_absolute_dir(argv[0]);
+    if (root < 0 || fstat(root, &st) != 0) fail("TRANSFER_INVALID_PATH");
+    s.dev = st.st_dev;
+    walk(&s, root, "");
+  }
   uint8_t payload[48];
   uint64_t bytes;
   manifest_digest(payload, &bytes);
@@ -1015,7 +1060,8 @@ static int run_recover(char **argv) {
     struct stat at;
     if (n > 0 && sscanf(text, "v1 prepared sha256:%64[0-9a-f] %llu %llu", digest_hex, &dev, &ino) == 3 &&
         strlen(digest_hex) == 64 && unhex(digest_hex, digest) && parent >= 0 &&
-        fstatat(parent, name, &at, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(at.st_mode) &&
+        fstatat(parent, name, &at, AT_SYMLINK_NOFOLLOW) == 0 &&
+        (S_ISDIR(at.st_mode) || S_ISREG(at.st_mode)) && /* a tree or a file root (W04C) */
         (unsigned long long)at.st_dev == dev && (unsigned long long)at.st_ino == ino)
       write_record(state, id, digest);
   }

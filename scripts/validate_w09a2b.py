@@ -53,9 +53,14 @@ def main():
             and view.get("acknowledgedEntries") == 7, f"--json prints the final transfer view: {view}")
     require("copied 7 entries" in text("tree-to.err"), f"the summary reports the copy: {text('tree-to.err')}")
     require(code("one-to") == "0" and text("guest-one.out") == "first\n", "a one-file directory host -> guest")
-    require(code("single-file") == "1" and "is not a directory" in text("single-file.err")
-            and not any(line.startswith("transfer ") for line in text("single-file.err").splitlines()),
-            f"a single-file source is refused before a transfer exists (W04C): {text('single-file.err')}")
+    # W04C: single files both ways keep their bytes and mode.
+    require(code("single-file") == "0" and text("guest-single.out") == "640\nfirst\n",
+            f"a single file host -> guest keeps mode and bytes: {text('single-file.err')} {text('guest-single.out')}")
+    require(code("single-exists") == "1" and "TRANSFER_EXISTS" in text("single-exists.err"), "an existing guest file is refused")
+    require(code("single-replace") == "0" and text("guest-single-replaced.out") == "second\n", "--replace swaps a single file")
+    bin_line = next((l for l in source.splitlines() if l.startswith("./bin.dat ")), "")
+    require(code("single-from") == "0" and text("single-from.host").split() == bin_line.split()[2:3] + bin_line.split()[4:5],
+            f"a single file guest -> host keeps mode and bytes: {text('single-from.host')} vs {bin_line}")
     require(code("missing-parent") == "1" and "TRANSFER_INVALID_PATH" in text("missing-parent.err"),
             f"a guest destination without a parent directory is refused: {text('missing-parent.err')}")
 
@@ -76,6 +81,8 @@ def main():
     for h in ["h1", "h2", "h3"]:
         require(code(f"hostile-{h}") == "1" and "TRANSFER_" in text(f"hostile-{h}.err") and h not in listing,
                 f"hostile source {h} is refused with nothing published: {text(f'hostile-{h}.err')}")
+    require(code("hostile-fifo-root") == "1" and "TRANSFER_INVALID_ENTRY" in text("hostile-fifo-root.err")
+            and "fifo" not in listing, f"a FIFO root is refused: {text('hostile-fifo-root.err')}")
     require((evidence / "host-staging.txt").read_text().strip() == "", "no host staging tree remains")
     # The helper is checked before any transfer is created.
     for name in ["helper-untrusted", "helper-missing"]:

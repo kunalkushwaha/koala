@@ -36,7 +36,9 @@ public enum LogRenderer {
         if let gap = entry["gap"] as? [String: Any] {
             let reason = TerminalText.escape(gap["reason"] as? String ?? "unknown")
             let bytes = (gap["bytes"] as? NSNumber)?.int64Value ?? 0
-            return ("", "[gap: \(bytes) bytes, \(reason)]\n")
+            // Producer-side (`missing`) loss has no host-known size.
+            let size = bytes == 0 && reason == "missing" ? "unknown size" : "\(bytes) bytes"
+            return ("", "[gap: \(size), \(reason)]\n")
         }
         guard let encoded = entry["data"] as? String, let data = Data(base64Encoded: encoded) else {
             return ("", "")
@@ -119,6 +121,13 @@ public enum NameResolution: Equatable, Sendable {
         case 1: return .resolved(named[0])
         default: return .ambiguous(named)
         }
+    }
+}
+
+public enum LogTarget {
+    /// A canonical (lowercase) VM UUID, usable after the VM is deleted.
+    public static func isVMID(_ reference: String) -> Bool {
+        UUID(uuidString: reference)?.uuidString.lowercased() == reference
     }
 }
 

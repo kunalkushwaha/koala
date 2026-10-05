@@ -1106,3 +1106,18 @@ private actor Gate {
     #expect(try await holding.value == 1)
     #expect(try await stopping.value.observedState == .stopped, "the stop proceeded after the reader")
 }
+
+// W08C: an idle VM whose worker died is noticed without any request.
+@Test func livenessReconcilesOnlyConfirmedWorkerLoss() async throws {
+    let value = try await context("liveness")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("liveness"), expectedFilesystemDevice: 7))
+    #expect(await value.manager.checkLiveness().isEmpty, "a live worker is left alone")
+    await value.runtime.setLookup(.uncertain("probe failed"))
+    #expect(await value.manager.checkLiveness().isEmpty)
+    #expect(try await value.store.vm(id: "liveness").observedState == .running, "uncertainty changes nothing")
+    await value.runtime.setLookup(.confirmedAbsent(evidence: Data("{\"test\":\"gone\"}".utf8)))
+    #expect(await value.manager.checkLiveness() == ["liveness"])
+    #expect(try await value.store.vm(id: "liveness").observedState == .failed)
+    #expect(try await value.store.run(id: "run-liveness").liveReservationBytes == 0)
+}

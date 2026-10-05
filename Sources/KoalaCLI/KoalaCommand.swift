@@ -154,7 +154,15 @@ struct Runner {
     /// `koala logs VM (--execution ID | --serial) [--run ID] [--follow] [--json]`.
     /// JSON goes to stdout unchanged; human output is escaped (LogRenderer).
     func logs() async throws -> Int32 {
-        let id = try await resolve(command.arguments[0])
+        let id: String
+        do {
+            id = try await resolve(command.arguments[0])
+        } catch KoalaClientError.api(status: 404, _, _, _, _, _)
+            where command.run != nil && LogTarget.isVMID(command.arguments[0]) {
+            // A deleted disposable VM keeps its retained logs (W08C); only
+            // its ID with an explicit run can name them.
+            id = command.arguments[0]
+        }
         var runID = command.run
         if runID == nil {
             runID = try await client.inspectVM(id: id).vm["currentRunId"] as? String

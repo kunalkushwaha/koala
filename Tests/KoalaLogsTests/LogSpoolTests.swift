@@ -137,7 +137,9 @@ private func gaps(_ result: LogReadResult) -> [(Int64, Int64, LogGapReason, Int6
     let f = try Fixture(); defer { f.remove() }
     try await f.run("vm-a", "run-a")
     let (spool, _) = try await f.open(try policy(ingress: 100_000),
-                                      testing: LogSpoolTesting(flushStall: .milliseconds(400)))
+                                      // Long enough that all 2,000 offers land before the
+                                      // stalled flush drains, even under parallel test load.
+                                      testing: LogSpoolTesting(flushStall: .seconds(2)))
     let stream = try await spool.createStream(vmID: "vm-a", runID: "run-a", executionID: nil, channel: .serial)
     let flushing = Task { await spool.flush() }
     try await Task.sleep(for: .milliseconds(50))

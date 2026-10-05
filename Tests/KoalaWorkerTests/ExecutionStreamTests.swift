@@ -315,7 +315,7 @@ private func terminal(_ executionID: String) -> WorkerExecutionStatus {
     let endpoint = WorkerStreamEndpoint(
         runID: "run-stream", workerInstanceID: "worker-stream",
         authenticator: serverAuth, hub: hub)
-    let nonce = String(repeating: "d", count: 32)
+    let nonce = ReconnectAuthenticator.makeNonce()
     let request = WorkerStreamAttachRequest(
         runId: "run-stream", executionId: id, afterSequence: 0,
         wantsWrite: true, nonce: nonce,
@@ -331,7 +331,7 @@ private func terminal(_ executionID: String) -> WorkerExecutionStatus {
     var object = try #require(
         JSONSerialization.jsonObject(with: encoder.encode(request)) as? [String: Any])
     object["wantsWrite"] = false
-    object["nonce"] = String(repeating: "e", count: 32)
+    object["nonce"] = ReconnectAuthenticator.makeNonce()
     await #expect(throws: WorkerError.authenticationFailed) {
         try await endpoint.attach(JSONSerialization.data(withJSONObject: object))
     }
@@ -368,7 +368,7 @@ private func terminal(_ executionID: String) -> WorkerExecutionStatus {
     let validServe = Task { try await server.serveOne() }
     let connection = try WorkerControlServer.connect(to: socket)
     defer { close(connection) }
-    let nonce = String(repeating: "7", count: 32)
+    let nonce = ReconnectAuthenticator.makeNonce()
     let request = WorkerStreamAttachRequest(
         runId: "run-stream", executionId: id, afterSequence: nil,
         wantsWrite: false, nonce: nonce,

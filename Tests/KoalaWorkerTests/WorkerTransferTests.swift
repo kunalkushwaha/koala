@@ -6,7 +6,10 @@ private let runID = "run-transfer"
 private let secret = Data(repeating: 0x5a, count: 32)
 private let transferID = "6f1c2a4e-0000-4000-8000-000000000001"
 
-private func nonce(_ seed: Int) -> String { String(format: "%064x", seed) }
+/// A current, time-prefixed nonce that is distinct per seed.
+private func nonce(_ seed: Int) -> String {
+    String(ReconnectAuthenticator.makeNonce().prefix(16)) + String(format: "%048x", seed)
+}
 
 private func request(
     id: String = transferID, direction: String = "to-guest", path: String = "/work/in",

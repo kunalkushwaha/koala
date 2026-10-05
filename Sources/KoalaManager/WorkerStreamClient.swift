@@ -25,8 +25,7 @@ public struct UnixWorkerStreamClient: WorkerStreamConnecting, Sendable {
                     do {
                         let authenticator = try ReconnectAuthenticator(
                             secret: handle.reconnectSecret, runID: handle.runID)
-                        let nonce = (UUID().uuidString + UUID().uuidString)
-                            .lowercased().replacingOccurrences(of: "-", with: "")
+                        let nonce = ReconnectAuthenticator.makeNonce()
                         let request = WorkerStreamAttachRequest(
                             runId: handle.runID, executionId: executionID,
                             afterSequence: afterSequence, wantsWrite: wantsWrite,

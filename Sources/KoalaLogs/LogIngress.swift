@@ -30,6 +30,10 @@ public final class LogIngress: @unchecked Sendable {
     private var queued = 0
     private var order: [String] = []
     private var pending: [String: Batch] = [:]
+    /// Streams with a refused offer since the last drain. Their later offers
+    /// are refused too, so the loss is one contiguous run after the queued
+    /// output: a smaller later chunk must not be queued past a dropped one.
+    private var refused: Set<String> = []
     private var highWater = 0
 
     public init(capacityBytes: Int) {
@@ -43,7 +47,8 @@ public final class LogIngress: @unchecked Sendable {
         guard !bytes.isEmpty else { return true }
         return lock.withLock {
             if pending[streamID] == nil { order.append(streamID); pending[streamID] = Batch() }
-            guard queued + bytes.count <= capacity else {
+            guard !refused.contains(streamID), queued + bytes.count <= capacity else {
+                refused.insert(streamID)
                 pending[streamID]!.droppedBytes += Int64(bytes.count)
                 if let sourceCursor {
                     pending[streamID]!.droppedCursor = max(pending[streamID]!.droppedCursor ?? 0, sourceCursor)
@@ -88,7 +93,7 @@ public final class LogIngress: @unchecked Sendable {
     public func drain() -> [(streamID: String, batch: Batch)] {
         lock.withLock {
             let result = order.compactMap { id in pending[id].map { (id, $0) } }
-            order = []; pending = [:]; queued = 0
+            order = []; pending = [:]; refused = []; queued = 0
             return result
         }
     }

@@ -339,7 +339,7 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
         argv: ["/usr/bin/id"], environment: ["LANG": "C"], cwd: "/tmp",
         user: "1000:1000")
     let digest = try spec.digest()
-    let nonce = String(repeating: "a", count: 32)
+    let nonce = ReconnectAuthenticator.makeNonce()
     let request = WorkerExecutionRequest(
         operation: "execution-start", runId: "run-execution", executionId: id,
         kind: .exec, requestDigest: digest, nonce: nonce,
@@ -355,7 +355,7 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
         JSONSerialization.jsonObject(with: responseData) as? [String: Any])
     let statusObject = try #require(responseObject["status"] as? [String: Any])
     #expect(statusObject["reason"] is NSNull && statusObject["exitCode"] is NSNull)
-    let queryNonce = String(repeating: "d", count: 32)
+    let queryNonce = ReconnectAuthenticator.makeNonce()
     let query = WorkerExecutionRequest(
         operation: "execution-query", runId: "run-execution", executionId: id,
         kind: .exec, requestDigest: digest, nonce: queryNonce,
@@ -371,7 +371,7 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
         WorkerExecutionResponse.self, from: queryResponseData)
     #expect(authenticator.verifyExecutionResponse(queryResponse, nonce: queryNonce))
     #expect(queryResponse.status.state == .running)
-    let cancelNonce = String(repeating: "f", count: 32)
+    let cancelNonce = ReconnectAuthenticator.makeNonce()
     let cancel = WorkerExecutionRequest(
         operation: "execution-cancel", runId: "run-execution", executionId: id,
         kind: .exec, requestDigest: digest, nonce: cancelNonce,
@@ -383,7 +383,7 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
         WorkerExecutionResponse.self, from: cancelResponseData)
     #expect(authenticator.verifyExecutionResponse(cancelResponse, nonce: cancelNonce))
     #expect(cancelResponse.status.reason == .signaled)
-    let tamperedNonce = String(repeating: "e", count: 32)
+    let tamperedNonce = ReconnectAuthenticator.makeNonce()
     let tamperedKind = WorkerExecutionRequest(
         operation: "execution-query", runId: "run-execution", executionId: id,
         kind: .primary, requestDigest: digest, nonce: tamperedNonce,
@@ -412,7 +412,7 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
     let id = UUID().uuidString.lowercased()
     let spec = WorkerExecutionSpec(argv: ["/bin/true"])
     let digest = try spec.digest()
-    let nonce = String(repeating: "b", count: 32)
+    let nonce = ReconnectAuthenticator.makeNonce()
     let request = WorkerExecutionRequest(
         operation: "execution-start", runId: "run-execution", executionId: id,
         kind: .exec, requestDigest: digest, nonce: nonce,
@@ -458,7 +458,7 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
     let id = UUID().uuidString.lowercased()
     let spec = WorkerExecutionSpec(argv: ["/bin/true"])
     let digest = try spec.digest()
-    let nonce = String(repeating: "c", count: 32)
+    let nonce = ReconnectAuthenticator.makeNonce()
     let request = WorkerExecutionRequest(
         operation: "execution-start", runId: "run-execution", executionId: id,
         kind: .exec, requestDigest: digest, nonce: nonce,

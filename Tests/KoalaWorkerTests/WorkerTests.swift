@@ -98,15 +98,16 @@ private actor AbsentBackend: VirtualMachineBackend {
 
 @Test func reconnectProofBindsRunOperationAndRejectsReplay() throws {
     let auth = try ReconnectAuthenticator(secret: Data(repeating: 7, count: 32), runID: "run-1")
-    let nonce = String(repeating: "a", count: 32)
+    let nonce = ReconnectAuthenticator.makeNonce()
     let request = WorkerControlRequest(
         operation: "status", runId: "run-1", nonce: nonce,
         proof: auth.proof(operation: "status", nonce: nonce))
     try auth.authenticate(request)
     #expect(throws: WorkerError.replayedNonce) { try auth.authenticate(request) }
+    let other = ReconnectAuthenticator.makeNonce()
     let forged = WorkerControlRequest(
-        operation: "stop", runId: "run-1", nonce: String(repeating: "b", count: 32),
-        proof: auth.proof(operation: "status", nonce: String(repeating: "b", count: 32)))
+        operation: "stop", runId: "run-1", nonce: other,
+        proof: auth.proof(operation: "status", nonce: other))
     #expect(throws: WorkerError.authenticationFailed) { try auth.authenticate(forged) }
 }
 
@@ -219,7 +220,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         backend: FakeBackend())
     _ = try await worker.start()
     let endpoint = WorkerControlEndpoint(worker: worker, authenticator: serverAuth)
-    let nonce = String(repeating: "d", count: 32)
+    let nonce = ReconnectAuthenticator.makeNonce()
     let request = WorkerControlRequest(
         operation: "status", runId: "run-1", nonce: nonce,
         proof: client.proof(operation: "status", nonce: nonce))
@@ -509,4 +510,49 @@ private actor AbsentBackend: VirtualMachineBackend {
     let plain = try ContainerizationVZBackend.executionConfiguration(
         executionID: id, profile: .lean, spec: spec)
     #expect(!plain.environmentVariables.contains { $0.hasPrefix("KOALA_SECRET_VARIABLES=") })
+}
+
+// W08C finding: replay protection had a lifetime cap of 4096 nonces, so a
+// run that answered the manager's 500 ms status polls for about an hour
+// refused every later request, including stop. Nonces now carry their issue
+// time and are remembered only within the replay window.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date(timeIntervalSince1970: 1_800_000_000)
+    var now: Date { lock.withLock { value } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { value += seconds } }
+}
+
+@Test func replayProtectionLastsForTheLifeOfARun() throws {
+    let clock = TestClock()
+    let auth = try ReconnectAuthenticator(
+        secret: Data(repeating: 7, count: 32), runID: "run-1", now: { clock.now })
+    func request(_ nonce: String) -> WorkerControlRequest {
+        WorkerControlRequest(operation: "status", runId: "run-1", nonce: nonce,
+                             proof: auth.proof(operation: "status", nonce: nonce))
+    }
+    // 75 simulated minutes of two requests a second: over twice the old cap.
+    for _ in 0..<9_000 {
+        try auth.authenticate(request(ReconnectAuthenticator.makeNonce(at: clock.now)))
+        clock.advance(0.5)
+    }
+    let stop = ReconnectAuthenticator.makeNonce(at: clock.now)
+    try auth.authenticate(WorkerControlRequest(
+        operation: "stop", runId: "run-1", nonce: stop, proof: auth.proof(operation: "stop", nonce: stop)))
+    // A replay inside the window is refused.
+    let fresh = request(ReconnectAuthenticator.makeNonce(at: clock.now))
+    try auth.authenticate(fresh)
+    clock.advance(60)
+    #expect(throws: WorkerError.replayedNonce) { try auth.authenticate(fresh) }
+    // Once the window has passed, the same request is refused for its age:
+    // forgetting a nonce never makes it acceptable again.
+    clock.advance(61)
+    #expect(throws: WorkerError.authenticationFailed) { try auth.authenticate(fresh) }
+    // Nonces from too far in the future, or without a time prefix, fail.
+    let future = ReconnectAuthenticator.makeNonce(at: clock.now + 121)
+    #expect(throws: WorkerError.authenticationFailed) { try auth.authenticate(request(future)) }
+    #expect(throws: WorkerError.authenticationFailed) {
+        try auth.authenticate(request(String(repeating: "z", count: 64)))
+    }
+    #expect(ReconnectAuthenticator.makeNonce() != ReconnectAuthenticator.makeNonce())
 }

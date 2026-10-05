@@ -149,7 +149,7 @@ private struct Report: Codable {
         }
         let server = try WorkerControlServer(inheritedListener: listener, endpoint: endpoint)
         let serving = Task { try await server.serveOne() }
-        let nonce = String(repeating: "c", count: 32)
+        let nonce = ReconnectAuthenticator.makeNonce()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         process.arguments = [

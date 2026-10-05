@@ -214,6 +214,7 @@ struct Manager {
                 await spool.flush()
                 _ = try? await projector.tick()
                 if ticks % 240 == 0 { _ = try? await spool.prune() }
+                if ticks % 8 == 0 { await lifecycle.checkLiveness() }
                 ticks += 1
                 try? await Task.sleep(for: .milliseconds(250))
             }

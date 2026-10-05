@@ -118,7 +118,7 @@ wait_exec() {
 }
 python3 - "$RUN/manager.json" <<'PY'
 import json, sys
-config = json.load(open(sys.argv[1])); config["logs"] = {"perRunMiB": 16, "totalMiB": 256}
+config = json.load(open(sys.argv[1])); config["logs"] = {"perRunMiB": 16, "totalMiB": 256, "completedRetentionHours": 24}
 json.dump(config, open(sys.argv[1], "w"), indent=2, sort_keys=True)
 PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"
@@ -148,26 +148,16 @@ script -q "$EVIDENCE/cli/events-tty.raw" "$KOALA" --socket "$SOCK" events >/dev/
 call err-conflict GET "/v1/events?cursor=AAAA"
 sqlite3 "$RUN/roots/state/state.sqlite3" 'SELECT max(sequence) FROM audit_events;' >"$EVIDENCE/high-water-before-prune.txt"
 
-# Short retention: new rows are pruned by the next prune pass, leaving a hole
-# in the middle that a full read must report as an event-gap.
-kill -TERM "$MANAGER_PID"; wait "$MANAGER_PID" 2>/dev/null || true; MANAGER_PID=""
-python3 - "$RUN/manager.json" <<'PY'
-import json, sys
-config = json.load(open(sys.argv[1])); config["logs"] = {"auditRetentionHours": 0}
-json.dump(config, open(sys.argv[1], "w"), indent=2, sort_keys=True)
-PY
-start_manager
+# A hole in the middle: two more transitions, then (manager stopped) their
+# rows are deleted as a retention prune would, then one more transition.
+# Fault injection: retention is uniform per manager, so a middle hole can
+# only come from a configuration change between rows.
 cli create-2 create -f "$RUN/full.json" --wait
 cli rm-2 rm full-box --wait --timeout 300
 sleep 3
 kill -TERM "$MANAGER_PID"; wait "$MANAGER_PID" 2>/dev/null || true; MANAGER_PID=""
-python3 - "$RUN/manager.json" <<'PY'
-import json, sys
-config = json.load(open(sys.argv[1])); config["logs"] = {"auditRetentionHours": 24}
-json.dump(config, open(sys.argv[1], "w"), indent=2, sort_keys=True)
-PY
-# The restarted manager prunes on its first loop pass; then one more
-# transition adds a retained row after the hole.
+sqlite3 "$RUN/roots/state/state.sqlite3" \
+  "DELETE FROM audit_events WHERE sequence > $(cat "$EVIDENCE/high-water-before-prune.txt");"
 start_manager
 sleep 2
 cli create-3 create -f "$RUN/full.json" --wait

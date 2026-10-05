@@ -131,6 +131,28 @@ public actor LifecycleManager {
         return try await stopLocked(request)
     }
 
+    /// Notices workers that died while their VM was idle (W08C). A run whose
+    /// worker is confirmed absent is reconciled to Failed (`WORKER_LOST`)
+    /// exactly as at startup. An uncertain lookup changes nothing, and a busy
+    /// VM is skipped until its operation ends.
+    @discardableResult
+    public func checkLiveness() async -> [String] {
+        guard let inventory = try? await store.recoveryInventory() else { return [] }
+        var reconciled: [String] = []
+        for item in inventory where [.running, .degraded].contains(item.vm.observedState) {
+            guard !busyVMs.contains(item.vm.id), (readers[item.vm.id] ?? 0) == 0 else { continue }
+            guard case .confirmedAbsent = await runtime.locate(item) else { continue }
+            guard (try? enter(item.vm.id)) != nil else { continue }
+            defer { leave(item.vm.id) }
+            // Re-read under the hold: the run may have changed meanwhile.
+            guard let current = try? await store.recoveryInventory().first(where: {
+                $0.run.id == item.run.id && [.running, .degraded].contains($0.vm.observedState)
+            }) else { continue }
+            if (try? await reconcile(current)) != nil { reconciled.append(current.vm.id) }
+        }
+        return reconciled
+    }
+
     public func installOutputDrainer(_ drainer: any TerminalOutputDraining) {
         outputDrainer = drainer
     }

@@ -292,8 +292,9 @@ private func run(
     let elapsed = start.duration(to: .now)
     // The result below proves the 20 ms deadline won over the responder's
     // 250 ms result. Keep only a generous wall-clock liveness ceiling here:
-    // a full package run can deschedule both racing tasks under host load.
-    #expect(elapsed < .seconds(2))
+    // a full package run can deschedule both racing tasks under host load
+    // (W08C: 2.8–3.1 s observed with Spotlight indexing at full CPU).
+    #expect(elapsed < .seconds(10))
     #expect(report.actions.first?.result == .terminationUncertain)
     #expect(try await store.resourceReservations().runs.count == 1)
 }

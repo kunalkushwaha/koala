@@ -5,13 +5,30 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
     private let secret: SymmetricKey
     private let runID: String
     private let lock = NSLock()
-    private var used: Set<String> = []
+    /// Nonces seen within the replay window, with their issue time (ms).
+    private var used: [String: Int64] = [:]
+    private let now: @Sendable () -> Date
 
-    public init(secret: Data, runID: String) throws {
+    /// A request nonce is accepted only within this distance of its issue
+    /// time; older nonces are forgotten, so the replay set stays bounded by
+    /// the request rate instead of filling up over a long-lived run.
+    public static let replayWindowMilliseconds: Int64 = 120_000
+    static let maximumNoncesInWindow = 16_384
+
+    /// A fresh request nonce: 16 hex digits of issue time in Unix
+    /// milliseconds, then 48 random hex digits. The proof covers it whole.
+    public static func makeNonce(at date: Date = Date()) -> String {
+        let millis = UInt64(max(0, (date.timeIntervalSince1970 * 1000).rounded(.down)))
+        var random = SystemRandomNumberGenerator()
+        let tail = (0..<3).map { _ in String(format: "%016llx", random.next() as UInt64) }.joined()
+        return String(format: "%016llx", millis) + tail
+    }
+
+    public init(secret: Data, runID: String, now: @escaping @Sendable () -> Date = { Date() }) throws {
         guard (32...128).contains(secret.count) else {
             throw WorkerError.invalidBootstrap("authentication secret length")
         }
-        self.secret = SymmetricKey(data: secret); self.runID = runID
+        self.secret = SymmetricKey(data: secret); self.runID = runID; self.now = now
     }
 
     public func proof(operation: String, nonce: String) -> String {
@@ -55,11 +72,7 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
                   proofBytes, authenticating: message, using: secret) else {
             throw WorkerError.authenticationFailed
         }
-        try lock.withLock {
-            guard !used.contains(request.nonce) else { throw WorkerError.replayedNonce }
-            guard used.count < 4096 else { throw WorkerError.authenticationFailed }
-            used.insert(request.nonce)
-        }
+        try reserveNonce(request.nonce)
     }
 
     public func executionProof(
@@ -95,11 +108,7 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
                 proofBytes, authenticating: Data(value.utf8), using: secret) else {
             throw WorkerError.authenticationFailed
         }
-        try lock.withLock {
-            guard !used.contains(request.nonce) else { throw WorkerError.replayedNonce }
-            guard used.count < 4096 else { throw WorkerError.authenticationFailed }
-            used.insert(request.nonce)
-        }
+        try reserveNonce(request.nonce)
     }
 
     public func streamAttachProof(
@@ -265,11 +274,21 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
             "\(request.maxTotalBytes)\n\(request.maxEntryBytes)\n\(request.nonce)"
     }
 
+    /// Replay protection: the nonce's issue time must be within the window
+    /// of now, and the nonce unseen within the window. Expired entries are
+    /// dropped first, so a long-lived run never exhausts the set (W08C).
     private func reserveNonce(_ nonce: String) throws {
+        guard nonce.utf8.count >= 32, let issued = Int64(nonce.prefix(16), radix: 16) else {
+            throw WorkerError.authenticationFailed
+        }
+        let current = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
+        let window = Self.replayWindowMilliseconds
+        guard abs(current - issued) <= window else { throw WorkerError.authenticationFailed }
         try lock.withLock {
-            guard !used.contains(nonce) else { throw WorkerError.replayedNonce }
-            guard used.count < 4096 else { throw WorkerError.authenticationFailed }
-            used.insert(nonce)
+            used = used.filter { current - $0.value <= window }
+            guard used[nonce] == nil else { throw WorkerError.replayedNonce }
+            guard used.count < Self.maximumNoncesInWindow else { throw WorkerError.authenticationFailed }
+            used[nonce] = issued
         }
     }
 

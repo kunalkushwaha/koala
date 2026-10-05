@@ -47,8 +47,7 @@ public struct UnixWorkerExecutionClient: WorkerExecutionCommunicating, Sendable 
     ) async throws -> WorkerExecutionStatus {
         let authenticator = try ReconnectAuthenticator(
             secret: handle.reconnectSecret, runID: handle.runID)
-        let nonce = (UUID().uuidString + UUID().uuidString)
-            .lowercased().replacingOccurrences(of: "-", with: "")
+        let nonce = ReconnectAuthenticator.makeNonce()
         let proof = authenticator.executionProof(
             operation: operation, executionID: executionID,
             kind: kind, requestDigest: requestDigest, nonce: nonce)

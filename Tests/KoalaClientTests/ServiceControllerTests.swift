@@ -165,3 +165,12 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     #expect(try CLIArguments.parse(["events", "--vm", "box", "--follow"]).vm == "box")
     #expect(throws: CLIUsageError.self) { _ = try CLIArguments.parse(["list", "--vm", "box"]) }
 }
+
+// W08C finding: `koala logs <id> --run <run>` must work after a disposable VM
+// is deleted; only a canonical VM ID (never a name) can address it then.
+@Test func deletedVMLogsAreAddressedOnlyByCanonicalID() {
+    #expect(LogTarget.isVMID("5ed0549a-a980-4538-8bed-09151cb12301"))
+    #expect(!LogTarget.isVMID("5ED0549A-A980-4538-8BED-09151CB12301"))
+    #expect(!LogTarget.isVMID("noisy-job"))
+    #expect(!LogTarget.isVMID("5ed0549a-a980-4538-8bed-09151cb1230"))
+}

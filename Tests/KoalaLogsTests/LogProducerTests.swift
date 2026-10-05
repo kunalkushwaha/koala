@@ -216,6 +216,24 @@ private extension FileHandle {
     #expect(drained["t"] == [.sourceGap(through: 10_000)])
 }
 
+// W08C finding: after a refused offer, a smaller later chunk that fits must
+// not be queued, or the drop gap (written after the queued output) would sit
+// after bytes produced later and a retained run would silently skip data.
+@Test func refusalIsStickyUntilDrainSoLossStaysContiguous() {
+    let ingress = LogIngress(capacityBytes: 10)
+    #expect(ingress.offer(streamID: "s", bytes: Data(repeating: 1, count: 8), sourceCursor: 1))
+    #expect(!ingress.offer(streamID: "s", bytes: Data(repeating: 2, count: 5), sourceCursor: 2))
+    #expect(!ingress.offer(streamID: "s", bytes: Data(repeating: 3, count: 1), sourceCursor: 3))
+    // Another stream is unaffected by s's refusal.
+    #expect(ingress.offer(streamID: "t", bytes: Data(repeating: 4, count: 2), sourceCursor: 1))
+    let drained = Dictionary(uniqueKeysWithValues: ingress.drain().map { ($0.streamID, $0.batch) })
+    #expect(drained["s"]?.items == [.bytes(Data(repeating: 1, count: 8), cursor: 1)])
+    #expect(drained["s"]?.droppedBytes == 6 && drained["s"]?.droppedCursor == 3)
+    #expect(drained["t"]?.items == [.bytes(Data(repeating: 4, count: 2), cursor: 1)])
+    // After a drain the stream is accepted again.
+    #expect(ingress.offer(streamID: "s", bytes: Data(repeating: 5, count: 1), sourceCursor: 4))
+}
+
 @Test func stateV10MatchesFrozenContract() throws {
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()

@@ -52,7 +52,17 @@ struct DaemonConfiguration: Decodable {
                 throw DaemonError.configuration("unknown field logs.\(unknown)")
             }
         }
-        let value = try JSONDecoder().decode(DaemonConfiguration.self, from: data)
+        let value: DaemonConfiguration
+        do { value = try JSONDecoder().decode(DaemonConfiguration.self, from: data) }
+        catch let error as DaemonError { throw error }
+        catch DecodingError.keyNotFound(let key, let context) {
+            let path = (context.codingPath + [key]).map(\.stringValue).joined(separator: ".")
+            throw DaemonError.configuration("missing field \(path)")
+        } catch DecodingError.typeMismatch(_, let context) {
+            throw DaemonError.configuration("wrong type at \(context.codingPath.map(\.stringValue).joined(separator: "."))")
+        } catch {
+            throw DaemonError.configuration("unreadable document")
+        }
         guard value.schemaVersion == 1 else { throw DaemonError.configuration("schemaVersion") }
         for path in [value.stateRoot, value.storageRoot, value.runtimeRoot, value.artifactRoot,
                      value.scratchRoot, value.imageExtractor] + [value.socket].compactMap({ $0 })
@@ -74,36 +84,37 @@ struct DaemonConfiguration: Decodable {
                 perRunBytes: Int64(settings.perRunMiB) << 20, totalBytes: Int64(settings.totalMiB) << 20,
                 segmentBytes: 1 << 20, ingressBytes: 1 << 20,
                 completedRetention: TimeInterval(settings.completedRetentionHours) * 3_600,
-                auditRetention: TimeInterval(settings.auditRetentionHours) * 3_600, auditRateLimit: 60)
+                auditRetention: TimeInterval(settings.completedRetentionHours) * 3_600, auditRateLimit: 60)
         } catch {
             throw DaemonError.configuration("logs bounds (perRunMiB >= 2, totalMiB >= perRunMiB)")
         }
     }
 }
 
+/// The `logs` object of the documented daemon settings
+/// (docs/configuration.md, W07A): all three keys are required when present.
+/// Audit rows follow the completed-run retention.
 struct LogSettings: Decodable {
     var perRunMiB = 16
     var totalMiB = 256
     var completedRetentionHours = 24
-    var auditRetentionHours = 24
 
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case perRunMiB, totalMiB, completedRetentionHours, auditRetentionHours
+        case perRunMiB, totalMiB, completedRetentionHours
     }
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        func bounded(_ key: CodingKeys, _ fallback: Int, _ range: ClosedRange<Int>) throws -> Int {
-            let value = try values.decodeIfPresent(Int.self, forKey: key) ?? fallback
+        func bounded(_ key: CodingKeys, _ range: ClosedRange<Int>) throws -> Int {
+            let value = try values.decode(Int.self, forKey: key)
             guard range.contains(value) else { throw DaemonError.configuration("logs.\(key.rawValue)") }
             return value
         }
-        perRunMiB = try bounded(.perRunMiB, 16, 2...4_096)
-        totalMiB = try bounded(.totalMiB, 256, 2...65_536)
-        completedRetentionHours = try bounded(.completedRetentionHours, 24, 0...8_760)
-        auditRetentionHours = try bounded(.auditRetentionHours, 24, 0...8_760)
+        perRunMiB = try bounded(.perRunMiB, 2...4_096)
+        totalMiB = try bounded(.totalMiB, 2...65_536)
+        completedRetentionHours = try bounded(.completedRetentionHours, 1...8_760)
     }
 }
 

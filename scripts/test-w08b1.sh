@@ -118,7 +118,7 @@ wait_exec() {
 }
 python3 - "$RUN/manager.json" <<'PY'
 import json, sys
-config = json.load(open(sys.argv[1])); config["logs"] = {"perRunMiB": 16, "totalMiB": 256}
+config = json.load(open(sys.argv[1])); config["logs"] = {"perRunMiB": 16, "totalMiB": 256, "completedRetentionHours": 24}
 json.dump(config, open(sys.argv[1], "w"), indent=2, sort_keys=True)
 PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"

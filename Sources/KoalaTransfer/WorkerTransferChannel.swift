@@ -187,8 +187,7 @@ public struct WorkerTransferChannelOpener: TransferChannelOpening {
         guard target.runID == transfer.runID else { throw FileTransferServiceError.staleRun }
         let authenticator = try ReconnectAuthenticator(
             secret: target.reconnectSecret, runID: target.runID)
-        let nonce = (UUID().uuidString + UUID().uuidString).lowercased()
-            .replacingOccurrences(of: "-", with: "")
+        let nonce = ReconnectAuthenticator.makeNonce()
         var request = WorkerTransferAttachRequest(
             runId: target.runID, transferId: transfer.id, direction: direction,
             guestPath: transfer.guestPath, replacement: transfer.replacement.rawValue,

@@ -99,7 +99,7 @@ private struct Evidence: Encodable {
 
         let secret = Data(repeating: 0x51, count: 32)
         let authenticator = try ReconnectAuthenticator(secret: secret, runID: runID)
-        let nonce = String(repeating: "d", count: 32)
+        let nonce = ReconnectAuthenticator.makeNonce()
         let request = WorkerStreamAttachRequest(
             runId: runID, executionId: executionID, afterSequence: nil,
             wantsWrite: false, nonce: nonce,

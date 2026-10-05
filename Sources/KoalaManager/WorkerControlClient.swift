@@ -19,8 +19,7 @@ public struct UnixWorkerControlClient: WorkerControlCommunicating, Sendable {
     ) async throws -> WorkerControlResponse {
         let authenticator = try ReconnectAuthenticator(
             secret: handle.reconnectSecret, runID: handle.runID)
-        let nonce = (UUID().uuidString + UUID().uuidString)
-            .lowercased().replacingOccurrences(of: "-", with: "")
+        let nonce = ReconnectAuthenticator.makeNonce()
         let request = WorkerControlRequest(
             operation: operation, runId: handle.runID, nonce: nonce,
             proof: authenticator.proof(operation: operation, nonce: nonce))

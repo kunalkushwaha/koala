@@ -1,126 +1,159 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1120" viewBox="0 0 1500 1120" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1300" viewBox="0 0 1500 1300" role="img" aria-labelledby="title desc">
 <title id="title">Koala architecture</title>
-<desc id="desc">A Swift CLI and future SDKs use a private local API to a Swift manager. Each VM has a Swift worker and an isolated network session. Network helpers may be dedicated or shared after measurement. ARM64 Linux guests have their own kernel. Network traffic passes through host policy. GPU services are future work.</desc>
-<defs>
-  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#49647f"/></marker>
-  <marker id="dataArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#00897b"/></marker>
-</defs>
-<rect width="1500" height="1120" fill="#f7f9fc"/>
+<desc id="desc">The koala CLI talks to a per-user koala-manager, run by a launchd LaunchAgent, over a private Unix socket. The manager keeps state, pulls images through a sandboxed extractor, reads secrets and registry logins from the login keychain, and spawns, for each running VM, a sandboxed Swift worker and a dedicated Go network helper. The worker runs an ARM64 Linux guest; full-profile executions run through a guest broker in systemd's namespaces. Guest traffic leaves only through the helper's policy. A developer host service is a pattern reached through a host-service grant. GPU services are future work.</desc>
+<rect width="1500" height="1300" fill="#f7f9fc"/>
 <style>
  text { font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif; }
  .title { font-size:34px; font-weight:700; fill:#172c43; }
  .subtitle { font-size:17px; fill:#52677b; }
- .heading { font-size:22px; font-weight:650; fill:#17304b; }
- .body { font-size:16px; fill:#465d72; }
+ .heading { font-size:21px; font-weight:650; fill:#17304b; }
+ .body { font-size:15px; fill:#465d72; }
  .small { font-size:14px; fill:#52677b; }
  .eyebrow { font-size:13px; font-weight:700; letter-spacing:1.5px; fill:#476889; }
  .label { font-size:14px; fill:#334f6b; }
 </style>
-<text x="60" y="48" class="eyebrow" text-anchor="start">KOALA  /  PROPOSED v0.1</text>
+<text x="60" y="48" class="eyebrow" text-anchor="start">KOALA  /  v0.1 AS BUILT</text>
 <text x="60" y="94" class="title" text-anchor="start">A separate Linux VM for each developer environment</text>
-<text x="60" y="124" class="subtitle" text-anchor="start">macOS 26+ · Apple silicon · Swift runtime and CLI · host-enforced access policy</text>
-<rect x="60" y="460" width="940" height="575" rx="22" fill="#edf3fb" stroke="#bacde2" stroke-width="1.8"/>
-<text x="85" y="490" class="eyebrow" text-anchor="start">REPEATED FOR EACH RUNNING VM</text>
-<rect x="95" y="750" width="870" height="250" rx="18" fill="#e8f6f1" stroke="#49a792" stroke-width="2"/>
-<text x="120" y="784" class="eyebrow" text-anchor="start">VM TRUST BOUNDARY  /  UNTRUSTED ARM64 LINUX GUEST</text>
-<polyline points="585,242 585,300" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="585.0,300.0 580.5,289.0 589.5,289.0" fill="#49647f"/>
-<text x="602" y="278" class="label" text-anchor="start">Private Unix socket</text>
-<polyline points="975,242 975,269 850,269 850,300" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="7 6"/>
-<polygon points="850.0,300.0 845.5,289.0 854.5,289.0" fill="#49647f"/>
-<polyline points="1300,242 1300,300" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="1300.0,300.0 1295.5,289.0 1304.5,289.0" fill="#49647f"/>
-<polyline points="470,350 405,350" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="405.0,350.0 416.0,345.5 416.0,354.5" fill="#49647f"/>
-<polygon points="470.0,350.0 459.0,354.5 459.0,345.5" fill="#49647f"/>
-<polyline points="920,350 1030,350" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="1030.0,350.0 1019.0,354.5 1019.0,345.5" fill="#49647f"/>
-<polyline points="590,410 590,438 302,438 302,525" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="302.0,525.0 297.5,514.0 306.5,514.0" fill="#49647f"/>
-<text x="340" y="430" class="label" text-anchor="start">Worker IPC</text>
-<polyline points="505,585 555,585" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="555.0,585.0 544.0,589.5 544.0,580.5" fill="#49647f"/>
-<polyline points="300,645 300,750" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="300.0,750.0 295.5,739.0 304.5,739.0" fill="#49647f"/>
-<polygon points="300.0,645.0 304.5,656.0 295.5,656.0" fill="#49647f"/>
-<text x="115" y="702" class="label" text-anchor="start">VZ runtime + vsock RPC</text>
-<polyline points="765,645 765,750" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="765.0,750.0 760.5,739.0 769.5,739.0" fill="#00897b"/>
-<polygon points="765.0,645.0 769.5,656.0 760.5,656.0" fill="#00897b"/>
-<text x="605" y="702" class="label" text-anchor="start">Virtio-net datagrams</text>
-<polyline points="965,585 1070,585" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="1070.0,585.0 1059.0,589.5 1059.0,580.5" fill="#00897b"/>
-<polygon points="965.0,585.0 976.0,580.5 976.0,589.5" fill="#00897b"/>
-<text x="965" y="572" class="label" text-anchor="start">Checked flows</text>
-<rect x="470" y="166" width="275" height="76" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
-<text x="492" y="200" class="heading" text-anchor="start">koala CLI</text>
-<text x="492" y="227" class="body" text-anchor="start">Swift · interactive and CI</text>
-<rect x="830" y="166" width="290" height="76" rx="14" fill="#fffaf0" stroke="#d9bf85" stroke-width="1.5" stroke-dasharray="7 5"/>
-<text x="852" y="200" class="heading" text-anchor="start">Future SDKs</text>
-<text x="852" y="227" class="body" text-anchor="start">Same versioned local API</text>
-<rect x="1190" y="166" width="270" height="76" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
-<text x="1212" y="200" class="heading" text-anchor="start">OCI registries</text>
-<text x="1212" y="227" class="body" text-anchor="start">Public and private</text>
-<rect x="60" y="300" width="345" height="110" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
-<text x="82" y="334" class="heading" text-anchor="start">Durable store</text>
-<text x="82" y="361" class="body" text-anchor="start">SQLite · images · private disks</text>
-<text x="82" y="384" class="body" text-anchor="start">Volumes · logs · runtime bundles</text>
-<rect x="470" y="300" width="450" height="110" rx="14" fill="#e6efff" stroke="#91b2e0" stroke-width="1.5"/>
-<text x="492" y="334" class="heading" text-anchor="start">koalad  /  Swift manager</text>
-<text x="492" y="361" class="body" text-anchor="start">Lifecycle · grants · admission · operations</text>
-<text x="492" y="384" class="body" text-anchor="start">Per-user service; no guest code execution</text>
-<rect x="1030" y="300" width="430" height="110" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
-<text x="1052" y="334" class="heading" text-anchor="start">Image preparation</text>
-<text x="1052" y="361" class="body" text-anchor="start">Verify OCI content and prepare ext4</text>
-<text x="1052" y="384" class="body" text-anchor="start">Restricted helper; pinned runtime bundles</text>
-<rect x="95" y="525" width="410" height="120" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
-<text x="117" y="559" class="heading" text-anchor="start">koala-vm  /  Swift worker</text>
-<text x="117" y="586" class="body" text-anchor="start">One VZVirtualMachine per process</text>
-<text x="117" y="609" class="body" text-anchor="start">Granted disks and directories only</text>
-<text x="117" y="632" class="body" text-anchor="start">Guest control, console and I/O</text>
-<rect x="555" y="525" width="410" height="120" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
-<text x="577" y="559" class="heading" text-anchor="start">Network session</text>
-<text x="577" y="586" class="body" text-anchor="start">Go backend · isolated stack + policy</text>
-<text x="577" y="609" class="body" text-anchor="start">Helper: dedicated or shared after tests</text>
-<text x="577" y="632" class="body" text-anchor="start">Policy edits require stop/restart</text>
-<rect x="1070" y="525" width="390" height="120" rx="14" fill="#ffffff" stroke="#73b9ab" stroke-width="1.5"/>
-<text x="1092" y="559" class="heading" text-anchor="start">Authorized destinations</text>
-<text x="1092" y="586" class="body" text-anchor="start">Internet default; host/LAN need grants</text>
-<text x="1092" y="609" class="body" text-anchor="start">Peer-VM channels deferred</text>
-<text x="1092" y="632" class="body" text-anchor="start">Published ports default to localhost</text>
-<rect x="120" y="825" width="365" height="110" rx="14" fill="#ffffff" stroke="#a0cbbf" stroke-width="1.5"/>
-<text x="142" y="859" class="heading" text-anchor="start">Linux init and guest agent</text>
-<text x="142" y="886" class="body" text-anchor="start">Lean init or systemd + agent</text>
-<text x="142" y="909" class="body" text-anchor="start">Bounded RPC; host distrusts responses</text>
-<rect x="535" y="825" width="405" height="110" rx="14" fill="#ffffff" stroke="#a0cbbf" stroke-width="1.5"/>
-<text x="557" y="859" class="heading" text-anchor="start">Developer workload</text>
-<text x="557" y="886" class="body" text-anchor="start">Lean OCI or full systemd/Docker</text>
-<text x="557" y="909" class="body" text-anchor="start">Disposable job or persistent VM</text>
-<polyline points="485,875 535,875" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="535.0,875.0 524.0,879.5 524.0,870.5" fill="#00897b"/>
-<text x="120" y="972" class="small" text-anchor="start">Own kernel · immutable base image · private writable disk · explicit volumes and shares</text>
-<polyline points="1265,645 1265,700" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="1265.0,700.0 1260.5,689.0 1269.5,689.0" fill="#49647f"/>
-<text x="1280" y="679" class="label" text-anchor="start">Explicit service grant</text>
-<rect x="1070" y="700" width="390" height="126" rx="14" fill="#ffffff" stroke="#73b9ab" stroke-width="1.5"/>
-<text x="1092" y="734" class="heading" text-anchor="start">Developer host broker</text>
-<text x="1092" y="761" class="body" text-anchor="start">Credentials stay on macOS</text>
-<text x="1092" y="784" class="body" text-anchor="start">Only permitted service operations</text>
-<text x="1092" y="807" class="body" text-anchor="start">Scoped results returned to the guest</text>
-<rect x="1070" y="865" width="390" height="126" rx="14" fill="#fffaf0" stroke="#d9bf85" stroke-width="1.5" stroke-dasharray="7 5"/>
-<text x="1092" y="899" class="heading" text-anchor="start">Future GPU host service</text>
-<text x="1092" y="926" class="body" text-anchor="start">Explicit per-VM capability grants</text>
-<text x="1092" y="949" class="body" text-anchor="start">GPU execution occurs outside the VM</text>
-<text x="1092" y="972" class="body" text-anchor="start">No direct GPU passthrough required</text>
-<text x="1075" y="1027" class="small" text-anchor="start">Design proposal; performance unmeasured.</text>
-<polyline points="65,1080 107,1080" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="107.0,1080.0 96.0,1084.5 96.0,1075.5" fill="#49647f"/>
-<text x="121" y="1085" class="small" text-anchor="start">Control / resource flow</text>
-<polyline points="340,1080 382,1080" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
-<polygon points="382.0,1080.0 371.0,1084.5 371.0,1075.5" fill="#00897b"/>
-<text x="396" y="1085" class="small" text-anchor="start">Guest network / data flow</text>
-<polyline points="675,1080 717,1080" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="7 6"/>
-<polygon points="717.0,1080.0 706.0,1084.5 706.0,1075.5" fill="#49647f"/>
-<text x="731" y="1085" class="small" text-anchor="start">Deferred capability</text>
-<text x="1460" y="1085" class="small" text-anchor="end">Architecture overview · 2026-10-02</text>
+<text x="60" y="124" class="subtitle" text-anchor="start">macOS 26+ · Apple silicon · Swift CLI, manager and worker · Go network helper · host-enforced policy</text>
+<rect x="60" y="600" width="990" height="610" rx="22" fill="#edf3fb" stroke="#bacde2" stroke-width="1.8"/>
+<text x="85" y="1196" class="eyebrow" text-anchor="start">REPEATED FOR EACH RUNNING VM</text>
+<rect x="95" y="860" width="920" height="310" rx="18" fill="#e8f6f1" stroke="#49a792" stroke-width="2"/>
+<text x="200" y="892" class="eyebrow" text-anchor="start">VM TRUST BOUNDARY  /  UNTRUSTED ARM64 LINUX GUEST</text>
+<polyline points="187,236 187,262 470,262 470,300" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="470.0,300.0 465.5,289.0 474.5,289.0" fill="#49647f"/>
+<text x="200" y="255" class="label" text-anchor="start">Runs on demand</text>
+<polyline points="540,236 540,300" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="540.0,300.0 535.5,289.0 544.5,289.0" fill="#49647f"/>
+<text x="552" y="278" class="label" text-anchor="start">HTTP + WebSocket, private socket</text>
+<polyline points="595,198 620,198" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="620.0,198.0 609.0,202.5 609.0,193.5" fill="#49647f"/>
+<polyline points="1027,236 1027,270 900,270 900,300" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<polygon points="900.0,300.0 895.5,289.0 904.5,289.0" fill="#49647f"/>
+<polyline points="1320,236 1320,280 940,280 940,300" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="940.0,300.0 935.5,289.0 944.5,289.0" fill="#49647f"/>
+<text x="1332" y="262" class="label" text-anchor="start">Pulls over TLS</text>
+<polyline points="440,360 390,360" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="390.0,360.0 401.0,355.5 401.0,364.5" fill="#49647f"/>
+<polygon points="440.0,360.0 429.0,364.5 429.0,355.5" fill="#49647f"/>
+<polyline points="960,360 1010,360" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="1010.0,360.0 999.0,364.5 999.0,355.5" fill="#49647f"/>
+<polygon points="960.0,360.0 971.0,355.5 971.0,364.5" fill="#49647f"/>
+<polyline points="960,400 985,400 985,520 1010,520" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="1010.0,520.0 999.0,524.5 999.0,515.5" fill="#49647f"/>
+<polyline points="225,420 225,680" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="225.0,680.0 220.5,669.0 229.5,669.0" fill="#49647f"/>
+<text x="237" y="545" class="label" text-anchor="start">Per-run disk clones,</text>
+<text x="237" y="565" class="label" text-anchor="start">volumes</text>
+<polyline points="470,420 470,680" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="470.0,680.0 465.5,669.0 474.5,669.0" fill="#49647f"/>
+<text x="482" y="525" class="label" text-anchor="start">Spawns in sandbox;</text>
+<text x="482" y="545" class="label" text-anchor="start">run sockets; secrets</text>
+<text x="482" y="565" class="label" text-anchor="start">on a private pipe</text>
+<polyline points="800,420 800,680" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="800.0,680.0 795.5,669.0 804.5,669.0" fill="#49647f"/>
+<text x="812" y="545" class="label" text-anchor="start">Spawns per run;</text>
+<text x="812" y="565" class="label" text-anchor="start">fixed policy</text>
+<polyline points="160,810 160,925" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="160.0,925.0 155.5,914.0 164.5,914.0" fill="#49647f"/>
+<polygon points="160.0,810.0 164.5,821.0 155.5,821.0" fill="#49647f"/>
+<text x="172" y="845" class="label" text-anchor="start">vsock control, I/O, secrets</text>
+<polyline points="960,810 960,925" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="960.0,925.0 955.5,914.0 964.5,914.0" fill="#00897b"/>
+<polygon points="960.0,810.0 964.5,821.0 955.5,821.0" fill="#00897b"/>
+<text x="830" y="845" class="label" text-anchor="start">Virtio-net frames</text>
+<polyline points="1005,745 1110,745" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="1110.0,745.0 1099.0,749.5 1099.0,740.5" fill="#00897b"/>
+<polygon points="1005.0,745.0 1016.0,740.5 1016.0,749.5" fill="#00897b"/>
+<text x="1012" y="733" class="label" text-anchor="start">Checked flows</text>
+<polyline points="1285,810 1285,865" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="1285.0,865.0 1280.5,854.0 1289.5,854.0" fill="#00897b"/>
+<text x="1297" y="843" class="label" text-anchor="start">Host-service grant</text>
+<rect x="60" y="160" width="255" height="76" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="80" y="192" class="heading" text-anchor="start">launchd</text>
+<text x="80" y="217" class="body" text-anchor="start">LaunchAgent dev.koala.manager</text>
+<rect x="340" y="160" width="255" height="76" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="360" y="192" class="heading" text-anchor="start">koala CLI</text>
+<text x="360" y="217" class="body" text-anchor="start">Swift · interactive and CI</text>
+<rect x="620" y="160" width="255" height="76" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="640" y="192" class="heading" text-anchor="start">koala-transfer</text>
+<text x="640" y="217" class="body" text-anchor="start">Host file I/O for cp</text>
+<rect x="900" y="160" width="255" height="76" rx="14" fill="#fffaf0" stroke="#d9bf85" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="920" y="192" class="heading" text-anchor="start">Future SDKs</text>
+<text x="920" y="217" class="body" text-anchor="start">Same versioned local API</text>
+<rect x="1180" y="160" width="280" height="76" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="1200" y="192" class="heading" text-anchor="start">OCI registries</text>
+<text x="1200" y="217" class="body" text-anchor="start">Public and private</text>
+<rect x="60" y="300" width="330" height="120" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="80" y="332" class="heading" text-anchor="start">Durable store</text>
+<text x="80" y="357" class="body" text-anchor="start">SQLite state · disks · volumes</text>
+<text x="80" y="379" class="body" text-anchor="start">Images · runtime bundles</text>
+<text x="80" y="401" class="body" text-anchor="start">Logs and audit events</text>
+<rect x="440" y="300" width="520" height="120" rx="14" fill="#e6efff" stroke="#91b2e0" stroke-width="1.5"/>
+<text x="460" y="332" class="heading" text-anchor="start">koala-manager  /  Swift manager</text>
+<text x="460" y="357" class="body" text-anchor="start">API · state · admission · image pulls</text>
+<text x="460" y="379" class="body" text-anchor="start">Resolves secrets; supervises workers and helpers</text>
+<text x="460" y="401" class="body" text-anchor="start">Never runs guest code on macOS</text>
+<rect x="1010" y="300" width="450" height="120" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="1030" y="332" class="heading" text-anchor="start">Login keychain</text>
+<text x="1030" y="357" class="body" text-anchor="start">Named secrets and registry logins</text>
+<text x="1030" y="379" class="body" text-anchor="start">Calls bounded; approval prompt is retryable</text>
+<rect x="1010" y="460" width="450" height="110" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="1030" y="492" class="heading" text-anchor="start">koala-image-extractor</text>
+<text x="1030" y="517" class="body" text-anchor="start">App Sandbox · no network or Keychain</text>
+<text x="1030" y="539" class="body" text-anchor="start">Writes only preopened outputs</text>
+<rect x="95" y="680" width="410" height="130" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="115" y="712" class="heading" text-anchor="start">Worker  /  koala-manager worker</text>
+<text x="115" y="737" class="body" text-anchor="start">One VZVirtualMachine · Seatbelt profile</text>
+<text x="115" y="759" class="body" text-anchor="start">Disk clones and granted VirtioFS shares</text>
+<text x="115" y="781" class="body" text-anchor="start">Secrets delivered before ready</text>
+<rect x="595" y="680" width="410" height="130" rx="14" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="615" y="712" class="heading" text-anchor="start">koala-net  /  Go + gVisor</text>
+<text x="615" y="737" class="body" text-anchor="start">One dedicated helper per VM (F07)</text>
+<text x="615" y="759" class="body" text-anchor="start">Policy fixed at start</text>
+<text x="615" y="781" class="body" text-anchor="start">Egress suspended when routes are uncertain</text>
+<rect x="1110" y="680" width="350" height="130" rx="14" fill="#ffffff" stroke="#73b9ab" stroke-width="1.5"/>
+<text x="1130" y="712" class="heading" text-anchor="start">Authorized destinations</text>
+<text x="1130" y="737" class="body" text-anchor="start">Internet by default</text>
+<text x="1130" y="759" class="body" text-anchor="start">Host services and LAN need grants</text>
+<text x="1130" y="781" class="body" text-anchor="start">Published ports: loopback default</text>
+<rect x="120" y="925" width="260" height="112" rx="14" fill="#ffffff" stroke="#a0cbbf" stroke-width="1.5"/>
+<text x="140" y="957" class="heading" text-anchor="start">Guest agent</text>
+<text x="140" y="982" class="body" text-anchor="start">vminitd; host-initiated</text>
+<text x="140" y="1004" class="body" text-anchor="start">Lean: init · full: systemd unit</text>
+<rect x="425" y="925" width="260" height="112" rx="14" fill="#ffffff" stroke="#a0cbbf" stroke-width="1.5"/>
+<text x="445" y="957" class="heading" text-anchor="start">koala-host-exec</text>
+<text x="445" y="982" class="body" text-anchor="start">Full profile broker (W01D)</text>
+<text x="445" y="1004" class="body" text-anchor="start">Execs in systemd namespaces</text>
+<rect x="730" y="925" width="260" height="112" rx="14" fill="#ffffff" stroke="#a0cbbf" stroke-width="1.5"/>
+<text x="750" y="957" class="heading" text-anchor="start">Workload</text>
+<text x="750" y="982" class="body" text-anchor="start">Lean OCI or systemd + Docker</text>
+<text x="750" y="1004" class="body" text-anchor="start">Secrets: tmpfs file or env</text>
+<polyline points="380,981 425,981" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="425.0,981.0 414.0,985.5 414.0,976.5" fill="#49647f"/>
+<text x="388" y="970" class="label" text-anchor="start">Full</text>
+<polyline points="685,981 730,981" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="730.0,981.0 719.0,985.5 719.0,976.5" fill="#49647f"/>
+<polyline points="250,1037 250,1070 860,1070 860,1037" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="860.0,1037.0 864.5,1048.0 855.5,1048.0" fill="#49647f"/>
+<text x="330" y="1092" class="label" text-anchor="start">Lean: the agent starts the exec wrapper directly</text>
+<text x="120" y="1140" class="small" text-anchor="start">Own kernel · per-run clone of the base image · private writable disk · explicit volumes and shares</text>
+<rect x="1110" y="865" width="350" height="126" rx="14" fill="#ffffff" stroke="#73b9ab" stroke-width="1.5"/>
+<text x="1130" y="897" class="heading" text-anchor="start">Developer host service</text>
+<text x="1130" y="922" class="body" text-anchor="start">A pattern, not a Koala component</text>
+<text x="1130" y="944" class="body" text-anchor="start">Keeps its credentials on macOS</text>
+<text x="1130" y="966" class="body" text-anchor="start">Reached only through a grant</text>
+<rect x="1110" y="1030" width="350" height="100" rx="14" fill="#fffaf0" stroke="#d9bf85" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="1130" y="1062" class="heading" text-anchor="start">Future GPU host service</text>
+<text x="1130" y="1087" class="body" text-anchor="start">Explicit per-VM capability grants</text>
+<polyline points="65,1250 107,1250" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="107.0,1250.0 96.0,1254.5 96.0,1245.5" fill="#49647f"/>
+<text x="121" y="1255" class="small" text-anchor="start">Control / resource flow</text>
+<polyline points="340,1250 382,1250" fill="none" stroke="#00897b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="382.0,1250.0 371.0,1254.5 371.0,1245.5" fill="#00897b"/>
+<text x="396" y="1255" class="small" text-anchor="start">Guest network / data flow</text>
+<polyline points="675,1250 717,1250" fill="none" stroke="#49647f" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<polygon points="717.0,1250.0 706.0,1254.5 706.0,1245.5" fill="#49647f"/>
+<text x="731" y="1255" class="small" text-anchor="start">Deferred capability</text>
+<text x="1460" y="1255" class="small" text-anchor="end">Architecture overview · 2026-10-06</text>
+<text x="1460" y="1278" class="small" text-anchor="end">Measured (W09B3): warm start --wait median 1.86 s lean, 5.97 s full</text>
 </svg>

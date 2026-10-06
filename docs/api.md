@@ -340,7 +340,7 @@ koala exec dev -- docker run --rm alpine:3 echo hello
 
 # Run a disposable job with a host-managed deadline.
 koala run --rm --image docker.io/library/alpine:3 \
-  --timeout 60s -- /bin/sh -c 'printf "hello from the guest\n"'
+  --timeout 60 -- /bin/sh -c 'printf "hello from the guest\n"'
 
 # Create a background service with an explicit localhost publication.
 koala create web --image docker.io/library/nginx:stable --mode service \

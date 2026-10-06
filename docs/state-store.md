@@ -60,8 +60,15 @@ disposable-job intent, stable child identities and restartable orchestration
 checkpoint. Additive `state-v6.sql` adds `share_grants`, the immutable host
 identity (path, device, inode, owner, mode, access) authorized for each share
 of each spec generation. A spec generation is stored only with grants exactly
-matching its shares, and start revalidates them before any run exists. The
-generated contract manifest covers all six migration files.
+matching its shares, and start revalidates them before any run exists.
+Additive `state-v7.sql` adds `file_transfers`, the durable copy ledger
+([W04A1](tasks/W04A1.md)). `state-v8.sql` adds the bounded log spool index,
+gaps, unlink intents and audit rows ([W08A1](tasks/W08A1.md)); `state-v9.sql`
+adds producer source cursors ([W08A2](tasks/W08A2.md)); `state-v10.sql` keys
+the audit projection by source row ([W08A3](tasks/W08A3.md)). `state-v11.sql`
+adds `run_networks`, the network session each run started with
+([S01B2A](tasks/S01B2A.md)). The generated contract manifest covers all eleven
+migration files.
 
 The store root is an owned directory with mode `0700`. The database, manager
 lock, emergency reserve and migration backups use mode `0600`; symbolic links in

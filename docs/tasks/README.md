@@ -1,8 +1,14 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C (S01C1–S01C3), W09 (W09A1, W09A2A, W09A2B, W09A3, W09B1–W09B5), W04C, W01D, W06D, C02A, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete; [W01D](W01D.md) (full-profile executions in systemd's namespaces, found in W09B3) is Complete; [W06D](W06D.md) (login-keychain secret and registry stores, found in W09B4) is Complete; [W01E](W01E.md) (terminal device names in full-profile PTYs, found in W01D) is open.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C (S01C1–S01C3), W09 (W09A1, W09A2A, W09A2B, W09A3, W09B1–W09B5), W04C, W01D, W06D, C02A, C09E, C11 and D01–D04 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete; [W01D](W01D.md) (full-profile executions in systemd's namespaces, found in W09B3) is Complete; [W06D](W06D.md) (login-keychain secret and registry stores, found in W09B4) is Complete; [W01E](W01E.md) (terminal device names in full-profile PTYs, found in W01D) is open.
 
-Next: **S02** (S02A, S02B), then S03 and S04; W09 is Complete (2026-10-06); W01E is the only open phase-3 task. Watch item: the client stream test hang (W09A3, recurred in W09B4) — root cause open.
+Next: **S02** (S02A, S02B), then S03 and S04; W09 is Complete (2026-10-06); W01E is the only open phase-3 task. Documentation D01–D04 is Complete (diagrams, [user guide](../user-guide/README.md), [developer guide](../developer-guide.md)). Watch items:
+- the client stream test hang (W09A3, recurred in W09B4); root cause open;
+- the guest tools in `.artifacts/guest-tools/62e2810e33b6` cannot be rebuilt from the repo, and the busybox build's origin is unrecorded (for R01, D03);
+- the production `koala-net` runs without App Sandbox, contrary to design.md (S02/R02, D01);
+- R03's verify-once decision is not implemented yet; the startup diagram shows today's re-verification (D01);
+- whether a VM can use an image pulled with a registry login is untested: `create` and `run` take no login (D02).
+
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -183,6 +189,15 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W09B3](W09B3.md) | Full systemd/Docker environment journey | [W09B2](W09B2.md), [W07C](W07C.md), [W08C](W08C.md), [W01D](W01D.md) |
 | [W09B4](W09B4.md) | Agent workload and credentials on the real manager | [W09B2](W09B2.md), [W06C](W06C.md), [W09A3](W09A3.md), [S01B](S01B.md), [W06D](W06D.md) |
 | [W09B5](W09B5.md) | Host sleep/wake and privileged route changes during the journeys | [W09B1](W09B1.md)–[W09B3](W09B3.md), [S01C3](S01C3.md) |
+
+### Documentation
+
+| Task | Outcome | Dependencies |
+| --- | --- | --- |
+| [D01](D01.md) | Design diagrams that match v0.1 as built | [W01D](W01D.md), [W06D](W06D.md), [W09B3](W09B3.md), [F07](F07.md) |
+| [D02](D02.md) | User guide for the `koala` CLI | [W09](W09.md) |
+| [D03](D03.md) | Developer (contributor) guide | — |
+| [D04](D04.md) | Bring the existing documents in line with the code | [D01](D01.md)–[D03](D03.md) |
 
 ## 4 — Security and resilience
 

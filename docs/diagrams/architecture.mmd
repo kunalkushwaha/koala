@@ -1,21 +1,31 @@
 flowchart TB
-    cli[Swift CLI] -->|HTTP over private Unix socket| manager[Swift koalad]
+    launchd[launchd LaunchAgent dev.koala.manager] -->|Runs on demand, AbandonProcessGroup| manager
+    cli[koala CLI] -->|HTTP and WebSocket over a private Unix socket| manager[koala-manager: API, state, admission, supervision]
+    cli -->|cp spawns| transfer[koala-transfer: host file I/O]
     sdk[Future SDKs] -.->|Same API| manager
-    manager --> state[(SQLite state and operations)]
-    manager --> images[Swift image preparation helper]
-    images --> cache[(Verified image and runtime cache)]
-    registry[OCI registries] --> images
-    manager -->|Private worker IPC| worker[Swift VM worker: one per VM]
-    cache -->|Read-only base disk| worker
-    disks[(Private writable disks and volumes)] --> worker
-    shares[Explicitly granted host directories] -->|VirtioFS| worker
-    worker -->|Virtualization framework| guest[ARM64 Linux: init agent and workload]
-    worker <-->|Host-initiated vsock RPC| guest
-    worker -->|Session and policy| net[Network backend: isolated stack per VM]
-    guest <-->|Virtio-net over datagram socket| net
-    net -->|Policy-checked host sockets| outside[Internet and explicitly granted destinations]
-    net -->|Explicit host-service grant| broker[Developer host broker: credentials stay here]
-    broker -->|Authorized authenticated requests| upstream[External service]
-    net -.->|Deferred beyond v0.1| peer[Future explicit peer-VM channel]
+    manager --> state[(SQLite state, disks, volumes, logs)]
+    manager <-->|Named secrets and registry logins, bounded calls| keychain[(Login keychain)]
+    registry[OCI registries] -->|Pulls over TLS at create| manager
+    manager -->|Verified layers, preopened outputs| extractor[koala-image-extractor: App Sandbox, no network]
+    extractor --> cache[(Prepared images and verified runtime bundles)]
+    manager -->|Spawns one per run, compiled policy| net[koala-net: Go and gVisor, dedicated per VM]
+    manager -->|sandbox-exec with a per-run profile, run sockets, secrets on a private pipe| worker[Worker: koala-manager worker, one VZ VM]
+    net -->|Packet socket passed by the manager| worker
+    cache -->|Per-run clones| worker
+    state -->|Writable disk and volumes under lease| worker
+    shares[Granted host directories] -->|VirtioFS| worker
+    worker -->|Virtualization framework| guest
+    subgraph guest[Untrusted ARM64 Linux guest]
+        agent[Guest agent: vminitd, lean init or systemd unit]
+        broker[koala-host-exec broker: full profile only]
+        workload[Workload: secrets in tmpfs files or env]
+        agent -->|Lean: exec wrapper| workload
+        agent -->|Full: client-v4 over a root-only socket| broker
+        broker -->|Wrapper in systemd namespaces| workload
+    end
+    worker <-->|Host-initiated vsock: control, I/O, secret delivery| agent
+    guest <-->|Virtio-net frames| net
+    net -->|Policy-checked host sockets| outside[Internet and granted LAN destinations]
+    net -->|Host-service grant| hostsvc[Developer host service: a pattern, not a Koala component]
+    hostsvc -->|Its own credentials| upstream[External service]
     manager -.->|Future capability grants| gpu[Future GPU host service]
-    worker -.->|Authorized operations only| gpu

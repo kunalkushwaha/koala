@@ -96,6 +96,8 @@ authority. Prefer read-only shares for source code.
 
 ## Daemon settings
 
+**Not loaded yet:** `koala-manager` does not read this file; it reads only the installation JSON passed with `--config` (`Sources/KoalaManagerDaemon`). Loading these settings is task [C12](tasks/C12.md).
+
 Optional user configuration lives at `~/Library/Application Support/Koala/config.json`, owned by the user with mode `0600`. An absent file uses published defaults. Use this envelope:
 
 ```json

@@ -1,0 +1,24 @@
+stateDiagram-v2
+    state "Running or Degraded" as Live {
+        Running --> Degraded: network session lost or worker degraded
+        Degraded --> Running: manager recovery finds the worker ready
+    }
+    Creating --> Failed: preparation failed
+    Creating --> Deleting: job cancelled or preparation failed
+    Starting --> Failed: launch, network, boot or primary start failed
+    Starting --> TerminationUnknown: boot timeout or launch outcome unknown
+    Live --> Stopping: stop
+    Live --> Failed: worker lost or stopped unexpectedly
+    Live --> TerminationUnknown: recovery cannot confirm the owner
+    Stopping --> Failed: primary failed to start
+    Stopping --> TerminationUnknown: stop not confirmed
+    TerminationUnknown --> Live: reattached, worker ready or degraded
+    TerminationUnknown --> Failed: worker absent or stopped
+    TerminationUnknown --> Stopping: explicit stop
+    Failed --> Starting: start, persistent VM
+    Failed --> Stopped: runtime update committed
+    Failed --> Deleting: remove
+    note right of Deleting
+        A job VM goes to Deleting wherever a
+        persistent VM would go to Stopped or Failed
+    end note

@@ -1,10 +1,15 @@
 flowchart LR
-    guest[Untrusted guest frames] --> stack[Per-VM packet stack]
-    stack --> policy[Validate final destination and grant]
-    policy -->|Denied| drop[Reject and count]
-    policy -->|Internet allowed| internet[Host TCP or UDP socket]
-    policy -->|Host grant| host[Fixed host address and port]
-    policy -->|Peer destination in v0.1| drop
-    developer[Developer API] --> grants[Authoritative spec generation]
-    grants --> policy
+    guest[Untrusted guest frames] --> stack[koala-net gVisor stack, one per VM]
+    stack --> policy{Authorize the final destination}
+    policy -->|Routes uncertain or stale revision| drop[Deny and count]
+    policy -->|Protected pool, IPv6 or other protocol| drop
+    policy -->|Matching host-service grant| host[Fixed host address and port]
+    policy -->|Matching LAN grant| lan[Granted LAN prefix and port]
+    policy -->|Host address or prohibited prefix| drop
+    policy -->|Internet disabled| drop
+    policy -->|Global unicast, internet allowed| internet[Host TCP or UDP socket]
+    spec[Stored VM spec] --> compiler[Manager compiles the policy at start]
+    compiler -->|Fixed for the run| policy
+    routes[Host route monitor] -->|Suspend, then resume at a newer revision| policy
+    publish[Published ports] -->|Loopback by default, scope lan for others| stack
     guest -.->|No access| admin[Manager and helper control sockets]

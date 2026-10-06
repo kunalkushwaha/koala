@@ -1,0 +1,556 @@
+# Koala developer guide
+
+For engineers who will build, test and change Koala. It explains where
+things are and how the pieces fit, and links to the contracts rather than
+repeating them:
+
+- [design.md](design.md): architecture, lifecycle, security boundaries.
+- [api.md](api.md): the local API and CLI contract.
+- [guest-protocol.md](guest-protocol.md): worker ↔ guest control.
+- [state-store.md](state-store.md): the SQLite store and recovery rules.
+- [configuration.md](configuration.md): VM files and daemon settings.
+- [journeys.md](journeys.md): worked CLI examples, each proven by a harness.
+- [development.md](development.md) and [tasks/README.md](tasks/README.md):
+  the mandatory task loop and the backlog.
+
+This guide describes the repository as of task D03 (2026-10-06). Where the
+code and an older document disagree, the code and the latest task record
+win; the D03 record lists the known differences.
+
+## Contents
+
+1. [Before you start](#before-you-start)
+2. [Repository layout](#repository-layout)
+3. [Processes and how they talk](#processes-and-how-they-talk)
+4. [Module map](#module-map)
+5. [Building and signing](#building-and-signing)
+6. [The guest side](#the-guest-side)
+7. [State](#state)
+8. [Testing](#testing)
+9. [The task loop and committing](#the-task-loop-and-committing)
+10. [How-tos](#how-tos)
+
+## Before you start
+
+- **Host:** Apple silicon, macOS 26 or newer. `scripts/check-integration.sh`
+  refuses anything else.
+- **Pinned toolchains** ([config/toolchains.json](../config/toolchains.json)):
+  Swift 6.3.3 (Xcode 26.6), Go 1.26.2, Python 3.9 or newer.
+  `Package.swift` uses tools version 6.2.
+- **Pinned Swift dependencies** (exact versions in
+  [Package.swift](../Package.swift) and `Package.resolved`):
+  `apple/containerization` 0.47.0, `swift-nio` 2.103.0, `swift-system` 1.6.4.
+- **Also used by the scripts:** Docker (guest helpers and the full guest
+  root are built in `linux/arm64` containers), `openssl` (test registry
+  certificates), `uv` (the F10 validator environment), `codesign`,
+  `launchctl`, `curl`.
+- **Everything generated goes under `.artifacts/`**, which is ignored by Git.
+
+## Repository layout
+
+| Path | What it holds |
+| --- | --- |
+| `Package.swift` | The one production Swift package: libraries, executables, fixtures and tests |
+| `Sources/` | Swift targets (one directory each) and one C target, `KoalaSandboxSupport` |
+| `Tests/` | Swift Testing suites, one per library (`Tests/<Target>Tests`) |
+| `NetworkHelper/` | Go module `github.com/koala-vm/koala/networkhelper`: the `koala-net` helper and earlier prototypes |
+| `Experiments/F02`…`F09`, `F11` | Phase-1 feasibility prototypes, each its own Swift package (F11 is a single file) |
+| `Experiments/F08/Guest/` | Guest-side sources still in production use: the C helpers, systemd units and the full-root Dockerfile |
+| `config/` | `toolchains.json`, `dependencies.lock.json`, `koala-worker.entitlements` |
+| `Configuration/` | `koala-image-extractor.entitlements` |
+| `scripts/` | Build, prepare, harness (`test-*.sh`) and validator (`validate_*.py`) scripts; `scripts/fixtures/` has test-only guest C programs |
+| `tools/` | Pinned Python requirements for the F10 contract validator |
+| `docs/` | Requirements, design, contracts, decisions, diagrams and task records |
+| `docs/contracts/` | Frozen F10 contracts: `openapi.json`, JSON schemas, state SQL, fixtures and the generated manifest |
+
+## Processes and how they talk
+
+```text
+koala (CLI) ──HTTP/1.1 over a Unix socket──▶ koala-manager (launchd agent)
+                                              │  SQLite state, operations
+                                              ├─ spawns ─▶ KoalaImageExtractor.app (App Sandbox, per extraction)
+                                              ├─ spawns ─▶ koala-net (one per VM with a network)
+                                              └─ spawns ─▶ koala-manager worker --run-dir DIR
+                                                           (under sandbox-exec, one per running VM)
+                                                             │ Virtualization.framework
+                                                             ▼
+                                                           Linux guest (vminitd + Koala helpers)
+```
+
+| Process | Binary | Started by | Notes |
+| --- | --- | --- | --- |
+| CLI | `koala` | the user | `--socket PATH` overrides the default socket |
+| Manager | `koala-manager --config PATH` | launchd job `dev.koala.manager` | Owns state and every helper; serves the API |
+| Worker | `koala-manager worker --run-dir DIR` | the manager, through `/usr/bin/sandbox-exec -f DIR/sandbox.sb` | Same signed executable as the manager; one per running VM |
+| Network helper | `koala-net --production --packet-fd 3 --lifecycle-fd 4` | the manager | Go; one per VM session |
+| Image extractor | `KoalaImageExtractor.app/Contents/MacOS/koala-image-extractor` | the manager | App Sandbox; no network or Keychain |
+| Host copy helper | `koala-transfer` | the CLI (`koala cp`) | Found beside the real path of `koala`, or `--transfer-helper` |
+
+### CLI ↔ manager
+
+- HTTP/1.1 and WebSocket over a user-private Unix socket. The default is
+  `<DARWIN_USER_TEMP_DIR>/koala/manager.sock` (`KoalaPaths.defaultSocket` in
+  `Sources/KoalaClient/KoalaClient.swift`); the manager config's `socket`
+  field changes it.
+- Server: `LocalAPIServer` (SwiftNIO) in `KoalaAPI`. Client: `KoalaClient`.
+- The contract (resources, errors, streams, operations) is
+  [api.md](api.md) and [contracts/openapi.json](contracts/openapi.json).
+- You can drive it directly, as the harnesses do:
+  `curl --unix-socket "$SOCK" http://koala/v1/system`.
+
+### launchd
+
+- `koala system start` / `system stop` use `KoalaServiceController`
+  (`Sources/KoalaClient/KoalaServiceController.swift`). It verifies the
+  installed job `dev.koala.manager` at
+  `~/Library/LaunchAgents/dev.koala.manager.plist` and signals it with
+  `launchctl kickstart` and `launchctl kill SIGTERM`.
+- **Installing the job is R02's and is not built yet.** Real-manager
+  harnesses write a test plist themselves (`RunAtLoad` false,
+  `KeepAlive` false, `AbandonProcessGroup` true, `ProcessType`
+  Interactive), bootstrap it, and remove it in a trap. They refuse to run if
+  a `dev.koala.manager` job or plist already exists.
+- On SIGTERM the manager stops serving and exits; workers keep their VMs
+  and the next manager re-adopts them (`KoalaManagerDaemon.swift`).
+
+### Manager ↔ worker
+
+`ProductionWorkerRuntime` (`Sources/KoalaRuntime`) prepares a per-run
+directory under the configured `runtimeRoot` and spawns the worker with
+`posix_spawn`. Files in the run directory (`RuntimeModels.swift`):
+
+| File | Purpose |
+| --- | --- |
+| `plan.json`, `bootstrap.json` | The launch plan and the worker bootstrap (it binds the sandbox profile's SHA-256) |
+| `reconnect.secret` | Secret for the HMAC proofs on every worker socket |
+| `control.sock`, `execution.sock`, `stream.sock` | Owner-only listeners: lifecycle control, execution start/query, execution data streams |
+| `events.jsonl` | The worker journal (see [State](#state)) |
+| `serial.log`, `worker.stderr` | Diagnostics |
+| `disk.lease`, `process.json`, `sandbox.sb`, `tmp/` | Disk lease lock, process identity record, Seatbelt profile, scratch |
+
+- The worker inherits fixed descriptors: 3 bootstrap, 4 secret, 5 serial,
+  6 journal, 7 control listener, 8 lease, 9 execution listener, 10 stream
+  listener, 11 secret input (when the run has secrets), 12 network packet
+  socket (when it has a network).
+- The worker refuses to run unless it is sandboxed
+  (`ProductionWorkerProcess.swift`).
+- Wire formats: the frozen stream contract is
+  [contracts/worker-stream.md](contracts/worker-stream.md); the IPC and
+  execution schemas are `contracts/schemas/worker-ipc.schema.json` and
+  `worker-execution.schema.json`.
+- The manager side of these sockets is in `KoalaManager`
+  (`WorkerControlClient`, `WorkerExecutionClient`, `WorkerStreamClient`,
+  `WorkerJournalReader`).
+
+### Worker ↔ guest
+
+- The worker builds and runs the VM with Apple Containerization
+  (`LinuxContainer`, `VZVirtualMachineManager`) in
+  `Sources/KoalaWorker/ProductionVZWorker.swift`. Containerization talks to
+  its `vminitd` agent in the guest over vsock.
+- Koala's logical guest contract, and how it maps onto upstream
+  `com.apple.containerization.sandbox.v3`, is
+  [guest-protocol.md](guest-protocol.md).
+- Executions, transfers and secret files run as guest processes through
+  Koala's C helpers (see [The guest side](#the-guest-side)).
+
+### Network helper
+
+- The manager owns every helper (S01B2A): `DaemonNetworkSessions` →
+  `NetworkSessionTable` → `DedicatedNetworkSessionProvider`, which spawns
+  `koala-net` with an inherited packet socket and lifecycle descriptor.
+- The worker receives only its run's packet endpoint (descriptor 12) and
+  attaches it as the VM's Virtio network device.
+- Policy is compiled host-side (`NetworkPolicyCompiler`) and enforced in the
+  helper (`NetworkHelper/internal/policy`, `internal/session`).
+- If `networkHelper` is absent from the manager config, VMs boot without a
+  NIC and a spec with grants or publication is refused with
+  `NETWORK_UNAVAILABLE`.
+- Design background: [design.md, Networking and host access](design.md#networking-and-host-access)
+  and [ADR 0001](decisions/0001-network-backend.md).
+
+## Module map
+
+Process: **M** manager, **W** worker (the same binary in worker mode),
+**C** CLI, **X** image extractor, **T** host `koala-transfer`, **H** F01
+harness. A library linked by the manager for shared types is listed under
+the process where its main code runs.
+
+### Product libraries and executables
+
+| Target | Kind | Runs in | Purpose and main types |
+| --- | --- | --- | --- |
+| `KoalaCore` | library | M (types everywhere) | `StateStore` actor (the only SQLite connection), `SQLiteConnection`, `ManagerLock`, state models, share grants, log state, canonical JSON. Bundles `Resources/state-v1.sql` … `state-v11.sql` |
+| `KoalaAPI` | library | M | `LocalAPIServer` (NIO HTTP/1.1 and WebSocket on the Unix socket), `APIRouter`/`APIRoute`, `ControlAPI` (system and operation routes), `OperationService`, `StrictJSON`, `CursorCodec`, `BoundedCall` |
+| `KoalaClient` | library | C | `KoalaClient` (socket client), CLI parsing (`CLISupport`), `ExecutionAttachClient`, `TransferStreamClient`, `KoalaServiceController`, `TransferHelperTrust`, `SecretInput` |
+| `KoalaConfiguration` | library | C, M | VM file parser and loader for [configuration.md](configuration.md); `PortableVMExport` |
+| `KoalaRuntimeBundle` | library | M | Runtime bundle and catalog stores, manifest parsing, compatibility checks |
+| `KoalaRuntimeUpdate` | library | M | Stopped-VM runtime updates and rollback; `RuntimeUpdateRoutes` |
+| `KoalaSecrets` | library | M | Named secrets in the login Keychain (`KeychainNamedSecretStore`), `NamedSecretRoutes` |
+| `KoalaImage` | library | M, X | Registry client, content store, Keychain credential store, image preparation through the extractor, `ImageControlRoutes` |
+| `KoalaStorage` | library | M | `DiskStorageService` (managed disks and volumes, ext4 through Containerization), `VolumeRoutes` |
+| `KoalaNetwork` | library | M | Helper sessions (`DedicatedNetworkSessionProvider`, `NetworkSessionTable`), policy compiler, host route monitor |
+| `KoalaWorker` | library | W | `ProductionVZWorker`, the worker's control/execution/stream servers, `WorkerJournal`, guest execution, transfer and secret I/O, `WorkerModels` |
+| `KoalaResources` | library | M | Admission (`ResourceAdmissionController`), memory-pressure monitor, resource sampling and reports |
+| `KoalaManager` | library | M | `LifecycleManager`, worker clients, `WorkerJournalReader`, `ExecutionReconciler`, guest secret resolution |
+| `KoalaRuntime` | library | M, W | `ProductionWorkerRuntime` (spawn), `ProductionWorkerProcess` (worker-mode entry), `WorkerSandboxProfile`, launch-plan resolution, job cleanup, `HostPowerObserver` |
+| `KoalaExecution` | library | M | `ExecutionService`, `ExecutionRoutes`, enforcement (deadlines, cancel), log ingestion, process resolution from image metadata |
+| `KoalaJobs` | library | M | VM definitions and lifecycle services and `VMRoutes`; disposable jobs (`JobService`, `JobRoutes`, orchestration); wake recovery |
+| `KoalaLogs` | library | M | Log spool, log and event ingestion, `LogRoutes`, `EventRoutes` |
+| `KoalaTransfer` | library | M | Manager-side file transfer service, stream and routes |
+| `KoalaTransferHost` | library | C | Host-side transfer codec and `SafeHostTransfer` |
+| `KoalaSandboxSupport` | C library | W | `koala_sandbox_is_sandboxed`, a shim for a variadic libsystem_sandbox call Swift cannot make |
+| `KoalaManagerDaemon` | executable `koala-manager` | M, W | Composes every service and route; `worker --run-dir` selects worker mode |
+| `KoalaCLI` | executable `koala` | C | `KoalaCommand` (command dispatch), `Attach`, `Copy`, `Credentials` |
+| `KoalaImageExtractor` | executable `koala-image-extractor` | X | Reads an extraction plan, writes only preopened outputs |
+| `KoalaTransferHelper` | executable `koala-transfer` | T | Built from `Experiments/F08/Guest/koala-transfer.c`, the same source as the guest agent |
+| `KoalaHarness` | executable `koala-harness` | H | F01 environment report and self-test |
+
+### Fixture executables (test only)
+
+Fixtures drive production code from harnesses. They are SwiftPM products
+only so harnesses can build them; they are not part of a distribution.
+
+| Product | Used by |
+| --- | --- |
+| `koala-state-fixture` | `test-c01.sh` |
+| `koala-api-fixture` | `test-c02.sh` |
+| `koala-configuration-fixture` | `validate_w07a.py` |
+| `koala-runtime-bundle-fixture` | `test-c10a.sh` |
+| `koala-secrets-fixture` | `test-w06a.sh`, `test-w09a3.sh` |
+| `koala-image-fixture` | `test-c03.sh`, `test-c04.sh`, `test-w09a3.sh` |
+| `koala-storage-fixture` | `test-c05.sh` |
+| `koala-network-fixture` | `test-c06.sh`, `test-s01a2.sh`, `test-s01b1.sh`, `test-s01c1.sh`, `test-s01c3.sh` |
+| `koala-worker-fixture` | `test-c07.sh` |
+| `koala-resources-fixture` | `test-c08.sh` |
+| `koala-log-spool-fixture` | `test-w08a1.sh`, `test-w08a2.sh` |
+| `koala-lifecycle-state-fixture` | `test-c09a.sh` |
+| `koala-manager-fixture` | `test-c09b.sh` |
+| `koala-lifecycle-fixture` | `test-c09c.sh`, `arm-c09c-session.sh` |
+| `koala-runtime-update-fixture` | `test-c10b.sh` |
+| `koala-runtime-resolver-fixture` | `test-c10c.sh` |
+| `koala-execution-fixture` | `test-w01a.sh`, `test-w01b.sh`, `test-w03a.sh` |
+| `koala-guest-execution-fixture` | `test-w01c.sh` |
+| `koala-stream-fixture` | `test-w02a.sh` |
+| `koala-guest-stream-fixture` | `test-w02c.sh` |
+| `koala-cleanup-fixture` | `test-w03b.sh` |
+| `koala-job-ledger-fixture` | `test-w03c1.sh` |
+| `koala-job-identity-fixture` | `test-w03c2a.sh` |
+| `koala-job-backend-fixture` | `test-w03c2b.sh` |
+| `koala-job-root-fixture` | `test-w03c2c1.sh` |
+| `koala-catalog-root-fixture` | `test-w03c2c2a.sh` |
+| `koala-volume-binding-fixture` | `test-w03c2c2b1.sh` |
+| `koala-transfer-fixture` | `test-w04a1.sh` |
+| `koala-guest-transfer-fixture` | `test-w04a2b1.sh`, `test-w04a2b2.sh`, `test-w04b2a.sh`, `test-w04b2b.sh` |
+| `koala-share-grant-fixture` | `test-w05a1.sh` |
+| `koala-secret-delivery-fixture` | `test-w06b1.sh`, `test-w06b2.sh`, `test-w06c1.sh`, `test-w06c2.sh` |
+| `koala-job-volume-success-fixture` | Most later real-VM harnesses (C11, W03C2C2B2A onward, S01, W09), including every W09B journey |
+
+`koala-job-volume-success-fixture prepare-manager …` is how real-manager
+harnesses get a working installation: it registers signed lean and full
+runtime bundles and the `fixture-full` catalog entry in a fresh state root,
+and writes the manager's `--config` JSON (`Sources/KoalaManagerDaemon/ManagerConfiguration.swift`
+lists every field).
+
+## Building and signing
+
+### The F01 baseline
+
+```sh
+scripts/check-portable.sh      # Go format and tests, validator syntax; no macOS claims
+scripts/check-integration.sh   # Apple silicon + macOS 26 only: build.sh, then inspect the artifacts
+```
+
+`scripts/build.sh` runs `swift test` and builds `koala-harness` and the Go
+stub into `.artifacts/f01` (override with `KOALA_F01_OUT`). It does not build
+the production binaries.
+
+### Production binaries
+
+There is no single production build script yet (packaging is R02). The
+harnesses build what they need, and this is the pattern to copy (from
+`scripts/test-w09b3.sh`):
+
+```sh
+BUILD="$ROOT/.artifacts/w02c/build"   # shared scratch path; KOALA_<TASK>_BUILD overrides
+swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  -c release --product koala-manager
+REL="$BUILD/arm64-apple-macosx/release"
+
+GOFLAGS=-mod=readonly go -C NetworkHelper build -trimpath -ldflags '-s -w' \
+  -o "$RUN/koala-net" ./cmd/koala-net
+```
+
+### Ad-hoc signing
+
+v0.1 ships ad-hoc signed (R02, decided 2026-10-05). Virtualization.framework
+needs `com.apple.security.virtualization` on the process that runs VMs:
+
+```sh
+# Manager and worker (one binary). The identifier must equal the manager
+# config's workerCodeIdentifier.
+codesign --force --sign - --identifier dev.koala.manager \
+  --entitlements config/koala-worker.entitlements "$RUN/koala-manager"
+
+# Network helper.
+codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+
+# Image extractor: wrapped in KoalaImageExtractor.app with an Info.plist
+# (CFBundleIdentifier dev.koala.image-extractor), then signed with App Sandbox.
+codesign --force --sign - --timestamp=none --identifier dev.koala.image-extractor \
+  --entitlements Configuration/koala-image-extractor.entitlements "$APP"
+```
+
+- Fixtures that run VMs themselves are signed with the same worker
+  entitlements (for example `dev.koala.job-volume-success-fixture`).
+- Check the result with `codesign -d --entitlements :- BINARY` (the
+  harnesses save it as evidence).
+- Harnesses copy each fresh build out of the scratch path and sign the
+  copy; sign again after every rebuild.
+
+## The guest side
+
+### Profiles
+
+- **Lean:** the init/agent (Apple's `vminitd`, from the pinned `vminit`
+  image) is PID 1 and starts workloads directly.
+- **Full:** systemd is PID 1. Koala's agent runs as
+  `koala-guest-agent.service`, and executions run in systemd's namespaces
+  through the `koala-host-exec` broker (W01D).
+- Background: [design.md, Guest profiles](design.md#guest-profiles) and
+  [ADR 0002](decisions/0002-guest-profiles.md).
+
+### Runtime artifacts
+
+| Script | Produces | Inputs |
+| --- | --- | --- |
+| `scripts/prepare-f02.sh` | `.artifacts/f02/runtime`: `vmlinux.container`, `init.ext4`, `base.ext4`, `writable.ext4` | The Kata Containers 3.17.0 arm64 kernel and `ghcr.io/apple/containerization/vminit:0.47.0` (the F02 prototype's `prepare`) |
+| `scripts/prepare-f08-kernel.sh` | `.artifacts/f08/kernel/vmlinux-arm64` | Linux 6.18.5 with the pinned Containerization kernel config; every input digest is checked |
+| `scripts/prepare-f08.sh` | `.artifacts/f08/runtime`: the full Ubuntu 24.04 root image (the fixture uses `root-8192.ext4`), `vmlinux.container`, `package-lock.txt` | `docker build` of [Experiments/F08/Guest/Dockerfile](../Experiments/F08/Guest/Dockerfile), exported and converted by the F08 prototype; skipped when the input digest is unchanged |
+
+- The fixture's `prepare-manager` turns these into signed runtime bundles:
+  - lean: the F02 kernel, `init.ext4`, and a generated control filesystem
+    holding busybox, `koala-exec-status` and any `KOALA_FIXTURE_LEAN_SBIN`
+    agents;
+  - full: the F08 kernel and root, plus the F02 control filesystems.
+- The production artifact pipeline (catalog, signing keys) is
+  [R01](tasks/R01.md), still at Design.
+- Harnesses read prebuilt guest tools from `KOALA_GUEST_TOOLS` (default
+  `.artifacts/guest-tools/62e2810e33b6`, holding `busybox` and
+  `koala-exec-status`). No script in `scripts/` creates that directory; ask
+  a maintainer for it on a new machine.
+
+### Guest C helpers (`Experiments/F08/Guest`)
+
+They are built static for `linux/arm64` in the Dockerfile's
+`subreaper-builder` stage. Harnesses copy them out with `docker create` and
+`docker cp`.
+
+| Helper | Role |
+| --- | --- |
+| `koala-exec-status` | Execution wrapper: applies identity, cwd and env, runs argv, records exactly one `v1 exit N` / `v1 signal N` result (see [guest-protocol.md](guest-protocol.md#pinned-v01-execution-status-mapping)) |
+| `koala-host-exec` | Full profile: `server` (as `koala-host-exec.service`, socket `/run/koala-host-exec.sock`) and `client-v4`; runs executions in systemd's namespaces |
+| `koala-transfer` | Guest side of the file-transfer protocol; also installs secret files |
+| `koala-subreaper` | Marks `vminitd` a child subreaper in the full profile (`koala-agent-wrapper`) |
+
+The worker chooses the helper path by profile (`ProductionVZWorker.swift`):
+- lean: `/usr/local/sbin/…`, or `/run/koala-control/usr/local/sbin/…` when
+  the control filesystem is mounted;
+- full: `/bin/busybox chroot /host /usr/local/sbin/…`.
+
+## State
+
+- **SQLite:** `KoalaCore.StateStore` under the manager config's `stateRoot`.
+  The manager is the only writer. Migrations are
+  `Sources/KoalaCore/Resources/state-vN.sql`, and each must stay
+  byte-identical to its frozen copy in `docs/contracts/` (`state.sql` is
+  v1). Contract and rules: [state-store.md](state-store.md).
+- **Worker journals:** each worker appends events to its run's
+  `events.jsonl`. The manager reads them (`WorkerJournalReader`) and ingests
+  them idempotently into `worker_events` by `(run_id, sequence)`.
+- **Other roots** (all from the manager config): `storageRoot` (disks and
+  volumes), `artifactRoot` (images, runtime bundles, catalog), `runtimeRoot`
+  (run directories), `scratchRoot`, and the log spool under
+  `<stateRoot>/logs`.
+- **Secrets and registry logins** live in the user's login Keychain
+  (services `dev.koala.guest-secret.v1` and `dev.koala.registry.v1`, W06D),
+  never in SQLite.
+- Real-manager harnesses copy the state root into their evidence; the
+  validators (for example `validate_w09b3.py`) open `state/state.sqlite3` read-only
+  (`sqlite3.connect("file:…?mode=ro", uri=True)`).
+
+## Testing
+
+Read [development.md](development.md) first: tests passing is not the same
+as verification, and unavailable checks are blockers, never passes.
+
+### Unit tests
+
+```sh
+swift test --disable-sandbox --disable-automatic-resolution --scratch-path .artifacts/w02c/build
+swift test --disable-sandbox --disable-automatic-resolution --scratch-path .artifacts/w02c/build \
+  --filter KoalaSecretsTests
+```
+
+- All suites use Swift Testing (`import Testing`, `@Test`).
+- Keychain code is unit-tested with temporary file keychains
+  (`TemporaryKeychain`, the stores' `init(keychain:)`), never the login
+  keychain.
+- Go: `go test ./...` in `NetworkHelper/` (with `gofmt -l .` empty), as
+  `check-portable.sh` does.
+
+### Real-VM harnesses
+
+Each task with runtime behavior has `scripts/test-<task>.sh` and an
+independent `scripts/validate_<task>.py`. A harness typically:
+
+1. creates `.artifacts/<task>/evidence/<UTC-stamp>-<uuid>/` and a private
+   scratch directory under `/tmp`;
+2. builds and signs the products it needs (above), builds guest helpers in
+   Docker, and runs `prepare-f08.sh`;
+3. prepares a manager installation with `prepare-manager`, and for
+   real-manager journeys installs a temporary `dev.koala.manager` launchd
+   job;
+4. runs CLI and `curl` cases, saving each case's stdout, stderr and exit code;
+5. cleans up in a `trap` (launchd job, processes, Keychain items);
+6. runs the validator over the evidence directory;
+7. unless in fast mode, runs the full `swift test` and saves its output.
+
+Most validators take the evidence directory as their only argument, so
+you can rerun one alone: `python3 scripts/validate_<task>.py EVIDENCE_DIR`
+(the early F01–F04 ones differ; read their argument handling). The evidence path recorded
+in a task's Test and Verify sections is the proof; cite it.
+
+Common inputs: `KOALA_F02_ARTIFACTS`, `KOALA_F08_ARTIFACTS`,
+`KOALA_GUEST_TOOLS`, and `KOALA_<TASK>_BUILD` (scratch path).
+
+### Rules for real-VM runs
+
+- **Fast mode while iterating, full mode once.** Long harnesses have
+  `KOALA_<TASK>_FAST=1` (for example `KOALA_W08C_FAST`, `KOALA_W09B3_FAST`,
+  `KOALA_W09B4_FAST`), which skips real-time waits or the trailing full
+  `swift test`. Iterate in fast mode; the task's evidence is one full-mode
+  run. A fast run records what it skipped (for example W08C's
+  `expiry-skipped.txt`).
+- **Wait for memory pressure level 1 before creating VMs.** Admission
+  refuses new VMs under pressure. Harnesses poll
+  `sysctl -n kern.memorystatus_vm_pressure_level` until it is `1`
+  (`test-s01c3.sh`, `test-w09b4.sh`).
+- **Whole-tree regressions need a quiescent tree.** A full `swift test`,
+  release build or another task's harness compiles the whole working tree.
+  Do not edit sources while one runs, including during a harness's build
+  phase. Otherwise run it on an export of `HEAD` plus exactly the task's
+  files (`git checkout-index -a -f --prefix=DIR/`), and record the export's
+  hashes (`isolated-tree.txt`), as [W06C2](tasks/W06C2.md) did.
+- **Do not edit a harness while it runs.** Bash reads scripts as it goes.
+- **Keychain canaries.** Only the real-manager journeys may write to the
+  login keychain, and only uniquely named, random canary items (a test
+  secret, a registry login for the local test registry). Delete them in the
+  cleanup trap and verify the deletion; a leftover item is a failure. All
+  other tests use temporary file keychains. See [W06D](tasks/W06D.md) and
+  [W09B4](tasks/W09B4.md).
+- **Do not leave a manager installed.** Harnesses refuse to start if
+  `dev.koala.manager` is present; a crashed run may need
+  `launchctl bootout gui/$(id -u)/dev.koala.manager` and removal of the plist.
+
+### Contract check (F10)
+
+```sh
+python3 scripts/generate-f10-contracts.py --check   # canonical JSON and an up-to-date manifest
+python3 scripts/generate-f10-contracts.py --write   # after an intended contract change
+scripts/prepare-f10.sh && scripts/test-f10.sh       # full schema/OpenAPI validation in a pinned venv
+```
+
+`--check` covers `openapi.json`, `performance-budgets.json`, the state SQL,
+the schemas and fixtures under `docs/contracts/`, and
+`generated/contract-manifest.json`. Run it whenever you touch a contract.
+
+## The task loop and committing
+
+- Every change follows **design → implement → test → verify → review**
+  ([AGENTS.md](../AGENTS.md), [development.md](development.md)).
+- Before coding, create or update `docs/tasks/<ID>.md` with the sections in
+  development.md. [W06D](tasks/W06D.md) is a compact example: short bullets,
+  acceptance criteria mapped to evidence, and a review labelled
+  "Self-review (no separate reviewer assigned)" when nobody else reviewed.
+- Oversized tasks are split into children (for example W09B into
+  W09B1–W09B5). Gaps found along the way get their own task (for example
+  W06D, found in W09B4). Update [tasks/README.md](tasks/README.md) when a
+  task's status changes.
+- Documentation-only tasks get proportionate validation (links, examples,
+  consistency) and are never runtime evidence.
+- **Commit** only after Review passes and the task and backlog records are
+  current, one completed task per commit, with the repository-local author
+  email. Messages follow the log: `feat: … (TASK)`, `fix: … (TASK)`,
+  `docs: … (TASK)`.
+- **Commit with explicit paths** when other work is staged or in progress:
+  check `git diff --cached --stat`, then `git commit -m "…" -- <paths>`.
+  Never rewrite history without the maintainer's agreement.
+
+## How-tos
+
+### Add an API route
+
+1. **Design.** Specify the route in [api.md](api.md) and
+   [contracts/openapi.json](contracts/openapi.json) (and a schema under
+   `contracts/schemas/` if needed): method, path, body limits, errors and
+   whether it is an operation. Run `generate-f10-contracts.py --write`, then
+   `--check`.
+2. **Implement** in the owning module as a `make(...) -> [APIRoute]`
+   factory, like `NamedSecretRoutes` (`Sources/KoalaSecrets`):
+   - `APIRoute(method:pathPattern:bodyPolicy:)` with `{name}` path
+     parameters;
+   - reject unexpected query parameters;
+   - map errors to the documented codes and statuses;
+   - echo `X-Request-ID`.
+3. **Wire it** into the route list in `Manager.run()`
+   (`Sources/KoalaManagerDaemon/KoalaManagerDaemon.swift`).
+4. **CLI:** add parsing in `KoalaClient/CLISupport.swift` and a case in
+   `KoalaCLI/KoalaCommand.swift`.
+5. **Test** the handler and error mapping in the module's test target. Add a
+   real-manager case to a harness if the behavior depends on the manager,
+   launchd or a VM.
+
+### Add a guest operation
+
+Guest-side behavior today is a guest process started by the worker through
+the Containerization agent, using a Koala C helper. Follow the existing
+helpers:
+
+1. **Design.** Update [guest-protocol.md](guest-protocol.md), the
+   `guest-control` schema and the lean/full transcripts under
+   `contracts/fixtures/guest/` if the logical contract changes. Decide the
+   behavior on both profiles.
+2. **Guest code.** Add a subcommand to a helper in `Experiments/F08/Guest/`
+   or a new helper. A new helper also needs:
+   - a build line in the Dockerfile's `subreaper-builder` stage;
+   - a `COPY` into the full root;
+   - shipping in the lean control filesystem (harnesses pass agents with
+     `KOALA_FIXTURE_LEAN_SBIN`).
+3. **Worker code.** Invoke it from `ProductionVZWorker`, resolving the path
+   per profile as `transferAgentCommand` does. Pass arguments as an argv
+   array, never a shell string; keep secrets out of argv.
+4. **Manager and API**, if it is user-visible: see the previous how-to.
+5. **Test** on real lean and full VMs. Rebuilding the full root re-runs
+   `prepare-f08.sh`, which detects changed inputs by digest.
+
+### Add a harness
+
+1. Copy the closest recent harness (`test-w09b3.sh` or `test-w09b4.sh` for
+   real-manager journeys). Keep:
+   - `set -euo pipefail` and `umask 077`;
+   - the unique evidence directory and the cleanup `trap`;
+   - the refusal when a manager is already installed.
+2. Build into the shared scratch path with a `KOALA_<TASK>_BUILD` override,
+   and sign as above.
+3. Save every case's output, error and exit code under the evidence
+   directory. Keep secret values out of evidence and out of `ps` arguments.
+4. Add a `KOALA_<TASK>_FAST` mode if the harness waits in real time or is
+   long.
+5. Wait for memory pressure level 1 before creating VMs.
+6. Write `scripts/validate_<task>.py`. It reads only the evidence directory,
+   checks each acceptance criterion independently of the harness's own
+   logic, counts its checks, and fails with a specific message.
+7. In full mode, end with the full `swift test` (on a quiescent tree) and
+   any relevant regressions. Record the commands and the evidence path in
+   the task's Test and Verify sections.

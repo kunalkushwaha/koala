@@ -1,31 +1,36 @@
 sequenceDiagram
     participant C as CLI or SDK
     participant M as Manager
-    participant W as VM worker
-    participant G as Guest agent
-    C->>M: POST execution with expected run ID
-    M->>M: Persist execution and operation intent
-    M->>W: Start execution UUID on current run
-    W->>W: Journal start intent
-    W->>G: ExecStart with execution UUID and stream IDs
-    G-->>W: ExecStarted or existing result
-    W-->>M: Execution identity and status
-    M-->>C: Execution ID and attach URL
-    C->>M: WebSocket attach with output cursor
-    M->>W: Attach streams and acquire stdin writer lease
-    W-->>C: Retained output then live output through manager
-    C->>G: Input or resize through manager and worker
-    opt Client disconnects and reconnects
-        C->>M: Attach same execution after last sequence
-        M-->>C: Retained bytes or explicit gap, no stdin replay
+    participant W as Worker
+    participant G as Guest
+    C->>M: POST execution with run ID and idempotency key
+    M->>W: Status and journal ingestion, the worker must be ready
+    M->>M: Persist execution, operation and key
+    M->>W: Start over the authenticated execution socket
+    W->>W: Register streams, journal the intent
+    W->>G: Exec the koala-exec-status wrapper, env secrets in its environment
+    Note over W,G: Full profile, through the broker as in the next diagram
+    W-->>M: Execution status
+    M-->>C: 202 with execution and operation IDs
+    C->>M: WebSocket attach with run ID and cursor
+    M->>W: Connect after the cursor, request the single writer lease
+    W-->>C: Retained output or an explicit gap, then live output
+    C->>W: Stdin and resize through the manager, writer only
+    opt Client reconnects
+        C->>M: Attach after the last sequence
+        M-->>C: Retained bytes or a gap, no stdin replay
     end
     opt Cancel or host deadline
-        M->>W: Cancel execution group
-        W->>G: ExecSignal and bounded grace
-        W->>W: Force VM stop if guest cannot confirm completion
+        M->>M: Durable enforcement checkpoint
+        M->>W: Cancel
+        W->>G: TERM to the wrapper, which signals the group
+        W->>G: After the grace, USR2, the wrapper kills the group
+        M->>M: No result observed, stop the VM and confirm termination
     end
-    G-->>W: ExecExited when observable
-    W->>W: Persist terminal result or host-enforced lost result
-    W-->>M: Idempotent result event
-    M->>M: Commit durable result and trigger job cleanup
-    M-->>C: Result event, HTTP query survives disconnect
+    G-->>W: The wrapper writes the result record
+    W->>W: Read the record, journal the result
+    W-->>C: In-band result frame on the attach stream
+    M->>W: Reconciler query and journal ingestion
+    M->>M: Commit the durable result
+    C->>M: GET the execution, exit with the durable result
+    Note over M,W: Only a primary's end stops the VM, and a job's stop starts its cleanup

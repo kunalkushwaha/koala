@@ -1,0 +1,24 @@
+sequenceDiagram
+    participant W as Worker
+    participant A as Control container
+    participant Cl as client-v4
+    participant B as koala-host-exec broker
+    participant X as Broker child
+    participant S as koala-exec-status
+    Note over B: A systemd service in systemd's namespaces
+    W->>A: Exec through the guest agent, env secrets in the environment
+    A->>Cl: busybox chroot /host, run client-v4 with ID, user, cwd, env and argv
+    Cl->>B: KOA4 request on the root-only /run/koala-host-exec.sock
+    Cl->>B: SCM_RIGHTS with stdin, stdout, stderr, mount namespace and root
+    Cl->>B: Secret entries as bounded NAME=VALUE, never in argv
+    B->>B: Validate five descriptors, a directory root and the entry limits
+    B->>X: Fork, the child keeps systemd's PID, IPC, UTS and cgroup namespaces
+    X->>X: Terminal mode, setsid and take the terminal
+    X->>X: setns to the mount namespace, fchdir to the root, chroot
+    X->>S: execve with only PATH and the secrets
+    S->>S: Apply identity, cwd and env, run the workload, write the result record
+    Cl->>B: Forward HUP, INT, QUIT, TERM and USR2
+    B->>S: The same signals, USR2 if the client disconnects
+    S-->>B: Exit status
+    B-->>Cl: Exit status
+    Cl-->>W: Exit status, the worker reads the result record

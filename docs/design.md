@@ -2,7 +2,7 @@
 
 ## Status and assumptions
 
-**Status:** design incorporating the approved review decisions. **Date:** 2026-10-02. The [requirements baseline](requirements.md) remains authoritative. v0.1 includes lean and full systemd/Docker guest profiles and an approved Go networking backend; live policy replacement and peer-VM grants are deferred. Defaults and helper placement require phase-1 validation. There is no runtime implementation or benchmark result yet.
+**Status:** design incorporating the approved review decisions, updated to match the implementation. **Date:** 2026-10-02; implementation status updated 2026-10-06. The [requirements baseline](requirements.md) remains authoritative. v0.1 includes lean and full systemd/Docker guest profiles and an approved Go networking backend; live policy replacement and peer-VM grants are deferred. Phase 1 fixed the defaults and chose one dedicated network helper per VM ([F07](tasks/F07.md)). The manager, worker, network helper and CLI are implemented and proven on real VMs through phase 3 ([backlog](tasks/README.md)); boot and lifecycle are measured in [W09B3](tasks/W09B3.md). Security proofs (S02–S04) and release packaging (R01–R04) are still open.
 
 The threat model trusts the controlling developer and macOS, while treating guest root, guest kernels, OCI content, and guest messages as untrusted. Per-user services operate within a logged-in macOS session; continued execution across logout is outside v0.1. VM memory limits refer to guest physical RAM, CPU limits to vCPU count, and managed-disk limits to logical capacity. Host helper overhead and explicitly granted host resources are measured/accounted separately. Later snapshot/GPU capabilities have separate compatibility and security constraints.
 
@@ -17,35 +17,47 @@ The main design decision is to keep lifecycle management, VM execution, and gues
 - [Configuration](configuration.md), [guest protocol](guest-protocol.md), and [state store/schema](state-store.md) define the internal and external contracts.
 - [Review resolution](review-resolution.md) maps the review comments to changes and accepted decisions.
 - [Development workflow](development.md) requires design → implement → test → verify → review for every implementation task.
-- [Diagram sources](diagrams/) contain editable Mermaid files for the architecture, startup sequence, and lifecycle.
+- The [user guide](user-guide/README.md) and [developer guide](developer-guide.md) describe using and working on the current implementation.
+- [Diagram sources](diagrams/) contain the Mermaid files for every diagram below, extracted from this document; `python3 docs/diagrams/render_architecture.py --check` reports any drift.
 - Sections below cover execution, images, disks, networking, secrets, limits, recovery, future capabilities, validation, and implementation order.
 
 ## Architecture
 
 ![Koala architecture showing the CLI, local manager, per-VM workers and network helpers, guest environments, and storage](diagrams/architecture.svg)
 
+<!-- diagram: architecture.mmd -->
 ```mermaid
 flowchart TB
-    cli[Swift CLI] -->|HTTP over private Unix socket| manager[Swift koalad]
+    launchd[launchd LaunchAgent dev.koala.manager] -->|Runs on demand, AbandonProcessGroup| manager
+    cli[koala CLI] -->|HTTP and WebSocket over a private Unix socket| manager[koala-manager: API, state, admission, supervision]
+    cli -->|cp spawns| transfer[koala-transfer: host file I/O]
     sdk[Future SDKs] -.->|Same API| manager
-    manager --> state[(SQLite state and operations)]
-    manager --> images[Swift image preparation helper]
-    images --> cache[(Verified image and runtime cache)]
-    registry[OCI registries] --> images
-    manager -->|Private worker IPC| worker[Swift VM worker: one per VM]
-    cache -->|Read-only base disk| worker
-    disks[(Private writable disks and volumes)] --> worker
-    shares[Explicitly granted host directories] -->|VirtioFS| worker
-    worker -->|Virtualization framework| guest[ARM64 Linux: init agent and workload]
-    worker <-->|Host-initiated vsock RPC| guest
-    worker -->|Session and policy| net[Network backend: isolated stack per VM]
-    guest <-->|Virtio-net over datagram socket| net
-    net -->|Policy-checked host sockets| outside[Internet and explicitly granted destinations]
-    net -->|Explicit host-service grant| broker[Developer host broker: credentials stay here]
-    broker -->|Authorized authenticated requests| upstream[External service]
-    net -.->|Deferred beyond v0.1| peer[Future explicit peer-VM channel]
+    manager --> state[(SQLite state, disks, volumes, logs)]
+    manager <-->|Named secrets and registry logins, bounded calls| keychain[(Login keychain)]
+    registry[OCI registries] -->|Pulls over TLS at create| manager
+    manager -->|Verified layers, preopened outputs| extractor[koala-image-extractor: App Sandbox, no network]
+    extractor --> cache[(Prepared images and verified runtime bundles)]
+    manager -->|Spawns one per run, compiled policy| net[koala-net: Go and gVisor, dedicated per VM]
+    manager -->|sandbox-exec with a per-run profile, run sockets, secrets on a private pipe| worker[Worker: koala-manager worker, one VZ VM]
+    net -->|Packet socket passed by the manager| worker
+    cache -->|Per-run clones| worker
+    state -->|Writable disk and volumes under lease| worker
+    shares[Granted host directories] -->|VirtioFS| worker
+    worker -->|Virtualization framework| guest
+    subgraph guest[Untrusted ARM64 Linux guest]
+        agent[Guest agent: vminitd, lean init or systemd unit]
+        broker[koala-host-exec broker: full profile only]
+        workload[Workload: secrets in tmpfs files or env]
+        agent -->|Lean: exec wrapper| workload
+        agent -->|Full: client-v4 over a root-only socket| broker
+        broker -->|Wrapper in systemd namespaces| workload
+    end
+    worker <-->|Host-initiated vsock: control, I/O, secret delivery| agent
+    guest <-->|Virtio-net frames| net
+    net -->|Policy-checked host sockets| outside[Internet and granted LAN destinations]
+    net -->|Host-service grant| hostsvc[Developer host service: a pattern, not a Koala component]
+    hostsvc -->|Its own credentials| upstream[External service]
     manager -.->|Future capability grants| gpu[Future GPU host service]
-    worker -.->|Authorized operations only| gpu
 ```
 
 Repeat the worker, dedicated network helper/stack, and guest for every running VM.
@@ -61,9 +73,9 @@ framework/XPC processes as well as Koala processes in overhead measurements. See
 | Component | Implementation | Responsibilities | Authority |
 | --- | --- | --- | --- |
 | `koala` | Swift | Parse commands, display output, attach terminals, call local API | Same-user control API; local files explicitly selected for copy or mounts |
-| `koalad` | Swift | Durable operations, VM specifications, policy, image references, admission, worker supervision | State directory, credential references, spawning signed helpers; never executes guest commands on macOS |
-| `koala-vm` | Swift | Own one `VZVirtualMachine`, device configuration, guest RPC, execution sessions, bounded log spool | This VM's disks, granted directories, per-VM sockets; no registry credentials |
-| `koala-image` | Swift with selected Apple libraries | Fetch verified blobs and construct immutable Linux filesystem images | Staging/cache files; short-lived registry authorization where needed; no VM control socket |
+| `koalad` (binary `koala-manager`, launchd job `dev.koala.manager`) | Swift | Durable operations, VM specifications, policy, image references and registry fetches, admission, worker and network-helper supervision | State directory, credential references, spawning signed helpers; never executes guest commands on macOS |
+| `koala-vm` (runs as `koala-manager worker --run-dir PATH`; there is no separate binary) | Swift | Own one `VZVirtualMachine`, device configuration, guest RPC, execution sessions, bounded log spool | This VM's disks, granted directories, per-VM sockets; no registry credentials |
+| `koala-image` (binary `koala-image-extractor`, in an App Sandbox `.app`) | Swift with selected Apple libraries | Construct immutable Linux filesystem images from layers the manager has fetched and verified | Preopened staging/output files only; no network, no registry credentials, no VM control socket |
 | `koala-net` | Dedicated Go helper using gVisor netstack | Per-VM Ethernet endpoint, TCP/UDP flows, DNS, publishing, host-side network policy | Network sockets and inherited per-VM control/packet descriptors; no VM disks or secrets |
 | Linux guest agent | Lean: pinned Swift `vminitd` adapter; full: guest-control service under systemd | Mount/setup integration, processes, PTYs, file transfer, lifecycle | Guest root only; responses treated as untrusted by host |
 | GPU broker | Deferred | Serve explicitly granted GPU operations | To be scoped separately; never an arbitrary host command executor |
@@ -80,9 +92,9 @@ Networking and guest integration are the largest feasibility risks. A failed dep
 
 ## Process model and installation
 
-`koalad` is a per-user LaunchAgent, started on demand. It runs without root and serves a Unix-domain socket owned by that user. The CLI explicitly offers service installation on first setup; it must not edit system-wide networking or launch a root daemon. Ordinary VM operations do not need `sudo` in this proposal. The VZ worker is signed with the virtualization entitlement. Distribution uses signed, notarized macOS binaries; local development may use ad-hoc signing. Entitlement and sandbox behavior must be verified in the first feasibility phase.
+`koalad` is a per-user LaunchAgent, started on demand. It runs without root and serves a Unix-domain socket owned by that user. The CLI explicitly offers service installation on first setup; it must not edit system-wide networking or launch a root daemon. Ordinary VM operations do not need `sudo` in this proposal. The VZ worker is signed with the virtualization entitlement. v0.1 ships ad-hoc signed binaries through GitHub releases and a Homebrew tap, without Developer ID signing or notarization ([R02](tasks/R02.md), user decision 2026-10-05). Entitlement and sandbox behavior must be verified in the first feasibility phase.
 
-The manager launches workers with explicit executable paths, a minimal environment, and inherited private descriptors. Each worker owns its network session. In dedicated mode it supervises its helper; in shared/pool mode the manager supervises the helper and session teardown remains per VM. The guest-facing helpers must not inherit the manager's listener, credential handles, unrelated disk handles, or arbitrary host environment variables. Set close-on-exec on every descriptor except an explicit allowlist.
+The manager launches workers with explicit executable paths, a minimal environment, and inherited private descriptors. The manager starts, activates and supervises each VM's dedicated network helper before the worker exists, and passes the worker only its packet socket ([S01B2A](tasks/S01B2A.md)); session teardown remains per VM. The guest-facing helpers must not inherit the manager's listener, credential handles, unrelated disk handles, or arbitrary host environment variables. Set close-on-exec on every descriptor except an explicit allowlist.
 
 The manager socket is in a short per-user runtime directory under the OS-provided user temporary directory, with directory mode `0700` and socket mode `0600`. Check the actual `sockaddr_un` path limit rather than assuming long application-support paths fit. Verify peer UID on connection. Do not expose the control API over TCP in v0.1.
 
@@ -155,34 +167,50 @@ Guest device assignment is deterministic for a configuration generation. The ker
 
 ### Lifecycle state machine
 
+<!-- diagram: lifecycle.mmd -->
 ```mermaid
 stateDiagram-v2
     [*] --> Creating
-    Creating --> Stopped: definition and storage committed
-    Creating --> Failed: preparation failure
-    Creating --> Deleting: cancelled before boot
-    Stopped --> Starting: start accepted
-    Starting --> Running: guest agent ready
-    Starting --> Failed: boot failed and termination confirmed
-    Starting --> Stopping: cancellation or boot deadline
-    Starting --> TerminationUnknown: worker ownership uncertain
-    Running --> Stopping: stop or primary exit
-    Running --> Degraded: network or guest control unavailable
-    Degraded --> Running: explicit recovery succeeds
-    Degraded --> Stopping: stop or deadline enforcement
-    Running --> Failed: guest or worker failed and termination confirmed
-    Running --> TerminationUnknown: live ownership uncertain
-    Degraded --> TerminationUnknown: live ownership uncertain
-    Stopping --> Stopped: persistent VM
-    Stopping --> Deleting: disposable job
-    Stopping --> TerminationUnknown: unable to confirm termination
-    TerminationUnknown --> Stopping: owner found and stop requested
-    TerminationUnknown --> Failed: termination confirmed
-    Failed --> Starting: explicit retry for persistent VM
-    Failed --> Deleting: automatic for job or explicit remove
-    Stopped --> Deleting: remove
-    Deleting --> Deleted: all leases released and files removed
+    Creating --> Stopped: storage prepared
+    Stopped --> Starting: start admitted
+    Starting --> Running: worker ready, primary started
+    Starting --> Stopping: start cancelled
+    Running --> Stopping: stop, primary exit or enforcement
+    Stopping --> Stopped: termination confirmed
+    Stopping --> Deleting: termination confirmed, job
+    Stopped --> Deleting: remove, or a job that never ran
+    Deleting --> Deleted: reservations released, disks removed
     Deleted --> [*]
+```
+
+Failures, recovery and job cleanup:
+
+<!-- diagram: lifecycle-recovery.mmd -->
+```mermaid
+stateDiagram-v2
+    state "Running or Degraded" as Live {
+        Running --> Degraded: network session lost or worker degraded
+        Degraded --> Running: manager recovery finds the worker ready
+    }
+    Creating --> Failed: preparation failed
+    Creating --> Deleting: job cancelled or preparation failed
+    Starting --> Failed: launch, network, boot or primary start failed
+    Starting --> TerminationUnknown: boot timeout or launch outcome unknown
+    Live --> Stopping: stop
+    Live --> Failed: worker lost or stopped unexpectedly
+    Live --> TerminationUnknown: recovery cannot confirm the owner
+    Stopping --> Failed: primary failed to start
+    Stopping --> TerminationUnknown: stop not confirmed
+    TerminationUnknown --> Live: reattached, worker ready or degraded
+    TerminationUnknown --> Failed: worker absent or stopped
+    TerminationUnknown --> Stopping: explicit stop
+    Failed --> Starting: start, persistent VM
+    Failed --> Stopped: runtime update committed
+    Failed --> Deleting: remove
+    note right of Deleting
+        A job VM goes to Deleting wherever a
+        persistent VM would go to Stopped or Failed
+    end note
 ```
 
 Use an **imperative operation model with observed state**, not a desired-state scheduler. API operations request specific transitions; startup recovery reconciles recorded observations with live ownership, but never tries to converge a “desired running” field by rebooting a workload. Do not persist or expose a desired-state field.
@@ -195,28 +223,41 @@ Pause/resume are future state transitions; v0.1 exposes start and stop.
 
 ### Startup sequence
 
+<!-- diagram: startup.mmd -->
 ```mermaid
 sequenceDiagram
     participant C as CLI
     participant M as Manager
-    participant I as Image helper
-    participant W as VM worker
-    participant N as Network session provider
-    participant G as Guest init
-    C->>M: Create/start with optional idempotency key
-    M->>M: Validate spec and persist operation
-    M->>I: Resolve, verify and prepare image
-    I-->>M: Immutable artifact digests
-    M->>M: Reserve resources and exclusive disk leases
-    M->>W: Spawn with run ID and scoped descriptors
-    W->>N: Install complete policy before network attachment
-    N-->>W: Spec generation policy ready
-    W->>W: Validate VZ configuration and start
-    W->>G: Connect vsock, check protocol, mount and configure
-    G-->>W: Guest ready
-    W-->>M: Ready event for current run ID
-    M-->>C: Operation completed and VM running
-    C->>M: Start or attach execution session
+    participant K as Login keychain
+    participant N as koala-net
+    participant W as Worker
+    participant G as Guest agent
+    Note over C,M: Images are pulled and prepared at create, not at start
+    C->>M: POST start with optional idempotency key
+    M->>M: Persist the operation, then check state and generation
+    M-->>C: 202 with the operation ID, the CLI polls it
+    M->>M: Revalidate share grants
+    opt The spec names secrets
+        M->>K: Load each named secret, bounded wait
+        K-->>M: Values, or GRANT_REQUIRED before any run exists
+    end
+    M->>M: Admit under memory pressure checks
+    M->>M: One transaction records run, leases, reservations and Starting
+    M->>N: Spawn the dedicated helper and activate the compiled policy
+    N-->>M: Ready, before any worker exists
+    M->>M: Verify the runtime bundle and clone per-run disks
+    M->>W: sandbox-exec with the per-run profile, run sockets and packet socket
+    M->>W: Secret bundle on a private pipe, when present
+    W->>W: Check the sandbox profile digest, validate the VZ configuration
+    W->>G: Boot, Containerization starts the agent over vsock
+    W->>G: Readiness probe, the full profile also waits for systemd and Docker
+    W->>G: Deliver secrets, files to guest tmpfs, env kept for executions
+    W->>W: Journal ready
+    M->>W: Poll status and ingest the journal
+    W-->>M: Ready
+    M->>M: Start the primary for a service or job, mark Running
+    M-->>C: Operation succeeded
+    Note over M,W: Before launch a failure leaves no run. After it, Failed or TerminationUnknown is recorded and clones and the network session are released.
 ```
 
 If any step fails, unwind acquired resources in reverse order while preserving an operation result and bounded diagnostics. No guest network traffic leaves the helper before the initial policy is active.
@@ -233,38 +274,74 @@ The external terminal result distinguishes `exited`, `signaled`, `timed_out`, `c
 
 ### Exec and attach sequence
 
+<!-- diagram: exec-attach.mmd -->
 ```mermaid
 sequenceDiagram
     participant C as CLI or SDK
     participant M as Manager
-    participant W as VM worker
-    participant G as Guest agent
-    C->>M: POST execution with expected run ID
-    M->>M: Persist execution and operation intent
-    M->>W: Start execution UUID on current run
-    W->>W: Journal start intent
-    W->>G: ExecStart with execution UUID and stream IDs
-    G-->>W: ExecStarted or existing result
-    W-->>M: Execution identity and status
-    M-->>C: Execution ID and attach URL
-    C->>M: WebSocket attach with output cursor
-    M->>W: Attach streams and acquire stdin writer lease
-    W-->>C: Retained output then live output through manager
-    C->>G: Input or resize through manager and worker
-    opt Client disconnects and reconnects
-        C->>M: Attach same execution after last sequence
-        M-->>C: Retained bytes or explicit gap, no stdin replay
+    participant W as Worker
+    participant G as Guest
+    C->>M: POST execution with run ID and idempotency key
+    M->>W: Status and journal ingestion, the worker must be ready
+    M->>M: Persist execution, operation and key
+    M->>W: Start over the authenticated execution socket
+    W->>W: Register streams, journal the intent
+    W->>G: Exec the koala-exec-status wrapper, env secrets in its environment
+    Note over W,G: Full profile, through the broker as in the next diagram
+    W-->>M: Execution status
+    M-->>C: 202 with execution and operation IDs
+    C->>M: WebSocket attach with run ID and cursor
+    M->>W: Connect after the cursor, request the single writer lease
+    W-->>C: Retained output or an explicit gap, then live output
+    C->>W: Stdin and resize through the manager, writer only
+    opt Client reconnects
+        C->>M: Attach after the last sequence
+        M-->>C: Retained bytes or a gap, no stdin replay
     end
     opt Cancel or host deadline
-        M->>W: Cancel execution group
-        W->>G: ExecSignal and bounded grace
-        W->>W: Force VM stop if guest cannot confirm completion
+        M->>M: Durable enforcement checkpoint
+        M->>W: Cancel
+        W->>G: TERM to the wrapper, which signals the group
+        W->>G: After the grace, USR2, the wrapper kills the group
+        M->>M: No result observed, stop the VM and confirm termination
     end
-    G-->>W: ExecExited when observable
-    W->>W: Persist terminal result or host-enforced lost result
-    W-->>M: Idempotent result event
-    M->>M: Commit durable result and trigger job cleanup
-    M-->>C: Result event, HTTP query survives disconnect
+    G-->>W: The wrapper writes the result record
+    W->>W: Read the record, journal the result
+    W-->>C: In-band result frame on the attach stream
+    M->>W: Reconciler query and journal ingestion
+    M->>M: Commit the durable result
+    C->>M: GET the execution, exit with the durable result
+    Note over M,W: Only a primary's end stops the VM, and a job's stop starts its cleanup
+```
+
+In the full profile the wrapper runs through the guest broker, so the workload shares systemd's PID, IPC, UTS and cgroup namespaces and keeps the control container's mounts ([guest protocol](guest-protocol.md), [W01D](tasks/W01D.md)):
+
+<!-- diagram: full-exec.mmd -->
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant A as Control container
+    participant Cl as client-v4
+    participant B as koala-host-exec broker
+    participant X as Broker child
+    participant S as koala-exec-status
+    Note over B: A systemd service in systemd's namespaces
+    W->>A: Exec through the guest agent, env secrets in the environment
+    A->>Cl: busybox chroot /host, run client-v4 with ID, user, cwd, env and argv
+    Cl->>B: KOA4 request on the root-only /run/koala-host-exec.sock
+    Cl->>B: SCM_RIGHTS with stdin, stdout, stderr, mount namespace and root
+    Cl->>B: Secret entries as bounded NAME=VALUE, never in argv
+    B->>B: Validate five descriptors, a directory root and the entry limits
+    B->>X: Fork, the child keeps systemd's PID, IPC, UTS and cgroup namespaces
+    X->>X: Terminal mode, setsid and take the terminal
+    X->>X: setns to the mount namespace, fchdir to the root, chroot
+    X->>S: execve with only PATH and the secrets
+    S->>S: Apply identity, cwd and env, run the workload, write the result record
+    Cl->>B: Forward HUP, INT, QUIT, TERM and USR2
+    B->>S: The same signals, USR2 if the client disconnects
+    S-->>B: Exit status
+    B-->>Cl: Exit status
+    Cl-->>W: Exit status, the worker reads the result record
 ```
 
 The guest operation/framing contract is in [guest-protocol.md](guest-protocol.md). Serial diagnostics bypass the guest agent and are exposed read-only through `koala console`; interactive shells use `exec`. SSH is an explicitly installed and published guest service, not an automatically provisioned access path.
@@ -346,16 +423,22 @@ Use `VZFileHandleNetworkDeviceAttachment` with a connected `SOCK_DGRAM` pair to 
 
 The Go helper uses gVisor's userspace network stack for Ethernet/IP/TCP/UDP handling, with Koala-owned forwarding callbacks. Guest traffic is converted into host socket operations only after checking the final destination. Avoid a direct VZ NAT attachment or shared bridge because those would provide a second path around the policy helper. Do not depend on guest iptables, environment proxy variables, or DNS filtering alone.
 
+<!-- diagram: network-policy.mmd -->
 ```mermaid
 flowchart LR
-    guest[Untrusted guest frames] --> stack[Per-VM packet stack]
-    stack --> policy[Validate final destination and grant]
-    policy -->|Denied| drop[Reject and count]
-    policy -->|Internet allowed| internet[Host TCP or UDP socket]
-    policy -->|Host grant| host[Fixed host address and port]
-    policy -->|Peer destination in v0.1| drop
-    developer[Developer API] --> grants[Authoritative spec generation]
-    grants --> policy
+    guest[Untrusted guest frames] --> stack[koala-net gVisor stack, one per VM]
+    stack --> policy{Authorize the final destination}
+    policy -->|Routes uncertain or stale revision| drop[Deny and count]
+    policy -->|Protected pool, IPv6 or other protocol| drop
+    policy -->|Matching host-service grant| host[Fixed host address and port]
+    policy -->|Matching LAN grant| lan[Granted LAN prefix and port]
+    policy -->|Host address or prohibited prefix| drop
+    policy -->|Internet disabled| drop
+    policy -->|Global unicast, internet allowed| internet[Host TCP or UDP socket]
+    spec[Stored VM spec] --> compiler[Manager compiles the policy at start]
+    compiler -->|Fixed for the run| policy
+    routes[Host route monitor] -->|Suspend, then resume at a newer revision| policy
+    publish[Published ports] -->|Loopback by default, scope lan for others| stack
     guest -.->|No access| admin[Manager and helper control sockets]
 ```
 
@@ -443,16 +526,17 @@ Grants persist as references for persistent VMs and expire with disposable VM re
 
 The additional agent scenario raised during design is supported by a **host service broker** pattern: keep provider tokens, SSH keys, cloud credentials, and login sessions on macOS, and give the VM permission to request specific operations. Secret injection is optional, not a prerequisite for running an agent. A VM in this workflow has an empty secret-grant list and no mounts that contain host credentials.
 
+<!-- diagram: host-broker.mmd -->
 ```mermaid
 flowchart LR
-    hostapp[Trusted host application] -->|Explicit localhost publication| agent[Agent service inside Koala]
-    agent -->|Request an allowed operation| channel[Per-VM authorized service channel]
-    channel --> broker[Host service broker]
-    keys[Host Keychain or credential store] -->|Host access only| broker
-    broker -->|Add credentials on the host| upstream[External API or service]
-    upstream -->|Response| broker
-    broker -->|Scoped result without credentials| channel
-    channel --> agent
+    hostapp[Trusted host application] -->|Published port, loopback by default| agent[Agent inside the VM]
+    agent -->|Request an allowed operation| net[koala-net policy]
+    net -->|Host-service grant, fixed address and port| service[Developer host service, not part of Koala]
+    keys[Credentials the service keeps on macOS] -->|Host access only| service
+    service -->|Adds credentials on the host| upstream[External API or service]
+    upstream -->|Response| service
+    service -->|Scoped result without credentials| net
+    net --> agent
 ```
 
 Two directions are distinct. A host application can send tasks to the guest agent through an explicitly published localhost service, or use `exec` and its streams. An agent can request host operations through an explicitly granted host service. A dedicated vsock adapter is another transport option during later broker integration; it is not necessary to expose the manager API or copy keys into the guest.

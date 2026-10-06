@@ -2,7 +2,7 @@
 
 Every implementation task follows **design → implement → test → verify → review**. This is an explicit user requirement, recorded on 2026-10-02, and applies from phase-1 feasibility onward. The [repository instructions](../AGENTS.md) enforce it for coding agents.
 
-The [implementation backlog](tasks/README.md) contains the initial task records and dependency order. Start with [F01](tasks/F01.md). Existing planning briefs remain at Design until their detailed design gate passes; later stage sections must contain actual evidence before completion.
+The [implementation backlog](tasks/README.md) contains the initial task records and dependency order. The [developer guide](developer-guide.md) covers the code layout, builds, tests and real-VM harnesses. Existing planning briefs remain at Design until their detailed design gate passes; later stage sections must contain actual evidence before completion.
 
 ## Task record and gates
 

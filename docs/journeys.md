@@ -4,7 +4,8 @@ Worked, end-to-end examples of using Koala from the `koala` command line.
 Each journey is run as written by a real-VM harness against the production
 manager. The harness named in each section is its executable proof. The
 examples assume a running manager (`koala system start`) and use a lean
-busybox image; substitute your own image references.
+busybox image; substitute your own image references. For a task-by-task
+guide, see the [user guide](user-guide/README.md).
 
 ## Disposable CI build (W09B1; `scripts/test-w09b1.sh`)
 

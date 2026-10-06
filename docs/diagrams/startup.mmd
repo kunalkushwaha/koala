@@ -1,21 +1,33 @@
 sequenceDiagram
     participant C as CLI
     participant M as Manager
-    participant I as Image helper
-    participant W as VM worker
-    participant N as Network session provider
-    participant G as Guest init
-    C->>M: Create/start with optional idempotency key
-    M->>M: Validate spec and persist operation
-    M->>I: Resolve, verify and prepare image
-    I-->>M: Immutable artifact digests
-    M->>M: Reserve resources and exclusive disk leases
-    M->>W: Spawn with run ID and scoped descriptors
-    W->>N: Install complete policy before network attachment
-    N-->>W: Spec generation policy ready
-    W->>W: Validate VZ configuration and start
-    W->>G: Connect vsock, check protocol, mount and configure
-    G-->>W: Guest ready
-    W-->>M: Ready event for current run ID
-    M-->>C: Operation completed and VM running
-    C->>M: Start or attach execution session
+    participant K as Login keychain
+    participant N as koala-net
+    participant W as Worker
+    participant G as Guest agent
+    Note over C,M: Images are pulled and prepared at create, not at start
+    C->>M: POST start with optional idempotency key
+    M->>M: Persist the operation, then check state and generation
+    M-->>C: 202 with the operation ID, the CLI polls it
+    M->>M: Revalidate share grants
+    opt The spec names secrets
+        M->>K: Load each named secret, bounded wait
+        K-->>M: Values, or GRANT_REQUIRED before any run exists
+    end
+    M->>M: Admit under memory pressure checks
+    M->>M: One transaction records run, leases, reservations and Starting
+    M->>N: Spawn the dedicated helper and activate the compiled policy
+    N-->>M: Ready, before any worker exists
+    M->>M: Verify the runtime bundle and clone per-run disks
+    M->>W: sandbox-exec with the per-run profile, run sockets and packet socket
+    M->>W: Secret bundle on a private pipe, when present
+    W->>W: Check the sandbox profile digest, validate the VZ configuration
+    W->>G: Boot, Containerization starts the agent over vsock
+    W->>G: Readiness probe, the full profile also waits for systemd and Docker
+    W->>G: Deliver secrets, files to guest tmpfs, env kept for executions
+    W->>W: Journal ready
+    M->>W: Poll status and ingest the journal
+    W-->>M: Ready
+    M->>M: Start the primary for a service or job, mark Running
+    M-->>C: Operation succeeded
+    Note over M,W: Before launch a failure leaves no run. After it, Failed or TerminationUnknown is recorded and clones and the network session are released.

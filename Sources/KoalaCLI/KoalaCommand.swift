@@ -94,6 +94,11 @@ struct Runner {
                 return try await Runner(command: serial, client: client).logs()
             case "stats": return try await stats()
             case "cp": return try await copy()
+            case "registry-login": return try await registryLogin()
+            case "registry-logout": return try await registryLogout()
+            case "secret-set": return try await secretSet()
+            case "secret-inspect": return try await secretInspect()
+            case "secret-rm": return try await secretRemove()
             default: return 2
             }
         } catch let error as ServiceControlError {
@@ -696,6 +701,8 @@ struct KoalaCommand {
                 "  execution inspect EXECUTION | execution cancel EXECUTION | console [--follow] VM | stats VM\n" +
                 "  volume create NAME --size <n>MiB|<n>GiB | volume list | volume rm NAME\n" +
                 "  cp [--replace] [--transfer-helper PATH] SRC DST (one side VM:/path)\n" +
+                "  registry login REGISTRY --username U [--password-stdin] | registry logout LOGIN_ID\n" +
+                "  secret set NAME [--value-stdin] | secret inspect NAME | secret rm NAME\n" +
                 "  create flags: --publish [ADDR:]HOST:GUEST[/tcp|/udp] --volume NAME:/path[:ro] --mount /host:/guest[:rw]")
             exit(2)
         } catch { exit(2) }

@@ -276,6 +276,30 @@ public struct ParsedCommand: Equatable, Sendable {
     /// `cp` (W09A2B).
     public var replace = false
     public var transferHelper: String?
+    /// `registry login` and `secret set` (W09A3). Values never arrive in argv.
+    public var username: String?
+    public var passwordStdin = false
+    public var valueStdin = false
+}
+
+/// W09A3: the server's shapes for registries and secret names, checked
+/// before any request.
+public enum CredentialNames {
+    public static func validRegistry(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 255 && !value.contains("://")
+            && !value.contains(where: { "/?#@ \t\n\\".contains($0) })
+    }
+
+    public static func validSecret(_ name: String) -> Bool {
+        let bytes = Array(name.utf8)
+        guard (1...128).contains(bytes.count), let first = bytes.first, isAlphanumeric(first) else { return false }
+        return bytes.allSatisfy { isAlphanumeric($0) || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: ".")
+            || $0 == UInt8(ascii: "_") }
+    }
+
+    private static func isAlphanumeric(_ byte: UInt8) -> Bool {
+        (0x30...0x39).contains(byte) || (0x41...0x5a).contains(byte) || (0x61...0x7a).contains(byte)
+    }
 }
 
 /// W09A2B: one side of `cp`. A VM side is `VM:/absolute/path`, where `VM`
@@ -401,8 +425,10 @@ public enum CLIArguments {
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
+        "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm",
     ]
-    static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume"]
+    static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
+                                       "registry", "secret"]
 
     public static func parse(_ arguments: [String]) throws -> ParsedCommand {
         var command = ParsedCommand(verb: "")
@@ -446,6 +472,9 @@ public enum CLIArguments {
             case "--volume": command.volumes.append(try next())
             case "--mount": command.mounts.append(try next())
             case "--size": command.size = try next()
+            case "--username": command.username = try next()
+            case "--password-stdin": command.passwordStdin = true
+            case "--value-stdin": command.valueStdin = true
             case "--replace": command.replace = true
             case "--transfer-helper": command.transferHelper = try next()
             case "-f", "--file": command.file = try next()
@@ -475,7 +504,10 @@ public enum CLIArguments {
             case "--":
                 positional += arguments[(index + 1)...]; index = arguments.count; continue
             default:
-                guard !value.hasPrefix("-") else { throw CLIUsageError.invalid("unknown option \(value)") }
+                // Only the option name is echoed: `--password=…` must not print a value.
+                guard !value.hasPrefix("-") else {
+                    throw CLIUsageError.invalid("unknown option \(value.split(separator: "=", maxSplits: 1)[0])")
+                }
                 positional.append(value)
             }
             index += 1
@@ -542,6 +574,19 @@ public enum CLIArguments {
             try require(count == 1, "console [--follow] [--json] VM")
         case "stats":
             try require(count == 1, "stats [--json] VM")
+        case "registry-login":
+            try require(count == 1 && command.username != nil,
+                        "registry login REGISTRY --username U [--password-stdin] [--json]")
+            try require(CredentialNames.validRegistry(positional[0]),
+                        "a registry is a host[:port], without a scheme, path, query or fragment")
+            try require((1...1024).contains(command.username?.utf8.count ?? 0), "--username takes 1 to 1024 bytes")
+        case "registry-logout":
+            try require(count == 1, "registry logout LOGIN_ID (the ID registry login printed)")
+        case "secret-set", "secret-inspect", "secret-rm":
+            try require(count == 1, verb == "secret-set" ? "secret set NAME [--value-stdin] [--json]"
+                                                          : "secret \(verb.dropFirst(7)) NAME")
+            try require(CredentialNames.validSecret(positional[0]),
+                        "a secret name is 1 to 128 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
         case "cp":
             try require(count == 2, "cp [--replace] [--transfer-helper PATH] [--json] SRC DST (one side VM:/path)")
             _ = try CopySide.pair(positional[0], positional[1])
@@ -583,12 +628,15 @@ public enum CLIArguments {
         try require(command.vm == nil || verb == "events", "--vm applies to events")
         try require((!command.replace && command.transferHelper == nil) || verb == "cp",
                     "--replace and --transfer-helper apply to cp")
+        try require((command.username == nil && !command.passwordStdin) || verb == "registry-login",
+                    "--username and --password-stdin apply to registry login")
+        try require(!command.valueStdin || verb == "secret-set", "--value-stdin applies to secret set")
         return command
     }
 
     static func usage() -> CLIUsageError {
         .invalid("expected a command: create, list, inspect, start, stop, rm, run, exec, attach, " +
-                 "execution inspect|cancel, cp, console, stats, volume create|list|rm, system info|start|stop, " +
+                 "execution inspect|cancel, cp, console, stats, registry login|logout, secret set|inspect|rm, volume create|list|rm, system info|start|stop, " +
                  "config validate, image pull|list|prune, runtime update, logs, events")
     }
 }

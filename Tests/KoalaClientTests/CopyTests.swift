@@ -98,7 +98,8 @@ private struct RawAttacher: LocalWebSocketAttaching {
     }
 }
 
-@Test func transferStreamsCarryRawFramesBothWays() async throws {
+// A stalled stream fails the test instead of the whole suite (W09A3).
+@Test(.timeLimit(.minutes(1))) func transferStreamsCarryRawFramesBothWays() async throws {
     let directory = URL(fileURLWithPath: "/tmp/kts-\(UUID().uuidString.prefix(8).lowercased())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                             attributes: [.posixPermissions: 0o700])

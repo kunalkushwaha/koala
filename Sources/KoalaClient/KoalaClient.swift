@@ -102,7 +102,8 @@ public final class KoalaClient: Sendable {
 
     /// One bounded HTTP/1.1 exchange on a fresh connection.
     public func send(
-        method: String, path: String, headers: [String: String] = [:], body: Data? = nil
+        method: String, path: String, headers: [String: String] = [:], body: Data? = nil,
+        contentType: String = "application/json"
     ) async throws -> KoalaHTTPResponse {
         try Self.verifySocket(configuration.socket)
         let group = MultiThreadedEventLoopGroup.singleton
@@ -134,7 +135,7 @@ public final class KoalaClient: Sendable {
         head.headers.add(name: "Connection", value: "close")
         for (name, value) in headers { head.headers.add(name: name, value: value) }
         if let body {
-            head.headers.add(name: "Content-Type", value: "application/json")
+            head.headers.add(name: "Content-Type", value: contentType)
             head.headers.add(name: "Content-Length", value: String(body.count))
         } else if method != "GET" {
             // Without a length NIO frames a bodyless POST as chunked, which the
@@ -169,9 +170,11 @@ public final class KoalaClient: Sendable {
 
     /// Sends and decodes the versioned error envelope for non-2xx statuses.
     public func call(
-        method: String, path: String, headers: [String: String] = [:], body: Data? = nil
+        method: String, path: String, headers: [String: String] = [:], body: Data? = nil,
+        contentType: String = "application/json"
     ) async throws -> KoalaHTTPResponse {
-        let response = try await send(method: method, path: path, headers: headers, body: body)
+        let response = try await send(method: method, path: path, headers: headers, body: body,
+                                      contentType: contentType)
         guard (200..<300).contains(response.status) else {
             throw Self.apiError(response)
         }
@@ -287,6 +290,45 @@ public final class KoalaClient: Sendable {
     public func cancelExecution(id: String, idempotencyKey: String) async throws -> [String: Any] {
         try await call(method: "POST", path: "/v1/executions/\(Self.segment(id))/cancel",
                        headers: ["Idempotency-Key": idempotencyKey], body: Data("{}".utf8)).json()
+    }
+
+    // MARK: Registry logins and named secrets (W09A3)
+
+    /// `POST /v1/registry-logins`; the view carries `uploadId` and `registryId`.
+    public func beginRegistryLogin(registry: String, username: String, idempotencyKey: String)
+        async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/registry-logins",
+                       headers: ["Idempotency-Key": idempotencyKey],
+                       body: try JSONSerialization.data(withJSONObject: ["registry": registry, "username": username],
+                                                        options: [.sortedKeys])).json()
+    }
+
+    /// `PUT /v1/credential-uploads/{id}`: the single-use binary credential.
+    public func uploadCredential(uploadID: String, credential: Data) async throws -> [String: Any] {
+        try await call(method: "PUT", path: "/v1/credential-uploads/\(Self.segment(uploadID))",
+                       body: credential, contentType: "application/octet-stream").json()
+    }
+
+    public func credentialUpload(id: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/credential-uploads/\(Self.segment(id))").json()
+    }
+
+    public func deleteRegistryLogin(id: String) async throws {
+        _ = try await call(method: "DELETE", path: "/v1/registry-logins/\(Self.segment(id))")
+    }
+
+    /// `POST /v1/secrets/{name}`: a whole-value replace; the answer is metadata only.
+    public func setSecret(name: String, value: Data) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/secrets/\(Self.segment(name))",
+                       body: value, contentType: "application/octet-stream").json()
+    }
+
+    public func secret(name: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/secrets/\(Self.segment(name))").json()
+    }
+
+    public func deleteSecret(name: String) async throws {
+        _ = try await call(method: "DELETE", path: "/v1/secrets/\(Self.segment(name))")
     }
 
     /// `POST /v1/vms/{id}/file-transfers`; the answer is the transfer view.

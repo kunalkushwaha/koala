@@ -110,8 +110,8 @@ private struct SuiteReport: Codable {
         let provider = try DedicatedNetworkSessionProvider(
             helper: helper, diagnosticsRoot: work.appendingPathComponent("diagnostics"),
             limits: NetworkProviderLimits(
-                maxSessions: 2, maxAggregateFlows: 512, maxAggregatePendingDials: 64,
-                maxAggregateSocketBytes: 64 << 20, maxAggregateDescriptors: 10))
+                maxSessions: 3, maxAggregateFlows: 768, maxAggregatePendingDials: 96,
+                maxAggregateSocketBytes: 96 << 20, maxAggregateDescriptors: 15))
         let host = try HostRouteScanner.classify()
         var revisions = HostRouteRevisions(initial: host)
         let table = NetworkSessionTable(provider: provider, routes: revisions.current)
@@ -120,6 +120,10 @@ private struct SuiteReport: Codable {
         _ = try await table.open(vmID: "vm-b", runID: "run-b", specGeneration: 1, network: VMNetwork(
             internet: false, allow: [.hostService(address: "127.0.0.1", protocolName: "tcp", ports: [8080])],
             publish: []))
+        // S01C3: a session with a loopback publication on an ephemeral port
+        // (the service journey's shape) moves through the same transitions.
+        _ = try await table.open(vmID: "vm-c", runID: "run-c", specGeneration: 1, network: VMNetwork(
+            internet: true, allow: [], publish: [VMPublishedPort(protocol: "tcp", hostPort: 0, guestPort: 8080)]))
         func observe(_ run: String) async -> [String: Any] {
             guard let handle = await table.handle(runID: run),
                   let value = try? await provider.observe(handle) else { return ["phase": "gone"] }
@@ -127,9 +131,14 @@ private struct SuiteReport: Codable {
                     "helperAlive": value.helperAlive, "helperPID": Int(value.helperPID)]
         }
         func phase(_ name: String) async -> [String: Any] {
-            ["step": name, "a": await observe("run-a"), "b": await observe("run-b"),
-             "table": ["a": (await table.state(runID: "run-a")).map { "\($0.phase.rawValue)@\($0.revision)" } ?? "none",
-                       "b": (await table.state(runID: "run-b")).map { "\($0.phase.rawValue)@\($0.revision)" } ?? "none"]]
+            func state(_ run: String) async -> String {
+                guard let value = await table.state(runID: run) else { return "none" }
+                return "\(value.phase.rawValue)@\(value.revision)"
+            }
+            let sessions: [String: String] = [
+                "a": await state("run-a"), "b": await state("run-b"), "c": await state("run-c")]
+            return ["step": name, "a": await observe("run-a"), "b": await observe("run-b"),
+                    "c": await observe("run-c"), "table": sessions]
         }
         var steps: [[String: Any]] = [await phase("activated")]
         // A VPN-like route appears: revision 2 everywhere, acknowledged.
@@ -155,7 +164,7 @@ private struct SuiteReport: Codable {
         await table.settle()
         let failed = await table.failedRuns()
         steps.append(await phase("revision-4"))
-        await table.close(runID: "run-a"); await table.close(runID: "run-b")
+        await table.close(runID: "run-a"); await table.close(runID: "run-b"); await table.close(runID: "run-c")
         return ["steps": steps, "failedRuns": failed, "killedPID": killedPID,
                 "killedAlive": Darwin.kill(pid_t(killedPID), 0) == 0,
                 "vpnPrefixPresent": vpn.prohibitedPrefixes.contains("10.250.0.0/16")]

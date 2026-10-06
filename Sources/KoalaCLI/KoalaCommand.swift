@@ -425,12 +425,32 @@ struct Runner {
             }
             return 0
         }
+        // An ended execution's output may still be reaching the spool: wait
+        // for `complete` (bounded, as attach does) instead of stopping at an
+        // empty page and printing nothing (S01C3).
+        let deadline = Date().addingTimeInterval(30)
+        var ended: Bool?
         while true {
             let page = try await client.logsPage(vmID: id, query: query)
             let entries = page["entries"] as? [[String: Any]] ?? []
             if command.json { emit(jsonText(page)) } else { entries.forEach(show) }
-            guard !entries.isEmpty, let cursor = page["cursor"] as? String else { return 0 }
-            query["cursor"] = cursor
+            let cursor = page["cursor"] as? String
+            if let cursor { query["cursor"] = cursor }
+            let complete = page["complete"] as? Bool == true
+            if !complete, entries.isEmpty, ended == nil, let executionID = query["executionId"] {
+                let state = (try? await client.execution(id: executionID))?["state"] as? String
+                ended = state == "completed" || state == "failed"
+            }
+            switch LogsPaging.after(
+                entries: entries.count, cursor: cursor != nil, complete: complete,
+                executionEnded: ended ?? false, waitExpired: Date() >= deadline) {
+            case .next: continue
+            case .wait: try await Task.sleep(for: .milliseconds(200))
+            case .done: return 0
+            case .incomplete:
+                FileHandle.standardError.write(Data("koala: retained output may be incomplete\n".utf8))
+                return 1
+            }
         }
     }
 

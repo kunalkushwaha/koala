@@ -170,7 +170,11 @@ func (w *EventWriter) Write(data []byte) (int, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if value, ok := source["routeRevision"].(float64); ok && uint64(value) >= w.revision {
+	// Only the acknowledgement advances the envelope revision (S01C3). A
+	// decision taken after Resume switched revisions but written before
+	// "resumed" would otherwise reach the manager carrying a revision it has
+	// not acknowledged, and fail the session.
+	if value, ok := source["routeRevision"].(float64); ok && kind == "resumed" && uint64(value) >= w.revision {
 		w.revision = uint64(value)
 	}
 	for _, key := range []string{"kind", "at", "vmID", "runID", "routeRevision"} {

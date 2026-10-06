@@ -646,3 +646,23 @@ public enum CLIArguments {
                  "config validate, image pull|list|prune, runtime update, logs, events")
     }
 }
+
+/// S01C3: what `koala logs` (without --follow) does after reading a page. An
+/// ended execution's output can still be on its way into the log spool, so
+/// an empty page that is not `complete` means wait, not "no more output".
+/// A running execution, or the serial console, prints what is there and stops.
+public enum LogsPaging: Equatable, Sendable {
+    case next          // read the following page now
+    case wait          // the stream is still being ingested: retry shortly
+    case done          // everything is printed
+    case incomplete    // the wait ran out before the stream completed
+
+    public static func after(
+        entries: Int, cursor: Bool, complete: Bool, executionEnded: Bool, waitExpired: Bool
+    ) -> LogsPaging {
+        if complete { return entries > 0 && cursor ? .next : .done }
+        if entries > 0 && cursor { return .next }
+        guard executionEnded else { return .done }
+        return waitExpired ? .incomplete : .wait
+    }
+}

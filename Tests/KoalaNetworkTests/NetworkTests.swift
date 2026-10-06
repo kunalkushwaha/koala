@@ -117,3 +117,45 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     }
     try? await provider.closeSession(opened.handle)
 }
+
+// S01C3: a route change suspends and resumes a session with live flows. The
+// helper closes those flows before acknowledging, and earlier flow events may
+// still be queued: the acknowledgement is found after them, and the flow
+// counters follow the events.
+@Test func suspendAndResumeSkipQueuedFlowEvents() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    func event(_ sequence: Int, _ kind: String, revision: Int = 1, detail: String = "") -> String {
+        #"{"schemaVersion":1,"runId":"run-1","sequence":\#(sequence),"kind":"\#(kind)","routeRevision":\#(revision)"#
+            + (detail.isEmpty ? "}" : #","detail":\#(detail)}"#)
+    }
+    let script = """
+        #!/bin/sh
+        read line <&4
+        printf '%s\\n' '\(event(1, "ready", detail: #"{"published":[]}"#))' >&4
+        printf '%s\\n' '\(event(2, "flow-open", detail: #"{"id":1}"#))' >&4
+        read line <&4
+        printf '%s\\n' '\(event(3, "flow-close", detail: #"{"id":1}"#))' >&4
+        printf '%s\\n' '\(event(4, "suspended"))' >&4
+        read line <&4
+        printf '%s\\n' '\(event(5, "resumed", revision: 2))' >&4
+        read line <&4
+        """
+    let helper = root.appendingPathComponent("helper.sh")
+    try Data(script.utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"))
+    let opened = try await provider.openSession(activation())
+    _ = try await provider.activate(opened.handle)
+    let suspended = try await provider.suspendEgress(opened.handle, reason: "route-change")
+    #expect(suspended.phase == .suspended)
+    #expect(suspended.openedFlows == 1 && suspended.closedFlows == 1 && suspended.activeFlows == 0)
+    let resumed = try await provider.resumeEgress(
+        opened.handle, routeRevision: 2, prohibitedPrefixes: ["0.0.0.0/0"], protectedPrefixes: [],
+        hostPrefixes: [], policyDigest: activation().policyDigest)
+    #expect(resumed.phase == .active && resumed.routeRevision == 2)
+    try? await provider.closeSession(opened.handle)
+}

@@ -54,6 +54,35 @@ func TestEventWriterOwnsSequenceAndRunIdentity(t *testing.T) {
 	}
 }
 
+// S01C3: a denial decided at the new revision but written before "resumed"
+// keeps the acknowledged envelope revision; only "resumed" advances it.
+func TestOnlyResumedAdvancesTheEnvelopeRevision(t *testing.T) {
+	var output bytes.Buffer
+	writer := NewEventWriter(&output, "run-host", 3)
+	for _, line := range []string{
+		`{"kind":"dial-decision","allowed":false,"reason":"prohibited","routeRevision":4}`,
+		`{"kind":"flow-close","id":7}`,
+		`{"kind":"resumed","routeRevision":4}`,
+		`{"kind":"flow-open","id":8}`,
+	} {
+		if _, err := writer.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var revisions []float64
+	decoder := json.NewDecoder(&output)
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		revisions = append(revisions, event["routeRevision"].(float64))
+	}
+	if len(revisions) != 4 || revisions[0] != 3 || revisions[1] != 3 || revisions[2] != 4 || revisions[3] != 4 {
+		t.Fatalf("envelope revisions %v, want [3 3 4 4]", revisions)
+	}
+}
+
 // S01A1: the frozen v2 fixture decodes with unknown fields disallowed and
 // compiles, including its LAN grant and internet flag.
 func TestFrozenV2FixtureDecodesAndCompiles(t *testing.T) {

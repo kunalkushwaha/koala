@@ -186,7 +186,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             try send(LifecycleControl(
                 type: "suspend", routeRevision: nil, policyDigest: nil,
                 prohibitedPrefixes: nil), to: record)
-            let event = try await readEvent(record, timeoutMilliseconds: 5_000)
+            let event = try await acknowledgement(record, expected: "suspended", withinMilliseconds: 5_000)
             guard event == "suspended" else {
                 throw NetworkProviderError.protocolViolation("expected suspended, got \(event)")
             }
@@ -216,7 +216,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                 type: "resume", routeRevision: routeRevision, policyDigest: policyDigest,
                 prohibitedPrefixes: prohibitedPrefixes, protectedPrefixes: protectedPrefixes,
                 hostPrefixes: hostPrefixes), to: record)
-            let event = try await readEvent(record, timeoutMilliseconds: 5_000)
+            let event = try await acknowledgement(record, expected: "resumed", withinMilliseconds: 5_000)
             guard event == "resumed", record.routeRevision == routeRevision else {
                 throw NetworkProviderError.protocolViolation("resume acknowledgement mismatch")
             }
@@ -270,6 +270,23 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private func live(_ handle: NetworkSessionHandle) throws -> LiveNetworkSession {
         guard let value = sessions[handle] else { throw NetworkProviderError.staleHandle }
         return value
+    }
+
+    /// Reads events until EXPECTED, within one deadline. Flow events queued
+    /// before the control, and the flow closes a suspension itself causes,
+    /// arrive first on the same channel; they are ingested (counters, sequence)
+    /// rather than mistaken for the acknowledgement (S01C3). Any other event
+    /// is returned for the caller to reject.
+    private func acknowledgement(
+        _ record: LiveNetworkSession, expected: String, withinMilliseconds limit: Int32
+    ) async throws -> String {
+        let deadline = Date().addingTimeInterval(Double(limit) / 1_000)
+        while true {
+            let remaining = Int32(max(1, deadline.timeIntervalSinceNow * 1_000))
+            let event = try await readEvent(record, timeoutMilliseconds: remaining)
+            guard ["flow-open", "flow-close", "frame-denied"].contains(event) else { return event }
+            guard Date() < deadline else { throw NetworkProviderError.helperFailed("event timeout") }
+        }
     }
 
     private func readEvent(

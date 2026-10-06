@@ -714,7 +714,8 @@ private func writeFrame(_ data: Data, descriptor: Int32) throws {
 }
 
 private func serveControlResponse(
-    listener: Int32, secret: Data, runID: String, workerID: String, forged: Bool
+    listener: Int32, secret: Data, runID: String, workerID: String, forged: Bool,
+    phase: WorkerControlPhase = .ready, delaySeconds: UInt32 = 0
 ) async throws {
     try await Task.detached {
         let connection = Darwin.accept(listener, nil, nil)
@@ -722,9 +723,10 @@ private func serveControlResponse(
         defer { close(connection) }
         let request = try JSONDecoder().decode(
             WorkerControlRequest.self, from: readFrame(connection))
+        if delaySeconds > 0 { sleep(delaySeconds) }
         let authenticator = try ReconnectAuthenticator(secret: secret, runID: runID)
         try authenticator.authenticate(request)
-        let signedPhase: WorkerControlPhase = .ready
+        let signedPhase = phase
         let returnedPhase: WorkerControlPhase = forged ? .degraded : signedPhase
         let proof = authenticator.responseProof(
             nonce: request.nonce, workerInstanceID: workerID, phase: signedPhase,
@@ -736,6 +738,29 @@ private func serveControlResponse(
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         try writeFrame(try encoder.encode(response), descriptor: connection)
     }.value
+}
+
+/// W09B3: a worker answers `stop` only after the guest is down, which can take
+/// longer than the 5 s other control requests allow.
+@Test func unixControlStopWaitsForASlowGracefulShutdown() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kc-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secret = Data(repeating: 5, count: 32)
+    let socket = root.appendingPathComponent("slow.sock")
+    let listener = try WorkerControlServer.makeOwnerOnlyListener(at: socket)
+    defer { close(listener) }
+    let handle = ManagedWorkerHandle(
+        runID: "run-slow-stop", workerInstanceID: "worker-slow-stop", pid: 2,
+        processStartIdentity: "2:1", controlSocket: socket,
+        journal: root.appendingPathComponent("unused"), reconnectSecret: secret)
+    async let server: Void = serveControlResponse(
+        listener: listener, secret: secret, runID: handle.runID,
+        workerID: handle.workerInstanceID, forged: false, phase: .stopped, delaySeconds: 7)
+    let response = try await UnixWorkerControlClient().stop(handle)
+    try await server
+    #expect(response.phase == .stopped)
+    #expect(UnixWorkerControlClient.stopReceiveTimeoutSeconds >= 30)
 }
 
 @Test func unixControlClientAcceptsBoundResponseAndRejectsTampering() async throws {

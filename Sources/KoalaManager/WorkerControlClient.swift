@@ -11,11 +11,19 @@ public struct UnixWorkerControlClient: WorkerControlCommunicating, Sendable {
     }
 
     public func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
-        try await request(operation: "stop", handle: handle)
+        try await request(
+            operation: "stop", handle: handle,
+            receiveTimeoutSeconds: Self.stopReceiveTimeoutSeconds)
     }
 
+    /// A worker answers `stop` only once the guest is down: the full
+    /// profile's poweroff request (up to 10 s), the graceful wait (15 s), then
+    /// a forced stop, plus margin. A shorter wait reported a slow but healthy
+    /// shutdown as `STOP_CONTROL_UNKNOWN` (W09B3).
+    public static let stopReceiveTimeoutSeconds = 60
+
     private func request(
-        operation: String, handle: ManagedWorkerHandle
+        operation: String, handle: ManagedWorkerHandle, receiveTimeoutSeconds: Int = 5
     ) async throws -> WorkerControlResponse {
         let authenticator = try ReconnectAuthenticator(
             secret: handle.reconnectSecret, runID: handle.runID)
@@ -30,7 +38,8 @@ public struct UnixWorkerControlClient: WorkerControlCommunicating, Sendable {
         let responseData: Data = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let descriptor = try WorkerControlServer.connect(to: socket)
+                    let descriptor = try WorkerControlServer.connect(
+                        to: socket, receiveTimeoutSeconds: receiveTimeoutSeconds)
                     defer { Darwin.close(descriptor) }
                     continuation.resume(
                         returning: try WorkerControlServer.exchange(payload, on: descriptor))

@@ -135,3 +135,56 @@ named volume.
    A new VM that mounts `site-data` reads `/data/visits` unchanged. Remove
    the volume with `koala volume rm site-data` when it is no longer
    needed.
+
+## Full environment with systemd and Docker (W09B3; `scripts/test-w09b3.sh`)
+
+A persistent development VM from the full catalog image: systemd as PID 1,
+Docker Engine and containerd, a named volume and a read-only host share.
+
+1. Create and start it:
+
+   ```sh
+   koala volume create dev-data --size 1GiB --wait
+   koala create dev --catalog CATALOG-ENTRY --volume dev-data:/data --mount "$PWD/src:/src:ro" --wait
+   koala start dev --wait               # returns once systemd and Docker are ready
+   ```
+
+2. Commands run in systemd's namespaces, as root by default:
+
+   ```sh
+   koala exec dev -- systemctl is-system-running --wait
+   koala exec dev -- systemctl is-active docker containerd
+   koala exec dev -- journalctl -u docker -n 20 --no-pager
+   ```
+
+   `/data` (the volume) is writable, and `/src` (the share) is read-only.
+
+3. **Docker without internet.** Copy an image's root filesystem in as a tar,
+   import it, and run it with no network:
+
+   ```sh
+   koala cp rootfs.tar dev:/tmp/rootfs.tar
+   koala exec dev -- docker import /tmp/rootfs.tar local/tool:1
+   koala exec dev -- docker run --rm --network none local/tool:1 /bin/busybox echo ok
+   koala exec dev -- docker run -d --name ticker --network none local/tool:1 /bin/busybox sleep 600
+   ```
+
+   Build the tar without macOS extended attributes
+   (`COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata …`): Docker refuses
+   a layer carrying `com.apple.provenance`. Containers run in systemd's mount
+   namespace, so `docker run -v /data:…` sees the system root's `/data`, not
+   the Koala volume.
+
+4. Everyday use: `koala cp` in and out, `koala logs dev --execution ID`,
+   `koala stats dev`, `koala console dev`.
+
+5. **A manager restart.** The guest, its containers and detached executions
+   keep running; `koala attach EXECUTION_ID` returns a detached execution's
+   result, and `exec`, `cp`, `logs` and `stats` keep working. The VM is
+   `Degraded` (its network fails closed, as in the service journey) until
+   `koala stop dev` then `koala start dev`.
+
+6. `koala stop dev`, `koala rm dev`, `koala volume rm dev-data`.
+
+**Known limitation:** in `koala exec -it dev -- /bin/sh`, `tty` prints
+`not a tty`, though the terminal, job control and Ctrl-C work ([W01E](tasks/W01E.md)).

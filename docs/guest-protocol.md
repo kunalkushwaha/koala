@@ -63,14 +63,39 @@ v1 start_failed <positive errno>
 
 Records live at `/var/lib/koala/executions/<execution-uuid>.result` on the
 writable guest filesystem. The lean adapter invokes the wrapper through the
-vminitd-managed container. The full adapter enters the preserved system root at
-`/host` and invokes the same wrapper directly from the per-run control
-container. This keeps the process in the namespace where additional job volumes
-are mounted while preserving separate argv, environment, standard I/O, terminal
-mode and signal delivery. The F08 root-only broker remains available for
-readiness, shutdown and the pinned feasibility transcript; it is not used by
-Koala execution APIs because its system-service namespace cannot observe
-per-control-container volume mounts.
+vminitd-managed container.
+
+The full adapter (W01D) runs the wrapper through the F08 root-only broker,
+protocol v4, so the workload shares systemd's PID, IPC, UTS and cgroup
+namespaces. A control container has its own namespaces, and a process cannot
+join an ancestor PID namespace. From `/host` in the per-run control container,
+`koala-host-exec client-v4` sends:
+
+- the v3 header with magic `KOA4`, the terminal flag and a secret count;
+- the same length-bounded fields;
+- each secret variable named by its own `KOALA_SECRET_VARIABLES`, as a
+  `NAME=VALUE` entry: at most 32, each at most 64 KiB and validly named.
+  Secret values never appear in any argv;
+- five descriptors with `SCM_RIGHTS`: stdin, stdout, stderr, the client's
+  mount namespace, and its root directory.
+
+The broker validates the descriptors as v3 does, and requires a directory for
+the root. Its child:
+
+- in terminal mode, starts a session and takes the terminal as its
+  controlling terminal;
+- joins the client's mount namespace and chroots to its root, so volumes and
+  shares mounted in the control container stay visible;
+- executes the wrapper with only `PATH`, the secret entries and
+  `KOALA_SECRET_VARIABLES` in its environment.
+
+The client forwards HUP, INT, QUIT, TERM and USR2 as control bytes. When the
+client disconnects, the broker sends the wrapper USR2, so the workload group
+is killed and its result still recorded. The broker unit uses
+`KillMode=process`, so restarting it does not end running executions.
+
+The broker also serves readiness and shutdown (the legacy request), and v2/v3
+for the pinned feasibility transcript.
 
 The host adapter attaches a bounded stdin source and bounded asynchronous output
 pump to the outer Containerization process. Pipe mode keeps stdout and stderr

@@ -324,8 +324,8 @@ private actor AbsentBackend: VirtualMachineBackend {
     ])
     let full = try ContainerizationVZBackend.executionConfiguration(
         executionID: id, profile: .full, spec: spec)
-    #expect(full.arguments.prefix(5) == [
-        "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-exec-status", "run",
+    #expect(full.arguments.prefix(7) == [
+        "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v4", "0", id,
     ])
     #expect(full.arguments.suffix(2) == ["/usr/bin/printf", "$(id)"])
     let isolated = try ContainerizationVZBackend.executionConfiguration(
@@ -359,7 +359,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         executionID: id, profile: .full,
         spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
     #expect(terminal.terminal && terminal.stderr == nil)
-    #expect(terminal.arguments[5] == id)
+    #expect(terminal.arguments[5] == "1" && terminal.arguments[6] == id)
 }
 
 @Test func backendRejectsAliasedOrIncompleteControlFilesystemBeforeVZ() async throws {

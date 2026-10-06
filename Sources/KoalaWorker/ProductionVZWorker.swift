@@ -356,7 +356,9 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         // The wrapper did not respond: kill it as a last resort. The result
-        // stays unobserved, so enforcement escalates to a VM stop.
+        // stays unobserved, so enforcement escalates to a VM stop. (In the
+        // full profile this kills the broker client; the broker then sends
+        // the wrapper SIGUSR2.)
         try await process.kill(.kill)
         for _ in 0..<100 {
             if let observation = guestProcesses[executionID]?.observation,
@@ -759,9 +761,12 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 : "/usr/local/sbin/koala-exec-status"
             arguments = [helper, "run"] + payload
         case .full:
+            // The broker runs the wrapper in systemd's PID, IPC, UTS and cgroup
+            // namespaces, joined to this control container's mount namespace
+            // and `/host` root so volumes and shares stay visible (W01D).
             arguments = [
                 "/bin/busybox", "chroot", "/host",
-                "/usr/local/sbin/koala-exec-status", "run",
+                "/usr/local/sbin/koala-host-exec", "client-v4", spec.terminal ? "1" : "0",
             ] + payload
         }
         // Secret values reach the guest helper's own environment, never its

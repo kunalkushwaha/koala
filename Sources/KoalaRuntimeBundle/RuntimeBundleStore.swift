@@ -334,12 +334,8 @@ private final class OwnedDirectory {
             if errno == ENOENT { throw RuntimeBundleError.notFound }
             throw RuntimeBundleError.corrupt
         }
-        do {
-            try Self.validate(descriptor)
-        } catch {
-            close(descriptor)
-            throw error
-        }
+        // deinit closes the descriptor when validation throws (see deinit).
+        try Self.validate(descriptor)
     }
 
     init(parent: OwnedDirectory, name: String) throws {
@@ -358,15 +354,13 @@ private final class OwnedDirectory {
             if errno == ENOENT { throw RuntimeBundleError.notFound }
             throw RuntimeBundleError.corrupt
         }
-        do {
-            try Self.validate(descriptor)
-        } catch {
-            close(descriptor)
-            throw error
-        }
+        // deinit closes the descriptor when validation throws (see deinit).
+        try Self.validate(descriptor)
     }
 
-    deinit { close(descriptor) }
+    // The only close: it also runs when an init throws after the open, so the
+    // inits never close (a second close could hit a reused number).
+    deinit { if descriptor >= 0 { close(descriptor) } }
 
     private static func validate(_ descriptor: Int32) throws {
         var status = stat()

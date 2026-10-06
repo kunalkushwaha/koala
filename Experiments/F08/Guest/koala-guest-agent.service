@@ -1,6 +1,8 @@
 [Unit]
 Description=Koala guest control agent
-Requires=koala-host-exec.service
+# Wants, not Requires: a broker restart must not restart the agent and its
+# control container (W01D). After= keeps the start order.
+Wants=koala-host-exec.service
 After=local-fs.target systemd-remount-fs.service koala-host-exec.service
 Before=multi-user.target
 

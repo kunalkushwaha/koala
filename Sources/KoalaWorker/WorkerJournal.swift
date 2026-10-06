@@ -28,14 +28,13 @@ public final class WorkerJournal: @unchecked Sendable {
         descriptor = opened
         self.runID = runID; self.workerID = workerID; self.limit = limit
         self.bytes = 0; self.sequence = 0; self.recoveredRecords = []
-        do {
-            let recovered = try Self.recover(
-                descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
-            bytes = recovered.bytes; sequence = recovered.sequence
-            recoveredRecords = recovered.records
-        } catch {
-            close(descriptor); throw error
-        }
+        // If recovery throws, deinit closes the descriptor: every stored
+        // property is set, so it runs. Closing here as well would close the
+        // number twice, after another thread may have reused it.
+        let recovered = try Self.recover(
+            descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
+        bytes = recovered.bytes; sequence = recovered.sequence
+        recoveredRecords = recovered.records
     }
 
     public init(
@@ -50,14 +49,13 @@ public final class WorkerJournal: @unchecked Sendable {
         descriptor = copied
         self.runID = runID; self.workerID = workerID; self.limit = limit
         self.bytes = 0; self.sequence = 0; self.recoveredRecords = []
-        do {
-            let recovered = try Self.recover(
-                descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
-            bytes = recovered.bytes; sequence = recovered.sequence
-            recoveredRecords = recovered.records
-        } catch {
-            close(descriptor); throw error
-        }
+        // If recovery throws, deinit closes the descriptor: every stored
+        // property is set, so it runs. Closing here as well would close the
+        // number twice, after another thread may have reused it.
+        let recovered = try Self.recover(
+            descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
+        bytes = recovered.bytes; sequence = recovered.sequence
+        recoveredRecords = recovered.records
     }
 
     deinit { close(descriptor) }

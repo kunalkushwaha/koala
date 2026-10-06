@@ -356,3 +356,39 @@ private struct ExecutionStateFixture {
         reason: .signaled, signal: 15, observedAt: "2027-01-01T00:00:12.000Z", idempotencyExpiresAt: "2027-01-02T00:00:12.000Z"))
     #expect(plain.reason == .signaled && plain.state == .completed)
 }
+
+/// W01D: a guest result journalled after the enforcement completed (a USR2
+/// escalation) is kept as an observation; it neither conflicts nor relabels.
+@Test func aGuestResultAfterCompletedEnforcementIsAnObservation() async throws {
+    let fixture = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let request = fixture.acceptance(idempotencyKey: "late")
+    _ = try await fixture.store.beginExecution(request)
+    _ = try await fixture.store.beginExecutionEnforcement(
+        ExecutionEnforcementAcceptance(
+            executionID: request.id, operationID: "33333333-3333-4333-8333-333333333333",
+            reason: .cancelled, requestedAt: "2027-01-01T00:00:05.000Z"))
+    _ = try await fixture.store.advanceExecutionEnforcement(
+        executionID: request.id, checkpoint: .termSent)
+    let completed = try await fixture.store.completeExecutionEnforcement(
+        executionID: request.id, requestDigest: request.requestDigest,
+        observedAt: "2027-01-01T00:00:08.000Z", observedSignal: 9,
+        vmStopped: false, idempotencyExpiresAt: "2027-01-02T00:00:08.000Z")
+    #expect(completed.reason == .cancelled && completed.signal == 9)
+    let late = ExecutionResultEvidence(
+        reason: .signaled, signal: 9, observedAt: "2027-01-01T00:00:07.900Z",
+        idempotencyExpiresAt: "2027-01-02T00:00:07.900Z")
+    let after = try await fixture.store.finishExecution(
+        id: request.id, requestDigest: request.requestDigest, evidence: late)
+    #expect(after.state == .failed && after.reason == .cancelled && after.signal == 9)
+    // Replays are idempotent; a different observation still conflicts.
+    _ = try await fixture.store.finishExecution(
+        id: request.id, requestDigest: request.requestDigest, evidence: late)
+    await #expect(throws: StateStoreError.self) {
+        try await fixture.store.finishExecution(
+            id: request.id, requestDigest: request.requestDigest,
+            evidence: ExecutionResultEvidence(
+                reason: .exited, exitCode: 0, observedAt: "2027-01-01T00:00:07.900Z",
+                idempotencyExpiresAt: "2027-01-02T00:00:07.900Z"))
+    }
+}

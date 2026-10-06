@@ -3542,6 +3542,36 @@ public actor StateStore {
                        .text(id)])
             return
         }
+        // The guest's own result can reach the journal after the enforcement
+        // that cancelled or timed the execution out has completed (W01D: a
+        // USR2-escalated cancellation). It is an observation of the same end,
+        // labelled independently (api.md), never a conflicting result that
+        // would stop journal ingestion for the whole run.
+        if state == .failed, ["cancelled", "timed_out"].contains(row.text("reason")),
+           guestObserved || deadlineSignal != nil,
+           try database.scalarInt(
+            "SELECT count(*) FROM execution_enforcements WHERE execution_id=? AND checkpoint='completed';",
+            [.text(id)]) == 1 {
+            let observedSignal = evidence.signal ?? deadlineSignal
+            let existingExit = row.integer("observed_exit_code")
+            let existingSignal = row.integer("observed_signal")
+            guard existingExit == nil || evidence.exitCode == nil
+                    || existingExit == evidence.exitCode.map(Int64.init),
+                  existingSignal == nil || observedSignal == nil
+                    || existingSignal == observedSignal.map(Int64.init),
+                  !(existingExit != nil && observedSignal != nil),
+                  !(existingSignal != nil && evidence.exitCode != nil) else {
+                throw StateStoreError.invalidInput("conflicting enforcement observation")
+            }
+            try database.execute(
+                """
+                UPDATE executions SET
+                    observed_exit_code=COALESCE(observed_exit_code,?),
+                    observed_signal=COALESCE(observed_signal,?) WHERE id=?;
+                """, [evidence.exitCode.map { .integer(Int64($0)) } ?? .null,
+                       observedSignal.map { .integer(Int64($0)) } ?? .null, .text(id)])
+            return
+        }
         if [.completed, .failed].contains(state) {
             guard state == destination, row.text("reason") == evidence.reason.rawValue,
                   row.integer("exit_code") == evidence.exitCode.map(Int64.init),

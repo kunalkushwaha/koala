@@ -228,8 +228,8 @@ private final class CatalogOwnedDirectory {
             if errno == ENOENT { throw CatalogEntryError.notFound }
             throw CatalogEntryError.corrupt
         }
-        do { try Self.validate(descriptor) }
-        catch { close(descriptor); throw error }
+        // deinit closes the descriptor when validation throws (see deinit).
+        try Self.validate(descriptor)
     }
 
     init(parent: CatalogOwnedDirectory, name: String) throws {
@@ -242,11 +242,13 @@ private final class CatalogOwnedDirectory {
             if errno == ENOENT { throw CatalogEntryError.notFound }
             throw CatalogEntryError.corrupt
         }
-        do { try Self.validate(descriptor) }
-        catch { close(descriptor); throw error }
+        // deinit closes the descriptor when validation throws (see deinit).
+        try Self.validate(descriptor)
     }
 
-    deinit { close(descriptor) }
+    // The only close: it also runs when an init throws after the open, so the
+    // inits never close (a second close could hit a reused number).
+    deinit { if descriptor >= 0 { close(descriptor) } }
 
     func openRegular(_ name: String) throws -> (descriptor: Int32, status: stat) {
         guard Self.validComponent(name) else { throw CatalogEntryError.corrupt }

@@ -206,8 +206,13 @@ def register_prepared():
         PREPARED_MANIFESTS[_image["manifest_desc"]["digest"]] = _image["manifest"]
 
 
+# Repositories that require a registry login (W09B4 adds a real image).
+PRIVATE_REPOS = ("private/demo", "private/busybox")
+
+
 def add_busybox(path):
-    """W07C: `tools/busybox` carries a static busybox as /bin/sh."""
+    """W07C: `tools/busybox` carries a static busybox as /bin/sh. W09B4:
+    `private/busybox` is the same image behind the registry login."""
     PREPARED_IMAGES["tools/busybox"] = prepared_image([tar([
         {"name": "bin", "kind": "dir", "mode": 0o755},
         {"name": "bin/busybox", "body": Path(path).read_bytes(), "mode": 0o755},
@@ -216,6 +221,7 @@ def add_busybox(path):
         {"name": "etc/passwd", "body": b"root:x:0:0:root:/root:/bin/sh\n"},
         {"name": "tmp", "kind": "dir", "mode": 0o1777},
     ])])
+    PREPARED_IMAGES["private/busybox"] = PREPARED_IMAGES["tools/busybox"]
 
 
 register_prepared()
@@ -263,10 +269,10 @@ class Handler(BaseHTTPRequestHandler):
     def handle_request(self, head):
         parsed = urlparse(self.path); path = parsed.path
         if path == "/token":
-            expected = "Basic " + base64.b64encode(b"developer:c03-super-secret").decode()
+            expected = "Basic " + base64.b64encode(b"developer:" + PASSWORD).decode()
             query = parse_qs(parsed.query)
             if (self.headers.get("Authorization") != expected
-                    or query.get("scope") != ["repository:private/demo:pull"]):
+                    or query.get("scope") not in [[f"repository:{name}:pull"] for name in PRIVATE_REPOS]):
                 self.send(403, head=head); return
             self.send(200, encoded({"token": "fixture-token"}), "application/json", head=head)
             return
@@ -274,9 +280,9 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if len(parts) < 5 or parts[0] != "v2": self.send(404, head=head); return
         repo = "/".join(parts[1:3]); category = parts[3]; selector = "/".join(parts[4:])
-        if repo == "private/demo" and self.headers.get("Authorization") != "Bearer fixture-token":
+        if repo in PRIVATE_REPOS and self.headers.get("Authorization") != "Bearer fixture-token":
             realm = f"https://127.0.0.1:{self.state.registry_port}/token"
-            challenge = f'Bearer realm="{realm}",service="koala-test",scope="repository:private/demo:pull"'
+            challenge = f'Bearer realm="{realm}",service="koala-test",scope="repository:{repo}:pull"'
             self.send(401, headers={"WWW-Authenticate": challenge}, head=head); return
 
         if category == "manifests":
@@ -340,12 +346,21 @@ def server(handler, state, cert, key):
     return instance
 
 
+PASSWORD = b"c03-super-secret"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cert", required=True); parser.add_argument("--key", required=True)
     parser.add_argument("--ready", required=True); parser.add_argument("--audit", required=True)
     parser.add_argument("--busybox")
+    # W09B4: a per-run password (a canary) instead of the fixed C03 one, read
+    # from a file so it never appears in this process's arguments.
+    parser.add_argument("--password-file")
     args = parser.parse_args()
+    global PASSWORD
+    if args.password_file:
+        PASSWORD = Path(args.password_file).read_bytes().strip()
     if args.busybox:
         add_busybox(args.busybox)
         register_prepared()

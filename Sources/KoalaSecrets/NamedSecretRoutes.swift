@@ -56,12 +56,19 @@ public enum NamedSecretRoutes {
         case NamedSecretError.notFound:
             status = 404; code = "NOT_FOUND"
             message = "The named secret was not found."
+        case NamedSecretError.approvalPending:
+            status = 503; code = "KEYCHAIN_APPROVAL_PENDING"
+            message = "macOS is asking to allow koala-manager to use a Koala Keychain item. "
+                + "Approve the prompt (Always Allow), then retry; a change applies once approved."
+        case NamedSecretError.accessDenied:
+            status = 403; code = "KEYCHAIN_ACCESS_DENIED"
+            message = "Access to the Koala Keychain item was denied at the macOS prompt. Retry and allow it."
         default:
             status = 500; code = "SECRET_STORE_UNAVAILABLE"
             message = "The secret store is unavailable."
         }
         return .failure(
-            status: status, code: code, message: message, retryable: false,
+            status: status, code: code, message: message, retryable: code == "KEYCHAIN_APPROVAL_PENDING",
             requestID: request.requestID)
     }
 

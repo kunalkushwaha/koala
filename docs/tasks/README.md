@@ -1,8 +1,8 @@
 # Implementation backlog
 
-Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C (S01C1–S01C3), W09A (W09A1, W09A2A, W09A2B, W09A3), W09B1, W09B2, W09B3, W09B5, S01C3, W04C, W01D, C02A, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete; [W01D](W01D.md) (full-profile executions in systemd's namespaces, found in W09B3) is Complete; [W01E](W01E.md) (terminal device names in full-profile PTYs, found in W01D) is open.
+Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C (S01C1–S01C3), W09 (W09A1, W09A2A, W09A2B, W09A3, W09B1–W09B5), W04C, W01D, W06D, C02A, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete; [W01D](W01D.md) (full-profile executions in systemd's namespaces, found in W09B3) is Complete; [W06D](W06D.md) (login-keychain secret and registry stores, found in W09B4) is Complete; [W01E](W01E.md) (terminal device names in full-profile PTYs, found in W01D) is open.
 
-Next: **W09B4** (agent workload, secrets and registry on the real manager), the last of W09B1–W09B5; S01C3 and W09B5 are Complete (developer session 2026-10-06); W09A1–W09A3 and W04C are Complete. W09A1–W09A3 and W09B lead to S02–S04 and the release phase.
+Next: **S02** (S02A, S02B), then S03 and S04; W09 is Complete (2026-10-06); W01E is the only open phase-3 task. Watch item: the client stream test hang (W09A3, recurred in W09B4) — root cause open.
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -150,6 +150,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W06C](W06C.md) | Real secret isolation and zero-secret guest proof | [W06B](W06B.md), [W01C](W01C.md), [F09](F09.md) |
 | [W06C1](W06C1.md) | Real Keychain secret isolation proof | [W06B](W06B.md), [W01C](W01C.md) |
 | [W06C2](W06C2.md) | Secret-free broker path proof | [W06C1](W06C1.md), [S01C](S01C.md), [F09](F09.md) |
+| [W06D](W06D.md) | Secret and registry stores in the login keychain (gap found in W09B4) | [W06A](W06A.md), [W09A3](W09A3.md), [R02](R02.md) |
 | [W07](W07.md) | Configuration parsing and basic CLI | [C09](C09.md), [C10](C10.md), [F10](F10.md), [W02B](W02B.md) |
 | [W07A](W07A.md) | Strict configuration parsing and normalization | [F10](F10.md), [C01](C01.md) |
 | [W07B](W07B.md) | Unix API client and basic lifecycle CLI | [W07A](W07A.md), [W02B](W02B.md), [C09](C09.md), [C10](C10.md) |
@@ -180,7 +181,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W09B1](W09B1.md) | Disposable CI journey on a lean guest | [W09A](W09A.md), [W03C](W03C.md), [W04B](W04B.md) |
 | [W09B2](W09B2.md) | Persistent lean localhost service journey | [W09B1](W09B1.md), [W07C](W07C.md), [W05B](W05B.md) |
 | [W09B3](W09B3.md) | Full systemd/Docker environment journey | [W09B2](W09B2.md), [W07C](W07C.md), [W08C](W08C.md), [W01D](W01D.md) |
-| [W09B4](W09B4.md) | Agent workload and credentials on the real manager | [W09B2](W09B2.md), [W06C](W06C.md), [W09A3](W09A3.md), [S01B](S01B.md) |
+| [W09B4](W09B4.md) | Agent workload and credentials on the real manager | [W09B2](W09B2.md), [W06C](W06C.md), [W09A3](W09A3.md), [S01B](S01B.md), [W06D](W06D.md) |
 | [W09B5](W09B5.md) | Host sleep/wake and privileged route changes during the journeys | [W09B1](W09B1.md)–[W09B3](W09B3.md), [S01C3](S01C3.md) |
 
 ## 4 — Security and resilience

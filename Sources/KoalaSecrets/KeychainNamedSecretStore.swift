@@ -1,4 +1,5 @@
 import Foundation
+import KoalaAPI
 import Security
 
 public final class KeychainNamedSecretStore: NamedSecretStoring, @unchecked Sendable {
@@ -32,7 +33,7 @@ public final class KeychainNamedSecretStore: NamedSecretStoring, @unchecked Send
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData: secret.value,
         ]
-        let updated = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        let updated = try Self.call { SecItemUpdate(query as CFDictionary, changes as CFDictionary) }
         if updated == errSecSuccess { return }
         guard updated == errSecItemNotFound else { throw NamedSecretError.unavailable }
 
@@ -41,10 +42,10 @@ public final class KeychainNamedSecretStore: NamedSecretStoring, @unchecked Send
         addition[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         addition[kSecValueData] = secret.value
         applyKeychain(to: &addition, forAdd: true)
-        let added = SecItemAdd(addition as CFDictionary, nil)
+        let added = try Self.call { SecItemAdd(addition as CFDictionary, nil) }
         if added == errSecSuccess { return }
         if added == errSecDuplicateItem {
-            let retried = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+            let retried = try Self.call { SecItemUpdate(query as CFDictionary, changes as CFDictionary) }
             guard retried == errSecSuccess else { throw NamedSecretError.unavailable }
             return
         }
@@ -56,8 +57,7 @@ public final class KeychainNamedSecretStore: NamedSecretStoring, @unchecked Send
         query[kSecReturnAttributes] = true
         query[kSecMatchLimit] = kSecMatchLimitOne
         applyKeychain(to: &query, forAdd: false)
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let (status, item) = try Self.copy(query)
         if status == errSecItemNotFound { throw NamedSecretError.notFound }
         guard status == errSecSuccess, let values = item as? [CFString: Any],
               let data = values[kSecAttrGeneric] as? Data else {
@@ -73,8 +73,7 @@ public final class KeychainNamedSecretStore: NamedSecretStoring, @unchecked Send
         query[kSecReturnData] = true
         query[kSecMatchLimit] = kSecMatchLimitOne
         applyKeychain(to: &query, forAdd: false)
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let (status, item) = try Self.copy(query)
         if status == errSecItemNotFound { throw NamedSecretError.notFound }
         guard status == errSecSuccess, let values = item as? [CFString: Any],
               let data = values[kSecAttrGeneric] as? Data,
@@ -89,7 +88,7 @@ public final class KeychainNamedSecretStore: NamedSecretStoring, @unchecked Send
     public func delete(name: String) throws -> Bool {
         var query = baseQuery(account: name)
         applyKeychain(to: &query, forAdd: false)
-        let status = SecItemDelete(query as CFDictionary)
+        let status = try Self.call { SecItemDelete(query as CFDictionary) }
         if status == errSecItemNotFound { return false }
         guard status == errSecSuccess else { throw NamedSecretError.unavailable }
         return true
@@ -101,13 +100,35 @@ public final class KeychainNamedSecretStore: NamedSecretStoring, @unchecked Send
          kSecAttrAccount: account]
     }
 
+    /// Production uses the login keychain (W06D): the data-protection
+    /// keychain needs a team-signed identity, and v0.1 is ad-hoc signed.
     private func applyKeychain(to query: inout [CFString: Any], forAdd: Bool) {
-        if let keychain {
-            if forAdd { query[kSecUseKeychain] = keychain }
-            else { query[kSecMatchSearchList] = [keychain] }
-        } else {
-            query[kSecUseDataProtectionKeychain] = true
+        guard let keychain else { return }
+        if forAdd { query[kSecUseKeychain] = keychain }
+        else { query[kSecMatchSearchList] = [keychain] }
+    }
+
+    /// How long a call may wait on a macOS approval prompt.
+    static let approvalSeconds: Double = 60
+
+    /// Runs one keychain call within the approval bound and maps a denied
+    /// prompt; the caller handles every other status as before.
+    private static func call(_ body: @escaping () -> OSStatus) throws -> OSStatus {
+        guard let status = BoundedCall.run(seconds: approvalSeconds, body) else {
+            throw NamedSecretError.approvalPending
         }
+        if status == errSecAuthFailed || status == errSecUserCanceled { throw NamedSecretError.accessDenied }
+        return status
+    }
+
+    private static func copy(_ query: [CFString: Any]) throws -> (OSStatus, CFTypeRef?) {
+        guard let result = BoundedCall.run(seconds: approvalSeconds, { () -> (OSStatus, CFTypeRef?) in
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            return (status, item)
+        }) else { throw NamedSecretError.approvalPending }
+        if result.0 == errSecAuthFailed || result.0 == errSecUserCanceled { throw NamedSecretError.accessDenied }
+        return result
     }
 
     private func encode(_ metadata: NamedSecretMetadata) throws -> Data {

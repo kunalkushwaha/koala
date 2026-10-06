@@ -295,14 +295,14 @@ For `timed_out`, `cancelled`, or `lost`, preserve an observed exit code only if 
 | HTTP status | Stable error families |
 | --- | --- |
 | `400` | `INVALID_ARGUMENT`, `INVALID_SPEC`, `INVALID_FRAME` |
-| `401/403` | `UNAUTHORIZED_PEER`, `PERMISSION_DENIED`, `GRANT_REQUIRED` |
+| `401/403` | `UNAUTHORIZED_PEER`, `PERMISSION_DENIED`, `GRANT_REQUIRED`, `KEYCHAIN_ACCESS_DENIED` |
 | `404` | `NOT_FOUND` |
 | `409/412` | `CONFLICT`, `INVALID_STATE`, `STALE_GENERATION`, `RESOURCE_BUSY`, `IDEMPOTENCY_CONFLICT` |
 | `410` | `RETENTION_EXPIRED`, `EVENT_CURSOR_EXPIRED` |
 | `413` | `PAYLOAD_TOO_LARGE` |
 | `422` | `UNSUPPORTED_ARCHITECTURE`, `UNSUPPORTED_CAPABILITY`, `IMAGE_INCOMPATIBLE` |
 | `429` | `RESOURCE_EXHAUSTED`, `RATE_LIMITED` |
-| `500/502/503/504` | `INTERNAL`, `GUEST_UNAVAILABLE`, `WORKER_FAILED`, `DEADLINE_EXCEEDED` |
+| `500/502/503/504` | `INTERNAL`, `GUEST_UNAVAILABLE`, `WORKER_FAILED`, `DEADLINE_EXCEEDED`, `KEYCHAIN_APPROVAL_PENDING` |
 
 Error codes are machine contracts; human messages may change. Do not expose raw credentials, arbitrary host paths, backtraces, or guest-controlled terminal escapes in error formatting. `retryable` is guidance, never permission to blindly re-execute a job. Retrieve the operation under its original idempotency key after uncertain connection outcomes.
 

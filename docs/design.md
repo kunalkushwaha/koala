@@ -433,7 +433,7 @@ Host and guest protocols are separate. Only the host worker initiates administra
 
 ## Secrets and grants
 
-Store registry credentials and named developer secrets in macOS Keychain under separate services. A registry login authorizes image retrieval only. Guest secrets require an explicit per-VM grant naming the secret and destination. Prefer read-only files in guest tmpfs; environment-variable injection may be requested explicitly and carries normal process-environment exposure.
+Store registry credentials and named developer secrets in macOS Keychain under separate services. v0.1 uses the user's login keychain (W06D): the data-protection keychain needs a team-signed identity, and v0.1 is ad-hoc signed. Each item trusts the manager binary that created it, so after an upgrade macOS asks once per item; a request waiting on that prompt is bounded and fails with `KEYCHAIN_APPROVAL_PENDING` (retryable), and a refusal is `KEYCHAIN_ACCESS_DENIED`. A registry login authorizes image retrieval only. Guest secrets require an explicit per-VM grant naming the secret and destination. Prefer read-only files in guest tmpfs; environment-variable injection may be requested explicitly and carries normal process-environment exposure.
 
 Do not persist secret values in VM specifications, image layers, worker argv, logs, or operation results. Resolve grants at start or at the explicitly authorized execution and pass bytes over a private bounded channel. Zeroing host buffers where possible does not imply perfect erasure from swap or crash dumps. Disable helper core dumps in distribution and redact known secret values best-effort without claiming arbitrary application logs cannot leak them.
 

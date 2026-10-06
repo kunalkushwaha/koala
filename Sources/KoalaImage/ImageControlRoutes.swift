@@ -141,6 +141,16 @@ public enum ImageControlRoutes {
     public static func errorCode(_ error: Error) -> String {
         if error is URLError { return "REGISTRY_ERROR" }
         if error is StrictJSONError || error is DecodingError { return "IMAGE_INCOMPATIBLE" }
+        if let credential = error as? CredentialStoreError {
+            switch credential {
+            case .approvalPending: return "KEYCHAIN_APPROVAL_PENDING"
+            case .accessDenied: return "KEYCHAIN_ACCESS_DENIED"
+            // A registry login that does not exist (or was logged out) is not
+            // an internal fault (found in W09B4).
+            case .notFound: return "NOT_FOUND"
+            case .keychain, .invalidMetadata: return "INTERNAL"
+            }
+        }
         guard let image = error as? ImageError else { return "INTERNAL" }
         switch image {
         case .unsupportedArchitecture: return "UNSUPPORTED_ARCHITECTURE"
@@ -172,7 +182,8 @@ public enum ImageControlRoutes {
         switch code {
         case "NOT_FOUND": status = 404
         case "CONFLICT": status = 409
-        case "UNAUTHORIZED": status = 403
+        case "UNAUTHORIZED", "KEYCHAIN_ACCESS_DENIED": status = 403
+        case "KEYCHAIN_APPROVAL_PENDING": status = 503
         case "RESOURCE_EXHAUSTED": status = 413
         case "UPLOAD_EXPIRED": status = 410
         case "INTERNAL": status = 500
@@ -180,7 +191,8 @@ public enum ImageControlRoutes {
         }
         return .failure(
             status: status, code: code, message: "The image request could not be completed.",
-            retryable: code == "REGISTRY_ERROR", requestID: request.requestID)
+            retryable: code == "REGISTRY_ERROR" || code == "KEYCHAIN_APPROVAL_PENDING",
+            requestID: request.requestID)
     }
 
     private static func invalid(_ request: APIRequest) -> APIResponse {

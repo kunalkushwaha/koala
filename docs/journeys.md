@@ -188,3 +188,57 @@ Docker Engine and containerd, a named volume and a read-only host share.
 
 **Known limitation:** in `koala exec -it dev -- /bin/sh`, `tty` prints
 `not a tty`, though the terminal, job control and Ctrl-C work ([W01E](tasks/W01E.md)).
+
+## Agent workload with a host service and a secret (W09B4; `scripts/test-w09b4.sh`)
+
+An agent VM that can reach exactly one service on your Mac, receives one
+secret, and has no internet.
+
+1. Store the secret. Values come from stdin or a no-echo prompt, never from
+   arguments:
+
+   ```sh
+   printf %s "$TOKEN" | koala secret set agent-token --value-stdin
+   koala secret inspect agent-token        # metadata only, never the value
+   ```
+
+   Secrets and registry logins live in your login keychain. After a Koala
+   upgrade, macOS asks once per item whether the new koala-manager may use it.
+   Until you approve (Always Allow), requests that need the item fail with
+   `KEYCHAIN_APPROVAL_PENDING`; retry after approving.
+
+2. Describe the agent. It may call a service on 127.0.0.1:8080 of the Mac
+   (as `host-1.koala.internal:8080` inside the guest), and it receives the
+   secret as a file and as a variable:
+
+   ```json
+   "network": {"internet": false, "allow": [
+     {"kind": "host-service", "address": "127.0.0.1", "protocol": "tcp", "ports": [8080]}]},
+   "secrets": [
+     {"name": "agent-token", "mode": "file", "destination": "/run/secrets/agent-token"},
+     {"name": "agent-token", "mode": "environment", "variable": "AGENT_TOKEN"}]
+   ```
+
+   ```sh
+   koala create -f agent.json --wait && koala start agent --wait
+   koala exec agent -- /bin/sh -c 'wget -qO- http://host-1.koala.internal:8080/task'
+   ```
+
+   Other host ports, the Mac's LAN address and the internet are refused. A
+   VM without the grant gets neither the file nor the variable.
+
+3. **Output.** Through pipes, stdout and stderr stay separate and byte-exact.
+   With `-t`, both arrive on your terminal unchanged.
+
+4. **A private image.** Log in to a registry, pull with that login, and log
+   out:
+
+   ```sh
+   printf %s "$PASSWORD" | koala registry login REGISTRY --username developer --password-stdin
+   koala image pull REGISTRY/private/busybox:v1 --registry-login LOGIN_ID --wait
+   koala registry logout LOGIN_ID
+   ```
+
+5. **Clean up.** Stop and remove the VMs, then remove the secret with
+   `koala secret rm agent-token`. Logout and `secret rm` delete the keychain
+   items.

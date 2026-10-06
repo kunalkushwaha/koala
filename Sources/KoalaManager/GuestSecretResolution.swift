@@ -21,6 +21,7 @@ public struct NamedGuestSecretResolver: GuestSecretResolving {
         for reference in references {
             var value: Data
             do { value = try await load(reference.name) }
+            catch let error as ManagerError { throw error }  // already specific (W06D)
             catch { throw ManagerError.grantRequired("secret \(reference.name) is unavailable") }
             defer { value.resetBytes(in: 0..<value.count) }
             guard (1...GuestSecretRules.maximumValueBytes).contains(value.count) else {

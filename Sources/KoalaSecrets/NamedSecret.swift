@@ -30,6 +30,11 @@ public enum NamedSecretError: Error, Equatable, Sendable {
     case notFound
     case unavailable
     case invalidMetadata
+    /// A login-keychain call waited for a macOS approval prompt longer than
+    /// the bound (W06D). A mutation's outcome is then unknown until approval.
+    case approvalPending
+    /// The user denied a macOS prompt for a Koala keychain item.
+    case accessDenied
 }
 
 public protocol NamedSecretStoring: Sendable {

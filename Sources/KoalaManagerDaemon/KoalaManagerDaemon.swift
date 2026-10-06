@@ -123,7 +123,12 @@ struct Manager {
             store: state, admission: admission, runtime: runtime,
             primary: PrimaryExecutionCoordinator(store: state, metadata: metadata),
             cleanup: cleanup,
-            secrets: NamedGuestSecretResolver { try await named.load(name: $0).value },
+            secrets: NamedGuestSecretResolver { name in
+                do { return try await named.load(name: name).value } catch NamedSecretError.approvalPending {
+                    throw ManagerError.grantRequired(
+                        "secret \(name) is waiting for Keychain approval: approve the macOS prompt, then start again")
+                }
+            },
             network: network)
         responder.install(lifecycle)
         let enforcer = ExecutionEnforcer(store: state, lifecycle: lifecycle)

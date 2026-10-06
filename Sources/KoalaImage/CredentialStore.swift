@@ -1,4 +1,5 @@
 import Foundation
+import KoalaAPI
 import Security
 
 public struct RegistryCredential: Equatable, Sendable {
@@ -19,6 +20,11 @@ public enum CredentialStoreError: Error, Equatable, Sendable {
     case notFound
     case keychain(OSStatus)
     case invalidMetadata
+    /// A login-keychain call waited for a macOS approval prompt longer than
+    /// the bound (W06D).
+    case approvalPending
+    /// The user denied a macOS prompt for a Koala keychain item.
+    case accessDenied
 }
 
 public protocol RegistryCredentialStore: Sendable {
@@ -54,7 +60,7 @@ public final class KeychainCredentialStore: RegistryCredentialStore, @unchecked 
             kSecValueData: credential.secret,
         ]
         applyKeychain(to: &attributes, forAdd: true)
-        let status = SecItemAdd(attributes as CFDictionary, nil)
+        let status = try Self.call { SecItemAdd(attributes as CFDictionary, nil) }
         guard status == errSecSuccess else { throw CredentialStoreError.keychain(status) }
     }
 
@@ -68,8 +74,7 @@ public final class KeychainCredentialStore: RegistryCredentialStore, @unchecked 
             kSecMatchLimit: kSecMatchLimitOne,
         ]
         applyKeychain(to: &query, forAdd: false)
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let (status, item) = try Self.copy(query)
         if status == errSecItemNotFound { throw CredentialStoreError.notFound }
         guard status == errSecSuccess, let values = item as? [CFString: Any],
               let metadataData = values[kSecAttrGeneric] as? Data,
@@ -90,19 +95,39 @@ public final class KeychainCredentialStore: RegistryCredentialStore, @unchecked 
             kSecAttrAccount: id,
         ]
         applyKeychain(to: &query, forAdd: false)
-        let status = SecItemDelete(query as CFDictionary)
+        let status = try Self.call { SecItemDelete(query as CFDictionary) }
         if status == errSecItemNotFound { return false }
         guard status == errSecSuccess else { throw CredentialStoreError.keychain(status) }
         return true
     }
 
+    /// Production uses the login keychain (W06D): the data-protection
+    /// keychain needs a team-signed identity, and v0.1 is ad-hoc signed.
     private func applyKeychain(to query: inout [CFString: Any], forAdd: Bool) {
-        if let keychain {
-            if forAdd { query[kSecUseKeychain] = keychain }
-            else { query[kSecMatchSearchList] = [keychain] }
-        } else {
-            query[kSecUseDataProtectionKeychain] = true
+        guard let keychain else { return }
+        if forAdd { query[kSecUseKeychain] = keychain }
+        else { query[kSecMatchSearchList] = [keychain] }
+    }
+
+    /// How long a call may wait on a macOS approval prompt.
+    static let approvalSeconds: Double = 60
+
+    private static func call(_ body: @escaping () -> OSStatus) throws -> OSStatus {
+        guard let status = BoundedCall.run(seconds: approvalSeconds, body) else {
+            throw CredentialStoreError.approvalPending
         }
+        if status == errSecAuthFailed || status == errSecUserCanceled { throw CredentialStoreError.accessDenied }
+        return status
+    }
+
+    private static func copy(_ query: [CFString: Any]) throws -> (OSStatus, CFTypeRef?) {
+        guard let result = BoundedCall.run(seconds: approvalSeconds, { () -> (OSStatus, CFTypeRef?) in
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            return (status, item)
+        }) else { throw CredentialStoreError.approvalPending }
+        if result.0 == errSecAuthFailed || result.0 == errSecUserCanceled { throw CredentialStoreError.accessDenied }
+        return result
     }
 }
 

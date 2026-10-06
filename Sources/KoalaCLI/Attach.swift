@@ -225,12 +225,18 @@ struct AttachLoop {
     }
 
     /// The retained stdout/stderr of a terminal execution (W08), byte for
-    /// byte to fd 1 and fd 2, in order; a gap is noted on stderr.
+    /// byte to fd 1 and fd 2, in order; a gap is noted on stderr. The
+    /// durable result can be recorded before the spool has ingested the last
+    /// output, so pages are read until the stream reports `complete`
+    /// (W09B1), within a bounded wait.
     private func replayRetainedOutput(vmID: String) async {
         var query = ["runId": runID, "executionId": executionID]
-        for _ in 0..<10_000 {
-            guard let page = try? await client.logsPage(vmID: vmID, query: query) else {
-                say("koala: retained output is unavailable"); return
+        let deadline = Date().addingTimeInterval(Self.replayWait)
+        while true {
+            let page: [String: Any]
+            do { page = try await client.logsPage(vmID: vmID, query: query) } catch {
+                guard Date() < deadline else { say("koala: retained output is unavailable"); return }
+                try? await Task.sleep(for: .milliseconds(200)); continue
             }
             let entries = page["entries"] as? [[String: Any]] ?? []
             for entry in entries {
@@ -240,10 +246,17 @@ struct AttachLoop {
                 guard let encoded = entry["data"] as? String, let data = Data(base64Encoded: encoded) else { continue }
                 guard Self.writeAll(entry["channel"] as? String == "stderr" ? 2 : 1, data) else { return }
             }
-            guard !entries.isEmpty, let cursor = page["cursor"] as? String else { return }
-            query["cursor"] = cursor
+            if let cursor = page["cursor"] as? String { query["cursor"] = cursor }
+            if page["complete"] as? Bool == true { return }
+            if entries.isEmpty {
+                guard Date() < deadline else { say("koala: retained output may be incomplete"); return }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
         }
     }
+
+    /// How long a replay waits for the spool to finish ingesting.
+    static let replayWait: TimeInterval = 30
 
     /// Mode 0600, written beside the destination and renamed over it.
     static func writeResultFile(_ path: String, _ view: [String: Any]) throws {

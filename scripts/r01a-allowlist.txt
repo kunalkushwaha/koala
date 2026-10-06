@@ -1,0 +1,2 @@
+# Paths whose content may differ between two runtime builds (R01A).
+# One shell glob per line, a TAB, then the reason. Every entry is reviewed.

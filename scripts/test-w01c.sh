@@ -28,6 +28,7 @@ test -f "$F02/base.ext4"
 test -f "$F02/writable.ext4"
 "$SCRIPT_DIR/prepare-f08.sh" 2>&1 | tee "$EVIDENCE/prepare-f08.txt"
 
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag koala-w01c-guest-builder "$ROOT/Experiments/F08/Guest" \
   2>&1 | tee "$EVIDENCE/guest-helper-build.txt"

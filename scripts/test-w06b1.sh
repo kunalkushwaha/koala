@@ -26,6 +26,7 @@ trap cleanup EXIT INT TERM
 
 # The suite boots guests (W06B2 shares the fixture): current helpers and image.
 "$SCRIPT_DIR/prepare-f08.sh" >"$EVIDENCE/prepare-f08.txt" 2>&1
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag koala-w06b1-guest-builder "$ROOT/Experiments/F08/Guest" >"$EVIDENCE/guest-helper-build.txt" 2>&1
 docker create --name "koala-w06b1-extract-${TOKEN:0:8}" koala-w06b1-guest-builder >/dev/null

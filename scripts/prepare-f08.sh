@@ -18,7 +18,8 @@ BIN="$OUTPUT_ROOT/bin/koala-f08"
 
 rm -rf "$CONTEXT"
 mkdir -p "$CONTEXT"
-cp "$ROOT"/Experiments/F08/Guest/* "$CONTEXT/"
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
+cp -R "$ROOT"/Experiments/F08/Guest/. "$CONTEXT/"
 "$BIN" extract-agent --init-block "$F02_ROOT/init.ext4" --output-dir "$CONTEXT"
 
 INPUT_SHA="$({
@@ -26,14 +27,15 @@ INPUT_SHA="$({
   shasum -a 256 "$KERNEL"
 } | shasum -a 256 | awk '{print $1}')"
 INPUT_STAMP="$ARTIFACT_DIR/input-sha256.txt"
-if [[ -f "$ARTIFACT_DIR/manifest.json" && -f "$INPUT_STAMP" ]] &&
+if [[ -z "${KOALA_F08_FORCE:-}" && -f "$ARTIFACT_DIR/manifest.json" && -f "$INPUT_STAMP" ]] &&
   [[ "$(tr -d '\n' < "$INPUT_STAMP")" == "$INPUT_SHA" ]]; then
   "$BIN" validate --artifact-dir "$ARTIFACT_DIR"
   exit 0
 fi
 rm -rf "$ARTIFACT_DIR"
 
-docker build \
+# shellcheck disable=SC2086  # KOALA_F08_DOCKER_FLAGS is a word list, e.g. --no-cache (R01A)
+docker build ${KOALA_F08_DOCKER_FLAGS:-} \
   --platform linux/arm64 \
   --provenance=false \
   --tag "$IMAGE" \

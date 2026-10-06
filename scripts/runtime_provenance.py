@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Provenance and content manifests for scripts/build-runtime.sh (R01A).
+
+  runtime_provenance.py tar-manifest TAR OUTPUT
+      One line per tar entry: path, type, mode, uid, gid, size, then the
+      SHA-256 (files) or link target (links). Times are left out.
+  runtime_provenance.py record OUT
+      Write OUT/provenance.json: every pinned input with its digest, the build
+      environment and every output's digest and size.
+"""
+import hashlib
+import json
+import platform
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GUEST = ROOT / "Experiments" / "F08" / "Guest"
+TYPES = {tarfile.REGTYPE: "file", tarfile.AREGTYPE: "file", tarfile.DIRTYPE: "dir",
+         tarfile.SYMTYPE: "symlink", tarfile.LNKTYPE: "hardlink", tarfile.CHRTYPE: "char",
+         tarfile.BLKTYPE: "block", tarfile.FIFOTYPE: "fifo"}
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def tar_manifest(tar_path, output):
+    rows = []
+    with tarfile.open(tar_path) as archive:
+        for member in archive:
+            kind = TYPES.get(member.type, f"type-{member.type!r}")
+            if member.isfile():
+                digest = hashlib.sha256()
+                handle = archive.extractfile(member)
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(block)
+                detail = digest.hexdigest()
+            elif member.issym() or member.islnk():
+                detail = member.linkname
+            elif member.ischr() or member.isblk():
+                detail = f"{member.devmajor}:{member.devminor}"
+            else:
+                detail = "-"
+            path = "/" + member.name.lstrip("./")
+            rows.append(f"{path}\t{kind}\t{member.mode:04o}\t{member.uid}\t{member.gid}\t{member.size}\t{detail}")
+    Path(output).write_text("\n".join(sorted(rows)) + "\n")
+    print(f"{output}: {len(rows)} entries", file=sys.stderr)
+
+
+def assignments(path):
+    """KEY="value" assignments in a shell script."""
+    return dict(re.findall(r'^([A-Z0-9_]+)="([^"$]*)"', Path(path).read_text(), re.M))
+
+
+def run(*command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def tree_digest(directory, skip=("debs",)):
+    """SHA-256 over sorted "path<TAB>sha256" lines of a directory's files."""
+    lines = []
+    for path in sorted(Path(directory).rglob("*")):
+        relative = path.relative_to(directory)
+        if path.is_file() and relative.parts[0] not in skip and path.name != ".DS_Store":
+            lines.append(f"{relative}\t{sha256_file(path)}")
+    return hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest(), len(lines)
+
+
+def record(out):
+    out = Path(out)
+    f02 = assignments(ROOT / "scripts" / "prepare-f02.sh")
+    kernel = assignments(ROOT / "scripts" / "prepare-f08-kernel.sh")
+    artifacts = (ROOT / "Experiments/F02/Sources/KoalaF02Core/Artifacts.swift").read_text()
+    pinned_refs = dict(re.findall(r'default(Vminit|Base) =\s*"([^"]+)"', artifacts))
+    lean_manifest = json.loads((out / "lean" / "manifest.json").read_text())
+    base_image = re.search(r"^ARG UBUNTU_IMAGE=(\S+)$", (GUEST / "Dockerfile").read_text(), re.M).group(1)
+    lock = GUEST / "runtime-packages.lock"
+    lock_entries = [line for line in lock.read_text().splitlines() if line and not line.startswith("#")]
+    context_digest, context_files = tree_digest(GUEST)
+    inputs = [
+        {"name": "lean-kernel-archive", "url": f02["KATA_URL"], "sha256": f02["KATA_SHA256"]},
+        {"name": "lean-kernel", "path": "opt/kata/share/kata-containers/vmlinux.container",
+         "sha256": f02["KERNEL_SHA256"]},
+        {"name": "vminit-image", "reference": pinned_refs["Vminit"],
+         "sha256": pinned_refs["Vminit"].split("@sha256:")[-1]},
+        {"name": "lean-base-image", "reference": pinned_refs["Base"],
+         "sha256": pinned_refs["Base"].split("@sha256:")[-1]},
+        {"name": "full-kernel-source", "url": kernel["SOURCE_URL"], "sha256": kernel["SOURCE_SHA"]},
+        {"name": "full-kernel-config", "sha256": kernel["CONFIG_SHA"]},
+        {"name": "full-kernel-build-script", "sha256": kernel["BUILD_SHA"]},
+        {"name": "full-kernel-builder-dockerfile", "sha256": kernel["DOCKERFILE_SHA"]},
+        {"name": "full-kernel-builder-sources-list", "sha256": kernel["SOURCES_LIST_SHA"]},
+        {"name": "full-kernel-output", "sha256": kernel["OUTPUT_SHA"],
+         "note": "pinned output digest; a reused cached kernel is checked against it"},
+        {"name": "ubuntu-base-image", "reference": base_image, "sha256": base_image.split("@sha256:")[-1]},
+        {"name": "package-lock", "path": str(lock.relative_to(ROOT)), "sha256": sha256_file(lock),
+         "packages": len(lock_entries)},
+        {"name": "docker-apt-key", "path": "Experiments/F08/Guest/docker.asc",
+         "sha256": sha256_file(GUEST / "docker.asc")},
+        {"name": "guest-build-context", "path": "Experiments/F08/Guest (without debs/)",
+         "sha256": context_digest, "files": context_files},
+        {"name": "dependency-pins", "path": "config/dependencies.lock.json",
+         "sha256": sha256_file(ROOT / "config" / "dependencies.lock.json")},
+    ]
+    outputs = []
+    for directory in ("lean", "full", "guest-tools"):
+        for path in sorted((out / directory).rglob("*")):
+            if path.is_file():
+                outputs.append({"path": str(path.relative_to(out)), "sha256": sha256_file(path),
+                                "sizeBytes": path.stat().st_size})
+    status = run("git", "-C", str(ROOT), "status", "--porcelain")
+    provenance = {
+        "schemaVersion": 1,
+        "task": "R01A",
+        "inputs": inputs,
+        "leanRecorded": {"vminitDigest": lean_manifest.get("vminitDigest"),
+                         "baseDigest": lean_manifest.get("baseDigest"),
+                         "kernelSHA256": lean_manifest.get("kernelSHA256")},
+        "environment": {
+            "macOS": run("sw_vers", "-productVersion"), "machine": platform.machine(),
+            "docker": run("docker", "version", "--format", "{{.Server.Version}}"),
+            "swift": (run("xcrun", "swift", "--version") or "").splitlines()[0:1],
+            "gitCommit": run("git", "-C", str(ROOT), "rev-parse", "HEAD"),
+            "gitDirty": bool(status),
+        },
+        "outputs": outputs,
+    }
+    (out / "provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
+    print(f"{out / 'provenance.json'}: {len(inputs)} inputs, {len(outputs)} outputs", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "tar-manifest":
+        tar_manifest(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] == "record":
+        record(sys.argv[2])
+    else:
+        raise SystemExit(__doc__)

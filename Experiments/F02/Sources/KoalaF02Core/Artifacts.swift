@@ -82,8 +82,11 @@ public enum F02Hash {
 }
 
 public enum F02ArtifactPreparer {
-  public static let defaultVminit = "ghcr.io/apple/containerization/vminit:0.47.0"
-  public static let defaultBase = "ghcr.io/linuxcontainers/alpine:3.20"
+  // Pinned by digest (R01A); the tags were vminit:0.47.0 and alpine:3.20.
+  public static let defaultVminit =
+    "ghcr.io/apple/containerization/vminit@sha256:4c1836052eafcbc944c403fb23ded06562962d2402c9dcc651495a32300614df"
+  public static let defaultBase =
+    "ghcr.io/linuxcontainers/alpine@sha256:28a33e0390da2b341d05e53803c6766977039baedfc8a82a4910d5acc4755b66"
 
   public static func prepare(
     root: URL,

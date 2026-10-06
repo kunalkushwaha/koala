@@ -37,6 +37,7 @@ chmod 700 "$BIN"
 codesign --force --sign - --identifier dev.koala.job-volume-success-fixture \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$BIN"
 cp "$TOOLS/busybox" "$STAGING/busybox"
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag koala-w07b2-guest-builder "$ROOT/Experiments/F08/Guest" >"$EVIDENCE/guest-helper-build.txt" 2>&1
 docker rm -f "koala-w07b2-${TOKEN:0:8}" >/dev/null 2>&1 || true

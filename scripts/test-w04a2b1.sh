@@ -19,6 +19,7 @@ cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 
 # Guest helpers from the image builder stage (the same stage the full image copies from).
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag koala-w04a2b1-guest-builder "$ROOT/Experiments/F08/Guest" \
   >"$EVIDENCE/guest-helper-build.txt" 2>&1

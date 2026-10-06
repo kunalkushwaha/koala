@@ -1,7 +1,10 @@
 ARG UBUNTU_IMAGE=docker.io/library/ubuntu@sha256:a853f94d226358a79c740cfc7bce0c289748f3fe3488d921d038ccd752c61b60
 FROM ${UBUNTU_IMAGE} AS subreaper-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends busybox-static gcc libc6-dev
+# Packages come only from runtime-packages.lock, verified by SHA-256 (R01A).
+COPY koala-apt runtime-packages.lock packages-builder.txt packages-root.txt packages-docker.txt docker.asc /tmp/koala-apt/
+COPY debs/ /tmp/koala-apt/debs/
+RUN /tmp/koala-apt/koala-apt install builder && rm -rf /tmp/koala-apt && cp /bin/busybox /busybox
 COPY koala-subreaper.c /tmp/koala-subreaper.c
 RUN cc -O2 -Wall -Wextra -Werror -o /koala-subreaper /tmp/koala-subreaper.c
 COPY koala-host-exec.c /tmp/koala-host-exec.c
@@ -54,43 +57,26 @@ RUN set -eux; \
 
 FROM ${UBUNTU_IMAGE}
 
-ARG SYSTEMD_VERSION=255.4-1ubuntu8.17
-ARG DOCKER_VERSION=5:29.8.2-1~ubuntu.24.04~noble
-ARG CONTAINERD_VERSION=2.3.6-1~ubuntu.24.04~noble
-ARG BUILDX_VERSION=0.37.1-1~ubuntu.24.04~noble
-
 ENV DEBIAN_FRONTEND=noninteractive
 
+# The package lists (with systemd and Docker version pins) are
+# packages-root.txt and packages-docker.txt; the exact files are locked.
+COPY koala-apt runtime-packages.lock packages-builder.txt packages-root.txt packages-docker.txt docker.asc /tmp/koala-apt/
+COPY debs/ /tmp/koala-apt/debs/
 RUN set -eux; \
-    printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; \
-    chmod 0755 /usr/sbin/policy-rc.d; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg systemd="${SYSTEMD_VERSION}" systemd-sysv="${SYSTEMD_VERSION}" \
-      dbus dbus-user-session util-linux iproute2 iptables nftables kmod procps \
-      bash coreutils findutils grep sed gawk mount e2fsprogs xz-utils tar gzip \
-      netcat-openbsd dnsutils bridge-utils jq; \
-    install -m 0755 -d /etc/apt/keyrings; \
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc; \
-    chmod a+r /etc/apt/keyrings/docker.asc; \
-    printf '%s\n' \
-      'Types: deb' \
-      'URIs: https://download.docker.com/linux/ubuntu' \
-      'Suites: noble' \
-      'Components: stable' \
-      'Architectures: arm64' \
-      'Signed-By: /etc/apt/keyrings/docker.asc' \
-      >/etc/apt/sources.list.d/docker.sources; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-      docker-ce="${DOCKER_VERSION}" docker-ce-cli="${DOCKER_VERSION}" \
-      containerd.io="${CONTAINERD_VERSION}" docker-buildx-plugin="${BUILDX_VERSION}"; \
+    /tmp/koala-apt/koala-apt install root; \
+    rm -rf /tmp/koala-apt; \
     update-alternatives --set iptables /usr/sbin/iptables-nft; \
     update-alternatives --set ip6tables /usr/sbin/ip6tables-nft; \
     rm -f /usr/sbin/policy-rc.d; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/*; \
     : >/etc/machine-id; \
+    # Each VM's D-Bus ID is its own machine ID, not one baked into the image (R01A).
+    ln -sf /etc/machine-id /var/lib/dbus/machine-id; \
+    # Build-time logs and caches would differ between otherwise identical builds.
+    rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log \
+      /var/log/alternatives.log /var/cache/ldconfig/aux-cache; \
     mkdir -p /var/lib/koala-engine/docker /var/lib/koala-engine/containerd \
       /var/lib/docker /var/lib/containerd /var/lib/koala-sample /mnt/koala-host/root; \
     dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | LC_ALL=C sort \

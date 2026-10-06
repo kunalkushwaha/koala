@@ -134,6 +134,7 @@ run_case() {
 }
 
 test -f "$F02/vmlinux.container"; test -f "$F08/vmlinux.container"
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag koala-w03c2c3b-guest-builder "$ROOT/Experiments/F08/Guest" \
   2>&1 | tee "$EVIDENCE/guest-helper-build.txt"

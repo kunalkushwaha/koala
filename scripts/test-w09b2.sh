@@ -61,6 +61,7 @@ cat >"$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force --sign - --timestamp=none --identifier dev.koala.image-extractor \
   --entitlements "$ROOT/Configuration/koala-image-extractor.entitlements" "$APP"
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag koala-w09b2-guest-builder "$ROOT/Experiments/F08/Guest" >"$EVIDENCE/guest-helper-build.txt" 2>&1
 docker rm -f "koala-w09b2-${TOKEN:0:8}" >/dev/null 2>&1 || true

@@ -22,6 +22,7 @@ trap cleanup EXIT INT TERM
 
 # The full image ships koala-transfer built from the current source.
 "$SCRIPT_DIR/prepare-f08.sh" >"$EVIDENCE/prepare-f08.txt" 2>&1
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null  # locked packages (R01A)
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag koala-w04b2b-guest-builder "$ROOT/Experiments/F08/Guest" \
   >"$EVIDENCE/guest-helper-build.txt" 2>&1

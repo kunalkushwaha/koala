@@ -322,23 +322,43 @@ codesign --force --sign - --timestamp=none --identifier dev.koala.image-extracto
 
 ### Runtime artifacts
 
+`scripts/build-runtime.sh [OUTPUT]` rebuilds every runtime file from pinned
+inputs into one folder (default `.artifacts/runtime/<UTC>-<id>`) with a
+`provenance.json` and content manifests ([R01A](tasks/R01A.md)). It needs
+Docker and, on the first run, the network. It drives the scripts below.
+
 | Script | Produces | Inputs |
 | --- | --- | --- |
-| `scripts/prepare-f02.sh` | `.artifacts/f02/runtime`: `vmlinux.container`, `init.ext4`, `base.ext4`, `writable.ext4` | The Kata Containers 3.17.0 arm64 kernel and `ghcr.io/apple/containerization/vminit:0.47.0` (the F02 prototype's `prepare`) |
+| `scripts/prepare-f02.sh` | `.artifacts/f02/runtime`: `vmlinux.container`, `init.ext4`, `base.ext4`, `writable.ext4` | The Kata Containers 3.17.0 arm64 kernel (tarball and kernel SHA-256 pinned), and `vminit` and `alpine` pulled by digest (the F02 prototype's `prepare`) |
 | `scripts/prepare-f08-kernel.sh` | `.artifacts/f08/kernel/vmlinux-arm64` | Linux 6.18.5 with the pinned Containerization kernel config; every input digest is checked |
-| `scripts/prepare-f08.sh` | `.artifacts/f08/runtime`: the full Ubuntu 24.04 root image (the fixture uses `root-8192.ext4`), `vmlinux.container`, `package-lock.txt` | `docker build` of [Experiments/F08/Guest/Dockerfile](../Experiments/F08/Guest/Dockerfile), exported and converted by the F08 prototype; skipped when the input digest is unchanged |
+| `scripts/prepare-f08.sh` | `.artifacts/f08/runtime`: the full Ubuntu 24.04 root image (the fixture uses `root-8192.ext4`), `vmlinux.container`, `package-lock.txt` | `docker build` of [Experiments/F08/Guest/Dockerfile](../Experiments/F08/Guest/Dockerfile) from locked packages, exported and converted by the F08 prototype; skipped when the input digest is unchanged (`KOALA_F08_FORCE=1` rebuilds) |
 
 - The fixture's `prepare-manager` turns these into signed runtime bundles:
   - lean: the F02 kernel, `init.ext4`, and a generated control filesystem
     holding busybox, `koala-exec-status` and any `KOALA_FIXTURE_LEAN_SBIN`
     agents;
   - full: the F08 kernel and root, plus the F02 control filesystems.
-- The production artifact pipeline (catalog, signing keys) is
-  [R01](tasks/R01.md), still at Design.
-- Harnesses read prebuilt guest tools from `KOALA_GUEST_TOOLS` (default
-  `.artifacts/guest-tools/62e2810e33b6`, holding `busybox` and
-  `koala-exec-status`). No script in `scripts/` creates that directory; ask
-  a maintainer for it on a new machine.
+- Signed production bundles and the catalog are [R01B](tasks/R01B.md);
+  publishing and import are [R01C](tasks/R01C.md).
+- **Packages are locked.** Every Ubuntu and Docker package the Dockerfile
+  installs is listed in
+  [runtime-packages.lock](../Experiments/F08/Guest/runtime-packages.lock)
+  with its version and SHA-256:
+  - `scripts/runtime_packages.py fetch` downloads them (archive, then
+    Launchpad) into `.artifacts/runtime/deb-cache` and the git-ignored
+    `Experiments/F08/Guest/debs/`;
+  - the image build installs only those files, offline (`koala-apt`).
+
+  To change packages, edit `packages-*.txt`, run
+  `scripts/runtime_packages.py update-lock` and review the lock diff. A list
+  entry that is not locked fails the build.
+- **Guest tools:** harnesses read `busybox` and `koala-exec-status` from
+  `KOALA_GUEST_TOOLS`, which defaults to `.artifacts/guest-tools/62e2810e33b6`.
+  - To create them, run `build-runtime.sh` and point `KOALA_GUEST_TOOLS` at
+    its `guest-tools/` folder. It holds busybox and all four helpers.
+  - busybox is Ubuntu's `busybox-static` 1:1.36.1-6ubuntu3.1 (arm64), from
+    the locked builder stage. It is byte-identical to the copy in that
+    default directory.
 
 ### Guest C helpers (`Experiments/F08/Guest`)
 

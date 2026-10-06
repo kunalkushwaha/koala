@@ -39,6 +39,9 @@ public struct VMDetailView: Sendable {
     /// and its bound listeners (`run_networks.published_json`) when it does.
     public var attached = false
     public var publishedJSON = "[]"
+    /// W09B2: the live run's primary execution (service and job modes), so a
+    /// client can read its logs or attach to it.
+    public var primaryExecutionId: String?
 
     /// S01A2: the host-service aliases the guest will see, derived from the
     /// spec alone; a policy the compiler refuses is reported instead.
@@ -69,6 +72,7 @@ public struct VMDetailView: Sendable {
             "specGeneration": specGeneration, "cleanupPolicy": cleanupPolicy, "spec": specObject,
         ]
         object["currentRunId"] = currentRunId ?? NSNull()
+        object["primaryExecutionId"] = primaryExecutionId ?? NSNull()
         var network = network(specObject)
         network["attached"] = attached
         network["published"] = attached
@@ -260,6 +264,7 @@ public actor VMDefinitionService {
             currentRunId: run, cleanupPolicy: vm.cleanupPolicy.rawValue,
             spec: Data(spec.normalizedJSON.utf8),
             etag: VMGenerationETag.value(vmID: vm.id, generation: spec.generation))
+        if let run { detail.primaryExecutionId = try? await state.primaryExecution(runID: run)?.id }
         // Presence is the manager's live session, never inferred from state.
         if let run, let networkPresence, await networkPresence(run),
            let record = try await state.runNetwork(runID: run) {

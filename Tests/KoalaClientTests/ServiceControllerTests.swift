@@ -147,8 +147,13 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     let follow = try CLIArguments.parse(["logs", "box", "--execution", "e1", "--follow", "--run", "r1"])
     #expect(follow.verb == "logs" && follow.execution == "e1" && follow.follow && follow.run == "r1")
     #expect(try CLIArguments.parse(["logs", "box", "--serial", "--json"]).serial)
-    for bad in [["logs", "box"], ["logs", "box", "--serial", "--execution", "e"], ["logs", "--serial"],
-                ["list", "--follow"], ["start", "box", "--serial"]] {
+    // W09B2: no flag reads the current run's primary process; --run needs a stream.
+    let primary = try CLIArguments.parse(["logs", "box", "--follow"])
+    #expect(primary.execution == nil && !primary.serial && primary.follow)
+    let update = try CLIArguments.parse(["update", "box", "-f", "vm.json", "--wait"])
+    #expect(update.verb == "update" && update.file == "vm.json" && update.wait)
+    for bad in [["logs", "box", "--run", "r1"], ["logs", "box", "--serial", "--execution", "e"], ["logs", "--serial"],
+                ["list", "--follow"], ["start", "box", "--serial"], ["update", "box"], ["update", "-f", "vm.json"]] {
         #expect(throws: CLIUsageError.self, "\(bad)") { _ = try CLIArguments.parse(bad) }
     }
 }

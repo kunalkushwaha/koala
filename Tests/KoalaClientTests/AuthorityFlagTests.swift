@@ -83,3 +83,9 @@ private func parse(_ line: String) throws -> ParsedCommand {
     let (out, err) = LogRenderer.render(entry)
     #expect(out == "[ 0.1] boot\n[ 0.2] ok\\u{7}\nlast" && err.isEmpty)
 }
+
+@Test func anOmittedPublicationScopeIsShownAsLoopback() {
+    let spec: [String: Any] = ["network": ["publish": [["protocol": "tcp", "hostAddress": "127.0.0.1", "hostPort": 0,
+                                                        "guestPort": 80]]]]
+    #expect(FlagSpec.authorityLines(spec) == ["publish tcp 127.0.0.1:0 -> 80 (loopback)"])
+}

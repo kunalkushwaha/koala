@@ -93,6 +93,7 @@ struct Runner {
                 var serial = command; serial.verb = "logs"; serial.serial = true; serial.execution = nil
                 return try await Runner(command: serial, client: client).logs()
             case "stats": return try await stats()
+            case "update": return try await update()
             case "cp": return try await copy()
             case "registry-login": return try await registryLogin()
             case "registry-logout": return try await registryLogout()
@@ -266,7 +267,10 @@ struct Runner {
         }
         let id = try await resolve(command.arguments[0])
         let (vm, _) = try await client.inspectVM(id: id)
-        guard vm["observedState"] as? String == "Running", let runID = vm["currentRunId"] as? String else {
+        // A Degraded VM (for example after a manager restart closed its
+        // network session) still runs executions, as the API allows (W09B2).
+        guard ["Running", "Degraded"].contains(vm["observedState"] as? String ?? ""),
+              let runID = vm["currentRunId"] as? String else {
             say("koala: the VM is not running (\(TerminalText.escape("\(vm["observedState"] ?? "-")")))"); return 1
         }
         var body: [String: Any] = ["runId": runID, "arguments": argv, "terminal": command.terminal]
@@ -382,15 +386,25 @@ struct Runner {
             id = command.arguments[0]
         }
         var runID = command.run
+        var execution = command.execution
         if runID == nil {
-            runID = try await client.inspectVM(id: id).vm["currentRunId"] as? String
+            let vm = try await client.inspectVM(id: id).vm
+            runID = vm["currentRunId"] as? String
+            // Neither --execution nor --serial: the current run's primary process (W09B2).
+            if execution == nil, !command.serial {
+                guard let primary = vm["primaryExecutionId"] as? String else {
+                    say("koala: the VM has no primary process in its current run; use --execution ID or --serial")
+                    return 1
+                }
+                execution = primary
+            }
         }
         guard let runID else {
             say("koala: the VM has no current run; pass --run ID")
             return 1
         }
         var query = ["runId": runID]
-        if let execution = command.execution { query["executionId"] = execution } else { query["source"] = "serial" }
+        if let execution { query["executionId"] = execution } else { query["source"] = "serial" }
         func show(_ object: [String: Any]) {
             if command.json { emit(jsonText(object)); return }
             let (out, err) = LogRenderer.render(object)
@@ -452,9 +466,11 @@ struct Runner {
                 : try Data(contentsOf: URL(fileURLWithPath: path))
             _ = try ConfigurationParser.validate(data)
             guard let document = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let fileSpec = document["spec"] else {
+                  let fileSpec = document["spec"] as? [String: Any] else {
                 throw CLIUsageError.invalid("the file has no VM spec")
             }
+            // A file's authority is shown as the flags' is (W09B2).
+            for line in FlagSpec.authorityLines(fileSpec) { say(line) }
             spec = fileSpec
         } else {
             var rendered = try FlagSpec.make(command)
@@ -488,6 +504,28 @@ struct Runner {
         let id = try await resolve(reference)
         return try await mutate(resource: id) { key in
             try await client.lifecycle(action, id: id, idempotencyKey: key)
+        }
+    }
+
+    /// `koala update VM -f FILE [--wait]`: replaces a stopped VM's spec
+    /// (`PUT /v1/vms/{id}/spec`), bound by `If-Match` to the generation just
+    /// read. The usual flow is `inspect --export`, edit, `update` (W09B2).
+    func update() async throws -> Int32 {
+        let path = command.file ?? "-"
+        let data = path == "-" ? FileHandle.standardInput.readDataToEndOfFile()
+            : try Data(contentsOf: URL(fileURLWithPath: path))
+        _ = try ConfigurationParser.validate(data)
+        guard let document = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let spec = document["spec"] as? [String: Any] else {
+            throw CLIUsageError.invalid("the file has no VM spec")
+        }
+        let id = try await resolve(command.arguments[0])
+        let (_, etag) = try await client.inspectVM(id: id)
+        // What the new spec asks the host for, before anything is submitted.
+        for line in FlagSpec.authorityLines(spec) { say(line) }
+        let body = try JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys, .withoutEscapingSlashes])
+        return try await mutate(resource: id) { key in
+            try await client.replaceSpec(id: id, spec: body, ifMatch: etag, idempotencyKey: key)
         }
     }
 
@@ -700,7 +738,7 @@ struct KoalaCommand {
                 "  exec [-it] VM -- ARGV... | run --image REF [--detach] -- ARGV... | attach EXECUTION\n" +
                 "  execution inspect EXECUTION | execution cancel EXECUTION | console [--follow] VM | stats VM\n" +
                 "  volume create NAME --size <n>MiB|<n>GiB | volume list | volume rm NAME\n" +
-                "  cp [--replace] [--transfer-helper PATH] SRC DST (one side VM:/path)\n" +
+                "  cp [--replace] [--transfer-helper PATH] SRC DST (one side VM:/path) | update VM -f FILE\n" +
                 "  registry login REGISTRY --username U [--password-stdin] | registry logout LOGIN_ID\n" +
                 "  secret set NAME [--value-stdin] | secret inspect NAME | secret rm NAME\n" +
                 "  create flags: --publish [ADDR:]HOST:GUEST[/tcp|/udp] --volume NAME:/path[:ro] --mount /host:/guest[:rw]")

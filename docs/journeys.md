@@ -67,3 +67,71 @@ are copied out, and the VM cleans itself up.
   afterwards returns the workload's own result.
 - **A worker crash** ends the execution as `lost` (exit 125), and the VM is
   still cleaned up after its stop is confirmed.
+
+## Persistent localhost service (W09B2; `scripts/test-w09b2.sh`)
+
+A long-lived web service in a lean VM. It serves a read-only host
+directory, writes reports into a read-write share, and keeps state in a
+named volume.
+
+1. Create the volume and describe the service in a file. `web.json`:
+
+   ```json
+   {"apiVersion": "koala.dev/v1alpha1", "kind": "VirtualMachine", "spec": {
+     "name": "web", "mode": "service", "profile": "lean",
+     "image": {"kind": "oci", "reference": "REGISTRY/tools/busybox:v1", "platform": "linux/arm64"},
+     "resources": {"vcpus": 1, "memoryMiB": 512, "diskMiB": 1024},
+     "process": {"arguments": ["/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/srv"]},
+     "network": {"internet": false, "allow": [],
+                 "publish": [{"protocol": "tcp", "hostAddress": "127.0.0.1", "hostPort": 0, "guestPort": 8080}]},
+     "shares": [{"source": "/Users/me/site", "destination": "/srv", "readOnly": true},
+                {"source": "/Users/me/out", "destination": "/out", "readOnly": false}],
+     "volumes": [{"name": "site-data", "destination": "/data", "readOnly": false}],
+     "secrets": []}}
+   ```
+
+   ```sh
+   koala volume create site-data --size 256MiB --wait
+   koala create -f web.json --wait     # prints the publication, volume and mounts first
+   koala start web --wait
+   koala inspect web                   # network.published shows the bound host port
+   ```
+
+2. Use it:
+
+   ```sh
+   curl http://127.0.0.1:PORT/index.html                                   # served from the read-only share
+   koala exec web -- /bin/sh -c 'echo visits-42 >/data/visits && echo report-ok >/out/report.txt'
+   koala logs web                     # the service's own output (its primary process)
+   koala console web                  # the read-only serial console
+   koala stats web
+   koala cp web:/data/visits ./visits.txt
+   ```
+
+   A write to `/srv` fails inside the guest, because the share is
+   read-only.
+
+3. **A manager restart.** Executions, copies, logs and stats keep working.
+   A detached execution (SIGTERM detaches an attached exec) can be picked up
+   with `koala attach EXECUTION_ID`.
+   - The VM is reported `Degraded`, and its published ports are closed.
+   - Networking fails closed when the manager that owned it is lost, and a
+     running VM's network cannot be re-attached.
+   - `koala stop web` then `koala start web` restores it.
+
+4. **Change the network while stopped.** A spec edit applies only to a
+   stopped VM. A non-loopback publication must say `"scope": "lan"`.
+
+   ```sh
+   koala inspect --export web > web.json
+   # add {"protocol":"tcp","hostAddress":"0.0.0.0","hostPort":0,"guestPort":8080,"scope":"lan"}
+   koala update web -f web.json --wait   # refused while running (409 INVALID_STATE)
+   koala stop web --wait
+   koala update web -f web.json --wait   # prints the new authority, then applies it
+   koala start web --wait                # now published on loopback and on the LAN address
+   ```
+
+5. **Data outlives the VM.** `koala rm web` keeps the `site-data` volume.
+   A new VM that mounts `site-data` reads `/data/visits` unchanged. Remove
+   the volume with `koala volume rm site-data` when it is no longer
+   needed.

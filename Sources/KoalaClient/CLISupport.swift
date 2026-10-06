@@ -184,13 +184,15 @@ public enum FlagSpec {
 
     /// What the spec asks the host for, one line per entry, printed before
     /// submission; values are escaped.
+    /// An omitted publication scope is loopback: the only scope a spec may
+    /// leave implicit (a non-loopback address must state `lan`).
     public static func authorityLines(_ spec: [String: Any]) -> [String] {
         func text(_ value: Any?) -> String { TerminalText.escape("\(value ?? "-")") }
         var lines: [String] = []
         for case let entry as [String: Any] in (spec["network"] as? [String: Any])?["publish"] as? [Any] ?? [] {
             let address = text(entry["hostAddress"])
             lines.append("publish \(text(entry["protocol"])) \(address.contains(":") ? "[\(address)]" : address):" +
-                         "\(text(entry["hostPort"])) -> \(text(entry["guestPort"])) (\(text(entry["scope"])))")
+                         "\(text(entry["hostPort"])) -> \(text(entry["guestPort"])) (\(text(entry["scope"] ?? "loopback")))")
         }
         for case let entry as [String: Any] in spec["volumes"] as? [Any] ?? [] {
             lines.append("volume \(text(entry["name"])) -> \(text(entry["destination"])) (\(entry["readOnly"] as? Bool == true ? "ro" : "rw"))")
@@ -425,7 +427,7 @@ public enum CLIArguments {
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
-        "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm",
+        "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
                                        "registry", "secret"]
@@ -549,8 +551,10 @@ public enum CLIArguments {
         case "events":
             try require(count == 0, "events [--vm VM] [--follow] [--json]")
         case "logs":
-            try require(count == 1 && (command.execution != nil) != command.serial,
-                        "logs VM (--execution ID | --serial) [--run ID] [--follow] [--json]")
+            // Neither flag reads the current run's primary process (W09B2).
+            try require(count == 1 && !(command.execution != nil && command.serial)
+                            && (command.execution != nil || command.serial || command.run == nil),
+                        "logs VM [--execution ID [--run ID] | --serial [--run ID]] [--follow] [--json]")
         case "exec":
             try require(count >= 2, "exec [-it] [--user U] [--workdir DIR] [--env K=V] [--timeout S] " +
                         "[--result-file PATH] VM -- ARGV...")
@@ -587,6 +591,8 @@ public enum CLIArguments {
                                                           : "secret \(verb.dropFirst(7)) NAME")
             try require(CredentialNames.validSecret(positional[0]),
                         "a secret name is 1 to 128 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
+        case "update":
+            try require(count == 1 && command.file != nil, "update VM -f FILE [--wait] (the VM must be stopped)")
         case "cp":
             try require(count == 2, "cp [--replace] [--transfer-helper PATH] [--json] SRC DST (one side VM:/path)")
             _ = try CopySide.pair(positional[0], positional[1])

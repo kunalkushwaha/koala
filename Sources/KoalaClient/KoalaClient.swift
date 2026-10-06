@@ -237,6 +237,15 @@ public final class KoalaClient: Sendable {
                               headers: headers, body: Data("{}".utf8)).json()
     }
 
+    /// `PUT /v1/vms/{id}/spec`: a stopped VM's new spec, bound to `ifMatch`.
+    public func replaceSpec(id: String, spec: Data, ifMatch: String?, idempotencyKey: String)
+        async throws -> [String: Any] {
+        var headers = ["Idempotency-Key": idempotencyKey]
+        if let ifMatch { headers["If-Match"] = ifMatch }
+        return try await call(method: "PUT", path: "/v1/vms/\(Self.segment(id))/spec",
+                              headers: headers, body: spec).json()
+    }
+
     public func removeVM(id: String, ifMatch: String?) async throws -> [String: Any] {
         try await call(method: "DELETE", path: "/v1/vms/\(Self.segment(id))",
                        headers: ifMatch.map { ["If-Match": $0] } ?? [:]).json()

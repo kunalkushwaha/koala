@@ -2,7 +2,7 @@
 
 Created 2026-10-02 from the approved [requirements](../requirements.md), [design](../design.md) and decision records. There are **38 parent tasks** across five phases. **F01 through F11, C01 through C10, W01/W01A–W01C, W02/W02A–W02C, W03 (all children through W03C2C3F), W04 (W04A1, W04A2A, W04A2B1, W04A2B2, W04B1, W04B2A, W04B2B), W05 (W05A1–W05A2, W05B1–W05B2), W06 (W06A, W06B1–W06B2, W06C1–W06C2), W07 (W07A, W07B1–W07B3B, W07C), W08 (W08A1–W08A3, W08B1–W08B2, W08C), S01A (S01A1–S01A2), S01B (S01B1, S01B2A, S01B2B), S01C1, S01C2, W09A (W09A1, W09A2A, W09A2B, W09A3), W04C, C02A, C09E and C11 are Complete**; phases 1 and 2 are closed. Gaps found along the way: [C09D](C09D.md); [C12](C12.md) (daemon settings); [C09E](C09E.md) is Complete; [C02A](C02A.md) (server stop deadlock, found in W09A2A) is Complete.
 
-Next: **S01C3** (privileged route/VPN/sleep evidence) needs the developer present; meanwhile **W09B** is next; W09A1–W09A3 and W04C are Complete. W09A1–W09A3 and W09B lead to S02–S04 and the release phase.
+Next: **S01C3** (privileged route/VPN/sleep evidence) needs the developer present; meanwhile **W09B1** (disposable CI journey) is next, of W09B1–W09B5 (W09B5 waits for the developer with S01C3); W09A1–W09A3 and W04C are Complete. W09A1–W09A3 and W09B lead to S02–S04 and the release phase.
 Every task follows
 **design → implement → test → verify → review**.
 
@@ -175,6 +175,11 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W04C](W04C.md) | Single-file transfer roots (gap found in W09A2B) | [W04B2B](W04B2B.md), [W09A2B](W09A2B.md) |
 | [W09A3](W09A3.md) | registry login/logout and secret set/inspect/rm | [W09A1](W09A1.md) |
 | [W09B](W09B.md) | Production developer workflows end to end | [W09A](W09A.md), [W02C](W02C.md), [W03C](W03C.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W07C](W07C.md), [W08C](W08C.md), [S01C](S01C.md) |
+| [W09B1](W09B1.md) | Disposable CI journey on a lean guest | [W09A](W09A.md), [W03C](W03C.md), [W04B](W04B.md) |
+| [W09B2](W09B2.md) | Persistent lean localhost service journey | [W09B1](W09B1.md), [W07C](W07C.md), [W05B](W05B.md) |
+| [W09B3](W09B3.md) | Full systemd/Docker environment journey | [W09B2](W09B2.md), [W07C](W07C.md), [W08C](W08C.md) |
+| [W09B4](W09B4.md) | Agent workload and credentials on the real manager | [W09B2](W09B2.md), [W06C](W06C.md), [W09A3](W09A3.md), [S01B](S01B.md) |
+| [W09B5](W09B5.md) | Host sleep/wake and privileged route changes during the journeys | [W09B1](W09B1.md)–[W09B4](W09B4.md), [S01C3](S01C3.md) |
 
 ## 4 — Security and resilience
 

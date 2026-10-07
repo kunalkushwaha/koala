@@ -23,6 +23,7 @@ done
 [[ "$RELEASE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$TAP" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
   || { echo "--release-repo and --tap take OWNER/NAME" >&2; exit 2; }
 [[ ! -e "$OUTPUT" ]] || { echo "refusing: $OUTPUT exists" >&2; exit 1; }
+mkdir -p "$OUTPUT"; OUTPUT="$(CDPATH= cd -- "$OUTPUT" && pwd)"   # absolute: `go -C` changes directory
 export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/release/clang-module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/release/swiftpm-module-cache"
 GOMODCACHE_DIR="$ROOT/.artifacts/portable/go-mod"
@@ -60,7 +61,9 @@ cp "$ROOT/LICENSE" "$PREFIX/LICENSE"
 python3 "$SCRIPT_DIR/release_payload.py" notice "$ROOT" "$BUILD/checkouts" "$GOMODCACHE_DIR" "$PREFIX/NOTICE"
 
 sign() {  # IDENTIFIER PATH [ENTITLEMENTS]
-  codesign --force --sign - --timestamp=none --identifier "$1" ${3:+--entitlements "$3"} "$2" 2>/dev/null
+  local output
+  output="$(codesign --force --sign - --timestamp=none --identifier "$1" ${3:+--entitlements "$3"} "$2" 2>&1)" \
+    || { echo "signing $2 failed: $output" >&2; exit 1; }
   codesign --verify --strict "$2"
 }
 sign dev.koala.cli "$PREFIX/bin/koala"

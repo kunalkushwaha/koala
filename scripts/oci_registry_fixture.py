@@ -11,7 +11,9 @@ import io
 import json
 import ssl
 import tarfile
+import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -227,6 +229,23 @@ def add_busybox(path):
 register_prepared()
 
 
+# R01C: a public, push-capable repository for runtime releases. Like ghcr.io,
+# it challenges every request: pulls get an anonymous token, pushes need the
+# password. A fault file can make blob reads corrupt or slow.
+RELEASE_REPO = "koala/runtime"
+RELEASE_BLOBS = {}
+RELEASE_MANIFESTS = {}
+RELEASE_UPLOADS = set()
+FAULT_FILE = None
+
+
+def fault():
+    try:
+        return Path(FAULT_FILE).read_text().strip() if FAULT_FILE else ""
+    except OSError:
+        return ""
+
+
 class State:
     def __init__(self, audit: Path):
         self.audit = audit
@@ -234,11 +253,13 @@ class State:
         self.registry_port = 0
         self.content_port = 0
 
-    def log(self, origin, method, path, status, authorization):
+    def log(self, origin, method, path, status, authorization, size=None):
         record = {
             "origin": origin, "method": method, "path": path, "status": status,
             "authorizationPresent": bool(authorization),
         }
+        if size is not None:
+            record["bytes"] = size
         with self.lock:
             with self.audit.open("a", encoding="utf-8") as output:
                 output.write(json.dumps(record, sort_keys=True) + "\n")
@@ -255,8 +276,60 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self): self.handle_request(head=True)
     def do_GET(self): self.handle_request(head=False)
+    def do_POST(self): self.handle_release(head=False)
+    def do_PUT(self): self.handle_release(head=False)
 
-    def send(self, status, body=b"", media="application/octet-stream", headers=None, head=False):
+    def handle_release(self, head):
+        """R01C pushes to RELEASE_REPO (POST/PUT)."""
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith(f"/v2/{RELEASE_REPO}/"):
+            self.send(404); return
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length) if length else b""
+        if self.headers.get("Authorization") != "Bearer fixture-push-token":
+            self.challenge("push,pull"); return
+        rest = parsed.path[len(f"/v2/{RELEASE_REPO}/"):]
+        if self.command == "POST" and rest == "blobs/uploads/":
+            upload = hashlib.sha256(os.urandom(16)).hexdigest()[:16]; RELEASE_UPLOADS.add(upload)
+            self.send(202, headers={"Location": f"/v2/{RELEASE_REPO}/blobs/uploads/{upload}"}); return
+        if self.command == "PUT" and rest.startswith("blobs/uploads/"):
+            upload = rest.removeprefix("blobs/uploads/"); digest = parse_qs(parsed.query).get("digest", [""])[0]
+            if upload not in RELEASE_UPLOADS or digest != "sha256:" + hashlib.sha256(body).hexdigest():
+                self.send(400); return
+            RELEASE_UPLOADS.discard(upload); RELEASE_BLOBS[digest] = body
+            self.send(201, headers={"Docker-Content-Digest": digest}, size=len(body)); return
+        if self.command == "PUT" and rest.startswith("manifests/"):
+            digest = "sha256:" + hashlib.sha256(body).hexdigest()
+            RELEASE_MANIFESTS[rest.removeprefix("manifests/")] = body; RELEASE_MANIFESTS[digest] = body
+            self.send(201, headers={"Docker-Content-Digest": digest}, size=len(body)); return
+        self.send(404)
+
+    def challenge(self, actions, head=False):
+        realm = f"https://127.0.0.1:{self.state.registry_port}/token"
+        value = f'Bearer realm="{realm}",service="koala-test",scope="repository:{RELEASE_REPO}:{actions}"'
+        self.send(401, headers={"WWW-Authenticate": value}, head=head)
+
+    def serve_release(self, category, selector, head):
+        """R01C pulls from RELEASE_REPO: any fixture token (anonymous included)."""
+        if self.headers.get("Authorization") not in ("Bearer fixture-push-token", "Bearer fixture-anon-token"):
+            self.challenge("pull", head); return
+        if category == "manifests" and selector in RELEASE_MANIFESTS:
+            self.send(200, RELEASE_MANIFESTS[selector], "application/vnd.oci.image.manifest.v1+json", head=head); return
+        if category == "blobs" and selector in RELEASE_BLOBS:
+            body = RELEASE_BLOBS[selector]
+            mode = fault() if not head else ""
+            if mode == "corrupt" and len(body) > 10:
+                body = body[:10] + bytes([body[10] ^ 1]) + body[11:]
+            if mode == "slow" and not head:
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+                for offset in range(0, len(body), 262144):
+                    self.wfile.write(body[offset:offset + 262144]); time.sleep(0.05)
+                self.state.log("registry", self.command, urlparse(self.path).path, 200, self.headers.get("Authorization"))
+                return
+            self.send(200, body, head=head); return
+        self.send(404, head=head)
+
+    def send(self, status, body=b"", media="application/octet-stream", headers=None, head=False, size=None):
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(body)))
@@ -264,10 +337,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if not head and body: self.wfile.write(body)
         self.state.log("registry", self.command, urlparse(self.path).path, status,
-                       self.headers.get("Authorization"))
+                       self.headers.get("Authorization"), size)
 
     def handle_request(self, head):
         parsed = urlparse(self.path); path = parsed.path
+        if path == "/token" and parse_qs(parsed.query).get("scope", [""])[0].startswith(f"repository:{RELEASE_REPO}:"):
+            scope = parse_qs(parsed.query)["scope"][0]
+            expected = "Basic " + base64.b64encode(b"developer:" + PASSWORD).decode()
+            if scope.endswith(":push,pull") and self.headers.get("Authorization") == expected:
+                self.send(200, encoded({"token": "fixture-push-token"}), "application/json", head=head)
+            elif scope.endswith(":pull") and not scope.endswith(":push,pull"):
+                self.send(200, encoded({"token": "fixture-anon-token"}), "application/json", head=head)
+            else:
+                self.send(403, head=head)
+            return
+        if path.startswith(f"/v2/{RELEASE_REPO}/"):
+            rest = path[len(f"/v2/{RELEASE_REPO}/"):].split("/", 1)
+            self.serve_release(rest[0], rest[1] if len(rest) > 1 else "", head); return
         if path == "/token":
             expected = "Basic " + base64.b64encode(b"developer:" + PASSWORD).decode()
             query = parse_qs(parsed.query)
@@ -357,8 +443,10 @@ def main():
     # W09B4: a per-run password (a canary) instead of the fixed C03 one, read
     # from a file so it never appears in this process's arguments.
     parser.add_argument("--password-file")
+    parser.add_argument("--fault-file")
     args = parser.parse_args()
-    global PASSWORD
+    global PASSWORD, FAULT_FILE
+    FAULT_FILE = args.fault_file
     if args.password_file:
         PASSWORD = Path(args.password_file).read_bytes().strip()
     if args.busybox:

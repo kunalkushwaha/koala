@@ -55,7 +55,7 @@ private func runtimeBuild(in root: URL) throws -> URL {
     return build
 }
 
-private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "r01b-test")
+private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "r01b-test", includeFull: Bool = true)
     throws -> (release: URL, trust: [String: Data]) {
     let store = try ReleaseKeychain(path: keychain.path)
     let publicKey = try store.create(keyID: keyID)
@@ -67,7 +67,7 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
         runtimeBuild: try runtimeBuild(in: root), version: "0.1.0-test", keyID: keyID, output: release,
         leanTranscript: transcripts.appendingPathComponent("lean.jsonl"),
         fullTranscript: transcripts.appendingPathComponent("full.jsonl"),
-        catalogResources: CatalogResources(vcpus: 2, memoryMiB: 1024, diskMiB: 256)),
+        catalogResources: CatalogResources(vcpus: 2, memoryMiB: 1024, diskMiB: 256), includeFull: includeFull),
         key: try store.signingKey(keyID: keyID))
     return (release, [keyID: publicKey.rawRepresentation])
 }
@@ -95,15 +95,15 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     let keychain = try TestKeychain(root)
     let (release, trust) = try buildRelease(root, keychain: keychain)
     let verified = try ReleaseVerifier.verify(release, trust: trust)
-    #expect(verified.leanDigest != verified.fullDigest)
+    #expect(verified.leanDigest != verified.fullDigest!)
     let store = try RuntimeBundleStore(root: release, trustStore: try RuntimeTrustStore(keys: trust))
-    for digest in [verified.leanDigest, verified.fullDigest] {
+    for digest in [verified.leanDigest, verified.fullDigest!] {
         #expect(try ReleaseBuilder.runtimeDigest(of: store.verify(digest: digest).manifest) == digest)
     }
     let catalog = try CatalogEntryStore(root: release, trustStore: try RuntimeTrustStore(keys: trust))
-        .verify(digest: verified.catalogDigest).manifest
+        .verify(digest: verified.catalogDigest!).manifest
     #expect(catalog.catalogId == "ubuntu-24.04" && catalog.runtimeFamily == "ubuntu-24.04-full-v1")
-    #expect(catalog.imageDigest == verified.fullRoot.digest)
+    #expect(catalog.imageDigest == verified.fullRoot!.digest)
 
     // The private key appears nowhere in the release, in any encoding.
     let key = try ReleaseKeychain(path: keychain.path).signingKey(keyID: "r01b-test").rawRepresentation
@@ -125,7 +125,7 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     let keychain = try TestKeychain(root)
     let (release, trust) = try buildRelease(root, keychain: keychain)
     let verified = try ReleaseVerifier.verify(release, trust: trust)
-    let full = "bundles/sha256/\(verified.fullDigest.dropFirst(7))"
+    let full = "bundles/sha256/\(verified.fullDigest!.dropFirst(7))"
     let lockBlob = try FileManager.default.contentsOfDirectory(
         atPath: release.appendingPathComponent("\(full)/blobs/sha256").path).sorted().first!
     let cases: [(String, (URL) throws -> Void)] = [
@@ -136,7 +136,7 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
             try Data(text.replacingOccurrences(of: "\"shutdown\"", with: "\"reboot\"").utf8).write(to: path)
         }),
         ("catalog", { url in
-            let path = url.appendingPathComponent("catalogs/sha256/\(verified.catalogDigest.dropFirst(7))/manifest.json")
+            let path = url.appendingPathComponent("catalogs/sha256/\(verified.catalogDigest!.dropFirst(7))/manifest.json")
             let text = try String(contentsOf: path, encoding: .utf8)
             try Data(text.replacingOccurrences(of: "\"vcpus\":2", with: "\"vcpus\":8").utf8).write(to: path)
         }),
@@ -185,4 +185,21 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     let bundles = try await store.artifacts(kind: "runtime-bundle").map(\.digest).sorted()
     #expect(bundles == [defaults?["lean"], families?["ubuntu-24.04-full-v1"]].compactMap { $0 }.sorted())
     #expect(try await store.artifacts(kind: "catalog-root-ext4").count == 1)
+}
+
+@Test func leanOnlyReleaseVerifiesAndImportsWithoutACatalog() async throws {
+    let root = try temporaryDirectory("lean"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let (release, trust) = try buildRelease(root, keychain: keychain, includeFull: false)
+    let verified = try ReleaseVerifier.verify(release, trust: trust)
+    #expect(verified.fullDigest == nil && verified.catalogDigest == nil)
+    #expect(!FileManager.default.fileExists(atPath: release.appendingPathComponent("catalogs").path))
+    #expect(verified.index.files.allSatisfy { !$0.path.hasPrefix("catalogs/") && $0.path != "licenses/full.json" })
+    let result = try await ReleaseImporter.importRelease(
+        release, trust: trust, artifactRoot: root.appendingPathComponent("artifacts"),
+        stateRoot: root.appendingPathComponent("state"))
+    #expect(result.imported.count == 1)
+    #expect((result.configuration["catalogDigests"] as? [String: String]) == [:])
+    #expect((result.configuration["runtimeDigestsByFamily"] as? [String: String]) == [:])
+    #expect((result.configuration["defaultRuntimeDigests"] as? [String: String]) == ["lean": verified.leanDigest])
 }

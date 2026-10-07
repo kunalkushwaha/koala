@@ -7,15 +7,20 @@ usage:
   koala-runtime key create --key-id ID [--keychain PATH]
   koala-runtime key public --key-id ID [--keychain PATH]
   koala-runtime bundle --runtime-build DIR --version V --key-id ID --output DIR
-                       [--keychain PATH] [--repo DIR]
+                       [--profiles lean|lean,full] [--keychain PATH] [--repo DIR]
   koala-runtime verify --release DIR --trust FILE
   koala-runtime import --release DIR --trust FILE --artifact-root DIR --state-root DIR
+  koala-runtime publish --release DIR --trust FILE --repository REGISTRY/REPO --tag TAG
+                        [--username USER --password-stdin] [--pin-leaf-sha256 HEX]
+  koala-runtime pull --reference REGISTRY/REPO@sha256:DIGEST --trust FILE --output DIR
+                     [--pin-leaf-sha256 HEX]
 """
 
 func options(_ arguments: ArraySlice<String>, allowed: Set<String>) throws -> [String: String] {
     var values: [String: String] = [:]
     var iterator = arguments.makeIterator()
     while let flag = iterator.next() {
+        if flag == "--password-stdin", allowed.contains(flag), values[flag] == nil { values[flag] = "yes"; continue }
         guard allowed.contains(flag), values[flag] == nil, let value = iterator.next() else {
             throw ReleaseError.invalid("unexpected argument \(flag)\n\(usage)")
         }
@@ -27,6 +32,14 @@ func options(_ arguments: ArraySlice<String>, allowed: Set<String>) throws -> [S
 func required(_ values: [String: String], _ flag: String) throws -> String {
     guard let value = values[flag] else { throw ReleaseError.invalid("missing \(flag)\n\(usage)") }
     return value
+}
+
+/// "registry/owner/name" -> ("registry", "owner/name").
+func split(_ value: String) throws -> (String, String) {
+    guard let slash = value.firstIndex(of: "/"), !value[..<slash].isEmpty, value.index(after: slash) < value.endIndex else {
+        throw ReleaseError.invalid("expected REGISTRY/REPOSITORY, got \(value)")
+    }
+    return (String(value[..<slash]), String(value[value.index(after: slash)...]))
 }
 
 func printJSON(_ object: Any) throws {
@@ -49,7 +62,9 @@ func run() async throws {
         try printJSON([keyID: key.publicKey.rawRepresentation.base64EncodedString()])
     case ("bundle", _):
         let values = try options(arguments.dropFirst(), allowed: [
-            "--runtime-build", "--version", "--key-id", "--output", "--keychain", "--repo"])
+            "--runtime-build", "--version", "--key-id", "--output", "--keychain", "--repo", "--profiles"])
+        let profiles = values["--profiles"] ?? "lean,full"
+        guard ["lean", "lean,full"].contains(profiles) else { throw ReleaseError.invalid("--profiles is lean or lean,full") }
         let keyID = try required(values, "--key-id")
         let repo = URL(fileURLWithPath: values["--repo"] ?? FileManager.default.currentDirectoryPath)
         let transcripts = repo.appendingPathComponent("docs/contracts/fixtures/guest")
@@ -59,7 +74,8 @@ func run() async throws {
             version: try required(values, "--version"), keyID: keyID,
             output: URL(fileURLWithPath: try required(values, "--output")),
             leanTranscript: transcripts.appendingPathComponent("lean/transcript.jsonl"),
-            fullTranscript: transcripts.appendingPathComponent("full/transcript.jsonl")), key: key)
+            fullTranscript: transcripts.appendingPathComponent("full/transcript.jsonl"),
+            includeFull: profiles == "lean,full"), key: key)
         try printJSON([
             "version": index.version, "keyId": index.keyId,
             "runtimes": index.runtimes.mapValues { ["digest": $0.digest, "family": $0.family] },
@@ -72,7 +88,8 @@ func run() async throws {
             trust: try ReleaseTrust.load(URL(fileURLWithPath: try required(values, "--trust"))))
         try printJSON([
             "verified": true, "version": verified.index.version, "lean": verified.leanDigest,
-            "full": verified.fullDigest, "catalog": verified.catalogDigest, "files": verified.index.files.count,
+            "full": verified.fullDigest.map { $0 as Any } ?? NSNull(), "catalog": verified.catalogDigest.map { $0 as Any } ?? NSNull(),
+            "files": verified.index.files.count,
         ])
     case ("import", _):
         let values = try options(arguments.dropFirst(), allowed: [
@@ -86,6 +103,40 @@ func run() async throws {
             "configuration": result.configuration, "imported": result.imported,
             "alreadyPresent": result.alreadyPresent,
         ])
+    case ("publish", _):
+        let values = try options(arguments.dropFirst(), allowed: [
+            "--release", "--trust", "--repository", "--tag", "--username", "--password-stdin", "--pin-leaf-sha256"])
+        let (registry, repository) = try split(try required(values, "--repository"))
+        var credential: ReleaseRegistryClient.Credential?
+        if let username = values["--username"] {
+            guard values["--password-stdin"] == "yes" else { throw ReleaseError.invalid("--username needs --password-stdin") }
+            var password = FileHandle.standardInput.readDataToEndOfFile()
+            while password.last == 10 || password.last == 13 { password.removeLast() }
+            guard !password.isEmpty else { throw ReleaseError.invalid("empty password on stdin") }
+            credential = .init(username: username, password: password)
+        }
+        let release = URL(fileURLWithPath: try required(values, "--release"))
+        let published = try await ReleaseOCI.publish(
+            release: release, trust: try ReleaseTrust.load(URL(fileURLWithPath: try required(values, "--trust"))),
+            client: ReleaseRegistryClient(registry: registry, repository: repository, credential: credential,
+                                          pinnedLeafSHA256: values["--pin-leaf-sha256"]),
+            tag: try required(values, "--tag"),
+            scratch: FileManager.default.temporaryDirectory.appendingPathComponent("koala-publish-\(UUID().uuidString)"))
+        try printJSON(["reference": published.reference, "uploadedBlobs": published.uploaded,
+                       "reusedBlobs": published.reused, "largestBlobBytes": published.largestBlob])
+    case ("pull", _):
+        let values = try options(arguments.dropFirst(), allowed: ["--reference", "--trust", "--output", "--pin-leaf-sha256"])
+        let reference = try required(values, "--reference")
+        guard let at = reference.firstIndex(of: "@") else { throw ReleaseError.invalid("--reference needs @sha256:DIGEST") }
+        let (registry, repository) = try split(String(reference[..<at]))
+        let pulled = try await ReleaseOCI.pull(
+            digest: String(reference[reference.index(after: at)...]),
+            client: ReleaseRegistryClient(registry: registry, repository: repository,
+                                          pinnedLeafSHA256: values["--pin-leaf-sha256"]),
+            trust: try ReleaseTrust.load(URL(fileURLWithPath: try required(values, "--trust"))),
+            output: URL(fileURLWithPath: try required(values, "--output")))
+        try printJSON(["downloadedFiles": pulled.downloadedFiles, "keptFiles": pulled.keptFiles,
+                       "lean": pulled.verified.leanDigest, "version": pulled.verified.index.version])
     default:
         throw ReleaseError.invalid(usage)
     }

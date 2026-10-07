@@ -36,10 +36,14 @@ public struct ReleaseInputs {
     public let leanTranscript: URL
     public let fullTranscript: URL
     public let catalogResources: CatalogResources
+    /// `lean` always; `full` adds the full runtime and the catalog entry.
+    public let includeFull: Bool
 
     public init(runtimeBuild: URL, version: String, keyID: String, output: URL,
                 leanTranscript: URL, fullTranscript: URL,
-                catalogResources: CatalogResources = ReleaseConstants.catalogResources) {
+                catalogResources: CatalogResources = ReleaseConstants.catalogResources,
+                includeFull: Bool = true) {
+        self.includeFull = includeFull
         self.runtimeBuild = runtimeBuild; self.version = version; self.keyID = keyID
         self.output = output; self.leanTranscript = leanTranscript; self.fullTranscript = fullTranscript
         self.catalogResources = catalogResources
@@ -77,7 +81,8 @@ public enum ReleaseBuilder {
         guard !FileManager.default.fileExists(atPath: output.path) else {
             throw ReleaseError.invalid("\(output.path) already exists")
         }
-        for path in ["", "bundles", "bundles/sha256", "catalogs", "catalogs/sha256", "licenses", ".staging"] {
+        for path in ["", "bundles", "bundles/sha256", "licenses", ".staging"]
+            + (inputs.includeFull ? ["catalogs", "catalogs/sha256"] : []) {
             try ReleaseFiles.directory(output.appendingPathComponent(path))
         }
         let staging = output.appendingPathComponent(".staging")
@@ -92,36 +97,41 @@ public enum ReleaseBuilder {
                 ("init-filesystem", build.appendingPathComponent("lean/init.ext4")),
                 ("base-filesystem", leanControl),
             ])
-        let full = try publishBundle(
-            in: output, family: .full, builder: ReleaseConstants.fullFamily,
-            transcript: inputs.fullTranscript, vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
-            sources: [
-                ("kernel", build.appendingPathComponent("full/vmlinux-arm64")),
-                ("root-filesystem", build.appendingPathComponent("full/root-8192.ext4")),
-                ("package-lock", build.appendingPathComponent("full/package-lock.txt")),
-                ("control-base-filesystem", build.appendingPathComponent("lean/base.ext4")),
-                ("control-writable-template", build.appendingPathComponent("lean/writable.ext4")),
-            ])
+        var runtimes = ["lean": ReleaseIndex.Runtime(digest: lean.runtimeDigest, family: ReleaseConstants.leanBuilder)]
+        var catalogs: [String: String] = [:]
+        if inputs.includeFull {
+            let full = try publishBundle(
+                in: output, family: .full, builder: ReleaseConstants.fullFamily,
+                transcript: inputs.fullTranscript, vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
+                sources: [
+                    ("kernel", build.appendingPathComponent("full/vmlinux-arm64")),
+                    ("root-filesystem", build.appendingPathComponent("full/root-8192.ext4")),
+                    ("package-lock", build.appendingPathComponent("full/package-lock.txt")),
+                    ("control-base-filesystem", build.appendingPathComponent("lean/base.ext4")),
+                    ("control-writable-template", build.appendingPathComponent("lean/writable.ext4")),
+                ])
+            let artifacts = Dictionary(uniqueKeysWithValues: full.artifacts.map { ($0.role, $0.sha256) })
+            guard let root = artifacts["root-filesystem"], let lock = artifacts["package-lock"] else {
+                throw ReleaseError.invalid("full bundle roles")
+            }
+            let catalog = CatalogManifest(
+                catalogId: ReleaseConstants.catalogID, catalogVersion: 1, profile: .full,
+                imageDigest: "sha256:\(root)", runtimeFamily: ReleaseConstants.fullFamily,
+                resources: inputs.catalogResources,
+                provenance: CatalogProvenance(sourceReference: ubuntu, packageLockSHA256: lock))
+            let catalogData = try ReleaseJSON.encode(catalog)
+            let catalogDigest = "sha256:" + ReleaseFiles.sha256(catalogData)
+            let entry = output.appendingPathComponent("catalogs/sha256/\(catalogDigest.dropFirst(7))")
+            try ReleaseFiles.directory(entry)
+            try ReleaseFiles.write(catalogData, to: entry.appendingPathComponent("manifest.json"))
+            try ReleaseFiles.write(try ReleaseSignature.sign(catalogData, key: key, keyID: inputs.keyID),
+                                   to: entry.appendingPathComponent("signature.json"))
+            runtimes["full"] = .init(digest: full.runtimeDigest, family: ReleaseConstants.fullFamily)
+            catalogs[ReleaseConstants.catalogID] = catalogDigest
+        }
         try FileManager.default.removeItem(at: staging)
 
-        let artifacts = Dictionary(uniqueKeysWithValues: full.artifacts.map { ($0.role, $0.sha256) })
-        guard let root = artifacts["root-filesystem"], let lock = artifacts["package-lock"] else {
-            throw ReleaseError.invalid("full bundle roles")
-        }
-        let catalog = CatalogManifest(
-            catalogId: ReleaseConstants.catalogID, catalogVersion: 1, profile: .full,
-            imageDigest: "sha256:\(root)", runtimeFamily: ReleaseConstants.fullFamily,
-            resources: inputs.catalogResources,
-            provenance: CatalogProvenance(sourceReference: ubuntu, packageLockSHA256: lock))
-        let catalogData = try ReleaseJSON.encode(catalog)
-        let catalogDigest = "sha256:" + ReleaseFiles.sha256(catalogData)
-        let entry = output.appendingPathComponent("catalogs/sha256/\(catalogDigest.dropFirst(7))")
-        try ReleaseFiles.directory(entry)
-        try ReleaseFiles.write(catalogData, to: entry.appendingPathComponent("manifest.json"))
-        try ReleaseFiles.write(try ReleaseSignature.sign(catalogData, key: key, keyID: inputs.keyID),
-                               to: entry.appendingPathComponent("signature.json"))
-
-        for profile in ["lean", "full"] {
+        for profile in inputs.includeFull ? ["lean", "full"] : ["lean"] {
             let source = build.appendingPathComponent("content/licenses-\(profile).json")
             guard FileManager.default.fileExists(atPath: source.path) else {
                 throw ReleaseError.invalid("missing licence inventory \(source.lastPathComponent); run scripts/runtime_licenses.py")
@@ -132,11 +142,7 @@ public enum ReleaseBuilder {
 
         let index = ReleaseIndex(
             version: inputs.version, keyId: inputs.keyID, provenanceSHA256: evidence,
-            runtimes: [
-                "lean": .init(digest: lean.runtimeDigest, family: ReleaseConstants.leanBuilder),
-                "full": .init(digest: full.runtimeDigest, family: ReleaseConstants.fullFamily),
-            ],
-            catalogs: [ReleaseConstants.catalogID: catalogDigest],
+            runtimes: runtimes, catalogs: catalogs,
             files: try ReleaseFiles.listing(output))
         let indexData = try ReleaseJSON.encode(index)
         try ReleaseFiles.write(indexData, to: output.appendingPathComponent(ReleaseIndex.fileName))

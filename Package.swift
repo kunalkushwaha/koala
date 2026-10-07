@@ -163,7 +163,7 @@ let package = Package(
         .target(
             name: "KoalaRelease",
             dependencies: [
-                "KoalaAPI", "KoalaCore", "KoalaRuntimeBundle",
+                "KoalaAPI", "KoalaCore", "KoalaImage", "KoalaRuntimeBundle",
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ],

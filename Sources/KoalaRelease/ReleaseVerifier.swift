@@ -7,9 +7,10 @@ import KoalaRuntimeBundle
 public struct VerifiedRelease {
     public let index: ReleaseIndex
     public let leanDigest: String
-    public let fullDigest: String
-    public let catalogDigest: String
-    public let fullRoot: (digest: String, sizeBytes: Int64)
+    /// Absent in a lean-only release (the preview).
+    public let fullDigest: String?
+    public let catalogDigest: String?
+    public let fullRoot: (digest: String, sizeBytes: Int64)?
     public let bundleBytes: [String: Int64]
 }
 
@@ -51,13 +52,16 @@ public enum ReleaseVerifier {
         let trustStore = try RuntimeTrustStore(keys: trust)
         let bundles = try RuntimeBundleStore(root: root, trustStore: trustStore)
         let catalogs = try CatalogEntryStore(root: root, trustStore: trustStore)
-        guard let lean = index.runtimes["lean"], let full = index.runtimes["full"], index.runtimes.count == 2,
-              let catalogDigest = index.catalogs[ReleaseConstants.catalogID], index.catalogs.count == 1 else {
-            throw ReleaseError.verification("the index must name the lean and full runtimes and one catalog")
+        let full = index.runtimes["full"]
+        guard let lean = index.runtimes["lean"], Set(index.runtimes.keys).isSubset(of: ["lean", "full"]),
+              full == nil ? index.catalogs.isEmpty
+                  : (index.catalogs.count == 1 && index.catalogs[ReleaseConstants.catalogID] != nil) else {
+            throw ReleaseError.verification("the index must name the lean runtime, and the catalog exactly when it names the full runtime")
         }
         var bundleBytes: [String: Int64] = [:]
         var verified: [String: VerifiedRuntimeBundle] = [:]
-        for (name, runtime, family) in [("lean", lean, RuntimeProfileFamily.lean), ("full", full, .full)] {
+        let runtimes = [("lean", lean, RuntimeProfileFamily.lean)] + (full.map { [("full", $0, RuntimeProfileFamily.full)] } ?? [])
+        for (name, runtime, family) in runtimes {
             let bundle: VerifiedRuntimeBundle
             do { bundle = try bundles.verify(digest: runtime.digest) }
             catch let error as RuntimeBundleError { throw ReleaseError.verification("\(name) bundle: \(error.code)") }
@@ -67,6 +71,10 @@ public enum ReleaseVerifier {
             }
             bundleBytes[runtime.digest] = bundle.manifest.artifacts.reduce(0) { $0 + $1.sizeBytes }
             verified[name] = bundle
+        }
+        guard let full, let catalogDigest = index.catalogs[ReleaseConstants.catalogID] else {
+            return VerifiedRelease(index: index, leanDigest: lean.digest, fullDigest: nil, catalogDigest: nil,
+                                   fullRoot: nil, bundleBytes: bundleBytes)
         }
         let entry: VerifiedCatalogEntry
         do { entry = try catalogs.verify(digest: catalogDigest) }
@@ -105,8 +113,9 @@ public enum ReleaseImporter {
             try ReleaseFiles.directory(target.appendingPathComponent(path))
         }
         var imported: [String] = [], present: [String] = []
-        let units = [verified.leanDigest, verified.fullDigest].map { "bundles/sha256/\($0.dropFirst(7))" }
-            + ["catalogs/sha256/\(verified.catalogDigest.dropFirst(7))"]
+        let bundles = [verified.leanDigest] + (verified.fullDigest.map { [$0] } ?? [])
+        let units = bundles.map { "bundles/sha256/\($0.dropFirst(7))" }
+            + (verified.catalogDigest.map { ["catalogs/sha256/\($0.dropFirst(7))"] } ?? [])
         for unit in units {
             let destination = target.appendingPathComponent(unit)
             if FileManager.default.fileExists(atPath: destination.path) { present.append(unit); continue }
@@ -121,28 +130,32 @@ public enum ReleaseImporter {
         }
         // Verify what landed, with the manager's stores, before recording it.
         let trustStore = try RuntimeTrustStore(keys: trust)
-        let bundles = try RuntimeBundleStore(root: target, trustStore: trustStore)
-        for digest in [verified.leanDigest, verified.fullDigest] { _ = try bundles.verify(digest: digest) }
-        _ = try CatalogEntryStore(root: target, trustStore: trustStore).verify(digest: verified.catalogDigest)
+        let store = try RuntimeBundleStore(root: target, trustStore: trustStore)
+        for digest in bundles { _ = try store.verify(digest: digest) }
+        if let catalog = verified.catalogDigest {
+            _ = try CatalogEntryStore(root: target, trustStore: trustStore).verify(digest: catalog)
+        }
 
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let stamp = formatter.string(from: now)
         let state = try StateStore(root: stateRoot, managerID: "koala-runtime-import")
-        for digest in [verified.leanDigest, verified.fullDigest] {
+        for digest in bundles {
             try await state.recordArtifact(ArtifactRecord(
                 digest: digest, kind: "runtime-bundle", relativePath: "bundles/sha256/\(digest.dropFirst(7))",
                 logicalBytes: verified.bundleBytes[digest] ?? 0, verifiedAt: stamp))
         }
-        try await state.recordArtifact(ArtifactRecord(
-            digest: verified.fullRoot.digest, kind: "catalog-root-ext4",
-            relativePath: "bundles/sha256/\(verified.fullDigest.dropFirst(7))/blobs/sha256/\(verified.fullRoot.digest.dropFirst(7))",
-            logicalBytes: verified.fullRoot.sizeBytes, verifiedAt: stamp))
+        if let full = verified.fullDigest, let root = verified.fullRoot {
+            try await state.recordArtifact(ArtifactRecord(
+                digest: root.digest, kind: "catalog-root-ext4",
+                relativePath: "bundles/sha256/\(full.dropFirst(7))/blobs/sha256/\(root.digest.dropFirst(7))",
+                logicalBytes: root.sizeBytes, verifiedAt: stamp))
+        }
         let configuration: [String: Any] = [
             "runtimeTrustKeys": trust.mapValues { $0.base64EncodedString() },
             "defaultRuntimeDigests": ["lean": verified.leanDigest],
-            "catalogDigests": [ReleaseConstants.catalogID: verified.catalogDigest],
-            "runtimeDigestsByFamily": [ReleaseConstants.fullFamily: verified.fullDigest],
+            "catalogDigests": verified.catalogDigest.map { [ReleaseConstants.catalogID: $0] } ?? [String: String](),
+            "runtimeDigestsByFamily": verified.fullDigest.map { [ReleaseConstants.fullFamily: $0] } ?? [String: String](),
         ]
         return Result(configuration: configuration, imported: imported, alreadyPresent: present)
     }

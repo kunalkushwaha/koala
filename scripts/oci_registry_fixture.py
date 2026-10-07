@@ -224,6 +224,18 @@ def add_busybox(path):
         {"name": "tmp", "kind": "dir", "mode": 0o1777},
     ])])
     PREPARED_IMAGES["private/busybox"] = PREPARED_IMAGES["tools/busybox"]
+    PREPARED_IMAGES[ANONYMOUS_REPO] = PREPARED_IMAGES["tools/busybox"]
+
+
+# C04B: a public repository that, like Docker Hub and ghcr.io, challenges
+# every request and issues anonymous tokens. A token names its generation;
+# writing a higher number to the fault file revokes older tokens.
+ANONYMOUS_REPO = "public/busybox"
+
+
+def anonymous_generation():
+    value = fault()
+    return int(value) if value.isdigit() else 0
 
 
 register_prepared()
@@ -354,6 +366,13 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith(f"/v2/{RELEASE_REPO}/"):
             rest = path[len(f"/v2/{RELEASE_REPO}/"):].split("/", 1)
             self.serve_release(rest[0], rest[1] if len(rest) > 1 else "", head); return
+        if path == "/token" and parse_qs(parsed.query).get("scope") == [f"repository:{ANONYMOUS_REPO}:pull"]:
+            if self.headers.get("Authorization"):
+                self.send(403, head=head); return
+            self.send(200, json.dumps({"token": f"anon-{anonymous_generation()}", "expires_in": 300,
+                                       "issued_at": "2026-10-07T00:00:00Z"}, indent=1).encode(),
+                      "application/json", head=head)
+            return
         if path == "/token":
             expected = "Basic " + base64.b64encode(b"developer:" + PASSWORD).decode()
             query = parse_qs(parsed.query)
@@ -366,6 +385,10 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if len(parts) < 5 or parts[0] != "v2": self.send(404, head=head); return
         repo = "/".join(parts[1:3]); category = parts[3]; selector = "/".join(parts[4:])
+        if repo == ANONYMOUS_REPO and self.headers.get("Authorization") != f"Bearer anon-{anonymous_generation()}":
+            realm = f"https://127.0.0.1:{self.state.registry_port}/token"
+            challenge = f'Bearer realm="{realm}",service="koala-test",scope="repository:{repo}:pull"'
+            self.send(401, headers={"WWW-Authenticate": challenge}, head=head); return
         if repo in PRIVATE_REPOS and self.headers.get("Authorization") != "Bearer fixture-token":
             realm = f"https://127.0.0.1:{self.state.registry_port}/token"
             challenge = f'Bearer realm="{realm}",service="koala-test",scope="repository:{repo}:pull"'

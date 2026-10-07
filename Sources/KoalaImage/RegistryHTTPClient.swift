@@ -66,9 +66,15 @@ public final class RegistryHTTPClient: @unchecked Sendable {
     private let session: URLSession
     private let bearerTokens = BearerTokenCache()
 
-    public init(pinnedLeafSHA256: String? = nil) {
+    public convenience init(pinnedLeafSHA256: String? = nil) {
+        self.init(pinnedLeafSHA256: pinnedLeafSHA256, protocolClasses: nil)
+    }
+
+    /// `protocolClasses` lets tests script a registry (C04B).
+    init(pinnedLeafSHA256: String?, protocolClasses: [AnyClass]?) {
         self.delegate = RegistrySessionDelegate(pinnedLeafSHA256: pinnedLeafSHA256)
         let configuration = URLSessionConfiguration.ephemeral
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -163,18 +169,19 @@ public final class RegistryHTTPClient: @unchecked Sendable {
         registry: String, repository: String, path: String, accept: String,
         credential: RegistryCredential?
     ) async throws -> String? {
-        let cacheKey = "\(registry)/\(repository)"
-        let cached = await bearerTokens.value(for: cacheKey)
-        if let cached {
+        // C04B: tokens are per login; an anonymous token never serves a login.
+        let cacheKey = "\(registry)/\(repository)/\(credential?.id ?? "anonymous")"
+        if let cached = await bearerTokens.value(for: cacheKey) {
             var probe = try makeRequest(registry: registry, path: path, accept: accept)
             probe.httpMethod = "HEAD"
             probe.setValue("Bearer \(cached)", forHTTPHeaderField: "Authorization")
             let (_, response) = try await session.data(for: probe)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode) else {
-                throw ImageError.unauthorized
-            }
-            return "Bearer \(cached)"
+            guard let http = response as? HTTPURLResponse else { throw ImageError.httpStatus(0) }
+            if (200...299).contains(http.statusCode) { return "Bearer \(cached)" }
+            // An expired token (Docker Hub's anonymous ones last ~5 min) is
+            // dropped and fetched again once below.
+            guard http.statusCode == 401 else { throw ImageError.httpStatus(http.statusCode) }
+            await bearerTokens.remove(cacheKey)
         }
         var probe = try makeRequest(registry: registry, path: path, accept: accept)
         probe.httpMethod = "HEAD"
@@ -185,11 +192,15 @@ public final class RegistryHTTPClient: @unchecked Sendable {
               let raw = http.value(forHTTPHeaderField: "WWW-Authenticate") else {
             throw ImageError.httpStatus(http.statusCode)
         }
-        guard let credential, credential.registry == registry else { throw ImageError.unauthorized }
+        if let credential, credential.registry != registry { throw ImageError.unauthorized }
         let challenge = try RegistryChallenge.parse(raw)
-        let basic = Data("\(credential.username):".utf8) + credential.secret
-        let basicHeader = "Basic \(basic.base64EncodedString())"
-        if challenge.scheme == .basic { return basicHeader }
+        let basicHeader = credential.map {
+            "Basic \((Data("\($0.username):".utf8) + $0.secret).base64EncodedString())"
+        }
+        if challenge.scheme == .basic {
+            guard let basicHeader else { throw ImageError.unauthorized }
+            return basicHeader
+        }
         guard let realm = challenge.parameters["realm"], let realmURL = URL(string: realm),
               realmURL.scheme?.lowercased() == "https" else {
             throw ImageError.invalidChallenge
@@ -205,12 +216,14 @@ public final class RegistryHTTPClient: @unchecked Sendable {
         components?.queryItems = query
         guard let tokenURL = components?.url else { throw ImageError.invalidChallenge }
         var tokenRequest = URLRequest(url: tokenURL)
-        tokenRequest.setValue(basicHeader, forHTTPHeaderField: "Authorization")
+        // No login: an anonymous token, as public registries issue (C04B).
+        if let basicHeader { tokenRequest.setValue(basicHeader, forHTTPHeaderField: "Authorization") }
         let (data, tokenResponse) = try await session.data(for: tokenRequest)
-        let canonical = try StrictJSON.canonicalObject(data)
-        guard let tokenHTTP = tokenResponse as? HTTPURLResponse,
-              tokenHTTP.statusCode == 200,
-              let object = try JSONSerialization.jsonObject(with: canonical) as? [String: Any],
+        // Real token services answer non-canonical JSON with extra fields
+        // (expires_in, issued_at); bound it instead of requiring canonical form.
+        guard let tokenHTTP = tokenResponse as? HTTPURLResponse, tokenHTTP.statusCode == 200,
+              data.count <= 64 * 1_024,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let token = (object["token"] as? String) ?? (object["access_token"] as? String),
               !token.isEmpty else { throw ImageError.unauthorized }
         await bearerTokens.insert(token, for: cacheKey)
@@ -286,4 +299,5 @@ private actor BearerTokenCache {
     private var values: [String: String] = [:]
     func value(for key: String) -> String? { values[key] }
     func insert(_ value: String, for key: String) { values[key] = value }
+    func remove(_ key: String) { values[key] = nil }
 }

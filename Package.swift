@@ -175,7 +175,7 @@ let package = Package(
         ),
         .target(
             name: "KoalaInstall",
-            dependencies: ["KoalaRelease"],
+            dependencies: ["KoalaRelease", "KoalaCore"],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .target(
@@ -227,7 +227,7 @@ let package = Package(
         ),
         .target(
             name: "KoalaNetwork",
-            dependencies: ["KoalaConfiguration"]
+            dependencies: ["KoalaConfiguration", "KoalaCore"]
         ),
         .target(
             name: "KoalaWorker",

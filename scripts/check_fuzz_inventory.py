@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SWIFT_PRIMITIVES = re.compile(r"StrictJSONDocument\.parse|StrictJSON\.canonicalObject|JSONDecoder\(\)|"
+SWIFT_PRIMITIVES = re.compile(r"StrictJSONDocument\.parse|StrictJSON\.canonicalObject|JSONDecoder\(\)|BoundedJSON\.object|"
                               r"JSONSerialization\.jsonObject|readFrame\(|CanonicalJSON\.")
 GO_PRIMITIVES = re.compile(r"json\.Unmarshal|json\.NewDecoder")
 REQUIRED = ("id", "source", "file", "symbol", "decodes", "kind", "limits", "expected", "target")
@@ -81,6 +81,17 @@ def main():
             problems.append(f"{path}: notBoundary needs a reason")
         if not (ROOT / path).exists():
             problems.append(f"{path}: notBoundary file does not exist")
+    # S02A2: untrusted JSON read with Foundation's recursive parser must go
+    # through BoundedJSON; every raw call in a boundary file needs a reason.
+    allowed = inventory.get("rawJSONSerialization", [])
+    for path in sorted({entry["file"] for entry in entries if entry["file"].endswith(".swift")}):
+        for number, line in enumerate((ROOT / path).read_text().split("\n"), 1):
+            if "JSONSerialization.jsonObject" in line and not any(
+                    a["file"] == path and a["contains"] in line and a.get("reason") for a in allowed):
+                problems.append(f"{path}:{number}: raw JSONSerialization.jsonObject on a trust boundary; use BoundedJSON")
+    for a in allowed:
+        if not any(a["contains"] in line for line in (ROOT / a["file"]).read_text().split("\n")):
+            problems.append(f"{a['file']}: the rawJSONSerialization allowance '{a['contains']}' matches nothing")
     named = {entry["target"] for entry in entries}
     for target in sorted(swift - named):
         problems.append(f"Swift target {target} is not named by any inventory entry")

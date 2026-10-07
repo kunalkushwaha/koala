@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KoalaCore
 
 public enum TransferError: Error, Equatable, Sendable, CustomStringConvertible {
     case invalidPath(String)
@@ -225,7 +226,7 @@ public enum TransferFrame: Equatable, Sendable {
 
     public static func decodeMetadata(_ data: Data) throws -> TransferFrame {
         guard data.count <= maximumMetadataBytes,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let object = try? BoundedJSON.object(data) as? [String: Any],
               let kind = object["kind"] as? String else {
             throw TransferError.invalidFrame("metadata JSON")
         }

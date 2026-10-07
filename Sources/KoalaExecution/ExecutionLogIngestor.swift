@@ -216,7 +216,7 @@ public actor ExecutionLogIngestor: TerminalOutputDraining {
 
     static func channels(_ attached: LocalWebSocketOutbound) throws -> [LogChannel] {
         guard case .text(let data) = attached,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let object = try? BoundedJSON.object(data) as? [String: Any],
               object["type"] as? String == "attached" else { throw IngestError.hostile }
         switch object["mode"] as? String {
         case "pipes": return [.stdout, .stderr]
@@ -243,7 +243,7 @@ public actor ExecutionLogIngestor: TerminalOutputDraining {
             return .output(channel, Int64(sequence), Data(bytes[9...]))
         case .text(let data):
             guard data.count <= 64 << 10,
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let object = try? BoundedJSON.object(data) as? [String: Any],
                   let type = object["type"] as? String else { throw IngestError.hostile }
             switch type {
             case "gap":

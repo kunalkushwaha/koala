@@ -187,3 +187,14 @@ private func errorCode(_ response: APIResponse) throws -> String? {
     // The shared generation tag keeps the runtime-update encoding.
     #expect(VMGenerationETag.value(vmID: "vm-1", generation: 3).hasPrefix("\"k1."))
 }
+
+/// S02A2 (F1): every API JSON body is parsed with a bounded depth.
+@Test func strictJSONBoundsNestingDepth() throws {
+    func nested(_ depth: Int) -> Data {
+        Data(("{\"a\":" + String(repeating: "[", count: depth) + "1" + String(repeating: "]", count: depth) + "}").utf8)
+    }
+    _ = try StrictJSON.canonicalObject(nested(60))
+    #expect(throws: StrictJSONError.invalid) { _ = try StrictJSON.canonicalObject(nested(70)) }
+    // About 4,000 levels crashed the manager before S02A2.
+    #expect(throws: StrictJSONError.invalid) { _ = try StrictJSON.canonicalObject(nested(4_096)) }
+}

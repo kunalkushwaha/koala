@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import KoalaCore
 
 private final class LiveNetworkSession: @unchecked Sendable {
     let handle: NetworkSessionHandle
@@ -305,7 +306,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 
     private func ingest(_ data: Data, record: LiveNetworkSession) throws -> String {
         guard data.count <= 1 << 20,
-              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let object = try BoundedJSON.object(data) as? [String: Any] else {
             throw NetworkProviderError.protocolViolation("event is not a bounded object")
         }
         let allowed: Set<String> = ["schemaVersion", "runId", "sequence", "kind", "routeRevision", "detail"]

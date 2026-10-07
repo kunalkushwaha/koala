@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KoalaCore
 import KoalaAPI
 import Security
 
@@ -223,7 +224,7 @@ public final class RegistryHTTPClient: @unchecked Sendable {
         // (expires_in, issued_at); bound it instead of requiring canonical form.
         guard let tokenHTTP = tokenResponse as? HTTPURLResponse, tokenHTTP.statusCode == 200,
               data.count <= 64 * 1_024,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let object = try? BoundedJSON.object(data) as? [String: Any],
               let token = (object["token"] as? String) ?? (object["access_token"] as? String),
               !token.isEmpty else { throw ImageError.unauthorized }
         await bearerTokens.insert(token, for: cacheKey)

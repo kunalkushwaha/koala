@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import KoalaCore
 
 /// The signed index of a release folder (R01B).
 public struct ReleaseIndex: Codable, Equatable {
@@ -37,7 +38,7 @@ enum ReleaseJSON {
     }
 
     static func object(_ data: Data) throws -> [String: Any] {
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let object = try BoundedJSON.object(data) as? [String: Any] else {
             throw ReleaseError.invalid("expected a JSON object")
         }
         return object

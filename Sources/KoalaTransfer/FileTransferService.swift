@@ -95,7 +95,7 @@ public actor FileTransferService {
     ) async throws -> FileTransferAcceptance {
         let request: Request
         do {
-            guard let object = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+            guard let object = try BoundedJSON.object(body) as? [String: Any],
                   Set(object.keys) == ["runId", "direction", "guestPath", "limits", "replacement"],
                   let limits = object["limits"] as? [String: Any],
                   Set(limits.keys) == ["maxEntries", "maxTotalBytes", "maxEntryBytes"] else {

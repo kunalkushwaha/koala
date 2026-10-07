@@ -14,8 +14,10 @@ public enum StrictJSON {
     ) throws -> Data {
         let document: StrictJSONDocument
         do {
+            // S02A2 (F1): bounded depth; callers bound the bytes (1 MiB API
+            // bodies and worker frames, 4 MiB manifests).
             document = try StrictJSONDocument.parse(
-                data, maximumBytes: Int.max, maximumDepth: Int.max)
+                data, maximumBytes: Int.max, maximumDepth: StrictJSONDocument.defaultMaximumDepth)
         } catch StrictJSONDocumentError.duplicateKey(let pointer) {
             throw StrictJSONError.duplicateKey(pointerComponent(pointer))
         } catch {

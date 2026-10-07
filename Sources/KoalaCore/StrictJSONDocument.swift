@@ -43,7 +43,9 @@ public enum StrictJSONDocumentError: Error, Equatable, Sendable {
 
 public struct StrictJSONDocument: Equatable, Sendable {
     public static let defaultMaximumBytes = 1_048_576
-    public static let defaultMaximumDepth = 128
+    /// S02A2 (F3): 128 left too little stack for the recursive parser: S02A1
+    /// crashed it at about 130 levels under ASan.
+    public static let defaultMaximumDepth = 64
 
     public let root: JSONNode
     public let canonicalData: Data

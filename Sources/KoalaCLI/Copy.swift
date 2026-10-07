@@ -218,7 +218,7 @@ final class CopySession: @unchecked Sendable {
                     }
                     frame = decoded
                 } else {
-                    let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    let object = (try? BoundedJSON.object(data)) as? [String: Any]
                     if object?["kind"] as? String == "error" {
                         await sink.cancel()
                         return .failed(code: object?["code"] as? String ?? "TRANSFER_FAILED", local: false)
@@ -276,7 +276,7 @@ final class CopySession: @unchecked Sendable {
             guard case .text(let data) = try await stream.receive() else {
                 throw AttachError.protocolViolation("the stream ended before attached")
             }
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            let object = (try? BoundedJSON.object(data)) as? [String: Any] ?? [:]
             switch object["kind"] as? String {
             case "attached":
                 return object
@@ -298,7 +298,7 @@ final class CopySession: @unchecked Sendable {
                 if case .closed = message { return nil }
                 continue
             }
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            let object = (try? BoundedJSON.object(data)) as? [String: Any] ?? [:]
             switch object["kind"] as? String {
             case "completed": return .completed
             case "error": return .failed(code: object["code"] as? String ?? "TRANSFER_FAILED", local: false)

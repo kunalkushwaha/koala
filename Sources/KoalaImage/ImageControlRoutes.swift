@@ -201,7 +201,7 @@ public enum ImageControlRoutes {
     }
 
     private static func object(_ data: Data) throws -> [String: Any] {
-        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let value = try BoundedJSON.object(data) as? [String: Any] else {
             throw ImageError.invalidDescriptor
         }
         return value

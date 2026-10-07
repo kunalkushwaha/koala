@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import KoalaCore
 
 /// R02A: a refusal or failure of `koala system install|uninstall`, with a
 /// stable code for scripts and the harness.
@@ -29,7 +30,7 @@ public struct InstallManifest: Equatable, Sendable {
 
     public static func parse(_ data: Data) throws -> InstallManifest {
         guard data.count <= 1 << 20,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let object = try? BoundedJSON.object(data) as? [String: Any] else {
             throw InstallError.payload("install.json is not a JSON object")
         }
         guard Set(object.keys) == ["schemaVersion", "version", "files", "runtime", "trust"] else {

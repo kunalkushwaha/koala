@@ -26,11 +26,11 @@
   {
    "id": "json-foundation",
    "source": "api",
-   "file": "Sources/KoalaImage/ImageControlRoutes.swift",
-   "symbol": "ImageControlRoutes.object (JSONSerialization)",
-   "decodes": "image route bodies; transfer metadata",
+   "file": "Sources/KoalaCore/BoundedJSON.swift",
+   "symbol": "BoundedJSON.object (before JSONSerialization)",
+   "decodes": "untrusted JSON read with Foundation's parser: image route bodies, transfer metadata, log-frame channels, helper events, install.json, signature envelopes, token JSON",
    "kind": "pure",
-   "limits": "1 MiB body",
+   "limits": "nesting 64, measured without recursion (S02A2)",
    "expected": "throws or returns an error value",
    "target": "foundation-json"
   },
@@ -791,6 +791,18 @@
    "limits": "(64 << 10) + 3 payload",
    "expected": "throws or returns an error value",
    "target": "worker-stream-client"
+  },
+  {
+   "id": "image-routes",
+   "source": "api",
+   "file": "Sources/KoalaImage/ImageControlRoutes.swift",
+   "symbol": "ImageControlRoutes.object",
+   "decodes": "image and credential route bodies",
+   "kind": "pure",
+   "limits": "1 MiB body; the router's StrictJSON first; BoundedJSON",
+   "expected": "throws or returns an error value",
+   "target": "foundation-json",
+   "justification": "parsed by the router's StrictJSON.canonicalObject (strict-json-api) and then BoundedJSON (foundation-json), both fuzzed"
   }
  ],
  "notBoundary": {
@@ -815,5 +827,47 @@
   "Sources/KoalaRuntime/RuntimeFiles.swift": "reads Koala-written runtime files with a size limit",
   "Sources/KoalaWorker/WorkerJournal.swift": "the worker recovering its own journal",
   "Sources/KoalaWorker/WorkerTransfer.swift": "see transfer-agent-framing; manager attach requests are the more trusted side"
- }
+ },
+ "rawJSONSerialization": [
+  {
+   "file": "Sources/KoalaCore/BoundedJSON.swift",
+   "contains": "return try JSONSerialization.jsonObject(with: data)",
+   "reason": "the bounded wrapper itself, after its nesting check"
+  },
+  {
+   "file": "Sources/KoalaCore/StateStore.swift",
+   "contains": "guard let object = try JSONSerialization.jsonObject(",
+   "reason": "reads state the manager wrote"
+  },
+  {
+   "file": "Sources/KoalaImage/ImageControlRoutes.swift",
+   "contains": "try JSONSerialization.jsonObject(with: JSONEncoder.sorted.encode(value))",
+   "reason": "re-parses JSON it has just encoded"
+  },
+  {
+   "file": "Sources/KoalaJobs/VMDefinitionService.swift",
+   "contains": "JSONSerialization.jsonObject(with: spec)",
+   "reason": "the spec was validated by ConfigurationParser (depth 64) first"
+  },
+  {
+   "file": "Sources/KoalaJobs/VMDefinitionService.swift",
+   "contains": "JSONSerialization.jsonObject(with: Data(publishedJSON.utf8))",
+   "reason": "published-port JSON the manager stored"
+  },
+  {
+   "file": "Sources/KoalaManager/WorkerStreamClient.swift",
+   "contains": "JSONSerialization.jsonObject(with: encoded)",
+   "reason": "JSON the manager encoded itself"
+  },
+  {
+   "file": "Sources/KoalaManager/WorkerStreamClient.swift",
+   "contains": "JSONSerialization.jsonObject(with: canonical)",
+   "reason": "canonical bytes from StrictJSON.canonicalObject, depth 64"
+  },
+  {
+   "file": "Sources/KoalaSecrets/KeychainNamedSecretStore.swift",
+   "contains": "JSONSerialization.jsonObject(with: data)",
+   "reason": "keychain metadata Koala wrote"
+  }
+ ]
 }

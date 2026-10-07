@@ -25,8 +25,8 @@ enum FuzzTargets {
         // Shared JSON parsing (every API body, worker responses, manifests).
         "strict-json-document": { try StrictJSONDocument.parse($0).canonicalData.count },
         "strict-json-api": { try StrictJSON.canonicalObject($0).count },
-        // ImageControlRoutes.object and TransferFrame.decodeMetadata use Foundation's parser.
-        "foundation-json": { try JSONSerialization.jsonObject(with: $0) },
+        // Untrusted JSON read with Foundation's parser goes through BoundedJSON (S02A2, F2).
+        "foundation-json": { try BoundedJSON.object($0) },
         // Source 2: local API clients.
         "configuration": { try ConfigurationParser.validate($0) },
         "vm-spec": { try ConfigurationParser.validateVMSpec($0) },
@@ -40,7 +40,7 @@ enum FuzzTargets {
         "oci-reference": { try OCIReference.parse(text($0)) },
         "ipv4": { IPv4.parse(text($0)) as Any },
         "network-ready-listeners": { data in  // the helper's ready report (DedicatedNetworkSessionProvider)
-            let detail = try JSONSerialization.jsonObject(with: data)
+            let detail = try BoundedJSON.object(data)  // as DedicatedNetworkSessionProvider.ingest
             return try DedicatedNetworkSessionProvider.boundListeners(detail, requested: requestedListeners)
         },
         // Source 1: the guest.

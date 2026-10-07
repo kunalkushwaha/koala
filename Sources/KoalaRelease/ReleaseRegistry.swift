@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KoalaCore
 import KoalaImage
 import Security
 
@@ -84,7 +85,7 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
         }
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let object = try? BoundedJSON.object(data) as? [String: Any],
               let value = (object["token"] as? String) ?? (object["access_token"] as? String), !value.isEmpty else {
             throw ReleaseError.invalid("\(registry) did not issue a token (check the credentials)")
         }

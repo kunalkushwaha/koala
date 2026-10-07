@@ -1,0 +1,85 @@
+#!/bin/bash
+# R02B: build, sign and archive a Koala release, and render its Homebrew
+# formula and notes. Publishes nothing.
+#   package-release.sh --version V --runtime-reference REG/REPO@sha256:D --trust FILE \
+#     --release-repo OWNER/REPO --tap OWNER/NAME --output DIR [--build DIR]
+# Output: DIR/koala-V-darwin-arm64.tar.gz (+ .sha256), DIR/koala.rb, DIR/RELEASE_NOTES.md
+set -euo pipefail
+umask 022
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+VERSION=""; REFERENCE=""; TRUST=""; RELEASE_REPO=""; TAP=""; OUTPUT=""; BUILD="$ROOT/.artifacts/release/build"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version) VERSION="$2" ;; --runtime-reference) REFERENCE="$2" ;; --trust) TRUST="$2" ;;
+    --release-repo) RELEASE_REPO="$2" ;; --tap) TAP="$2" ;; --output) OUTPUT="$2" ;; --build) BUILD="$2" ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+  shift 2
+done
+for value in VERSION REFERENCE TRUST RELEASE_REPO TAP OUTPUT; do
+  [[ -n "${!value}" ]] || { echo "missing --$(tr '[:upper:]_' '[:lower:]-' <<<"$value")" >&2; exit 2; }
+done
+[[ "$RELEASE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$TAP" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+  || { echo "--release-repo and --tap take OWNER/NAME" >&2; exit 2; }
+[[ ! -e "$OUTPUT" ]] || { echo "refusing: $OUTPUT exists" >&2; exit 1; }
+export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/release/clang-module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/release/swiftpm-module-cache"
+GOMODCACHE_DIR="$ROOT/.artifacts/portable/go-mod"
+
+# 1. Build (the pinned toolchain; config/toolchains.json).
+swift --version 2>&1 | head -1
+for product in koala koala-transfer koala-manager koala-image-extractor; do
+  swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+    -c release --product "$product" 2>&1 | tail -1
+done
+REL="$BUILD/arm64-apple-macosx/release"
+
+# 2. The R02A payload layout.
+mkdir -p "$OUTPUT"
+STAGE="$OUTPUT/stage"; TOP="koala-$VERSION"; PREFIX="$STAGE/$TOP"
+mkdir -p "$PREFIX/bin" "$PREFIX/libexec/koala" "$PREFIX/share/koala/entitlements"
+cp "$REL/koala" "$REL/koala-transfer" "$PREFIX/bin/"
+cp "$REL/koala-manager" "$PREFIX/libexec/koala/"
+GOFLAGS=-mod=readonly GOCACHE="$ROOT/.artifacts/portable/go-cache" GOMODCACHE="$GOMODCACHE_DIR" \
+  go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$PREFIX/libexec/koala/koala-net" ./cmd/koala-net
+APP="$PREFIX/libexec/koala/KoalaImageExtractor.app"
+mkdir -p "$APP/Contents/MacOS"
+cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
+cat >"$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>koala-image-extractor</string>
+<key>CFBundleIdentifier</key><string>dev.koala.image-extractor</string><key>CFBundleName</key>
+<string>KoalaImageExtractor</string><key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string></dict></plist>
+PLIST
+cp "$ROOT/config/koala-worker.entitlements" "$ROOT/Configuration/koala-image-extractor.entitlements" \
+  "$PREFIX/share/koala/entitlements/"
+cp "$ROOT/LICENSE" "$PREFIX/LICENSE"
+python3 "$SCRIPT_DIR/release_payload.py" notice "$ROOT" "$BUILD/checkouts" "$GOMODCACHE_DIR" "$PREFIX/NOTICE"
+
+sign() {  # IDENTIFIER PATH [ENTITLEMENTS]
+  codesign --force --sign - --timestamp=none --identifier "$1" ${3:+--entitlements "$3"} "$2" 2>/dev/null
+  codesign --verify --strict "$2"
+}
+sign dev.koala.cli "$PREFIX/bin/koala"
+sign dev.koala.transfer "$PREFIX/bin/koala-transfer"
+sign dev.koala.manager "$PREFIX/libexec/koala/koala-manager" "$ROOT/config/koala-worker.entitlements"
+sign dev.koala.network-helper "$PREFIX/libexec/koala/koala-net"
+sign dev.koala.image-extractor "$APP" "$ROOT/Configuration/koala-image-extractor.entitlements"
+chmod -R u+rwX,go+rX,go-w "$PREFIX"
+
+# 3. install.json, then the archive and its checksum.
+python3 "$SCRIPT_DIR/release_payload.py" install-json "$PREFIX" "$VERSION" "$REFERENCE" "$TRUST"
+ARCHIVE="$OUTPUT/koala-$VERSION-darwin-arm64.tar.gz"
+SHA="$(python3 "$SCRIPT_DIR/release_payload.py" archive "$STAGE" "$TOP" "$ARCHIVE")"
+
+# 4. The formula and the notes.
+KEY_ID="$(python3 -c 'import json,sys;print(next(iter(json.load(open(sys.argv[1])))))' "$TRUST")"
+FINGERPRINT="$(python3 -c 'import base64,hashlib,json,sys;print(hashlib.sha256(base64.b64decode(next(iter(json.load(open(sys.argv[1])).values())))).hexdigest())' "$TRUST")"
+python3 "$SCRIPT_DIR/release_payload.py" render "$ROOT/packaging/homebrew/koala.rb.in" "$OUTPUT/koala.rb" \
+  "VERSION=$VERSION" "SHA256=$SHA" "RELEASE_REPO=$RELEASE_REPO"
+python3 "$SCRIPT_DIR/release_payload.py" render "$ROOT/packaging/release-notes.md.in" "$OUTPUT/RELEASE_NOTES.md" \
+  "VERSION=$VERSION" "SHA256=$SHA" "TAP=$TAP" "RUNTIME_REFERENCE=$REFERENCE" "KEY_ID=$KEY_ID" "KEY_FINGERPRINT=$FINGERPRINT"
+printf '%s\n' "$ARCHIVE"

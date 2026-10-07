@@ -1,0 +1,65 @@
+# Koala @VERSION@ (preview)
+
+**This is a preview release.** Koala runs Linux VMs for development and CI on
+Apple silicon Macs. Its security proofs are not complete:
+
+- `koala-net`, the per-VM network policy helper, does not yet run in the App
+  Sandbox (S02).
+- The isolation and density acceptance checks (S03, S04, R03) are not done.
+
+Use it with workloads and on machines you trust.
+
+## What's included
+
+- The `koala` CLI, the per-user manager, the network helper and the image
+  extractor, for Apple silicon Macs with macOS 26 or later.
+- The **lean** runtime, which `koala system install` downloads from
+  `@RUNTIME_REFERENCE@` and verifies against the release key below.
+- The **full** profile (systemd and Docker inside the VM) is **not** included
+  in this preview.
+
+## Install
+
+With Homebrew:
+
+```sh
+brew install @TAP@/koala
+koala system install
+```
+
+From the archive:
+
+```sh
+tar -xzf koala-@VERSION@-darwin-arm64.tar.gz
+koala-@VERSION@/bin/koala system install
+```
+
+An archive downloaded with a web browser carries the quarantine attribute,
+which stops macOS from running Koala's binaries: they are ad-hoc signed, not
+signed with an Apple Developer ID or notarized. Homebrew is the recommended
+path. If you use the archive, check its checksum first, then remove the
+attribute from the extracted folder:
+
+```sh
+shasum -a 256 koala-@VERSION@-darwin-arm64.tar.gz   # must print @SHA256@
+xattr -dr com.apple.quarantine koala-@VERSION@
+```
+
+Koala never removes the attribute itself. Keep the extracted folder: the
+`koala` command runs from it.
+
+## Verify
+
+- Archive sha256: `@SHA256@`
+- Runtime release key: `@KEY_ID@`, public key sha256 `@KEY_FINGERPRINT@`
+
+## Uninstall
+
+```sh
+koala system uninstall                # keeps VMs, volumes, images and runtimes
+koala system uninstall --purge --yes  # deletes them, and Koala's keychain items
+brew uninstall koala                  # with Homebrew, afterwards
+```
+
+Koala is licensed under the Apache License, Version 2.0. `NOTICE` lists the
+third-party software in the binaries.

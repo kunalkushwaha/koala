@@ -611,13 +611,33 @@ struct Runner {
             }
             for vm in live {
                 guard let id = vm["id"] as? String else { continue }
+                // Already on its way down (a finished job is removed asynchronously).
+                if vm["observedState"] as? String == "Stopping" { continue }
                 var waiting = command; waiting.wait = true; waiting.json = false
-                let stopped = try await Runner(command: waiting, client: client)
-                    .mutate(resource: id) { key in try await client.lifecycle("stop", id: id, idempotencyKey: key) }
+                let stopped: Int32
+                do {
+                    stopped = try await Runner(command: waiting, client: client)
+                        .mutate(resource: id) { key in try await client.lifecycle("stop", id: id, idempotencyKey: key) }
+                } catch let KoalaClientError.api(status, code, _, _, _, _)
+                            where (status == 409 && code == "INVALID_STATE") || (status == 404 && code == "NOT_FOUND") {
+                    stopped = 0  // stopping or removed since the listing; the wait below decides
+                }
                 guard stopped == 0 else {
                     say("koala: VM \(TerminalText.escape(id)) did not stop; the manager keeps running")
                     return 1
                 }
+            }
+            // Wait until no VM is live, so no worker is left behind the manager.
+            let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
+            while true {
+                let still = try await client.listVMs().filter { !quiet.contains($0["observedState"] as? String ?? "") }
+                if still.isEmpty { break }
+                guard Date() < deadline else {
+                    let names = still.map { TerminalText.escape("\($0["name"] ?? "")") }.joined(separator: ", ")
+                    say("koala: VMs still stopping after \(command.timeoutSeconds)s: \(names); the manager keeps running")
+                    return 1
+                }
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
         try KoalaServiceController().terminate()

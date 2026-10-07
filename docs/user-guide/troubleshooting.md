@@ -73,6 +73,15 @@ failed OPERATION_ID RESOURCE_ADMISSION_FAILED
 | `REGISTRY_AUTH_INVALID` | The registry's sign-in challenge could not be used. Check the registry address. |
 | `NOT_FOUND` on `image pull --registry-login` | The login ID no longer exists (for example after `registry logout`). |
 
+### Runtimes and the catalog
+
+| Code | Meaning and what to do |
+| --- | --- |
+| `RUNTIME_CORRUPT`, `CATALOG_CORRUPT` | An installed runtime or catalog file no longer matches its signed manifest (for example a damaged disk or an edited file). Koala refuses to use it. Reinstall the runtime. |
+| `RUNTIME_UNTRUSTED`, `CATALOG_UNTRUSTED` | It is not signed by a release key your Koala trusts. Install runtimes only from Koala releases. |
+| `RUNTIME_NOT_FOUND`, `CATALOG_NOT_FOUND` | The runtime or catalog entry is not installed. |
+| `RUNTIME_INCOMPATIBLE` | The runtime does not fit the VM's profile or image. |
+
 ### Grants, secrets and the keychain
 
 | Code | Meaning and what to do |

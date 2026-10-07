@@ -304,6 +304,13 @@ For `timed_out`, `cancelled`, or `lost`, preserve an observed exit code only if 
 | `429` | `RESOURCE_EXHAUSTED`, `RATE_LIMITED` |
 | `500/502/503/504` | `INTERNAL`, `GUEST_UNAVAILABLE`, `WORKER_FAILED`, `DEADLINE_EXCEEDED`, `KEYCHAIN_APPROVAL_PENDING` |
 
+A failed operation's result carries its own `code`. For runtime bundles and catalog entries these are:
+- `RUNTIME_NOT_FOUND`: no installed bundle has that digest.
+- `RUNTIME_CORRUPT`: an installed bundle's files no longer match its signed manifest. Reinstall the runtime.
+- `RUNTIME_UNTRUSTED`: the bundle is not signed by a trusted release key.
+- `RUNTIME_INCOMPATIBLE`: the bundle does not fit the VM's profile or image.
+- `CATALOG_NOT_FOUND`, `CATALOG_CORRUPT` and `CATALOG_UNTRUSTED`: the same checks for catalog entries.
+
 Error codes are machine contracts; human messages may change. Do not expose raw credentials, arbitrary host paths, backtraces, or guest-controlled terminal escapes in error formatting. `retryable` is guidance, never permission to blindly re-execute a job. Retrieve the operation under its original idempotency key after uncertain connection outcomes.
 
 v0.1 remains a pre-stable contract. Additive response fields/capabilities are permitted within `/v1`; incompatible behavior requires a new API major or a documented pre-release migration. Separate the internal database version, public API version, worker IPC version, and guest protocol version. Mixed incompatible manager/worker binaries fail before a new VM starts; upgrades with active incompatible workers require drain or the explicitly supported coexistence path.

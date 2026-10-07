@@ -67,6 +67,7 @@ docker rmi "$TAG" >/dev/null
 # 5. Base image packages (for lock coverage) and provenance.
 docker run --rm --platform linux/arm64 "$(sed -n 's/^ARG UBUNTU_IMAGE=//p' "$ROOT/Experiments/F08/Guest/Dockerfile")" \
   dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | LC_ALL=C sort >"$OUT/content/base-packages.tsv"
+python3 "$SCRIPT_DIR/runtime_licenses.py" "$OUT" "$F08/downloads/ubuntu-24.04-full-arm64-v1.tar"  # R01B
 python3 "$SCRIPT_DIR/runtime_provenance.py" record "$OUT"
 python3 "$SCRIPT_DIR/validate_r01a.py" check "$OUT" | tee "$OUT/validator.txt" >&2
 printf '%s\n' "$OUT"

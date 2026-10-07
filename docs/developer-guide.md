@@ -338,8 +338,18 @@ Docker and, on the first run, the network. It drives the scripts below.
     holding busybox, `koala-exec-status` and any `KOALA_FIXTURE_LEAN_SBIN`
     agents;
   - full: the F08 kernel and root, plus the F02 control filesystems.
-- Signed production bundles and the catalog are [R01B](tasks/R01B.md);
-  publishing and import are [R01C](tasks/R01C.md).
+- **Releases** ([R01B](tasks/R01B.md)): `koala-runtime` (the maintainer's
+  tool, not shipped to users) turns a runtime build into a signed release
+  folder and imports it into a manager:
+  - `koala-runtime key create --key-id ID`: once; the key lives only in your
+    login keychain;
+  - `koala-runtime bundle --runtime-build DIR --version V --key-id ID --output OUT`;
+  - `koala-runtime verify --release OUT --trust FILE`;
+  - `koala-runtime import --release OUT --trust FILE --artifact-root DIR --state-root DIR`,
+    which prints the `manager.json` entries.
+
+  `scripts/test-r01b.sh` runs it end to end with a throwaway keychain.
+  Publishing is [R01C](tasks/R01C.md).
 - **Packages are locked.** Every Ubuntu and Docker package the Dockerfile
   installs is listed in
   [runtime-packages.lock](../Experiments/F08/Guest/runtime-packages.lock)

@@ -26,6 +26,7 @@ let package = Package(
         .executable(name: "koala", targets: ["KoalaCLI"]),
         .executable(name: "koala-transfer", targets: ["KoalaTransferHelper"]),
         .executable(name: "koala-manager", targets: ["KoalaManagerDaemon"]),
+        .executable(name: "koala-runtime", targets: ["KoalaRuntimeTool"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -158,6 +159,19 @@ let package = Package(
         .target(
             name: "KoalaRuntimeBundle",
             dependencies: ["KoalaCore"]
+        ),
+        .target(
+            name: "KoalaRelease",
+            dependencies: [
+                "KoalaAPI", "KoalaCore", "KoalaRuntimeBundle",
+                .product(name: "ContainerizationEXT4", package: "containerization"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ],
+            linkerSettings: [.linkedFramework("Security")]
+        ),
+        .executableTarget(
+            name: "KoalaRuntimeTool",
+            dependencies: ["KoalaRelease"]
         ),
         .target(
             name: "KoalaSecrets",
@@ -478,6 +492,11 @@ let package = Package(
         .testTarget(
             name: "KoalaConfigurationTests",
             dependencies: ["KoalaConfiguration", "KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaReleaseTests",
+            dependencies: ["KoalaCore", "KoalaRelease", "KoalaRuntimeBundle"],
+            linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(
             name: "KoalaRuntimeBundleTests",

@@ -1,0 +1,188 @@
+import CryptoKit
+import Foundation
+import KoalaCore
+@_spi(Testing) import KoalaRelease
+import KoalaRuntimeBundle
+import Security
+import Testing
+
+/// A temporary file keychain; the login keychain is never touched.
+private final class TestKeychain {
+    let path: String
+    private var reference: SecKeychain?
+
+    init(_ directory: URL) throws {
+        path = directory.appendingPathComponent("test.keychain-db").path
+        let password = "r01b-test"
+        let status = password.withCString {
+            SecKeychainCreate(path, UInt32(password.utf8.count), $0, false, nil, &reference)
+        }
+        guard status == errSecSuccess else { throw ReleaseKeyError.keychain(status) }
+    }
+
+    deinit { if let reference { SecKeychainDelete(reference) } }
+}
+
+private func temporaryDirectory(_ tag: String) throws -> URL {
+    let url = URL(fileURLWithPath: "/tmp/r01b-\(tag)-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    return url
+}
+
+private func write(_ text: String, _ url: URL) throws {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(text.utf8).write(to: url)
+}
+
+/// A small R01A-shaped runtime build (contents are not bootable).
+private func runtimeBuild(in root: URL) throws -> URL {
+    let build = root.appendingPathComponent("runtime-build")
+    for (path, text) in [
+        ("lean/vmlinux.container", "lean kernel"), ("lean/init.ext4", "init"), ("lean/base.ext4", "alpine"),
+        ("lean/writable.ext4", "writable"), ("full/vmlinux-arm64", "full kernel"),
+        ("full/package-lock.txt", "systemd\t255\tarm64\n"),
+        ("guest-tools/busybox", "busybox"), ("guest-tools/koala-exec-status", "status"),
+        ("guest-tools/koala-transfer", "transfer"),
+        ("content/licenses-lean.json", "{\"lean\":true}"), ("content/licenses-full.json", "{\"full\":true}"),
+        ("validator.txt", "R01A validation passed: 15 checks (test)"),
+        ("provenance.json", #"{"inputs":[{"name":"vminit-image","sha256":"\#(String(repeating: "4", count: 64))"},{"name":"ubuntu-base-image","reference":"docker.io/library/ubuntu@sha256:\#(String(repeating: "a", count: 64))","sha256":"\#(String(repeating: "a", count: 64))"}]}"#),
+    ] { try write(text, build.appendingPathComponent(path)) }
+    let rootImage = build.appendingPathComponent("full/root-8192.ext4")
+    FileManager.default.createFile(atPath: rootImage.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: rootImage)
+    try handle.truncate(atOffset: 256 * 1_048_576); try handle.close()
+    return build
+}
+
+private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "r01b-test")
+    throws -> (release: URL, trust: [String: Data]) {
+    let store = try ReleaseKeychain(path: keychain.path)
+    let publicKey = try store.create(keyID: keyID)
+    let transcripts = root.appendingPathComponent("transcripts")
+    try write("lean transcript", transcripts.appendingPathComponent("lean.jsonl"))
+    try write("full transcript", transcripts.appendingPathComponent("full.jsonl"))
+    let release = root.appendingPathComponent("release")
+    _ = try ReleaseBuilder.build(ReleaseInputs(
+        runtimeBuild: try runtimeBuild(in: root), version: "0.1.0-test", keyID: keyID, output: release,
+        leanTranscript: transcripts.appendingPathComponent("lean.jsonl"),
+        fullTranscript: transcripts.appendingPathComponent("full.jsonl"),
+        catalogResources: CatalogResources(vcpus: 2, memoryMiB: 1024, diskMiB: 256)),
+        key: try store.signingKey(keyID: keyID))
+    return (release, [keyID: publicKey.rawRepresentation])
+}
+
+@Test func releaseKeyIsCreatedOnceAndOnlyInTheKeychain() throws {
+    let root = try temporaryDirectory("key"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let store = try ReleaseKeychain(path: keychain.path)
+    #expect(throws: ReleaseKeyError.invalidKeyID) { try store.create(keyID: "Bad/Key") }
+    #expect(throws: ReleaseKeyError.notFound) { try store.signingKey(keyID: "r01b-key") }
+    let publicKey = try store.create(keyID: "r01b-key")
+    #expect(throws: ReleaseKeyError.exists, "an existing key is never overwritten") {
+        try store.create(keyID: "r01b-key")
+    }
+    let privateKey = try store.signingKey(keyID: "r01b-key")
+    #expect(privateKey.publicKey.rawRepresentation == publicKey.rawRepresentation)
+    for name in try FileManager.default.contentsOfDirectory(atPath: root.path) {
+        let data = try Data(contentsOf: root.appendingPathComponent(name))
+        #expect(data.range(of: privateKey.rawRepresentation) == nil, "\(name) holds no plain key bytes")
+    }
+}
+
+@Test func releaseVerifiesAndDerivesRuntimeDigestsFromContent() throws {
+    let root = try temporaryDirectory("verify"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let (release, trust) = try buildRelease(root, keychain: keychain)
+    let verified = try ReleaseVerifier.verify(release, trust: trust)
+    #expect(verified.leanDigest != verified.fullDigest)
+    let store = try RuntimeBundleStore(root: release, trustStore: try RuntimeTrustStore(keys: trust))
+    for digest in [verified.leanDigest, verified.fullDigest] {
+        #expect(try ReleaseBuilder.runtimeDigest(of: store.verify(digest: digest).manifest) == digest)
+    }
+    let catalog = try CatalogEntryStore(root: release, trustStore: try RuntimeTrustStore(keys: trust))
+        .verify(digest: verified.catalogDigest).manifest
+    #expect(catalog.catalogId == "ubuntu-24.04" && catalog.runtimeFamily == "ubuntu-24.04-full-v1")
+    #expect(catalog.imageDigest == verified.fullRoot.digest)
+
+    // The private key appears nowhere in the release, in any encoding.
+    let key = try ReleaseKeychain(path: keychain.path).signingKey(keyID: "r01b-test").rawRepresentation
+    let encodings = [key, Data(key.base64EncodedString().utf8),
+                     Data(key.map { String(format: "%02x", $0) }.joined().utf8)]
+    let walker = FileManager.default.enumerator(atPath: release.path)!
+    var scanned = 0
+    while let relative = walker.nextObject() as? String {
+        let url = release.appendingPathComponent(relative)
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
+        let data = try Data(contentsOf: url); scanned += 1
+        #expect(encodings.allSatisfy { data.range(of: $0) == nil }, "\(relative) holds no key bytes")
+    }
+    #expect(scanned >= 16)
+}
+
+@Test func tamperedReleasesAreRejected() throws {
+    let root = try temporaryDirectory("tamper"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let (release, trust) = try buildRelease(root, keychain: keychain)
+    let verified = try ReleaseVerifier.verify(release, trust: trust)
+    let full = "bundles/sha256/\(verified.fullDigest.dropFirst(7))"
+    let lockBlob = try FileManager.default.contentsOfDirectory(
+        atPath: release.appendingPathComponent("\(full)/blobs/sha256").path).sorted().first!
+    let cases: [(String, (URL) throws -> Void)] = [
+        ("blob byte", { try Data("changed".utf8).write(to: $0.appendingPathComponent("\(full)/blobs/sha256/\(lockBlob)")) }),
+        ("manifest", { url in
+            let path = url.appendingPathComponent("\(full)/manifest.json")
+            let text = try String(contentsOf: path, encoding: .utf8)
+            try Data(text.replacingOccurrences(of: "\"shutdown\"", with: "\"reboot\"").utf8).write(to: path)
+        }),
+        ("catalog", { url in
+            let path = url.appendingPathComponent("catalogs/sha256/\(verified.catalogDigest.dropFirst(7))/manifest.json")
+            let text = try String(contentsOf: path, encoding: .utf8)
+            try Data(text.replacingOccurrences(of: "\"vcpus\":2", with: "\"vcpus\":8").utf8).write(to: path)
+        }),
+        ("index", { url in
+            let path = url.appendingPathComponent("release.json")
+            let text = try String(contentsOf: path, encoding: .utf8)
+            try Data(text.replacingOccurrences(of: "0.1.0-test", with: "0.1.1-test").utf8).write(to: path)
+        }),
+        ("extra file", { try Data("x".utf8).write(to: $0.appendingPathComponent("licenses/extra.json")) }),
+    ]
+    let control = root.appendingPathComponent("copy-control")
+    try FileManager.default.copyItem(at: release, to: control)
+    #expect(try ReleaseVerifier.verify(control, trust: trust).fullDigest == verified.fullDigest,
+            "an untouched copy verifies, so failures below come from the change")
+    for (name, mutate) in cases {
+        let copy = root.appendingPathComponent("copy-\(name.replacingOccurrences(of: " ", with: "-"))")
+        try FileManager.default.copyItem(at: release, to: copy)
+        try mutate(copy)
+        do {
+            _ = try ReleaseVerifier.verify(copy, trust: trust)
+            Issue.record("\(name) was accepted")
+        } catch let error as ReleaseError {
+            guard case .verification = error else { Issue.record("\(name): \(error)"); continue }
+        }
+    }
+    let stranger = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+    #expect(throws: ReleaseError.verification("release index is not signed by a trusted key")) {
+        try ReleaseVerifier.verify(release, trust: ["r01b-test": stranger])
+    }
+    #expect(try ReleaseVerifier.verify(release, trust: trust).fullDigest == verified.fullDigest,
+            "the original still verifies")
+}
+
+@Test func importRecordsTheArtifactsAndIsIdempotent() async throws {
+    let root = try temporaryDirectory("import"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let (release, trust) = try buildRelease(root, keychain: keychain)
+    let artifacts = root.appendingPathComponent("artifacts"), state = root.appendingPathComponent("state")
+    let first = try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifacts, stateRoot: state)
+    #expect(first.imported.count == 3 && first.alreadyPresent.isEmpty)
+    let second = try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifacts, stateRoot: state)
+    #expect(second.imported.isEmpty && second.alreadyPresent.count == 3)
+    let defaults = first.configuration["defaultRuntimeDigests"] as? [String: String]
+    let families = first.configuration["runtimeDigestsByFamily"] as? [String: String]
+    let store = try StateStore(root: state, managerID: "r01b-test-read")
+    let bundles = try await store.artifacts(kind: "runtime-bundle").map(\.digest).sorted()
+    #expect(bundles == [defaults?["lean"], families?["ubuntu-24.04-full-v1"]].compactMap { $0 }.sorted())
+    #expect(try await store.artifacts(kind: "catalog-root-ext4").count == 1)
+}

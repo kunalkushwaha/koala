@@ -101,6 +101,8 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
                 throw ProductionJobComponentError.definite("RUNTIME_INCOMPATIBLE")
             }
         } catch let error as ProductionJobComponentError { throw error }
+        // A corrupt or untrusted bundle is reported as such, not as missing (R01B).
+        catch let error as RuntimeBundleError { throw ProductionJobComponentError.definite(error.code) }
         catch { throw ProductionJobComponentError.definite("RUNTIME_NOT_FOUND") }
 
         let canonical = try Self.resolvedSpec(

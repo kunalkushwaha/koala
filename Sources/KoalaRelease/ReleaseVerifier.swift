@@ -1,0 +1,163 @@
+import Darwin
+import Foundation
+import KoalaCore
+import KoalaRuntimeBundle
+
+/// The result of a successful verification.
+public struct VerifiedRelease {
+    public let index: ReleaseIndex
+    public let leanDigest: String
+    public let fullDigest: String
+    public let catalogDigest: String
+    public let fullRoot: (digest: String, sizeBytes: Int64)
+    public let bundleBytes: [String: Int64]
+}
+
+/// Trusted release keys: `{"keyId": "base64 Ed25519 public key"}`.
+public enum ReleaseTrust {
+    public static func load(_ url: URL) throws -> [String: Data] {
+        let object = try ReleaseJSON.object(Data(contentsOf: url))
+        var keys: [String: Data] = [:]
+        for (keyID, value) in object {
+            guard let text = value as? String, let raw = Data(base64Encoded: text), raw.count == 32 else {
+                throw ReleaseError.invalid("trust file: \(keyID) is not a base64 32-byte key")
+            }
+            keys[keyID] = raw
+        }
+        guard !keys.isEmpty else { throw ReleaseError.invalid("trust file has no keys") }
+        return keys
+    }
+}
+
+/// Verifies a release folder with the same stores the manager uses, plus
+/// the release-level checks: signed index, exact file set, content-derived
+/// runtime digests and catalog-to-runtime consistency.
+public enum ReleaseVerifier {
+    public static func verify(_ release: URL, trust: [String: Data]) throws -> VerifiedRelease {
+        let root = release.standardizedFileURL
+        let indexData = try Data(contentsOf: root.appendingPathComponent(ReleaseIndex.fileName))
+        let signature = try Data(contentsOf: root.appendingPathComponent(ReleaseIndex.signatureName))
+        let signer = try ReleaseSignature.verify(signature, payload: indexData, trust: trust)
+        let index: ReleaseIndex
+        do { index = try JSONDecoder().decode(ReleaseIndex.self, from: indexData) }
+        catch { throw ReleaseError.verification("release index shape") }
+        guard try ReleaseJSON.encode(index) == indexData, index.schemaVersion == 1, index.keyId == signer else {
+            throw ReleaseError.verification("release index is not canonical or names another key")
+        }
+        guard try ReleaseFiles.listing(root) == index.files else {
+            throw ReleaseError.verification("the files differ from the signed index (added, removed or changed)")
+        }
+
+        let trustStore = try RuntimeTrustStore(keys: trust)
+        let bundles = try RuntimeBundleStore(root: root, trustStore: trustStore)
+        let catalogs = try CatalogEntryStore(root: root, trustStore: trustStore)
+        guard let lean = index.runtimes["lean"], let full = index.runtimes["full"], index.runtimes.count == 2,
+              let catalogDigest = index.catalogs[ReleaseConstants.catalogID], index.catalogs.count == 1 else {
+            throw ReleaseError.verification("the index must name the lean and full runtimes and one catalog")
+        }
+        var bundleBytes: [String: Int64] = [:]
+        var verified: [String: VerifiedRuntimeBundle] = [:]
+        for (name, runtime, family) in [("lean", lean, RuntimeProfileFamily.lean), ("full", full, .full)] {
+            let bundle: VerifiedRuntimeBundle
+            do { bundle = try bundles.verify(digest: runtime.digest) }
+            catch let error as RuntimeBundleError { throw ReleaseError.verification("\(name) bundle: \(error.code)") }
+            guard bundle.manifest.profileFamily == family, bundle.manifest.filesystemBuilder == runtime.family,
+                  try ReleaseBuilder.runtimeDigest(of: bundle.manifest) == runtime.digest else {
+                throw ReleaseError.verification("\(name) runtime digest is not its content digest, or its family differs")
+            }
+            bundleBytes[runtime.digest] = bundle.manifest.artifacts.reduce(0) { $0 + $1.sizeBytes }
+            verified[name] = bundle
+        }
+        let entry: VerifiedCatalogEntry
+        do { entry = try catalogs.verify(digest: catalogDigest) }
+        catch let error as CatalogEntryError { throw ReleaseError.verification("catalog: \(error.code)") }
+        let roles = Dictionary(uniqueKeysWithValues: verified["full"]!.manifest.artifacts.map { ($0.role, $0) })
+        guard let rootArtifact = roles["root-filesystem"], let lock = roles["package-lock"],
+              entry.manifest.catalogId == ReleaseConstants.catalogID, entry.manifest.profile == .full,
+              entry.manifest.runtimeFamily == full.family,
+              entry.manifest.imageDigest == "sha256:\(rootArtifact.sha256)",
+              entry.manifest.provenance.packageLockSHA256 == lock.sha256,
+              entry.manifest.resources.diskMiB * 1_048_576 <= rootArtifact.sizeBytes else {
+            throw ReleaseError.verification("the catalog entry does not match the full runtime")
+        }
+        return VerifiedRelease(
+            index: index, leanDigest: lean.digest, fullDigest: full.digest, catalogDigest: catalogDigest,
+            fullRoot: ("sha256:\(rootArtifact.sha256)", rootArtifact.sizeBytes), bundleBytes: bundleBytes)
+    }
+}
+
+/// Imports a verified release into a manager's artifact root and state
+/// (the manager must not be running: the state store takes its lock).
+public enum ReleaseImporter {
+    public struct Result {
+        public let configuration: [String: Any]
+        public let imported: [String]
+        public let alreadyPresent: [String]
+    }
+
+    public static func importRelease(
+        _ release: URL, trust: [String: Data], artifactRoot: URL, stateRoot: URL, now: Date = Date()
+    ) async throws -> Result {
+        let verified = try ReleaseVerifier.verify(release, trust: trust)
+        let source = release.standardizedFileURL
+        let target = artifactRoot.standardizedFileURL
+        for path in ["", "bundles", "bundles/sha256", "catalogs", "catalogs/sha256"] {
+            try ReleaseFiles.directory(target.appendingPathComponent(path))
+        }
+        var imported: [String] = [], present: [String] = []
+        let units = [verified.leanDigest, verified.fullDigest].map { "bundles/sha256/\($0.dropFirst(7))" }
+            + ["catalogs/sha256/\(verified.catalogDigest.dropFirst(7))"]
+        for unit in units {
+            let destination = target.appendingPathComponent(unit)
+            if FileManager.default.fileExists(atPath: destination.path) { present.append(unit); continue }
+            // Copy into a sibling staging name, then rename, so a crash never
+            // leaves a partial bundle under its digest.
+            let staging = target.appendingPathComponent(unit + ".importing-\(UUID().uuidString.lowercased())")
+            try copyTree(from: source.appendingPathComponent(unit), to: staging)
+            guard rename(staging.path, destination.path) == 0 else {
+                throw ReleaseError.invalid("publish \(unit): errno \(errno)")
+            }
+            imported.append(unit)
+        }
+        // Verify what landed, with the manager's stores, before recording it.
+        let trustStore = try RuntimeTrustStore(keys: trust)
+        let bundles = try RuntimeBundleStore(root: target, trustStore: trustStore)
+        for digest in [verified.leanDigest, verified.fullDigest] { _ = try bundles.verify(digest: digest) }
+        _ = try CatalogEntryStore(root: target, trustStore: trustStore).verify(digest: verified.catalogDigest)
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let stamp = formatter.string(from: now)
+        let state = try StateStore(root: stateRoot, managerID: "koala-runtime-import")
+        for digest in [verified.leanDigest, verified.fullDigest] {
+            try await state.recordArtifact(ArtifactRecord(
+                digest: digest, kind: "runtime-bundle", relativePath: "bundles/sha256/\(digest.dropFirst(7))",
+                logicalBytes: verified.bundleBytes[digest] ?? 0, verifiedAt: stamp))
+        }
+        try await state.recordArtifact(ArtifactRecord(
+            digest: verified.fullRoot.digest, kind: "catalog-root-ext4",
+            relativePath: "bundles/sha256/\(verified.fullDigest.dropFirst(7))/blobs/sha256/\(verified.fullRoot.digest.dropFirst(7))",
+            logicalBytes: verified.fullRoot.sizeBytes, verifiedAt: stamp))
+        let configuration: [String: Any] = [
+            "runtimeTrustKeys": trust.mapValues { $0.base64EncodedString() },
+            "defaultRuntimeDigests": ["lean": verified.leanDigest],
+            "catalogDigests": [ReleaseConstants.catalogID: verified.catalogDigest],
+            "runtimeDigestsByFamily": [ReleaseConstants.fullFamily: verified.fullDigest],
+        ]
+        return Result(configuration: configuration, imported: imported, alreadyPresent: present)
+    }
+
+    private static func copyTree(from source: URL, to destination: URL) throws {
+        try ReleaseFiles.directory(destination)
+        for name in try FileManager.default.contentsOfDirectory(atPath: source.path).sorted() {
+            let from = source.appendingPathComponent(name), to = destination.appendingPathComponent(name)
+            var status = stat()
+            guard lstat(from.path, &status) == 0 else { throw ReleaseError.invalid("lstat \(from.path)") }
+            switch status.st_mode & S_IFMT {
+            case S_IFDIR: try copyTree(from: from, to: to)
+            case S_IFREG: try ReleaseFiles.clone(from, to: to)
+            default: throw ReleaseError.invalid("unexpected file type: \(from.path)")
+            }
+        }
+    }
+}

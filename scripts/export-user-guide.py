@@ -10,6 +10,7 @@ if a relative link still leaves the guide or does not resolve.
 """
 import argparse
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ SOURCE_ONLY = re.compile(r"<!-- source-only -->.*?<!-- /source-only -->\n?", re.
 TASK_LINK = r"\[[A-Z][A-Z0-9]*\]\(\.\./tasks/[A-Z][A-Z0-9]*\.md\)"
 TASK_ONLY_PARENS = re.compile(rf"\s*\((?:{TASK_LINK})(?:(?:,\s*|\s+and\s+){TASK_LINK})*\)")
 LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)")
+IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 
 
 def export_page(text):
@@ -45,9 +47,14 @@ def anchors(text):
     return found
 
 
-def check(pages):
+def check(pages, images):
     problems = []
     for name, text in pages.items():
+        for alt, target in IMAGE.findall(text):
+            if not alt:
+                problems.append(f"{name}: an image without alt text: {target}")
+            if not target.startswith("images/") or target[len("images/"):] not in images:
+                problems.append(f"{name}: image {target} is not in the guide's images/")
         if "source-only" in text:
             problems.append(f"{name}: a source-only marker is left")
         for label, target in LINK.findall(text):
@@ -73,13 +80,19 @@ def main():
     first, _, rest = pages["README.md"].partition("\n")
     pages["README.md"] = (f"{first}\n\nThis guide matches Koala {args.version}. The latest release is on the "
                           "[releases page](https://github.com/kunalkushwaha/koala-releases/releases).\n" + rest)
-    problems = check(pages)
+    image_dir = args.source / "images"
+    images = {p.name for p in image_dir.glob("*.svg")} if image_dir.is_dir() else set()
+    problems = check(pages, images)
     if problems:
         sys.exit("export-user-guide: " + "; ".join(problems))
     args.dest.mkdir(parents=True, exist_ok=True)
     for name, text in pages.items():
         (args.dest / name).write_text(text)
-    print(f"exported {len(pages)} pages to {args.dest}")
+    if images:
+        (args.dest / "images").mkdir(exist_ok=True)
+        for name in sorted(images):
+            shutil.copyfile(image_dir / name, args.dest / "images" / name)
+    print(f"exported {len(pages)} pages and {len(images)} images to {args.dest}")
 
 
 if __name__ == "__main__":

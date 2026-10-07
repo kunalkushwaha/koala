@@ -33,4 +33,14 @@ built-in macOS tools:
 sips -s format png -Z 1800 docs/diagrams/architecture.svg --out docs/diagrams/architecture.png
 ```
 
+## User guide diagrams
+
+`render_user_guide.py` draws the user guide's SVG diagrams into
+`docs/user-guide/images/` ([D05](../tasks/D05.md)): `overview.svg`,
+`profiles.svg`, `vm-states.svg`, `networking.svg` and `storage.svg`.
+
+- `python3 docs/diagrams/render_user_guide.py` writes them.
+- `python3 docs/diagrams/render_user_guide.py --check` exits 1 if any has
+  drifted from the renderer.
+
 These files are design artifacts, not runtime components.

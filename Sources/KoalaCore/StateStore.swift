@@ -467,6 +467,19 @@ public actor StateStore {
         return snapshot
     }
 
+    /// W01F: a new spec generation keeps its image's root artifacts (the
+    /// prepared OCI image or the catalog root), which the launch resolver
+    /// looks up by `"<vmID>:<generation>"`. Runtime references move separately.
+    private func carryImageArtifactReferences(vmID: String, from: Int64, to: Int64) throws {
+        try database.execute(
+            """
+            INSERT OR IGNORE INTO artifact_refs(digest,owner_kind,owner_id)
+            SELECT r.digest,'vm_spec',? FROM artifact_refs r JOIN artifacts a ON a.digest=r.digest
+            WHERE r.owner_kind='vm_spec' AND r.owner_id=?
+              AND a.kind IN ('prepared-ext4','catalog-root-ext4');
+            """, [.text("\(vmID):\(to)"), .text("\(vmID):\(from)")])
+    }
+
     @discardableResult
     @_spi(Testing) public func appendSpec(_ request: SpecAppend) throws -> Int64 {
         let spec = try CanonicalJSON.objectString(request.normalizedSpec)
@@ -503,6 +516,7 @@ public actor StateStore {
             try pinRuntimeSpecIfRegistered(
                 digest: request.runtimeDigest, vmID: request.vmID,
                 generation: generation)
+            try carryImageArtifactReferences(vmID: request.vmID, from: actual, to: generation)
             try insertShareGrants(
                 vmID: request.vmID, generation: generation, specJSON: spec,
                 grants: request.shareGrants)
@@ -559,6 +573,7 @@ public actor StateStore {
             try pinRuntimeSpecIfRegistered(
                 digest: request.runtimeDigest, vmID: request.vmID,
                 generation: generation)
+            try carryImageArtifactReferences(vmID: request.vmID, from: actual, to: generation)
             try insertShareGrants(
                 vmID: request.vmID, generation: generation, specJSON: spec,
                 grants: request.shareGrants)
@@ -842,6 +857,7 @@ public actor StateStore {
                 INSERT OR IGNORE INTO artifact_refs(digest,owner_kind,owner_id)
                 VALUES (?,'vm_spec',?);
                 """, [.text(intent.targetRuntimeDigest), .text("\(intent.vmID):\(next)")])
+            try carryImageArtifactReferences(vmID: intent.vmID, from: generation, to: next)
             try database.execute(
                 """
                 INSERT OR IGNORE INTO artifact_refs(digest,owner_kind,owner_id)

@@ -77,3 +77,16 @@ The lean profile starts your image's command directly; there is no service
 manager. It is the default for OCI images and the profile `koala run` uses.
 Use a service-mode VM for a long-running program, or an environment-mode VM
 plus `koala exec` for ad-hoc commands. See [jobs and VMs](vms.md).
+
+Inside a lean VM, the filesystem is your image's: its files and programs
+are where the image puts them. What you change outside volumes and shares is
+kept on the VM's disk, so it survives a stop and start of an environment or
+service VM. A job's disk is removed with the job.
+
+- Koala's own tools are mounted read-only at `/run/koala-control`. They are
+  not on `PATH`, and you don't need to call them.
+- `koala exec` runs a program from the image. An image without a shell, such
+  as `scratch` or a distroless image, can only run the programs it contains.
+- In a lean VM, `--user` takes numeric IDs (`--user 1000` or
+  `--user 1000:1000`). User names from the image's `/etc/passwd` are not
+  looked up yet, and that includes a named user set in the image.

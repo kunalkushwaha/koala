@@ -154,22 +154,20 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             initialIdentity = Self.identity(initial)
             writablePath = disk.url.path
             writableIdentity = Self.identity(disk.identity)
-            if request.vm.mode == .job {
-                let workload = try await preparedImage(request)
-                let staged = try Self.clonePreparedWorkload(
-                    source: workload.path, digest: workload.digest,
-                    size: workload.identity.sizeBytes,
-                    directory: scratchLayout.directory)
-                rootPath = staged.path
-                rootIdentity = staged.identity
-                controlPath = runtimeRoot.url.standardizedFileURL.path
-                controlIdentity = Self.identity(runtimeRoot)
-            } else {
-                let clone = try Self.cloneRuntimeRoot(
-                    runtimeRoot, directory: scratchLayout.directory)
-                rootPath = clone.path; rootIdentity = clone.identity
-                controlPath = nil; controlIdentity = nil
-            }
+            // Every lean VM boots its image (W01F): a per-run clone of the
+            // pinned prepared image is the root, and the runtime's base
+            // filesystem is Koala's read-only control root. The writable
+            // layer is the VM's disk, so environment and service changes
+            // persist and a job's are discarded with it.
+            let workload = try await preparedImage(request)
+            let staged = try Self.clonePreparedWorkload(
+                source: workload.path, digest: workload.digest,
+                size: workload.identity.sizeBytes,
+                directory: scratchLayout.directory)
+            rootPath = staged.path
+            rootIdentity = staged.identity
+            controlPath = runtimeRoot.url.standardizedFileURL.path
+            controlIdentity = Self.identity(runtimeRoot)
         case .full:
             guard roles["root-filesystem"] != nil,
                   roles["package-lock"] != nil,

@@ -225,6 +225,24 @@ def add_busybox(path):
     ])])
     PREPARED_IMAGES["private/busybox"] = PREPARED_IMAGES["tools/busybox"]
     PREPARED_IMAGES[ANONYMOUS_REPO] = PREPARED_IMAGES["tools/busybox"]
+    # W01F: files that exist only in this image (never in Koala's runtime
+    # root), so a VM shows whether it booted the image.
+    PREPARED_IMAGES["tools/marked"] = prepared_image([tar([
+        {"name": "bin", "kind": "dir", "mode": 0o755},
+        {"name": "bin/busybox", "body": Path(path).read_bytes(), "mode": 0o755},
+        {"name": "bin/sh", "kind": "symlink", "target": "busybox"},
+        {"name": "bin/cat", "kind": "symlink", "target": "/bin/busybox"},
+        {"name": "etc", "kind": "dir", "mode": 0o755},
+        {"name": "etc/passwd", "body": b"root:x:0:0:root:/root:/bin/sh\n"},
+        {"name": "etc/koala-image-marker", "body": b"koala-image-marker-v1\n"},
+        {"name": "usr", "kind": "dir", "mode": 0o755},
+        {"name": "usr/local", "kind": "dir", "mode": 0o755},
+        {"name": "usr/local/bin", "kind": "dir", "mode": 0o755},
+        {"name": "usr/local/bin/marked-service", "mode": 0o755, "body":
+            b"#!/bin/sh\necho \"marked-service: $(/bin/cat /etc/koala-image-marker) ${W01F_VAR:-gen1}\"\n"
+            b"while :; do /bin/busybox sleep 1; done\n"},
+        {"name": "tmp", "kind": "dir", "mode": 0o1777},
+    ])])
 
 
 # C04B: a public repository that, like Docker Hub and ghcr.io, challenges

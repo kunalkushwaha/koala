@@ -99,7 +99,7 @@ private final class ResolverFixture: @unchecked Sendable {
         profile: WorkerProfile, digest: String,
         retainedSpec: Bool = false, withLease: Bool = true,
         normalizedDigest: String? = nil, mode: VMMode = .environment,
-        prepared: Data? = nil,
+        prepared: Data? = Data("default-oci-workload".utf8),
         volume: (destination: String, readOnly: Bool)? = nil,
         includeVolumeLease: Bool = true, omitVolumes: Bool = false
     ) async throws -> WorkerLaunchRequest {
@@ -120,7 +120,8 @@ private final class ResolverFixture: @unchecked Sendable {
             vmID: vmID, operationID: operationID,
             completedAt: "2027-01-01T00:00:01.000Z")
         let firstSpec = try await state.currentSpec(vmID: vmID)
-        if let prepared {
+        // W01F: every lean VM boots a prepared image; full VMs use the catalog.
+        if let prepared, profile == .lean {
             _ = try await addPrepared(
                 prepared, vmID: vmID, generation: firstSpec.generation)
         }
@@ -270,6 +271,35 @@ private func expectPerRunRootClone(_ plan: WorkerLaunchPlan, run: String) throws
     #expect(lstat(plan.rootFilesystemPath, &status) == 0 && status.st_mode & 0o777 == 0o600)
 }
 
+/// W01F: a lean plan's root is a per-run clone of the pinned prepared image
+/// and the runtime's base filesystem is a separate control root.
+private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload: Data) throws {
+    #expect(plan.rootFilesystemPath.hasSuffix("/scratch/\(run)/workload-root.ext4"))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: plan.rootFilesystemPath)) == workload)
+    #expect(try WorkerFileIdentity.capture(path: plan.rootFilesystemPath) == plan.rootFilesystemIdentity)
+    #expect(plan.controlFilesystemPath?.contains("/runtime/bundles/sha256/") == true)
+    #expect(plan.controlFilesystemIdentity != nil && plan.controlFilesystemPath != plan.rootFilesystemPath)
+}
+
+@Test func leanServiceVMBootsItsImage() async throws {
+    let fixture = try ResolverFixture()
+    let digest = try fixture.bundle(profile: .lean, character: "d")
+    let workload = Data("service-oci-workload".utf8)
+    let request = try await fixture.makeRequest(profile: .lean, digest: digest, mode: .service, prepared: workload)
+    try expectLeanImageRoot(try await fixture.resolver(profile: .lean).resolve(request),
+                            run: request.run.id, workload: workload)
+
+}
+
+@Test func leanEnvironmentWithoutAPreparedImageIsRefused() async throws {
+    let fixture = try ResolverFixture()
+    let digest = try fixture.bundle(profile: .lean, character: "e")
+    let request = try await fixture.makeRequest(profile: .lean, digest: digest, prepared: nil)
+    await #expect(throws: RuntimeProcessError.self) {
+        try await fixture.resolver(profile: .lean).resolve(request)
+    }
+}
+
 @Test func leanResolverBindsSignedArtifactsGenerationResourcesAndC05Disk() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "a")
@@ -278,7 +308,8 @@ private func expectPerRunRootClone(_ plan: WorkerLaunchPlan, run: String) throws
     #expect(plan.profile == .lean && plan.runtimeDigest == digest)
     #expect(plan.cpuCount == 1 && plan.memoryMiB == 384 && plan.bootTimeoutSeconds == 30)
     #expect(plan.initialFilesystemPath.contains("/blobs/sha256/"))
-    try expectPerRunRootClone(plan, run: "run-lean")
+    // W01F: an environment VM boots its image, with Koala's control root apart.
+    try expectLeanImageRoot(plan, run: "run-lean", workload: Data("default-oci-workload".utf8))
     #expect(plan.writableFilesystemPath.hasSuffix("/vms/vm-lean/writable.ext4"))
     #expect(try WorkerFileIdentity.capture(path: plan.kernelPath) == plan.kernelIdentity)
     #expect(try WorkerFileIdentity.capture(path: plan.writableFilesystemPath)
@@ -320,7 +351,7 @@ private func expectPerRunRootClone(_ plan: WorkerLaunchPlan, run: String) throws
     let missing = try ResolverFixture()
     let missingDigest = try missing.bundle(profile: .lean, character: "9")
     let missingRequest = try await missing.makeRequest(
-        profile: .lean, digest: missingDigest, mode: .job)
+        profile: .lean, digest: missingDigest, mode: .job, prepared: nil)
     await #expect(throws: RuntimeProcessError.self) {
         try await missing.resolver(profile: .lean).resolve(missingRequest)
     }
@@ -340,7 +371,7 @@ private func expectPerRunRootClone(_ plan: WorkerLaunchPlan, run: String) throws
     let wrong = try ResolverFixture()
     let wrongDigest = try wrong.bundle(profile: .lean, character: "b")
     let wrongRequest = try await wrong.makeRequest(
-        profile: .lean, digest: wrongDigest, mode: .job)
+        profile: .lean, digest: wrongDigest, mode: .job, prepared: nil)
     _ = try await wrong.addPrepared(
         Data("wrong-kind".utf8), vmID: wrongRequest.vm.id,
         generation: wrongRequest.spec.generation, kind: "oci-layer")

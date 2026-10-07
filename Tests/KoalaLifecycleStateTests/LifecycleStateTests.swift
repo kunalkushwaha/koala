@@ -298,3 +298,26 @@ private func start(
         errorCode: "WORKER_UNREACHABLE", recordedAt: later)
     await #expect(throws: StateStoreError.self) { _ = try await again("uncertain", run: "run-uncertain-2") }
 }
+
+@Test func specReplacementCarriesTheImageRootReferencesOnly() async throws {
+    // W01F: the launch resolver looks up a VM's prepared image (or catalog
+    // root) by "<vmID>:<generation>", so a new generation must keep it.
+    let directory = try root("carry")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StateStore(root: directory)
+    try await create(store, id: "carry")
+    let kinds = ["prepared-ext4": "7", "catalog-root-ext4": "8", "oci-layer": "9"]
+    for (kind, character) in kinds {
+        let digest = "sha256:" + String(repeating: character, count: 64)
+        try await store.recordArtifact(ArtifactRecord(
+            digest: digest, kind: kind, relativePath: "\(kind)/\(character)", logicalBytes: 1, verifiedAt: time))
+        try await store.addArtifactReference(digest: digest, ownerKind: .vmSpec, ownerID: "carry:1")
+    }
+    _ = try await store.replaceStoppedSpec(SpecAppend(
+        vmID: "carry", expectedGeneration: 1, normalizedSpec: Data("{\"marker\":\"b\"}".utf8),
+        imageDigest: "sha256:image", runtimeDigest: "sha256:runtime", profileID: "lean-v1", createdAt: later))
+    let second = try await store.artifactReferences(ownerKind: .vmSpec, ownerID: "carry:2").map(\.kind).sorted()
+    #expect(second == ["catalog-root-ext4", "prepared-ext4"])
+    #expect(try await store.artifactReferences(ownerKind: .vmSpec, ownerID: "carry:1").count == 3,
+            "the previous generation keeps its references until deletion")
+}

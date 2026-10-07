@@ -205,6 +205,12 @@ private func acceptanceOutcome(
     try await fixture.register(current); try await fixture.register(target)
     try await fixture.register(other)
     try await fixture.createVM(current: current)
+    // W01F: the VM's prepared image must follow the new generation.
+    let prepared = "sha256:" + String(repeating: "7", count: 64)
+    try await fixture.state.recordArtifact(ArtifactRecord(
+        digest: prepared, kind: "prepared-ext4", relativePath: "prepared/blobs/sha256/\(prepared.dropFirst(7))",
+        logicalBytes: 1, verifiedAt: "2027-01-01T00:00:00.000Z"))
+    try await fixture.state.addArtifactReference(digest: prepared, ownerKind: .vmSpec, ownerID: "vm-1:1")
     let service = try fixture.service()
     let etag = RuntimeUpdateETag.value(vmID: "vm-1", generation: 1)
     let body = request(target)
@@ -223,6 +229,8 @@ private func acceptanceOutcome(
     #expect(updated.profileID == "lean-v1")
     #expect(updated.normalizedJSON.contains("\"kept\":\"yes\""))
     #expect(updated.normalizedJSON.contains(target))
+    #expect(try await fixture.state.artifactReferences(ownerKind: .vmSpec, ownerID: "vm-1:2")
+        .contains { $0.digest == prepared && $0.kind == "prepared-ext4" }, "the prepared image follows generation 2")
     let replay = try await service.accept(
         vmID: "vm-1", input: RuntimeUpdateInput(bundleDigest: target),
         ifMatch: etag, idempotencyKey: "update-key", canonicalRequest: body,

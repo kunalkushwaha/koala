@@ -60,19 +60,18 @@ measured inside the guest is not reported yet.
 
 Planned for v0.1 but not built yet:
 
-- **Published releases** (the Homebrew tap and GitHub release archives):
-  [R02B](../tasks/R02B.md) and [R02C](../tasks/R02C.md). `koala system
-  install`/`uninstall` exist ([R02A](../tasks/R02A.md)). Reattaching
-  running VMs across an upgrade is not supported: an upgrade stops them
+- **The full profile in a release:** the preview publishes the lean
+  runtime only. The full runtime and the signed catalog (the full-profile
+  image you can use) are not published yet ([R01](../tasks/R01.md)).
+- **Reattaching running VMs across an upgrade:** an upgrade stops them
   (`--stop-vms`).
-- **The signed catalog** (the full-profile image you can use) and published
-  runtime bundles: [R01](../tasks/R01.md).
 - **A daemon settings file** (`~/Library/Application Support/Koala/config.json`)
   for log and disk budgets is documented but not read by the manager yet
   ([C12](../tasks/C12.md)).
-- **Terminal names in full-profile shells** (`tty`): [W01E](../tasks/W01E.md).
-- **A reference host broker** for agents without secrets:
-  [S03](../tasks/S03.md).
+- **Terminal names in full-profile shells:** `tty` prints `not a tty`
+  ([W01E](../tasks/W01E.md)).
+- **A reference host broker** for agents without secrets
+  ([S03](../tasks/S03.md)).
 - **Release qualification:** adversarial-guest tests
   ([S02](../tasks/S02.md)), crash, pressure and endurance tests
   ([S04](../tasks/S04.md)), performance targets ([R03](../tasks/R03.md))

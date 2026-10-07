@@ -28,9 +28,9 @@ koala start dev --wait          # returns once systemd and Docker are ready
 ```
 
 **Not available yet:** the signed Koala catalog, with its versioned full
-image, is delivered by [R01](../tasks/R01.md). Until then there is no public
-catalog entry to use. The full-profile journey ran with a test catalog
-entry.
+image, is not published; the preview has the lean runtime only
+([R01](../tasks/R01.md)). Until then there is no public catalog entry to
+use. The full profile was tested with a test catalog entry.
 
 Commands run inside systemd's environment, as root by default:
 
@@ -52,7 +52,7 @@ koala exec dev -- docker run --rm --network none local/tool:1 /bin/busybox echo 
 koala exec dev -- docker run -d --name ticker --network none local/tool:1 /bin/busybox sleep 600
 ```
 
-What is tested ([full environment journey](../journeys.md#full-environment-with-systemd-and-docker-w09b3-scriptstest-w09b3sh)):
+What is tested<!-- source-only --> ([full environment journey](../journeys.md#full-environment-with-systemd-and-docker-w09b3-scriptstest-w09b3sh))<!-- /source-only -->:
 importing an image and running containers with `--network none`, in the
 foreground and detached. Pulling images from a registry inside the VM, and
 container networking, are not part of the tested journey yet.

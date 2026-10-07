@@ -51,8 +51,10 @@ koala exec agent -- /bin/sh -c 'wget -qO- http://host-1.koala.internal:8080/'
 - Only the granted ports work. Other ports on the Mac, the Mac's LAN
   address and the internet (when off) are refused.
 
+<!-- source-only -->
 This is tested end to end in the
 [agent journey](../journeys.md#agent-workload-with-a-host-service-and-a-secret-w09b4-scriptstest-w09b4sh).
+<!-- /source-only -->
 
 ## Reach a machine on your LAN
 

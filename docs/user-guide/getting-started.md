@@ -4,14 +4,29 @@
 
 ## Installation
 
-Koala will be distributed as GitHub release binaries and through a Homebrew
-tap. Neither is published yet ([R02B](../tasks/R02B.md),
-[R02C](../tasks/R02C.md)). Once you have the release folder or the formula
-installed, run:
+Koala is published as a preview, on the
+[releases page](https://github.com/kunalkushwaha/koala-releases/releases)
+and through a Homebrew tap. Homebrew is the recommended path:
 
 ```sh
+brew install kunalkushwaha/koala/koala
 koala system install
 ```
+
+Or download the release archive, and check its checksum against the release
+notes before you extract it:
+
+```sh
+shasum -a 256 koala-VERSION-darwin-arm64.tar.gz   # compare with the release notes
+tar -xzf koala-VERSION-darwin-arm64.tar.gz
+xattr -dr com.apple.quarantine koala-VERSION      # see below
+koala-VERSION/bin/koala system install
+```
+
+A browser download carries the quarantine attribute, which stops macOS from
+running Koala's binaries: they are ad-hoc signed, not signed with an Apple
+Developer ID or notarized. Remove it only after the checksum matches, and
+keep the extracted folder: the `koala` command runs from it.
 
 This needs an Apple silicon Mac with macOS 26 or later. Run it as your own
 user, not with `sudo`. It:
@@ -136,4 +151,6 @@ koala system stop --stop-vms
 
 - [Jobs and VMs](vms.md): services, VM spec files and resources.
 - [Working inside a VM](working-in-vms.md): `exec`, `cp`, logs.
+<!-- source-only -->
 - [Developer journeys](../journeys.md): complete, tested examples.
+<!-- /source-only -->

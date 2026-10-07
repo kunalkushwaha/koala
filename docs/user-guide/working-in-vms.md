@@ -56,7 +56,7 @@ Without `-t` (pipes mode), Ctrl-C **cancels** the command once and
 `koala` exits with status 130.
 
 In a full-profile VM, `tty` inside the shell prints `not a tty`, although
-the terminal itself works ([W01E](../tasks/W01E.md), not fixed yet).
+the terminal itself works. This is not fixed yet ([W01E](../tasks/W01E.md)).
 Programs that need the terminal's name, such as `tmux` or `sudo` with
 `use_pty`, may misbehave there. Lean VMs are not affected.
 

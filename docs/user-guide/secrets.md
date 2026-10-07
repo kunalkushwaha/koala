@@ -49,8 +49,10 @@ both:
 - If the secret does not exist when the VM starts, the start fails with
   `GRANT_REQUIRED`.
 
+<!-- source-only -->
 The [agent journey](../journeys.md#agent-workload-with-a-host-service-and-a-secret-w09b4-scriptstest-w09b4sh)
 shows a complete example.
+<!-- /source-only -->
 
 Koala keeps secret values out of VM specs, logs, process arguments and
 operation results. It cannot stop a program inside the VM from copying,
@@ -62,8 +64,8 @@ For an AI agent or other untrusted tool, you can keep credentials out of the
 VM entirely. Run a small service on your Mac (a *broker*) that holds the
 credentials and performs only the actions you allow. Grant the VM access to
 that one service with a [host-service grant](networking.md#reach-a-service-on-your-mac),
-and give it `"secrets": []`. The [design](../design.md#agents-with-no-credentials-inside-the-vm)
-explains the pattern. A reference broker is planned
+and give it `"secrets": []`.<!-- source-only --> The [design](../design.md#agents-with-no-credentials-inside-the-vm)
+explains the pattern.<!-- /source-only --> A reference broker is planned
 ([S03](../tasks/S03.md)) and is not available yet.
 
 ## The login keychain

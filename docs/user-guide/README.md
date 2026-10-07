@@ -2,10 +2,11 @@
 
 This guide is for macOS developers who use the `koala` command line. It
 explains how to run jobs, services and development environments in Koala
-VMs. For how Koala is built, see the [design](../design.md) instead.
+VMs.<!-- source-only --> For how Koala is built, see the [design](../design.md) instead.<!-- /source-only -->
 
-Koala is pre-release software (v0.1 in development). This guide describes
-only what works today, and marks anything that is planned but not built yet.
+Koala is in preview: `0.1.0-preview.1` is published, and v0.1 is in
+development. This guide describes only what works today, and marks anything
+that is planned but not built yet.
 
 ## What Koala is
 
@@ -77,8 +78,10 @@ endurance qualification) is not finished yet ([S02](../tasks/S02.md),
    disk, and what is not available yet.
 10. [Troubleshooting](troubleshooting.md): error codes and what to do.
 
+<!-- source-only -->
 Worked end-to-end examples, each run by a test harness against the real
 manager, are in [developer journeys](../journeys.md).
+<!-- /source-only -->
 
 ## Conventions in this guide
 

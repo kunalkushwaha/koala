@@ -49,8 +49,8 @@ koala attach --no-stdin EXECUTION_ID
 ```
 
 The VM's ID is useful while the job runs, for example to copy files in and
-out. The [CI build journey](../journeys.md#disposable-ci-build-w09b1-scriptstest-w09b1sh)
-shows a full example. Exit statuses are listed in
+out.<!-- source-only --> The [CI build journey](../journeys.md#disposable-ci-build-w09b1-scriptstest-w09b1sh)
+shows a full example.<!-- /source-only --> Exit statuses are listed in
 [working inside a VM](working-in-vms.md#exit-statuses).
 
 ## Persistent VMs from flags: `koala create NAME`
@@ -107,8 +107,8 @@ koala create -f web.json --wait
 koala start web --wait
 ```
 
-The fields, briefly (the full reference is [configuration](../configuration.md)
-and the [API VM specification](../api.md#vm-specification)):
+The fields, briefly<!-- source-only --> (the full reference is [configuration](../configuration.md)
+and the [API VM specification](../api.md#vm-specification))<!-- /source-only -->:
 
 | Field | Notes |
 | --- | --- |
@@ -187,5 +187,5 @@ koala start web --wait
 
 `koala runtime update VM --bundle DIGEST [--rollback]` selects a different
 verified kernel and init bundle for a stopped VM, without touching its
-image or disk. Published runtime bundles come with the catalog in
-[R01](../tasks/R01.md), which is not available yet.
+image or disk. Runtime bundles beyond the preview's lean runtime come with
+the catalog, which is not available yet ([R01](../tasks/R01.md)).

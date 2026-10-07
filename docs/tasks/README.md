@@ -10,7 +10,6 @@ Next (user decision 2026-10-06, "Path A"): the preview **`0.1.0-preview.1` was p
 - a failed `create` (`failCreate`, `recover`) and API pulls (`POST /v1/images/pull`) may leave `operation` artifact references, so `image prune` may not reclaim those images; inferred from the code (W01F);
 - after an upgrade, the new ad-hoc signed `koala-manager` may be refused, or prompt, when it reads the keychain items the old one created; inferred, not verified; check before a second release (R02D);
 - lean `--user` takes numeric IDs only; user names from the image's `/etc/passwd` are not resolved (W01F);
-- `secretInputAcceptsOnlyItsOwnCompleteBundleInTime` checks a closed descriptor by number, which a parallel test can reuse; it failed once on 2026-10-07 (W01F regressions).
 
 Every task follows
 **design → implement → test → verify → review**.

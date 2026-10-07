@@ -84,6 +84,13 @@ private func bundle(_ entries: [[UInt8]], count: Int? = nil) -> [UInt8] {
     }
 }
 
+/// The device and inode a descriptor names, or nil when it is not open.
+private func fileIdentity(_ descriptor: Int32) -> [UInt64]? {
+    var status = stat()
+    guard fstat(descriptor, &status) == 0 else { return nil }
+    return [UInt64(UInt32(bitPattern: status.st_dev)), UInt64(status.st_ino)]
+}
+
 private func pipeWith(_ bytes: [UInt8]?, close writer: Bool = true) -> (Int32, Int32) {
     var ends: [Int32] = [-1, -1]
     precondition(pipe(&ends) == 0)
@@ -95,8 +102,12 @@ private func pipeWith(_ bytes: [UInt8]?, close writer: Bool = true) -> (Int32, I
 @Test func secretInputAcceptsOnlyItsOwnCompleteBundleInTime() throws {
     let encoded = try GuestSecretBundleCodec.encode(material(), binding: binding)
     let (good, _) = pipeWith(encoded)
+    let pipeIdentity = fileIdentity(good)
     #expect(try GuestSecretInput.read(descriptor: good, expected: binding).count == 2)
-    #expect(fcntl(good, F_GETFD) == -1, "the descriptor is closed after reading")
+    // Closed: the number is free, or a test running in parallel has reused it
+    // for another file. Comparing by number alone failed when it was reused.
+    #expect(fcntl(good, F_GETFD) == -1 || fileIdentity(good) != pipeIdentity,
+            "the descriptor is closed after reading")
 
     let (foreign, _) = pipeWith(encoded)
     #expect(throws: GuestSecretBundleError.invalid("binding")) {

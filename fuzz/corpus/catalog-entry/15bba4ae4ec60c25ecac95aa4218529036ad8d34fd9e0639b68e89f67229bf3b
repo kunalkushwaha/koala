@@ -1,0 +1,23 @@
+{
+  "instance": {
+    "catalogId": "full-linux-arm64-v1",
+    "catalogVersion": 1,
+    "imageDigest": "sha256:a853f94d226358a79c740cfc7bce0c289748f3fe3488d921d038ccd752c61b60",
+    "platform": "linux/arm64",
+    "profile": "full",
+    "provenance": {
+      "packageLockSHA256": "cf7ac2957295a5d5cdbe9e7758661cc902fca9e90797ea56c1d36cdb12bd5ddb",
+      "sourceReference": "docker.io/library/ubuntu:24.04"
+    },
+    "resources": {
+      "diskMiB": 8192,
+      "measured": true,
+      "memoryMiB": 1024,
+      "status": "selected-default",
+      "vcpus": 2
+    },
+    "runtimeFamily": "full-v1",
+    "schemaVersion": 1
+  },
+  "schema": "https://koala.dev/contracts/v1/catalog-manifest.schema.json#/$defs/CatalogManifest"
+}

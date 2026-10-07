@@ -1,0 +1,1 @@
+{"schema":"https://koala.dev/contracts/v1/configuration.schema.json#/$defs/VMFile","expectedCode":"DUPLICATE_KEY","expectedPointer":"/kind","instance":{"apiVersion":"koala.dev/v1alpha1","kind":"VirtualMachine","kind":"DaemonConfiguration","spec":{}}}

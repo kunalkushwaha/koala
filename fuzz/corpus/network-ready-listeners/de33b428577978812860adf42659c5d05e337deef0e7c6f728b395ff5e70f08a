@@ -1,0 +1,1 @@
+[{"protocol":"tcp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":8080,"guestPort":80},{"protocol":"udp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":40000,"guestPort":53}]

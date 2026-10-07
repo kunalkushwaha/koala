@@ -1,0 +1,60 @@
+{
+  "instance": {
+    "artifacts": [
+      {
+        "role": "kernel",
+        "sha256": "e94c7bee84daa6195e88c4e29f3dde51549e80a5f4e7ca71f19358bc7cfd6e9b",
+        "sizeBytes": 29153792
+      },
+      {
+        "role": "root-filesystem",
+        "sha256": "4881af91e5674979ad6d292f2d983d985a9c8f1a4a1a82b6d0e7c13f63054bc8",
+        "sizeBytes": 8724152320
+      },
+      {
+        "role": "package-lock",
+        "sha256": "cf7ac2957295a5d5cdbe9e7758661cc902fca9e90797ea56c1d36cdb12bd5ddb",
+        "sizeBytes": 6459
+      }
+    ],
+    "deviceProfileMajor": 1,
+    "filesystemBuilder": "apple-containerization-0.47",
+    "koalaGuestProtocol": {
+      "maximum": {
+        "major": 1,
+        "minor": 0
+      },
+      "minimum": {
+        "major": 1,
+        "minor": 0
+      },
+      "transcriptSHA256": "05122aa78db92bb81697b0bd052ee184d39024a7d2208c55974845a3a242324d"
+    },
+    "operations": [
+      "prepare",
+      "exec",
+      "ping",
+      "shutdown"
+    ],
+    "platform": "linux/arm64",
+    "profileFamily": "full",
+    "reservedHostServices": [
+      "dev.koala.host-service.gpu.v1"
+    ],
+    "runtimeDigest": "sha256:1d1e4d5e9ac664a4fef171159c95e8a4f6a6b2b1d379ad45c4d163a7268b15e7",
+    "sandboxCompatibility": {
+      "requiresProfileDigest": true,
+      "workerMechanism": "seatbelt-per-run"
+    },
+    "schemaVersion": 1,
+    "upstreamAdapter": {
+      "artifactDigest": "sha256:55571f108d7eab1d3fbb05128d49313340b10fbbf3d24feb764c5fc1c34e3b4b",
+      "commit": "bc994b88df46207fad7775b0eabc51947e315881",
+      "evidenceSHA256": "5e8718abd509b04d86347b2236ef89b89fa383696247978c5d163413d89f7d20",
+      "kind": "apple-containerization-v3",
+      "port": 1024,
+      "service": "com.apple.containerization.sandbox.v3"
+    }
+  },
+  "schema": "https://koala.dev/contracts/v1/runtime-manifest.schema.json#/$defs/RuntimeManifest"
+}

@@ -75,7 +75,8 @@ public enum ExecutionRoutes {
         let timeoutSeconds: Int?
     }
 
-    private static func decode(_ data: Data) throws -> AdditionalExecutionInput {
+    // Internal, not private, for S02A1's fuzz target.
+    static func decode(_ data: Data) throws -> AdditionalExecutionInput {
         let value: RequestBody
         do { value = try JSONDecoder().decode(RequestBody.self, from: data) }
         catch { throw ExecutionServiceError.invalidArgument }

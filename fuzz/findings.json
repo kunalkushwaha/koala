@@ -1,0 +1,123 @@
+{
+  "comment": "S02A: fuzz findings. An open finding's input is skipped by the corpus replay until its owning task fixes it; a fixed finding moves to closed and its input stays in fuzz/corpus as a permanent regression. A signature describes the failing input, so the S02A1 validator does not accept a different crash in the same target as a recorded finding.",
+  "open": [
+    {
+      "id": "S02A-F1",
+      "target": "strict-json-api",
+      "input": "d4c5d966af55699404c24de399162a5bee9733888d2f5dd0ab41515cf3995df4",
+      "found": "2026-10-07, S02A1 seed replay",
+      "summary": "StrictJSON.canonicalObject parses with maximumDepth Int.max in a recursive parser; 200 nested arrays (400 bytes) crash the process. On a test thread nested objects crash at depth 150 and arrays between 150 and 175. Every local API JSON body, worker response and registry manifest goes through it.",
+      "reproduce": "KOALA_FUZZ_TARGET=strict-json-api KOALA_FUZZ_REPLAY=fuzz/corpus/strict-json-api/d4c5d966af55699404c24de399162a5bee9733888d2f5dd0ab41515cf3995df4 KOALA_FUZZ_OUT=/tmp/f1 swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F1",
+      "target": "strict-json-api",
+      "input": "1eb6baec20bc9b85c225913476417d5356471a50effe0d77f5e94a033204ffa0",
+      "found": "2026-10-07, S02A1 smoke campaign (ASan)",
+      "summary": "4096-byte nested input; the same unbounded-depth StrictJSON.canonicalObject recursion (crashes without ASan too)",
+      "reproduce": "KOALA_FUZZ_TARGET=strict-json-api KOALA_FUZZ_REPLAY=fuzz/corpus/strict-json-api/1eb6baec20bc9b85c225913476417d5356471a50effe0d77f5e94a033204ffa0 KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F1",
+      "target": "worker-stream-control",
+      "input": "4891e2da4be54c9ca48ad36ecbc85148d62e06969853346a199f1710a1d780b1",
+      "found": "2026-10-07, S02A1 smoke campaign (ASan)",
+      "summary": "645-byte nested input; the same unbounded-depth StrictJSON.canonicalObject recursion (crashes under ASan; rejected in a normal build, so a stack-margin case)",
+      "reproduce": "KOALA_FUZZ_TARGET=worker-stream-control KOALA_FUZZ_REPLAY=fuzz/corpus/worker-stream-control/4891e2da4be54c9ca48ad36ecbc85148d62e06969853346a199f1710a1d780b1 KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F2",
+      "target": "foundation-json",
+      "input": "b33984a93632cc4a4a999ac82c24f3eac175171620ce4557fd585da458630d7f",
+      "found": "2026-10-07, S02A1 smoke campaign",
+      "summary": "Foundation JSONSerialization recursion: a 21160-byte input of about 4,000 nested levels crashes the process, with and without ASan. Reached from image route bodies, transfer metadata (local API clients, 64 KiB frames), log-frame channels, the network helper's ready report and install.json.",
+      "reproduce": "KOALA_FUZZ_TARGET=foundation-json KOALA_FUZZ_REPLAY=fuzz/corpus/foundation-json/b33984a93632cc4a4a999ac82c24f3eac175171620ce4557fd585da458630d7f KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F2",
+      "target": "transfer-metadata",
+      "input": "9e6427e1ca19f89653def0362a54cd6b575d59ba1724d95cc035a03de92fd09a",
+      "found": "2026-10-07, S02A1 smoke campaign",
+      "summary": "Foundation JSONSerialization recursion: a 20496-byte input of about 4,000 nested levels crashes the process, with and without ASan. Reached from image route bodies, transfer metadata (local API clients, 64 KiB frames), log-frame channels, the network helper's ready report and install.json.",
+      "reproduce": "KOALA_FUZZ_TARGET=transfer-metadata KOALA_FUZZ_REPLAY=fuzz/corpus/transfer-metadata/9e6427e1ca19f89653def0362a54cd6b575d59ba1724d95cc035a03de92fd09a KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F2",
+      "target": "execution-log-frame",
+      "input": "3dc03fd3696092bde55ade6dec03f5cc84be4aa34c0172ac018a6d616e417fb6",
+      "found": "2026-10-07, S02A1 smoke campaign",
+      "summary": "Foundation JSONSerialization recursion: a 20501-byte input of about 4,000 nested levels crashes the process, with and without ASan. Reached from image route bodies, transfer metadata (local API clients, 64 KiB frames), log-frame channels, the network helper's ready report and install.json.",
+      "reproduce": "KOALA_FUZZ_TARGET=execution-log-frame KOALA_FUZZ_REPLAY=fuzz/corpus/execution-log-frame/3dc03fd3696092bde55ade6dec03f5cc84be4aa34c0172ac018a6d616e417fb6 KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F2",
+      "target": "network-ready-listeners",
+      "input": "ecf05c106e1687cacff8cc4a0b289669b7b6b08a0df28b50591987ac10028c88",
+      "found": "2026-10-07, S02A1 smoke campaign",
+      "summary": "Foundation JSONSerialization recursion: a 20482-byte input of about 4,000 nested levels crashes the process, with and without ASan. Reached from image route bodies, transfer metadata (local API clients, 64 KiB frames), log-frame channels, the network helper's ready report and install.json.",
+      "reproduce": "KOALA_FUZZ_TARGET=network-ready-listeners KOALA_FUZZ_REPLAY=fuzz/corpus/network-ready-listeners/ecf05c106e1687cacff8cc4a0b289669b7b6b08a0df28b50591987ac10028c88 KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F2",
+      "target": "install-manifest",
+      "input": "6982cf7ec2b3e57ecc1a6b29bdad1c2782bf09efccb5ed75cd5fcff73dafe152",
+      "found": "2026-10-07, S02A1 smoke campaign",
+      "summary": "Foundation JSONSerialization recursion: a 32899-byte input of about 4,000 nested levels crashes the process, with and without ASan. Reached from image route bodies, transfer metadata (local API clients, 64 KiB frames), log-frame channels, the network helper's ready report and install.json.",
+      "reproduce": "KOALA_FUZZ_TARGET=install-manifest KOALA_FUZZ_REPLAY=fuzz/corpus/install-manifest/6982cf7ec2b3e57ecc1a6b29bdad1c2782bf09efccb5ed75cd5fcff73dafe152 KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "high",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    },
+    {
+      "id": "S02A-F3",
+      "target": "strict-json-document",
+      "input": "1cb8bf86c6100748003fd4f12dfcff0afd3401f0746bcf23bc4c663c870da24b",
+      "found": "2026-10-07, S02A1 smoke campaign (ASan)",
+      "summary": "a 647-byte input nested about 128 deep crashes StrictJSONDocument at its default maximumDepth 128 under ASan; a normal build rejects it. The stack margin of the recursive parser at its default limit is thin.",
+      "reproduce": "KOALA_FUZZ_TARGET=strict-json-document KOALA_FUZZ_REPLAY=fuzz/corpus/strict-json-document/1cb8bf86c6100748003fd4f12dfcff0afd3401f0746bcf23bc4c663c870da24b KOALA_FUZZ_OUT=/tmp/f swift test --filter KoalaFuzzTests.campaign",
+      "severity": "medium",
+      "owner": "S02A2",
+      "signature": {
+        "minimumNesting": 128
+      }
+    }
+  ],
+  "closed": []
+}

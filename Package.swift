@@ -534,6 +534,13 @@ let package = Package(
             dependencies: ["KoalaWorker"]
         ),
         .testTarget(
+            // S02A1: decoder fuzz targets, corpus replay and campaigns.
+            name: "KoalaFuzzTests",
+            dependencies: ["KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage",
+                           "KoalaInstall", "KoalaLogs", "KoalaManager", "KoalaNetwork", "KoalaRelease",
+                           "KoalaRuntimeBundle", "KoalaTransferHost", "KoalaWorker"]
+        ),
+        .testTarget(
             name: "KoalaResourcesTests",
             dependencies: ["KoalaCore", "KoalaResources"]
         ),

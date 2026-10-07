@@ -1,0 +1,39 @@
+{
+  "instance": {
+    "image": {
+      "kind": "oci",
+      "platform": "linux/arm64",
+      "reference": "docker.io/library/alpine:3"
+    },
+    "labels": {},
+    "mode": "job",
+    "name": "build",
+    "network": {
+      "allow": [],
+      "internet": false,
+      "publish": []
+    },
+    "process": {
+      "arguments": [
+        "-c",
+        "echo hello"
+      ],
+      "entrypoint": [
+        "/bin/sh"
+      ],
+      "environment": {},
+      "terminal": false,
+      "timeoutSeconds": 60
+    },
+    "profile": "lean",
+    "resources": {
+      "diskMiB": 1024,
+      "memoryMiB": 512,
+      "vcpus": 2
+    },
+    "secrets": [],
+    "shares": [],
+    "volumes": []
+  },
+  "schema": "https://koala.dev/contracts/v1/public-api.schema.json#/$defs/VMCreateRequest"
+}

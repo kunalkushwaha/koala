@@ -1,0 +1,113 @@
+import CryptoKit
+import Foundation
+@_spi(Testing) @testable import KoalaAPI
+import KoalaCore
+@testable import KoalaLogs
+import KoalaTransferHost
+@testable import KoalaWorker
+import Testing
+
+/// Writes the checked-in seed corpus, `fuzz/corpus/<target>/<sha256>`, from the
+/// production encoders, the contract fixtures and boundary cases. Run with
+/// KOALA_FUZZ_WRITE_SEEDS=1; the normal suite only replays the files.
+@Test func writeSeedCorpus() throws {
+    guard ProcessInfo.processInfo.environment["KOALA_FUZZ_WRITE_SEEDS"] != nil else { return }
+    for (target, inputs) in try seeds() {
+        let directory = FuzzRepository.root.appendingPathComponent("fuzz/corpus/\(target)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for input in inputs {
+            try input.write(to: directory.appendingPathComponent(FuzzRepository.digest(input)))
+        }
+    }
+}
+
+private func fixture(_ path: String) throws -> Data {
+    try Data(contentsOf: FuzzRepository.root.appendingPathComponent("docs/contracts/fixtures/\(path)"))
+}
+
+private func utf8(_ values: String...) -> [Data] { values.map { Data($0.utf8) } }
+
+private func seeds() throws -> [String: [Data]] {
+    let json = utf8("{}", "[]", "{\"a\":[1,2,{\"b\":null}],\"c\":\"\\u00e9\"}", "{\"a\":1,\"a\":2}", "[1e400]",
+                    "{\"k\":\"" + String(repeating: "x", count: 300) + "\"}",
+                    String(repeating: "[", count: 200) + String(repeating: "]", count: 200))
+    let entry = TransferEntry(path: "dir/file.txt", type: .regular, mode: 0o644, size: 5,
+                              sha256: String(repeating: "a", count: 64))
+    let link = TransferEntry(path: "dir/link", type: .symlink, mode: 0o777, target: "file.txt")
+    let frames: [TransferFrame] = [
+        .entry(entry), .entry(link), .entry(TransferEntry(path: "dir", type: .directory, mode: 0o755)),
+        .content(transferOffset: 0, entryOffset: 0, bytes: Data("hello".utf8)),
+        .manifest(digest: "sha256:" + String(repeating: "b", count: 64), entries: 2, bytes: 5),
+        .ack(bytes: 5, entries: 2), .manifestAck(digest: "sha256:" + String(repeating: "c", count: 64)),
+        .query, .error(code: "TRANSFER_FAILED"),
+    ]
+    let agentFrames = frames.compactMap { try? TransferAgentCodec.encode($0) }
+    func framed(_ type: UInt8, _ body: Data) -> Data {
+        var length = UInt32(body.count + 1).bigEndian
+        return Data(bytes: &length, count: 4) + Data([type]) + body
+    }
+    let key = SymmetricKey(data: FuzzTargets.fixedKey)
+    let logCursor = LogCursor(v: 1, uid: 501, vm: "vm-1", run: "run-1", source: "stdout",
+                              streams: ["stdout": LogCursor.Position(id: "s1", next: 10)])
+    let binding = GuestSecretBinding(vmID: "vm-1", runID: "run-1", specGeneration: 3)
+    let material = GuestSecretMaterial([
+        (GuestSecretReference(name: "token", target: .environment(variable: "API_KEY")), Array("secret".utf8)),
+        (GuestSecretReference(name: "file", target: .file(destination: "/run/secrets/a")), Array("value".utf8)),
+    ])
+    let server: [WorkerStreamServerFrame] = [
+        .output(ExecutionOutputFrame(sequence: 1, channel: .stdout, bytes: Data("out".utf8))),
+        .gap(from: 1, through: 9), .acknowledgement(1),
+    ]
+    let client: [WorkerStreamClientCommand] = [.poll, .input(Data("in".utf8)), .stdinEOF,
+                                               .resize(columns: 80, rows: 24), .detach]
+    let digest = "sha256:" + String(repeating: "d", count: 64)
+
+    return [
+        "strict-json-document": json, "strict-json-api": json, "foundation-json": json,
+        "configuration": [try fixture("configuration/valid/daemon.json"), try fixture("configuration/valid/vm.json"),
+                          try fixture("configuration/invalid/duplicate-key.json"),
+                          try fixture("configuration/invalid/inline-secret.json")],
+        "vm-spec": [try fixture("configuration/valid/vm.json"), try fixture("configuration/valid/vm-defaults.json"),
+                    try fixture("api/valid/vm-create.json"), try fixture("api/valid/vm-create-publish.json"),
+                    try fixture("api/invalid/peer-grant.json"), try fixture("api/invalid/publish-hostname.json")],
+        "execution-request": [try fixture("api/valid/execution.json"), try fixture("api/invalid/execution-missing-run.json")]
+            + utf8("{\"runId\":\"r\",\"arguments\":[\"/bin/sh\"],\"environment\":{\"A\":\"b\"},\"timeoutSeconds\":5}"),
+        "worker-stream-control": utf8("{\"type\":\"stdin_eof\"}", "{\"type\":\"detach\"}",
+                                      "{\"type\":\"resize\",\"columns\":80,\"rows\":24}", "{\"type\":\"signal\",\"signal\":\"INT\"}"),
+        "transfer-metadata": frames.compactMap { try? $0.encodedMetadata() },
+        "transfer-content": frames.compactMap { $0.encodedContent() },
+        "api-cursor": [Data(try CursorCodec(keyData: FuzzTargets.fixedKey).encode(PageCursor(lastID: "vm-9", limit: 50)).utf8)]
+            + utf8("", "AAAA", "not-base64!!"),
+        "logs-cursor": [Data(LogCursorCodec(key: key).encode(logCursor).utf8)] + utf8("", "AAAA"),
+        "events-cursor": [Data(EventCursorCodec(key: key).encode(uid: 501, after: 42).utf8)] + utf8("", "AAAA"),
+        "oci-reference": utf8("docker.io/library/alpine:3", "alpine", "ghcr.io/o/r@" + digest,
+                              "localhost:5000/a/b:tag@" + digest, "UPPER/case", "a//b", ":tag"),
+        "network-ready-listeners": utf8("[{\"protocol\":\"tcp\",\"scope\":\"loopback\",\"hostAddress\":\"127.0.0.1\",\"hostPort\":8080,\"guestPort\":80},"
+                                        + "{\"protocol\":\"udp\",\"scope\":\"loopback\",\"hostAddress\":\"127.0.0.1\",\"hostPort\":40000,\"guestPort\":53}]",
+                                        "[]", "null", "[{}]"),
+        "ipv4": utf8("192.168.64.1", "0.0.0.0", "255.255.255.255", "1.2.3", "01.2.3.4", "1.2.3.4.5"),
+        "transfer-agent-codec": agentFrames,
+        "transfer-agent-framing": agentFrames.map { Data([7]) + framed(1, $0) }
+            + [Data([0]) + agentFrames.map { framed(2, $0) }.reduce(Data(), +)],
+        "transfer-receiver": [agentFrames.prefix(5).reduce(Data()) { $0.isEmpty ? $1 : $0 + Data([0xFF, 0xFE]) + $1 }],
+        "transfer-path": utf8("a/b/c", "a/../b", "/abs", "a\u{0}../x", "dir/link\u{0}file.txt", "x/" + String(repeating: "y", count: 300)),
+        "guest-result": utf8("v1 exit 0\n", "v1 exit 255\n", "v1 signal 9\n", "v1 exit -1\n", "v2 exit 0\n"),
+        "transfer-committed": utf8("v1 committed " + digest + "\n", "v1 committed sha256:zz\n"),
+        "execution-log-frame": [Data([0, 1]) + Data("stdout".utf8), Data([1]) + Data("{\"type\":\"gap\",\"from\":1,\"through\":2}".utf8),
+                                Data([3]) + Data("{\"channels\":[\"stdout\",\"stderr\"]}".utf8)],
+        "log-record": [LogRecordCodec.encode(channel: .stdout, sequence: 1, payload: Data("line\n".utf8)),
+                       LogRecordCodec.encode(channel: .pty, sequence: 2, payload: Data([0x1b, 0x5b]))],
+        "guest-secret-bundle": [Data(try GuestSecretBundleCodec.encode(material, binding: binding))],
+        "registry-challenge": utf8("Bearer realm=\"https://auth.example/token\",service=\"registry.example\",scope=\"repository:a/b:pull\"",
+                                   "Basic realm=\"x\"", "Bearer realm=", "Bearer realm=\"a\",realm=\"b\""),
+        "runtime-manifest": [try fixture("manifests/valid/runtime-lean.json"), try fixture("manifests/valid/runtime-full.json"),
+                             try fixture("manifests/invalid/conflated-protocol.json")],
+        "runtime-signature": utf8("{\"keyId\":\"koala-release-1\",\"signature\":\"AAAA\",\"payloadSha256\":\"" + String(repeating: "a", count: 64) + "\"}"),
+        "catalog-entry": [try fixture("manifests/valid/catalog-lean.json"), try fixture("manifests/valid/catalog-full.json")],
+        "install-manifest": utf8("{\"schemaVersion\":1,\"version\":\"0.1.0\",\"files\":{\"bin/koala\":\"" + String(repeating: "a", count: 64)
+                                 + "\"},\"runtime\":{\"reference\":\"ghcr.io/o/r@" + digest + "\"},\"trust\":{\"k\":\"AAAA\"}}"),
+        "release-signature": utf8("{\"keyId\":\"koala-release-1\",\"signature\":\"AAAA\"}\u{0}payload"),
+        "worker-stream-server": server.compactMap { try? WorkerStreamFrameCodec.encodeServer($0) },
+        "worker-stream-client": client.map { WorkerStreamFrameCodec.encodeClient($0) },
+    ]
+}

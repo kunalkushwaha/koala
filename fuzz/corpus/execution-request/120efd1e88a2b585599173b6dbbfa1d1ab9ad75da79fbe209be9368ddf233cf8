@@ -1,0 +1,10 @@
+{
+  "expectedCode": "INVALID_ARGUMENT",
+  "expectedPointer": "/",
+  "instance": {
+    "arguments": [
+      "/bin/true"
+    ]
+  },
+  "schema": "https://koala.dev/contracts/v1/public-api.schema.json#/$defs/ExecutionRequest"
+}

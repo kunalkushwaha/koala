@@ -113,7 +113,8 @@ public struct CatalogEntryStore: Sendable {
     }
 }
 
-private enum CatalogManifestParser {
+// Internal, not private, so S02A1's fuzz target can reach parse.
+enum CatalogManifestParser {
     static func parse(
         _ data: Data, maximumBytes: Int
     ) throws -> (manifest: CatalogManifest, canonical: Data) {

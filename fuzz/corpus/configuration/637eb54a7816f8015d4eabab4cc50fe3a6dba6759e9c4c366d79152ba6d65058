@@ -1,0 +1,20 @@
+{
+  "instance": {
+    "apiVersion": "koala.dev/v1alpha1",
+    "kind": "DaemonConfiguration",
+    "settings": {
+      "diskAdmission": {
+        "hostReservePercent": 2,
+        "jobGrowthHeadroomMiB": 256,
+        "minimumHostReserveMiB": 2048,
+        "persistentGrowthHeadroomMiB": 1024
+      },
+      "logs": {
+        "completedRetentionHours": 24,
+        "perRunMiB": 16,
+        "totalMiB": 256
+      }
+    }
+  },
+  "schema": "https://koala.dev/contracts/v1/configuration.schema.json#/$defs/DaemonConfiguration"
+}

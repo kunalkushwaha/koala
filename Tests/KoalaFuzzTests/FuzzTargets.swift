@@ -1,0 +1,163 @@
+import CryptoKit
+import Foundation
+@_spi(Testing) @testable import KoalaAPI
+import KoalaConfiguration
+import KoalaCore
+@testable import KoalaExecution
+import KoalaImage
+import KoalaInstall
+@testable import KoalaLogs
+@testable import KoalaManager
+@testable import KoalaNetwork
+@testable import KoalaRelease
+@testable import KoalaRuntimeBundle
+import KoalaTransferHost
+@testable import KoalaWorker
+
+/// S02A1: one fuzz target per attacker-facing decoder (fuzz/inventory.json).
+/// A target returns what it decoded (compared through `stableDescription`); a thrown error
+/// is the expected outcome for malformed input. A trap, a hang or unbounded
+/// resource use is a finding.
+typealias FuzzTarget = @Sendable (Data) throws -> Any
+
+enum FuzzTargets {
+    static let all: [String: FuzzTarget] = [
+        // Shared JSON parsing (every API body, worker responses, manifests).
+        "strict-json-document": { try StrictJSONDocument.parse($0).canonicalData.count },
+        "strict-json-api": { try StrictJSON.canonicalObject($0).count },
+        // ImageControlRoutes.object and TransferFrame.decodeMetadata use Foundation's parser.
+        "foundation-json": { try JSONSerialization.jsonObject(with: $0) },
+        // Source 2: local API clients.
+        "configuration": { try ConfigurationParser.validate($0) },
+        "vm-spec": { try ConfigurationParser.validateVMSpec($0) },
+        "execution-request": { try ExecutionRoutes.decode($0) },
+        "worker-stream-control": { try UnixWorkerStreamSession.decodeControl($0) },
+        "transfer-metadata": { try TransferFrame.decodeMetadata($0) },
+        "transfer-content": { try TransferFrame.decodeContent($0) },
+        "api-cursor": { try CursorCodec(keyData: fixedKey).decode(text($0)) },
+        "logs-cursor": { LogCursorCodec(key: SymmetricKey(data: fixedKey)).decode(text($0)) as Any },
+        "events-cursor": { EventCursorCodec(key: SymmetricKey(data: fixedKey)).decode(text($0)) as Any },
+        "oci-reference": { try OCIReference.parse(text($0)) },
+        "ipv4": { IPv4.parse(text($0)) as Any },
+        "network-ready-listeners": { data in  // the helper's ready report (DedicatedNetworkSessionProvider)
+            let detail = try JSONSerialization.jsonObject(with: data)
+            return try DedicatedNetworkSessionProvider.boundListeners(detail, requested: requestedListeners)
+        },
+        // Source 1: the guest.
+        "transfer-agent-codec": { try TransferAgentCodec.decode($0) },
+        "transfer-agent-framing": { try framing($0) },
+        "transfer-receiver": { try receiver($0) },
+        "transfer-path": { try path($0) },
+        "guest-result": { try ContainerizationVZBackend.parseGuestResult($0, observedAt: "2026-01-01T00:00:00Z") },
+        "transfer-committed": { TransferAgentFraming.committedDigest($0) as Any },
+        "execution-log-frame": { try logFrame($0) },
+        "log-record": { LogRecordCodec.decode($0, at: 0) },
+        "guest-secret-bundle": { try GuestSecretBundleCodec.decode([UInt8]($0)) },
+        // Source 3: registries and downloaded artifacts.
+        "registry-challenge": { try RegistryChallenge.parse(text($0)) },
+        "runtime-manifest": { try RuntimeManifestParser.parseManifest($0, limits: RuntimeBundleLimits()).canonical.count },
+        "runtime-signature": { try RuntimeManifestParser.parseEnvelope($0, limits: RuntimeBundleLimits()) },
+        "catalog-entry": { try CatalogManifestParser.parse($0, maximumBytes: 64 * 1_024).canonical.count },
+        "install-manifest": { try InstallManifest.parse($0) },
+        "release-signature": { try releaseSignature($0) },
+        // Source 4: the worker, as seen by the manager (and the reverse).
+        "worker-stream-server": { try WorkerStreamFrameCodec.decodeServer($0) },
+        "worker-stream-client": { try WorkerStreamFrameCodec.decodeClient($0) },
+    ]
+
+    /// Oracle self-tests (S02A1 AC3): each must be reported as a finding.
+    static let selfTests: [String: FuzzTarget] = [
+        // Crash and hang on the 100th call, so a campaign is certain to reach them.
+        "selftest-crash": { _ in
+            if SelfTestSink.shared.tick() == 100 { fatalError("selftest-crash") }
+            return "ok"
+        },
+        "selftest-hang": { _ in
+            if SelfTestSink.shared.tick() == 100 { while true { usleep(100_000) } }
+            return "ok"
+        },
+        "selftest-grow": { data in
+            SelfTestSink.shared.keep(Data(repeating: 0x5a, count: 1 << 20)); return "ok"  // touched pages count toward RSS
+        },
+        "selftest-fd": { _ in
+            _ = open("/dev/null", O_RDONLY); return "ok"
+        },
+    ]
+
+    static let fixedKey = Data(repeating: 7, count: 32)
+
+    static let requestedListeners = [
+        NetworkPublishedPort(protocolName: .tcp, scope: .loopback, hostAddress: "127.0.0.1", hostPort: 8080, guestPort: 80),
+        NetworkPublishedPort(protocolName: .udp, scope: .loopback, hostAddress: "127.0.0.1", hostPort: 0, guestPort: 53),
+    ]
+
+    static func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
+
+    /// The first byte chooses the chunk size, so a frame's split points vary.
+    private static func framing(_ data: Data) throws -> String {
+        guard let first = data.first else { return "empty" }
+        var parser = TransferAgentFraming.Parser(allowed: TransferAgentFraming.fromGuestAgentTypes)
+        let step = Int(first % 64) + 1
+        var frames = 0
+        var index = data.startIndex + 1
+        while index < data.endIndex {
+            let end = min(index + step, data.endIndex)
+            frames += try parser.append(data[index..<end]).count
+            index = end
+        }
+        return "\(frames)"
+    }
+
+    /// Frames separated by 0xFF 0xFE, decoded and fed to one receiver in order.
+    private static func receiver(_ data: Data) throws -> String {
+        var receiver = TransferReceiver(maxEntries: 16, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 16)
+        var accepted = 0
+        for body in split(data, separator: [0xFF, 0xFE]) {
+            try receiver.accept(try TransferAgentCodec.decode(body)); accepted += 1
+        }
+        return "\(accepted)"
+    }
+
+    private static func path(_ data: Data) throws -> String {
+        let parts = split(data, separator: [0x00])
+        let components = try TransferPath.components(text(parts[0]))
+        if parts.count > 1 { try TransferPath.validateLinkTarget(text(parts[1]), linkPath: text(parts[0])) }
+        return components.joined(separator: "/")
+    }
+
+    private static func logFrame(_ data: Data) throws -> Any {
+        guard let first = data.first else { return "empty" }
+        let body = Data(data.dropFirst())
+        let frame: LocalWebSocketOutbound = first & 1 == 0 ? .binary(body) : .text(body)
+        if first & 2 == 0 { return try ExecutionLogIngestor.decode(frame) }
+        return try ExecutionLogIngestor.channels(frame)
+    }
+
+    private static func releaseSignature(_ data: Data) throws -> String {
+        let parts = split(data, separator: [0x00])
+        return try ReleaseSignature.verify(parts[0], payload: parts.count > 1 ? parts[1] : Data(),
+                                           trust: ["koala-release-1": Data(repeating: 1, count: 32)])
+    }
+
+    static func split(_ data: Data, separator: [UInt8]) -> [Data] {
+        var parts: [Data] = []
+        var start = data.startIndex
+        var index = data.startIndex
+        while index + separator.count <= data.endIndex {
+            if data[index..<(index + separator.count)].elementsEqual(separator) {
+                parts.append(Data(data[start..<index])); index += separator.count; start = index
+            } else { index += 1 }
+        }
+        parts.append(Data(data[start..<data.endIndex]))
+        return parts
+    }
+}
+
+final class SelfTestSink: @unchecked Sendable {
+    static let shared = SelfTestSink()
+    private let lock = NSLock()
+    private var kept: [Data] = []
+    private var calls = 0
+    func keep(_ data: Data) { lock.withLock { kept.append(data) } }
+    func tick() -> Int { lock.withLock { calls += 1; return calls } }
+}

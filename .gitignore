@@ -4,3 +4,4 @@
 .artifacts/
 .vscode/
 Experiments/F08/Guest/debs/
+.build-asan/

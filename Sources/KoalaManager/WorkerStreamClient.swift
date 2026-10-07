@@ -69,7 +69,8 @@ public struct UnixWorkerStreamClient: WorkerStreamConnecting, Sendable {
     }
 }
 
-private final class UnixWorkerStreamSession: LocalWebSocketSession, @unchecked Sendable {
+// Internal, not private, so S02A1's fuzz target can reach decodeControl.
+final class UnixWorkerStreamSession: LocalWebSocketSession, @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.koala.worker-stream-client")
     private var descriptor: Int32
     private let response: WorkerStreamAttachResponse
@@ -177,7 +178,7 @@ private final class UnixWorkerStreamSession: LocalWebSocketSession, @unchecked S
             withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
     }
 
-    private static func decodeControl(_ data: Data) throws -> WorkerStreamClientCommand {
+    static func decodeControl(_ data: Data) throws -> WorkerStreamClientCommand {
         let canonical = try StrictJSON.canonicalObject(
             data, allowedTopLevelKeys: ["type", "columns", "rows", "signal"])
         guard let object = try JSONSerialization.jsonObject(with: canonical)

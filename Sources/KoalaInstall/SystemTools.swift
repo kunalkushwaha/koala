@@ -37,32 +37,47 @@ public struct SystemInstallTools: InstallTools {
     }
 
     /// Registry logins (C04/W06D) and guest secrets (W06D) in the login keychain.
+    static let keychainServices = ["dev.koala.registry.v1", "dev.koala.guest-secret.v1"]
+
+    /// The items' access control trusts only the manager that created them and
+    /// Apple's tools, so `SecItemDelete` from this process is refused
+    /// (errSecInvalidOwnerEdit, R02D). Listing attributes is allowed; each item
+    /// is deleted with `/usr/bin/security`, then the listing is repeated.
     public func deleteKeychainItems() throws -> Int {
         var deleted = 0
-        for service in ["dev.koala.registry.v1", "dev.koala.guest-secret.v1"] {
-            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                        kSecAttrService as String: service,
-                                        kSecMatchLimit as String: kSecMatchLimitAll,
-                                        kSecReturnAttributes as String: true]
-            var result: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            guard status != errSecItemNotFound else { continue }
-            guard status == errSecSuccess else {
-                throw InstallError("INSTALL_FAILED", "cannot list keychain items for \(service): \(status)")
-            }
-            for item in result as? [[String: Any]] ?? [] {
-                guard let account = item[kSecAttrAccount as String] as? String else { continue }
-                let delete: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                             kSecAttrService as String: service,
-                                             kSecAttrAccount as String: account]
-                let removed = SecItemDelete(delete as CFDictionary)
-                guard removed == errSecSuccess || removed == errSecItemNotFound else {
-                    throw InstallError("INSTALL_FAILED", "cannot delete a keychain item for \(service): \(removed)")
+        for service in Self.keychainServices {
+            for account in try Self.keychainAccounts(service) {
+                let (status, _, error) = Self.run("/usr/bin/security",
+                                                  ["delete-generic-password", "-s", service, "-a", account])
+                if status == 0 { deleted += 1; continue }
+                guard status == 44 else {  // 44: the item is already gone
+                    let reason = String(decoding: error, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw InstallError("INSTALL_FAILED", "cannot delete a keychain item for \(service): \(reason); "
+                                       + "delete it with: security delete-generic-password -s \(service) -a \(account)")
                 }
-                if removed == errSecSuccess { deleted += 1 }
             }
         }
+        let left = try Self.keychainServices.reduce(0) { $0 + (try Self.keychainAccounts($1)).count }
+        guard left == 0 else {
+            throw InstallError("INSTALL_FAILED", "\(left) Koala keychain item(s) remain after deletion; "
+                               + "delete them with: security delete-generic-password -s SERVICE -a ACCOUNT, "
+                               + "for the services \(Self.keychainServices.joined(separator: " and "))")
+        }
         return deleted
+    }
+
+    static func keychainAccounts(_ service: String) throws -> [String] {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecMatchLimit as String: kSecMatchLimitAll,
+                                    kSecReturnAttributes as String: true]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status != errSecItemNotFound else { return [] }
+        guard status == errSecSuccess else {
+            throw InstallError("INSTALL_FAILED", "cannot list keychain items for \(service): \(status)")
+        }
+        return (result as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
     static func run(_ executable: String, _ arguments: [String]) -> (Int32, Data, Data) {

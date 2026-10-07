@@ -271,6 +271,9 @@ public struct Installer {
             let retained = layout.dataRoots.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
             return UninstallReport(removed: removed, retained: retained, keychainItemsDeleted: nil, note: nil)
         }
+        // The keychain goes first (R02D): if it fails, the data root is still
+        // there and running the purge again finishes the job.
+        let keychainItemsDeleted = layout.isDefaultRoot ? try tools.deleteKeychainItems() : nil
         if FileManager.default.fileExists(atPath: layout.root.path) {
             try FileManager.default.removeItem(at: layout.root); removed.append(layout.root.path)
         }
@@ -278,7 +281,7 @@ public struct Installer {
             return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: nil,
                                    note: "keychain items are kept: they belong to the default root, not \(layout.root.path)")
         }
-        return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: try tools.deleteKeychainItems(), note: nil)
+        return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: keychainItemsDeleted, note: nil)
     }
 
     // MARK: Steps

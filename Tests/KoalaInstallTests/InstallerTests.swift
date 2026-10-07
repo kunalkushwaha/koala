@@ -48,6 +48,9 @@ private final class FakeTools: InstallTools, @unchecked Sendable {
     var pulls = 0
     var failPull = false
     var keychainItems = 3
+    var keychainFailures = 0
+    var keychainSawRoot: [Bool] = []
+    var root: URL?
 
     func codesign(_ arguments: [String]) throws -> Data {
         // A signature travels with the staged directory's rename.
@@ -99,7 +102,15 @@ private final class FakeTools: InstallTools, @unchecked Sendable {
                 "catalogDigests": [String: String](), "runtimeDigestsByFamily": [String: String]()]
     }
 
-    func deleteKeychainItems() throws -> Int { calls.append("keychain"); return keychainItems }
+    func deleteKeychainItems() throws -> Int {
+        calls.append("keychain")
+        keychainSawRoot.append(root.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+        if keychainFailures > 0 {
+            keychainFailures -= 1
+            throw InstallError("INSTALL_FAILED", "cannot delete a keychain item for dev.koala.registry.v1: test")
+        }
+        return keychainItems
+    }
 }
 
 /// A manager whose start succeeds unless the running plist names a version
@@ -367,4 +378,24 @@ private struct Fixture {
     try FileManager.default.createDirectory(at: fixture.layout.root, withIntermediateDirectories: false)
     let report = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
     #expect(report.keychainItemsDeleted == 3)
+}
+
+@Test func aKeychainFailureKeepsTheDataRootSoThePurgeCanBeRepeated() async throws {
+    let fixture = try Fixture("purge-retry", defaultRoot: true); defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try FileManager.default.createDirectory(at: fixture.layout.root, withIntermediateDirectories: false)
+    let volume = fixture.layout.root.appendingPathComponent("storage/volume.ext4")
+    try FileManager.default.createDirectory(at: volume.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("v".utf8).write(to: volume)
+    fixture.tools.root = fixture.layout.root
+    fixture.tools.keychainFailures = 1
+
+    await #expect(throws: InstallError("INSTALL_FAILED", "cannot delete a keychain item for dev.koala.registry.v1: test")) {
+        try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
+    }
+    #expect(FileManager.default.fileExists(atPath: volume.path), "the data root survives a keychain failure")
+
+    let report = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
+    #expect(report.keychainItemsDeleted == 3)
+    #expect(!FileManager.default.fileExists(atPath: fixture.layout.root.path))
+    #expect(fixture.tools.keychainSawRoot == [true, true], "the keychain is purged before the data root")
 }

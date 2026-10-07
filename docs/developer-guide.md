@@ -201,7 +201,8 @@ the process where its main code runs.
 | `KoalaTransferHost` | library | C | Host-side transfer codec and `SafeHostTransfer` |
 | `KoalaSandboxSupport` | C library | W | `koala_sandbox_is_sandboxed`, a shim for a variadic libsystem_sandbox call Swift cannot make |
 | `KoalaManagerDaemon` | executable `koala-manager` | M, W | Composes every service and route; `worker --run-dir` selects worker mode |
-| `KoalaCLI` | executable `koala` | C | `KoalaCommand` (command dispatch), `Attach`, `Copy`, `Credentials` |
+| `KoalaInstall` | library | C | `system install`/`uninstall` (R02A): `InstallPayload` (`install.json` checks), `Installer` (staging, re-signing, runtime pull and import, `manager.json`, LaunchAgent, rollback), `SystemInstallTools` |
+| `KoalaCLI` | executable `koala` | C | `KoalaCommand` (command dispatch), `Attach`, `Copy`, `Credentials`, `Install` |
 | `KoalaImageExtractor` | executable `koala-image-extractor` | X | Reads an extraction plan, writes only preopened outputs |
 | `KoalaTransferHelper` | executable `koala-transfer` | T | Built from `Experiments/F08/Guest/koala-transfer.c`, the same source as the guest agent |
 | `KoalaHarness` | executable `koala-harness` | H | F01 environment report and self-test |

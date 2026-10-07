@@ -4,16 +4,55 @@
 
 ## Installation
 
-Installation: to be completed in [R02](../tasks/R02.md).
-
 Koala will be distributed as GitHub release binaries and through a Homebrew
-tap. The repository and tap names, and the install, upgrade and uninstall
-steps, are not published yet. There is no `koala system install` or
-`koala system uninstall` command yet.
+tap. Neither is published yet ([R02B](../tasks/R02B.md),
+[R02C](../tasks/R02C.md)). Once you have the release folder or the formula
+installed, run:
 
-The commands below assume Koala is already installed: the `koala` command is
-on your `PATH`, and the manager is installed as your user's launchd agent
-(`~/Library/LaunchAgents/dev.koala.manager.plist`).
+```sh
+koala system install
+```
+
+This needs an Apple silicon Mac with macOS 26 or later. Run it as your own
+user, not with `sudo`. It:
+- checks every file of the release against its `share/koala/install.json`;
+- copies the manager, network helper and image extractor into
+  `~/Library/Application Support/Koala/versions/VERSION/`, then signs them
+  for this Mac;
+- downloads the lean runtime and verifies its signature against the
+  release key;
+- writes `manager.json`, plus the launchd agent at
+  `~/Library/LaunchAgents/dev.koala.manager.plist`;
+- starts the manager.
+
+Running it again changes nothing. `koala --version` prints the release
+version.
+
+**Upgrading:** run `koala system install` from the newer release. If VMs
+are running, it refuses and nothing changes; add `--stop-vms` to stop them
+first. If the new manager does not start, the previous version is put back
+and started again. Installing an older release over data written by a newer
+one is refused.
+
+**Uninstalling:**
+
+```sh
+koala system uninstall [--stop-vms]
+```
+
+This removes the agent, the binaries and the configuration. It keeps your
+VMs, volumes, images and runtimes under
+`~/Library/Application Support/Koala` and prints their paths, so a later
+install finds them again. `--purge --yes` also deletes that folder, plus
+Koala's registry logins and secrets in your login keychain. `--purge`
+without `--yes` lists what it would delete and stops.
+
+**Files outside the Application Support folder:**
+- **Worker sockets** are in `~/.koala/run`. The path must stay short: a
+  macOS socket path is limited to 104 bytes.
+- **The manager socket** is in your temporary directory.
+
+The commands below assume Koala is installed this way.
 
 ## Start the manager
 

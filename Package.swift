@@ -174,6 +174,11 @@ let package = Package(
             dependencies: ["KoalaRelease"]
         ),
         .target(
+            name: "KoalaInstall",
+            dependencies: ["KoalaRelease"],
+            linkerSettings: [.linkedFramework("Security")]
+        ),
+        .target(
             name: "KoalaSecrets",
             dependencies: ["KoalaAPI"],
             linkerSettings: [.linkedFramework("Security")]
@@ -270,7 +275,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaCLI",
-            dependencies: ["KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaTransferHost"]
+            dependencies: ["KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaInstall", "KoalaTransferHost"]
         ),
         .target(
             name: "KoalaRuntimeUpdate",
@@ -492,6 +497,10 @@ let package = Package(
         .testTarget(
             name: "KoalaConfigurationTests",
             dependencies: ["KoalaConfiguration", "KoalaCore"]
+        ),
+        .testTarget(
+            name: "KoalaInstallTests",
+            dependencies: ["KoalaInstall"]
         ),
         .testTarget(
             name: "KoalaReleaseTests",

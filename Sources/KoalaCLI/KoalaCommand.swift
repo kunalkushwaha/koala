@@ -60,6 +60,8 @@ struct Runner {
             case "system-info": return await systemInfo()
             case "system-start": return try await systemStart()
             case "system-stop": return try await systemStop()
+            case "system-install": return await systemInstall()
+            case "system-uninstall": return await systemUninstall()
             case "config-validate": return try configValidate()
             case "image-list": return try await imageList()
             case "image-pull": return try await mutate(resource: nil) { key in
@@ -746,13 +748,18 @@ struct Runner {
 struct KoalaCommand {
     static func main() async {
         let source = installInterruptHandler()
+        if Array(CommandLine.arguments.dropFirst()) == ["--version"] {
+            emit("koala \(installedVersion())"); exit(0)
+        }
         let command: ParsedCommand
         do { command = try CLIArguments.parse(Array(CommandLine.arguments.dropFirst())) }
         catch CLIUsageError.invalid(let message) {
             say("koala: \(message)")
             say("usage: koala [--socket PATH] [--json] [--wait] [--timeout S] COMMAND\n" +
                 "  create -f FILE | list | inspect VM [--export] | start VM | stop VM | rm VM\n" +
-                "  system info | system start | system stop [--stop-vms]\n" +
+                "  system info | system start | system stop [--stop-vms] | --version\n" +
+                "  system install [--stop-vms] [--root DIR] [--registry-leaf-sha256 HEX]\n" +
+                "  system uninstall [--stop-vms] [--purge --yes] [--root DIR]\n" +
                 "  config validate -f FILE | image pull REF [--registry-login ID] | image list | image prune\n" +
                 "  runtime update VM --bundle DIGEST [--rollback] | logs VM (--execution ID | --serial) | events\n" +
                 "  exec [-it] VM -- ARGV... | run --image REF [--detach] -- ARGV... | attach EXECUTION\n" +

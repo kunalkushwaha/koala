@@ -60,8 +60,11 @@ measured inside the guest is not reported yet.
 
 Planned for v0.1 but not built yet:
 
-- **Installation, upgrade and uninstall** (`brew`, release archives,
-  `system install`/`uninstall`): [R02](../tasks/R02.md).
+- **Published releases** (the Homebrew tap and GitHub release archives):
+  [R02B](../tasks/R02B.md) and [R02C](../tasks/R02C.md). `koala system
+  install`/`uninstall` exist ([R02A](../tasks/R02A.md)). Reattaching
+  running VMs across an upgrade is not supported: an upgrade stops them
+  (`--stop-vms`).
 - **The signed catalog** (the full-profile image you can use) and published
   runtime bundles: [R01](../tasks/R01.md).
 - **A daemon settings file** (`~/Library/Application Support/Koala/config.json`)

@@ -1,0 +1,529 @@
+import Darwin
+import Foundation
+
+/// Where an installation lives (R02A). `root` holds binaries and data; the
+/// runtime root is the short private directory for worker sockets:
+/// `~/.koala/run`, because a run's `execution.sock` must fit the 104-byte
+/// `sun_path` (under the per-user temporary directory it would be 109).
+public struct InstallLayout: Sendable {
+    public static let label = "dev.koala.manager"
+    public let root: URL
+    public let plist: URL
+    public let runtimeRoot: URL
+    /// Keychain items are not namespaced by root: only the default root's
+    /// purge deletes them.
+    public let isDefaultRoot: Bool
+
+    public init(root: URL, plist: URL, runtimeRoot: URL, isDefaultRoot: Bool) {
+        self.root = root.standardizedFileURL; self.plist = plist
+        self.runtimeRoot = runtimeRoot; self.isDefaultRoot = isDefaultRoot
+    }
+
+    public static func standard(root: String?) -> InstallLayout {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let defaultRoot = home.appendingPathComponent("Library/Application Support/Koala", isDirectory: true)
+        let chosen = root.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultRoot
+        return InstallLayout(
+            root: chosen,
+            plist: home.appendingPathComponent("Library/LaunchAgents/\(label).plist"),
+            runtimeRoot: home.appendingPathComponent(".koala/run", isDirectory: true),
+            isDefaultRoot: chosen.standardizedFileURL.path == defaultRoot.standardizedFileURL.path)
+    }
+
+    /// The longest socket a run creates: `<runtimeRoot>/<run UUID>/execution.sock`.
+    public var longestSocketPath: Int { runtimeRoot.path.utf8.count + 1 + 36 + "/execution.sock".utf8.count }
+    public static let socketPathLimit = 103  // sun_path is 104 bytes, NUL-terminated
+
+    public var versions: URL { root.appendingPathComponent("versions", isDirectory: true) }
+    public func version(_ name: String) -> URL { versions.appendingPathComponent(name, isDirectory: true) }
+    public var managerConfiguration: URL { root.appendingPathComponent("manager.json") }
+    public var installState: URL { root.appendingPathComponent("install-state.json") }
+    public var downloads: URL { root.appendingPathComponent("downloads", isDirectory: true) }
+    public var logs: URL { root.appendingPathComponent("logs", isDirectory: true) }
+    /// Kept by a plain uninstall: VMs, volumes, images and runtimes.
+    public var dataRoots: [URL] { ["state", "storage", "artifacts", "scratch"].map { root.appendingPathComponent($0) } }
+}
+
+/// Host programs and stores, injected so tests can script them.
+public protocol InstallTools {
+    /// Runs `/usr/bin/codesign`; throws on a non-zero exit; returns stdout.
+    func codesign(_ arguments: [String]) throws -> Data
+    func launchctl(_ arguments: [String]) -> (status: Int32, output: String)
+    func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws
+    /// Returns the `manager.json` runtime keys (R01B import).
+    func importRuntime(release: URL, trust: [String: Data], artifactRoot: URL, stateRoot: URL) async throws -> [String: Any]
+    /// Deletes Koala's registry logins and guest secrets; returns the count.
+    func deleteKeychainItems() throws -> Int
+}
+
+public enum ManagerStopOutcome: Equatable {
+    case stopped
+    case vmsRunning([String])
+    case failed(String)
+}
+
+/// The installed manager, reached through its API (the CLI provides it).
+public protocol ManagerControl {
+    func reachable() async -> Bool
+    /// Names of VMs that are not Stopped, Failed or Deleted.
+    func liveVMs() async throws -> [String]
+    /// Kickstarts the installed job and waits for the API.
+    func start(timeoutSeconds: Int) async -> Bool
+    func stop(stopVMs: Bool) async -> ManagerStopOutcome
+}
+
+public struct InstallReport: Equatable {
+    public let version: String
+    public let previousVersion: String?
+    /// `installed`, `upgraded` (any version change) or `unchanged`.
+    public let action: String
+    public let runtimePulled: Bool
+}
+
+public struct UninstallReport: Equatable {
+    public let removed: [String]
+    public let retained: [String]
+    public let keychainItemsDeleted: Int?
+    public let note: String?
+}
+
+public struct Installer {
+    public let layout: InstallLayout
+    public let tools: InstallTools
+    public let manager: ManagerControl
+    public let progress: (String) -> Void
+    /// Readiness bound for a newly installed manager.
+    public var startTimeoutSeconds = 120
+
+    public init(layout: InstallLayout, tools: InstallTools, manager: ManagerControl,
+                progress: @escaping (String) -> Void = { _ in }) {
+        self.layout = layout; self.tools = tools; self.manager = manager; self.progress = progress
+    }
+
+    // MARK: Install
+
+    public func install(_ payload: InstallPayload, stopVMs: Bool, registryLeafSHA256: String?) async throws -> InstallReport {
+        try preflight()
+        try payload.verify()
+        // A foreign plist is refused before anything is created.
+        let existing = try currentVersion()
+        try prepareRoot()
+        let version = payload.manifest.version
+        let state = readInstallState()
+        let target = layout.version(version)
+
+        // Same version, same runtime, valid binaries: only make sure it runs.
+        if existing == version, state?.runtimeReference == payload.manifest.runtimeReference,
+           (try? verifyStaged(target, payload: payload)) != nil {
+            if await manager.reachable() { return InstallReport(version: version, previousVersion: existing,
+                                                                action: "unchanged", runtimePulled: false) }
+            guard await manager.start(timeoutSeconds: startTimeoutSeconds) else {
+                throw InstallError("INSTALL_START_FAILED", "Koala \(version) is installed but did not start; \(logTail())")
+            }
+            return InstallReport(version: version, previousVersion: existing, action: "unchanged", runtimePulled: false)
+        }
+
+        // Refuse live VMs before any work; the old manager must answer.
+        if existing != nil {
+            if !(await manager.reachable()) {
+                progress("starting the installed manager to check for running VMs")
+                guard await manager.start(timeoutSeconds: 60) else {
+                    throw InstallError("INSTALL_MANAGER_UNAVAILABLE",
+                                       "the installed manager did not start, so running VMs cannot be checked; nothing was changed")
+                }
+            }
+            let live = try await manager.liveVMs()
+            if !live.isEmpty && !stopVMs {
+                throw InstallError("INSTALL_VMS_RUNNING",
+                                   "VMs are running (\(live.joined(separator: ", "))); use --stop-vms to stop them")
+            }
+        }
+
+        // Stage binaries and download the runtime while the old version serves.
+        let staged = try stage(payload)
+        var published = false
+        defer { if !published { try? FileManager.default.removeItem(at: staged) } }
+        let trust = payload.manifest.trust.compactMapValues { Data(base64Encoded: $0) }
+        let oldConfiguration = try? InstallPayload.readRegularFile(layout.managerConfiguration)
+        let oldObject = oldConfiguration.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        // Only an explicit pin applies to the runtime pull: a pin kept in
+        // manager.json is the user's setting for image pulls.
+        let pin = registryLeafSHA256
+        var download: URL?
+        if state?.runtimeReference != payload.manifest.runtimeReference || state?.runtime == nil {
+            try directory(layout.downloads)
+            let output = layout.downloads.appendingPathComponent(UUID().uuidString.lowercased())
+            progress("pulling the runtime \(payload.manifest.runtimeReference)")
+            do {
+                try await tools.pullRuntime(reference: payload.manifest.runtimeReference, trust: trust,
+                                            pinnedLeafSHA256: pin, output: output)
+            } catch {
+                try? FileManager.default.removeItem(at: output)
+                throw InstallError("INSTALL_RUNTIME_FAILED", "the runtime could not be pulled and verified: \(error)")
+            }
+            download = output
+        }
+        defer { if let download { try? FileManager.default.removeItem(at: download) } }
+
+        // From here the running installation changes.
+        if existing != nil {
+            switch await manager.stop(stopVMs: stopVMs) {
+            case .stopped: break
+            case .vmsRunning(let names):
+                throw InstallError("INSTALL_VMS_RUNNING",
+                                   "VMs are running (\(names.joined(separator: ", "))); use --stop-vms to stop them")
+            case .failed(let reason):
+                throw InstallError("INSTALL_MANAGER_UNAVAILABLE", "the installed manager did not stop: \(reason)")
+            }
+        }
+        await unload()
+        let oldPlist = try? Data(contentsOf: layout.plist)
+        try replace(target, with: staged)
+        published = true
+
+        var runtime = state?.runtime ?? [:]
+        if let download {
+            for data in layout.dataRoots { try directory(data) }
+            do {
+                runtime = try await tools.importRuntime(release: download, trust: trust,
+                                                        artifactRoot: layout.root.appendingPathComponent("artifacts"),
+                                                        stateRoot: layout.root.appendingPathComponent("state"))
+            } catch {
+                try await rollback(oldPlist: oldPlist, oldConfiguration: oldConfiguration,
+                                   failedVersion: version, previous: existing)
+                throw InstallError("INSTALL_RUNTIME_FAILED", "the runtime could not be imported: \(error)")
+            }
+        }
+
+        let configuration = try renderConfiguration(version: version, runtime: runtime, previous: oldObject,
+                                                    registryLeafSHA256: registryLeafSHA256)
+        try writeAtomically(configuration, to: layout.managerConfiguration, mode: 0o600)
+        try writeAtomically(try renderPlist(version: version), to: layout.plist, mode: 0o644)
+        let (status, output) = await bootstrap()
+        let started = status == 0 ? await manager.start(timeoutSeconds: startTimeoutSeconds) : false
+        guard started else {
+            let reason = status == 0 ? "the manager did not become ready; \(logTail())"
+                                     : "launchctl bootstrap failed: \(output)"
+            let restored = try await rollback(oldPlist: oldPlist, oldConfiguration: oldConfiguration,
+                                              failedVersion: version, previous: existing)
+            throw InstallError("INSTALL_START_FAILED", "Koala \(version) did not start (\(reason)); " +
+                               (restored ? "Koala \(existing ?? "") is running again" : "nothing is running"))
+        }
+
+        try writeInstallState(InstallState(version: version, runtimeReference: payload.manifest.runtimeReference,
+                                           runtime: runtime))
+        prune(keep: [version, existing].compactMap { $0 })
+        return InstallReport(version: version, previousVersion: existing,
+                             action: existing == nil ? "installed" : (existing == version ? "unchanged" : "upgraded"),
+                             runtimePulled: download != nil)
+    }
+
+    /// Puts the previous plist and configuration back and starts them.
+    /// Returns whether a previous version is running again.
+    @discardableResult
+    func rollback(oldPlist: Data?, oldConfiguration: Data?, failedVersion: String, previous: String?) async throws -> Bool {
+        await unload()
+        if let oldConfiguration { try writeAtomically(oldConfiguration, to: layout.managerConfiguration, mode: 0o600) }
+        else { try? FileManager.default.removeItem(at: layout.managerConfiguration) }
+        if previous != failedVersion { try? FileManager.default.removeItem(at: layout.version(failedVersion)) }
+        guard let oldPlist else { try? FileManager.default.removeItem(at: layout.plist); return false }
+        try writeAtomically(oldPlist, to: layout.plist, mode: 0o644)
+        guard await bootstrap().status == 0 else { return false }
+        return await manager.start(timeoutSeconds: 60)
+    }
+
+    // MARK: Uninstall
+
+    public func uninstall(stopVMs: Bool, purge: Bool, confirmed: Bool) async throws -> UninstallReport {
+        guard geteuid() != 0 else { throw InstallError("INSTALL_UNSUPPORTED_HOST", "run as your user, not root") }
+        if purge && !confirmed {
+            var doomed = [layout.root.path]
+            if layout.isDefaultRoot { doomed.append("Koala registry logins and guest secrets in the login keychain") }
+            throw InstallError("INSTALL_PURGE_NEEDS_YES",
+                               "--purge deletes \(doomed.joined(separator: " and ")); add --yes to confirm")
+        }
+        let existing = try currentVersion()
+        if existing != nil || FileManager.default.fileExists(atPath: layout.plist.path) {
+            if !(await manager.reachable()) {
+                guard await manager.start(timeoutSeconds: 60) else {
+                    throw InstallError("INSTALL_MANAGER_UNAVAILABLE",
+                                       "the installed manager did not start, so running VMs cannot be stopped; nothing was changed")
+                }
+            }
+            switch await manager.stop(stopVMs: stopVMs) {
+            case .stopped: break
+            case .vmsRunning(let names):
+                throw InstallError("INSTALL_VMS_RUNNING",
+                                   "VMs are running (\(names.joined(separator: ", "))); use --stop-vms to stop them")
+            case .failed(let reason):
+                throw InstallError("INSTALL_MANAGER_UNAVAILABLE", "the manager did not stop: \(reason)")
+            }
+            await unload()
+        }
+        var removed: [String] = []
+        for url in [layout.plist, layout.versions, layout.downloads, layout.managerConfiguration,
+                    layout.installState, layout.logs, layout.runtimeRoot]
+        where FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url); removed.append(url.path)
+        }
+        rmdir(layout.runtimeRoot.deletingLastPathComponent().path)  // only if empty
+        guard purge else {
+            let retained = layout.dataRoots.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
+            return UninstallReport(removed: removed, retained: retained, keychainItemsDeleted: nil, note: nil)
+        }
+        if FileManager.default.fileExists(atPath: layout.root.path) {
+            try FileManager.default.removeItem(at: layout.root); removed.append(layout.root.path)
+        }
+        guard layout.isDefaultRoot else {
+            return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: nil,
+                                   note: "keychain items are kept: they belong to the default root, not \(layout.root.path)")
+        }
+        return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: try tools.deleteKeychainItems(), note: nil)
+    }
+
+    // MARK: Steps
+
+    var jobTarget: String { "gui/\(getuid())/\(InstallLayout.label)" }
+
+    /// `bootout` returns before launchd has removed the job; a bootstrap in
+    /// that window fails with EIO (5). Wait up to 10 s for the job to go.
+    func unload() async {
+        _ = tools.launchctl(["bootout", jobTarget])
+        for _ in 0..<40 {
+            if tools.launchctl(["print", jobTarget]).status != 0 { return }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    /// Bootstraps the plist, retrying a transient failure up to three times.
+    func bootstrap() async -> (status: Int32, output: String) {
+        var result = tools.launchctl(["bootstrap", "gui/\(getuid())", layout.plist.path])
+        for _ in 0..<2 where result.status != 0 {
+            try? await Task.sleep(for: .seconds(1))
+            result = tools.launchctl(["bootstrap", "gui/\(getuid())", layout.plist.path])
+        }
+        return result
+    }
+
+    func preflight() throws {
+        guard geteuid() != 0 else { throw InstallError("INSTALL_UNSUPPORTED_HOST", "run as your user, not root") }
+        #if !arch(arm64)
+        throw InstallError("INSTALL_UNSUPPORTED_HOST", "Koala needs an Apple silicon Mac")
+        #endif
+        guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 else {
+            throw InstallError("INSTALL_UNSUPPORTED_HOST", "Koala needs macOS 26 or later")
+        }
+        guard layout.longestSocketPath <= InstallLayout.socketPathLimit else {
+            throw InstallError("INSTALL_UNSUPPORTED_HOST",
+                               "worker sockets under \(layout.runtimeRoot.path) would exceed the 104-byte socket path limit")
+        }
+    }
+
+    /// The root is created owner-only, or must already be owner-only.
+    func prepareRoot() throws {
+        var status = stat()
+        if lstat(layout.root.path, &status) == 0 {
+            guard status.st_mode & S_IFMT == S_IFDIR, status.st_uid == geteuid(), status.st_mode & 0o077 == 0 else {
+                throw InstallError("INSTALL_ROOT_UNSAFE",
+                                   "\(layout.root.path) must be a directory owned by you with mode 0700")
+            }
+        } else {
+            guard mkdir(layout.root.path, 0o700) == 0 else {
+                throw InstallError("INSTALL_ROOT_UNSAFE", "cannot create \(layout.root.path): errno \(errno)")
+            }
+        }
+    }
+
+    /// The installed version named by the plist, nil when there is no
+    /// plist; a plist this layout doesn't own is refused.
+    func currentVersion() throws -> String? {
+        var status = stat()
+        guard lstat(layout.plist.path, &status) == 0 else { return nil }
+        let foreign = InstallError("INSTALL_FOREIGN_INSTALLATION",
+                                   "\(layout.plist.path) does not belong to an installation in \(layout.root.path); " +
+                                   "remove it, or use the --root it was installed with")
+        guard status.st_mode & S_IFMT == S_IFREG, let data = FileManager.default.contents(atPath: layout.plist.path),
+              let object = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              object["Label"] as? String == InstallLayout.label,
+              let arguments = object["ProgramArguments"] as? [String], arguments.count == 3,
+              arguments[1] == "--config", arguments[2] == layout.managerConfiguration.path else { throw foreign }
+        let prefix = layout.versions.path + "/"
+        guard arguments[0].hasPrefix(prefix) else { throw foreign }
+        let rest = arguments[0].dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard rest.count == 2, rest[1] == "koala-manager", InstallManifest.validVersion(String(rest[0])) else { throw foreign }
+        return String(rest[0])
+    }
+
+    /// Copies the manager, helper and extractor into `<version>.partial`,
+    /// re-signs them ad hoc and checks the result.
+    func stage(_ payload: InstallPayload) throws -> URL {
+        try directory(layout.versions)
+        let partial = layout.versions.appendingPathComponent(payload.manifest.version + ".partial", isDirectory: true)
+        try? FileManager.default.removeItem(at: partial)
+        try directory(partial)
+        do {
+            for source in [InstallPayload.manager, InstallPayload.networkHelper, InstallPayload.extractorApp] {
+                let destination = partial.appendingPathComponent(URL(fileURLWithPath: source).lastPathComponent)
+                try FileManager.default.copyItem(at: payload.url(source), to: destination)
+            }
+            for signing in signings(partial, payload: payload) {
+                progress("signing \(signing.path.lastPathComponent)")
+                var arguments = ["--force", "--sign", "-", "--timestamp=none", "--identifier", signing.identifier]
+                if let entitlements = signing.entitlements { arguments += ["--entitlements", entitlements.path] }
+                _ = try tools.codesign(arguments + [signing.path.path])
+            }
+            try verifyStaged(partial, payload: payload)
+        } catch {
+            try? FileManager.default.removeItem(at: partial)
+            if let error = error as? InstallError { throw error }
+            throw InstallError("INSTALL_SIGNING_FAILED", "staging the binaries failed: \(error)")
+        }
+        return partial
+    }
+
+    struct Signing { let path: URL; let identifier: String; let entitlements: URL? }
+
+    func signings(_ directory: URL, payload: InstallPayload) -> [Signing] {
+        [Signing(path: directory.appendingPathComponent("koala-manager"), identifier: InstallLayout.label,
+                 entitlements: payload.url(InstallPayload.workerEntitlements)),
+         Signing(path: directory.appendingPathComponent("koala-net"), identifier: "dev.koala.network-helper",
+                 entitlements: nil),
+         Signing(path: directory.appendingPathComponent("KoalaImageExtractor.app"), identifier: "dev.koala.image-extractor",
+                 entitlements: payload.url(InstallPayload.extractorEntitlements))]
+    }
+
+    /// Strict signature validity, and exactly the payload's entitlements.
+    func verifyStaged(_ directory: URL, payload: InstallPayload) throws {
+        for signing in signings(directory, payload: payload) {
+            do {
+                _ = try tools.codesign(["--verify", "--strict", signing.path.path])
+                let shown = try tools.codesign(["--display", "--entitlements", "-", "--xml", signing.path.path])
+                let observed = shown.isEmpty ? [:]
+                    : (try PropertyListSerialization.propertyList(from: shown, format: nil) as? NSDictionary) ?? [:]
+                let expected = try signing.entitlements.map {
+                    try PropertyListSerialization.propertyList(from: Data(contentsOf: $0), format: nil) as? NSDictionary ?? [:]
+                } ?? [:]
+                guard observed.isEqual(expected) else {
+                    throw InstallError("INSTALL_SIGNING_FAILED",
+                                       "\(signing.path.lastPathComponent) does not carry the expected entitlements")
+                }
+            } catch let error as InstallError { throw error }
+            catch { throw InstallError("INSTALL_SIGNING_FAILED", "\(signing.path.lastPathComponent): \(error)") }
+        }
+    }
+
+    func replace(_ target: URL, with staged: URL) throws {
+        if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+        guard rename(staged.path, target.path) == 0 else {
+            throw InstallError("INSTALL_FAILED", "cannot publish \(target.path): errno \(errno)")
+        }
+    }
+
+    func renderConfiguration(version: String, runtime: [String: Any], previous: [String: Any]?,
+                             registryLeafSHA256: String?) throws -> Data {
+        let binaries = layout.version(version)
+        try directory(layout.runtimeRoot.deletingLastPathComponent())
+        try directory(layout.runtimeRoot)
+        for data in layout.dataRoots { try directory(data) }
+        try directory(layout.logs)
+        var object: [String: Any] = [
+            "schemaVersion": 1,
+            "stateRoot": layout.root.appendingPathComponent("state").path,
+            "storageRoot": layout.root.appendingPathComponent("storage").path,
+            "artifactRoot": layout.root.appendingPathComponent("artifacts").path,
+            "scratchRoot": layout.root.appendingPathComponent("scratch").path,
+            "runtimeRoot": layout.runtimeRoot.path,
+            "workerCodeIdentifier": InstallLayout.label,
+            "imageExtractor": binaries.appendingPathComponent("KoalaImageExtractor.app/Contents/MacOS/koala-image-extractor").path,
+            "networkHelper": binaries.appendingPathComponent("koala-net").path,
+        ]
+        for key in ["logs", "maximumActiveConnections", "registryLeafSHA256"] {
+            if let value = previous?[key] { object[key] = value }
+        }
+        if let registryLeafSHA256 { object["registryLeafSHA256"] = registryLeafSHA256 }
+        object.merge(runtime) { _, new in new }
+        return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    func renderPlist(version: String) throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: [
+            "Label": InstallLayout.label,
+            "ProgramArguments": [layout.version(version).appendingPathComponent("koala-manager").path,
+                                 "--config", layout.managerConfiguration.path],
+            "RunAtLoad": false, "KeepAlive": false, "AbandonProcessGroup": true,
+            "ProcessType": "Interactive",
+            "StandardErrorPath": layout.logs.appendingPathComponent("manager.log").path,
+        ] as [String: Any], format: .xml, options: 0)
+    }
+
+    func logTail() -> String {
+        guard let data = try? Data(contentsOf: layout.logs.appendingPathComponent("manager.log")) else {
+            return "no manager log"
+        }
+        let lines = String(decoding: data.suffix(2_048), as: UTF8.self).split(separator: "\n").suffix(3)
+        return "manager log: " + lines.joined(separator: " | ")
+    }
+
+    func prune(keep: [String]) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: layout.versions.path) else { return }
+        for name in names where !keep.contains(name) {
+            try? FileManager.default.removeItem(at: layout.versions.appendingPathComponent(name))
+        }
+    }
+
+    // MARK: State and files
+
+    struct InstallState { let version: String; let runtimeReference: String; let runtime: [String: Any]? }
+
+    func readInstallState() -> InstallState? {
+        guard let data = try? InstallPayload.readRegularFile(layout.installState),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = object["version"] as? String, let reference = object["runtimeReference"] as? String else {
+            return nil
+        }
+        return InstallState(version: version, runtimeReference: reference, runtime: object["runtime"] as? [String: Any])
+    }
+
+    func writeInstallState(_ state: InstallState) throws {
+        let object: [String: Any] = ["version": state.version, "runtimeReference": state.runtimeReference,
+                                     "runtime": state.runtime ?? [:]]
+        try writeAtomically(try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+                            to: layout.installState, mode: 0o600)
+    }
+
+    func directory(_ url: URL) throws {
+        guard mkdir(url.path, 0o700) == 0 || errno == EEXIST else {
+            throw InstallError("INSTALL_FAILED", "cannot create \(url.path): errno \(errno)")
+        }
+        var status = stat()
+        guard lstat(url.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR, status.st_uid == geteuid() else {
+            throw InstallError("INSTALL_ROOT_UNSAFE", "\(url.path) is not a directory owned by you")
+        }
+    }
+
+    /// A temporary sibling, fsynced, then renamed over the destination.
+    func writeAtomically(_ data: Data, to url: URL, mode: mode_t) throws {
+        let parent = url.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: parent.path) {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o755])
+        }
+        let temporary = parent.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString.lowercased())")
+        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
+        guard descriptor >= 0 else { throw InstallError("INSTALL_FAILED", "cannot write \(url.path): errno \(errno)") }
+        var failed = fchmod(descriptor, mode) != 0
+        data.withUnsafeBytes { buffer in
+            var offset = 0
+            while !failed && offset < buffer.count {
+                let written = write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
+                if written <= 0 { failed = true } else { offset += written }
+            }
+        }
+        failed = failed || fsync(descriptor) != 0
+        close(descriptor)
+        guard !failed, rename(temporary.path, url.path) == 0 else {
+            unlink(temporary.path)
+            throw InstallError("INSTALL_FAILED", "cannot write \(url.path): errno \(errno)")
+        }
+    }
+}

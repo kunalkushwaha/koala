@@ -282,6 +282,11 @@ public struct ParsedCommand: Equatable, Sendable {
     public var username: String?
     public var passwordStdin = false
     public var valueStdin = false
+    /// `system install|uninstall` (R02A).
+    public var root: String?
+    public var registryLeafSHA256: String?
+    public var purge = false
+    public var yes = false
 }
 
 /// W09A3: the server's shapes for registries and secret names, checked
@@ -423,7 +428,7 @@ public enum CLIUsageError: Error, Equatable {
 public enum CLIArguments {
     public static let verbs: Set<String> = [
         "create", "list", "inspect", "start", "stop", "rm",
-        "system-info", "system-start", "system-stop", "config-validate",
+        "system-info", "system-start", "system-stop", "system-install", "system-uninstall", "config-validate",
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
@@ -481,6 +486,10 @@ public enum CLIArguments {
             case "--transfer-helper": command.transferHelper = try next()
             case "-f", "--file": command.file = try next()
             case "--stop-vms": command.stopVMs = true
+            case "--root": command.root = try next()
+            case "--registry-leaf-sha256": command.registryLeafSHA256 = try next()
+            case "--purge": command.purge = true
+            case "--yes": command.yes = true
             case "--export": command.export = true
             case "--bundle": command.bundle = try next()
             case "--rollback": command.rollback = true
@@ -541,7 +550,8 @@ public enum CLIArguments {
             _ = try command.mounts.map(FlagSpec.mount)
         case "config-validate":
             try require(count == 0 && command.file != nil, "config validate -f FILE")
-        case "list", "system-info", "system-start", "system-stop", "image-list", "image-prune":
+        case "list", "system-info", "system-start", "system-stop", "system-install", "system-uninstall",
+             "image-list", "image-prune":
             try require(count == 0, "\(verb.replacingOccurrences(of: "-", with: " ")) takes no argument")
         case "image-pull":
             try require(count == 1, "image pull REFERENCE")
@@ -599,7 +609,18 @@ public enum CLIArguments {
         default:
             try require(count == 1, "\(verb) VM")
         }
-        try require(!command.stopVMs || verb == "system-stop", "--stop-vms applies to system stop")
+        try require(!command.stopVMs || ["system-stop", "system-install", "system-uninstall"].contains(verb),
+                    "--stop-vms applies to system stop, install and uninstall")
+        try require(command.root == nil || ["system-install", "system-uninstall"].contains(verb),
+                    "--root applies to system install and uninstall")
+        try require(command.registryLeafSHA256 == nil || verb == "system-install",
+                    "--registry-leaf-sha256 applies to system install")
+        try require((!command.purge && !command.yes) || verb == "system-uninstall",
+                    "--purge and --yes apply to system uninstall")
+        try require(command.root.map { $0.hasPrefix("/") } ?? true, "--root takes an absolute path")
+        try require(command.registryLeafSHA256.map { $0.utf8.count == 64 && $0.utf8.allSatisfy {
+                        (48...57).contains($0) || (97...102).contains($0) } } ?? true,
+                    "--registry-leaf-sha256 takes 64 lowercase hex digits")
         try require(!command.export || verb == "inspect", "--export applies to inspect")
         try require(!command.rollback || verb == "runtime-update", "--rollback applies to runtime update")
         let creationFlags: [Any?] = [command.image, command.catalog, command.profile, command.mode,
@@ -642,7 +663,7 @@ public enum CLIArguments {
 
     static func usage() -> CLIUsageError {
         .invalid("expected a command: create, list, inspect, start, stop, rm, run, exec, attach, " +
-                 "execution inspect|cancel, cp, console, stats, registry login|logout, secret set|inspect|rm, volume create|list|rm, system info|start|stop, " +
+                 "execution inspect|cancel, cp, console, stats, registry login|logout, secret set|inspect|rm, volume create|list|rm, system info|start|stop|install|uninstall, " +
                  "config validate, image pull|list|prune, runtime update, logs, events")
     }
 }

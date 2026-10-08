@@ -54,13 +54,13 @@ import Testing
 
     // Warm up with the seeds and 500 mutated inputs (allocator pools and the
     // ASan quarantine fill here), then take the baselines the oracles use.
-    for input in seeds { _ = outcome(target, input) }
+    for input in seeds { _ = autoreleasepool { outcome(target, input) } }
     var warmup = Mutator(random: SplitMix64(seed: seed ^ 0x5741524D), maximumBytes: 1 << 20)
     for _ in 0..<500 {
         let input = warmup.mutate(seeds[Int(warmup.random.next() % UInt64(seeds.count))], other: seeds[0])
         try input.write(to: current)
         watchdog.arm(deadline, label: "\(name) warm-up")
-        _ = outcome(target, input)
+        _ = autoreleasepool { outcome(target, input) }
         watchdog.disarm()
     }
     let baselineRSS = Oracles.residentBytes()
@@ -75,8 +75,12 @@ import Testing
         try input.write(to: current)
         watchdog.arm(deadline, label: "\(name) input \(inputs)")
         let begin = Date()
-        let first = outcome(target, input)
-        let second = outcome(target, input)
+        // S02A3: one autorelease pool per call. Foundation's parsers return
+        // autoreleased objects; this loop never returns to a run loop, so
+        // without a pool they pile up and read as memory growth. Production
+        // drains per task or dispatch block (measured in S02A3).
+        let first = autoreleasepool { outcome(target, input) }
+        let second = autoreleasepool { outcome(target, input) }
         slowest = max(slowest, Date().timeIntervalSince(begin) / 2)
         watchdog.disarm()
         inputs += 1

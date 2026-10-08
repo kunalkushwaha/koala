@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # C13B: draws Koala's mascot from simple shapes as braille dots.
-#   koala-mascot.py WIDTH HEIGHT   (pixels; the shipped one is 60 60)
+#   koala-mascot.py WIDTH HEIGHT   (pixels; the shipped one is 48 48)
 import math, sys
 W, H = int(sys.argv[1]), int(sys.argv[2])   # pixels; braille cell = 2x4
 img = [[0]*W for _ in range(H)]

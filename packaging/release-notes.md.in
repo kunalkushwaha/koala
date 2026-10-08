@@ -8,7 +8,7 @@ Apple silicon Macs. Its security proofs are not complete:
 - The isolation and density acceptance checks (S03, S04, R03) are not done.
 
 Use it with workloads and on machines you trust.
-
+@CHANGES@
 ## What's included
 
 - The `koala` CLI, the per-user manager, the network helper and the image

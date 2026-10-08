@@ -83,6 +83,9 @@ KEY_ID="$(python3 -c 'import json,sys;print(next(iter(json.load(open(sys.argv[1]
 FINGERPRINT="$(python3 -c 'import base64,hashlib,json,sys;print(hashlib.sha256(base64.b64decode(next(iter(json.load(open(sys.argv[1])).values())))).hexdigest())' "$TRUST")"
 python3 "$SCRIPT_DIR/release_payload.py" render "$ROOT/packaging/homebrew/koala.rb.in" "$OUTPUT/koala.rb" \
   "VERSION=$VERSION" "SHA256=$SHA" "RELEASE_REPO=$RELEASE_REPO"
+# What changed in this version, from packaging/changes/V.md when it exists.
+CHANGES=""
+[[ -f "$ROOT/packaging/changes/$VERSION.md" ]] && CHANGES=$'\n'"$(cat "$ROOT/packaging/changes/$VERSION.md")"$'\n'
 python3 "$SCRIPT_DIR/release_payload.py" render "$ROOT/packaging/release-notes.md.in" "$OUTPUT/RELEASE_NOTES.md" \
-  "VERSION=$VERSION" "SHA256=$SHA" "TAP=$TAP" "RUNTIME_REFERENCE=$REFERENCE" "KEY_ID=$KEY_ID" "KEY_FINGERPRINT=$FINGERPRINT"
+  "CHANGES=$CHANGES" "VERSION=$VERSION" "SHA256=$SHA" "TAP=$TAP" "RUNTIME_REFERENCE=$REFERENCE" "KEY_ID=$KEY_ID" "KEY_FINGERPRINT=$FINGERPRINT"
 printf '%s\n' "$ARCHIVE"

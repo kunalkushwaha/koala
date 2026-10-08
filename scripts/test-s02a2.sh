@@ -28,7 +28,7 @@ trap cleanup EXIT
 
 { sw_vers; swift --version 2>&1; git rev-parse HEAD; git status --short; } >"$E/toolchain.txt" 2>&1
 bash scripts/package-release.sh --version "$VERSION" --runtime-reference "$REFERENCE" \
-  --trust packaging/trust/koala-release-1.json --release-repo kunalkushwaha/koala-releases \
+  --trust packaging/trust/koala-release-1.json --release-repo kunalkushwaha/homebrew-koala \
   --tap kunalkushwaha/koala --output "$OUT" >"$E/package.txt" 2>&1
 mkdir -p "$INSTALL_ROOT/payload"
 tar -xzf "$OUT/koala-$VERSION-darwin-arm64.tar.gz" -C "$INSTALL_ROOT/payload"

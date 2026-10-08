@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R02F: export the user guide for the public koala-releases repository.
+"""R02F: export the user guide for the public repository (homebrew-koala since R02I).
 
   export-user-guide.py SOURCE DEST --version V
 
@@ -79,7 +79,7 @@ def main():
     pages = {path.name: export_page(path.read_text()) for path in files}
     first, _, rest = pages["README.md"].partition("\n")
     pages["README.md"] = (f"{first}\n\nThis guide matches Koala {args.version}. The latest release is on the "
-                          "[releases page](https://github.com/kunalkushwaha/koala-releases/releases).\n" + rest)
+                          "[releases page](https://github.com/kunalkushwaha/homebrew-koala/releases).\n" + rest)
     image_dir = args.source / "images"
     images = {p.name for p in image_dir.glob("*.svg")} if image_dir.is_dir() else set()
     problems = check(pages, images)

@@ -44,9 +44,9 @@ def main():
             and plist["ProgramArguments"][1] == "--config", f"the plist's shape: {plist}")
     manager = json.loads((evidence / "manager.json").read_text())
     require(manager["runtimeRoot"].endswith("/.koala/run") and manager["defaultRuntimeDigests"].get("lean", "").startswith("sha256:")
-            and manager["networkHelper"].endswith("/versions/0.0.1-r02a/koala-net"), f"manager.json: {manager}")
+            and manager["networkHelper"].endswith("/versions/0.0.1-r02a/KoalaNet.app/Contents/MacOS/koala-net"), f"manager.json: {manager}")
     for item, identifier, entitled in [("koala-manager", "dev.koala.manager", "com.apple.security.virtualization"),
-                                       ("koala-net", "dev.koala.network-helper", None),
+                                       ("KoalaNet.app", "dev.koala.network-helper", "com.apple.security.network.server"),  # C06A
                                        ("KoalaImageExtractor.app", "dev.koala.image-extractor", "<dict>")]:
         signed = text(f"sign-{item}.txt")
         require("verify-ok" in signed and f"Identifier={identifier}" in signed
@@ -86,7 +86,7 @@ def main():
 
     # AC4: a damaged payload changes nothing.
     require(code("install-d") == "1" and "INSTALL_PAYLOAD_INVALID" in both("install-d")
-            and "libexec/koala/koala-net" in both("install-d"), f"damaged payload refused: {both('install-d')}")
+            and "libexec/koala/KoalaNet.app/Contents/MacOS/koala-net" in both("install-d"), f"damaged payload refused: {both('install-d')}")
     require(state("install-d") == c, "nothing changed after the damaged payload")
 
     # AC3: a newer state schema: no manager can start, so the downgrade is refused unchanged.

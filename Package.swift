@@ -227,7 +227,7 @@ let package = Package(
         ),
         .target(
             name: "KoalaNetwork",
-            dependencies: ["KoalaConfiguration", "KoalaCore"]
+            dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaSandboxSupport"]
         ),
         .target(
             name: "KoalaWorker",
@@ -336,7 +336,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaNetworkFixture",
-            dependencies: ["KoalaNetwork", "KoalaConfiguration"]
+            dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSandboxSupport"]
         ),
         .executableTarget(
             name: "KoalaWorkerFixture",

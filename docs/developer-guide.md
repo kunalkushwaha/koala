@@ -82,7 +82,7 @@ koala (CLI) ──HTTP/1.1 over a Unix socket──▶ koala-manager (launchd ag
 | CLI | `koala` | the user | `--socket PATH` overrides the default socket |
 | Manager | `koala-manager --config PATH` | launchd job `dev.koala.manager` | Owns state and every helper; serves the API |
 | Worker | `koala-manager worker --run-dir DIR` | the manager, through `/usr/bin/sandbox-exec -f DIR/sandbox.sb` | Same signed executable as the manager; one per running VM |
-| Network helper | `koala-net --production --packet-fd 3 --lifecycle-fd 4` | the manager | Go; one per VM session |
+| Network helper | `KoalaNet.app/Contents/MacOS/koala-net --production --packet-fd 3 --lifecycle-fd 4` | the manager | Go; one per VM session; App Sandbox (C06A) |
 | Image extractor | `KoalaImageExtractor.app/Contents/MacOS/koala-image-extractor` | the manager | App Sandbox; no network or Keychain |
 | Host copy helper | `koala-transfer` | the CLI (`koala cp`) | Found beside the real path of `koala`, or `--transfer-helper` |
 
@@ -293,8 +293,11 @@ needs `com.apple.security.virtualization` on the process that runs VMs:
 codesign --force --sign - --identifier dev.koala.manager \
   --entitlements config/koala-worker.entitlements "$RUN/koala-manager"
 
-# Network helper.
-codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+# Network helper (C06A): the provider refuses a helper that is not App
+# Sandboxed, which needs a bundle. This moves the binary into KoalaNet.app
+# and signs it with Configuration/koala-net.entitlements.
+bash scripts/koala-net-app.sh "$RUN/koala-net" "$RUN/KoalaNet.app"
+# The manager config's networkHelper is "$RUN/KoalaNet.app/Contents/MacOS/koala-net".
 
 # Image extractor: wrapped in KoalaImageExtractor.app with an Info.plist
 # (CFBundleIdentifier dev.koala.image-extractor), then signed with App Sandbox.

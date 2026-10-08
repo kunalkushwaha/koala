@@ -48,7 +48,8 @@ codesign --force --sign - --identifier dev.koala.manager \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
 codesign --force --sign - --identifier dev.koala.job-volume-success-fixture \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$FIXTURE"
-codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app"
 codesign -d --entitlements :- "$MANAGER" >"$EVIDENCE/manager-entitlements.plist" 2>/dev/null
 APP="$RUN/KoalaImageExtractor.app"; mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
@@ -97,7 +98,7 @@ PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 
 # The test installation (R02 owns real installation), with the helper.
-python3 - "$RUN/manager.json" "$RUN/koala-net" <<'PY'
+python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" <<'PY'
 import json, sys
 config = json.load(open(sys.argv[1]))
 config["networkHelper"] = sys.argv[2]
@@ -150,7 +151,7 @@ exec_in() {  # NAME VM RUN SCRIPT
 }
 manager_pid() { pgrep -f -- "$MANAGER --config" | head -1; }
 
-helpers() { { pgrep -f -- "$RUN/koala-net --production" || true; } | sort -n | tr "\n" " "; }
+helpers() { { pgrep -f -- "$RUN/KoalaNet.app/Contents/MacOS/koala-net --production" || true; } | sort -n | tr "\n" " "; }
 guest_httpd() { echo "/bin/busybox mkdir -p /tmp/w && echo $1-8080 >/tmp/w/index.html && exec /bin/busybox httpd -f -p 8080 -h /tmp/w"; }
 vm_doc() {  # NAME NETWORK_JSON: a service VM running the guest services
   python3 - "$RUN/$1.json" "$1" "$REGISTRY" "$2" "$(guest_httpd "$1")" <<'PY'
@@ -171,7 +172,12 @@ wait_state() {  # VM STATE SECONDS
 probe() {  # NAME VM SCRIPT: exit code and output into probes/
   local vm="$2" run
   run="$("$KOALA" --socket "$SOCK" inspect --json "$vm" | python3 -c 'import json,sys;print(json.load(sys.stdin)["currentRunId"])')"
-  exec_in "probe-$1" "$(cat "$RUN/id-$vm")" "$run" "$3"
+  # A retryable 409: the previous probe's execution is still finishing.
+  for _ in $(seq 20); do
+    exec_in "probe-$1" "$(cat "$RUN/id-$vm")" "$run" "$3"
+    grep -q '"retryable":true' "$EVIDENCE/api/probe-$1.json" 2>/dev/null || break
+    sleep 0.5
+  done
   local id; id="$(jf "$EVIDENCE/api/probe-$1.json" '["executionId"]' 2>/dev/null || true)"
   if [[ -z "$id" ]]; then echo "no-exec" >"$EVIDENCE/probes/$1.exit"; return; fi
   wait_exec "probe-$1-result" "$id"
@@ -185,7 +191,7 @@ probe() {  # NAME VM SCRIPT: exit code and output into probes/
 }
 vm_id() { "$KOALA" --socket "$SOCK" inspect --json "$1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])'; }
 run_of() { "$KOALA" --socket "$SOCK" inspect --json "$1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["currentRunId"] or "")'; }
-NP=/usr/local/bin/koala-netprobe
+NP=/run/koala-control/usr/local/bin/koala-netprobe  # W01F: Koala's tools are on the control root
 BB=/bin/busybox
 GUEST_MAC=5a:94:ef:e4:0c:ee
 

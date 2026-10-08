@@ -46,7 +46,8 @@ MANAGER="$RUN/koala-manager"; KOALA="$RUN/koala"; TOOL="$RUN/koala-runtime"
 cp "$REL/koala-manager" "$MANAGER"; cp "$REL/koala" "$KOALA"; cp "$REL/koala-runtime" "$TOOL"
 codesign --force --sign - --identifier dev.koala.manager --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
 codesign --force --sign - --identifier dev.koala.runtime-tool "$TOOL"
-codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app"
 APP="$RUN/KoalaImageExtractor.app"; mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
 cat >"$APP/Contents/Info.plist" <<'PLIST'
@@ -117,7 +118,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/oci_registry_fixture.py" --cert "
 REGISTRY_PID=$!
 for _ in $(seq 100); do [[ -f "$RUN/registry.json" ]] && break; sleep 0.1; done
 REGISTRY="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["registry"])' "$RUN/registry.json")"
-python3 - "$EVIDENCE/cases/import.out" "$RUN" "$SOCK" "$APP/Contents/MacOS/koala-image-extractor" "$CERT_SHA" "$RUN/koala-net" "$RUN/manager.json" <<'PY'
+python3 - "$EVIDENCE/cases/import.out" "$RUN" "$SOCK" "$APP/Contents/MacOS/koala-image-extractor" "$CERT_SHA" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" "$RUN/manager.json" <<'PY'
 import json, sys
 imported, run, sock, extractor, pin, helper, out = sys.argv[1:8]
 config = {"schemaVersion": 1, "stateRoot": f"{run}/roots/state", "storageRoot": f"{run}/roots/storage",

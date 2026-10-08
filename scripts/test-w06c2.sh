@@ -52,7 +52,8 @@ codesign --verify --strict --verbose=4 "$BIN" 2>"$EVIDENCE/codesign-verify.txt"
 GOFLAGS=-mod=readonly GOCACHE="$ROOT/.artifacts/portable/go-cache" GOMODCACHE="$ROOT/.artifacts/portable/go-mod" \
   go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$STAGING/koala-net" ./cmd/koala-net
 chmod 700 "$STAGING/koala-net"
-codesign --force --sign - --identifier dev.koala.network-helper "$STAGING/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$STAGING/koala-net" "$STAGING/KoalaNet.app"
 
 # The test broker and an ungranted listener, both tracing every request.
 python3 - "$STAGING/broker.json" "$EVIDENCE/broker-trace.jsonl" <<'PY' &
@@ -83,9 +84,9 @@ OTHER_PORT="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["ot
 
 KOALA_W06C2_BROKER_PORT="$BROKER_PORT" KOALA_W06C2_OTHER_PORT="$OTHER_PORT" \
   "$BIN" broker "$EVIDENCE/broker" "$F02" "$F08" "$STAGING/koala-exec-status" "$STAGING/koala-transfer" \
-  "$STAGING/koala-net" 2>&1 | tee "$EVIDENCE/suite.stdout"
+  "$STAGING/KoalaNet.app/Contents/MacOS/koala-net" 2>&1 | tee "$EVIDENCE/suite.stdout"
 RUNTIME_ROOT="$(cat "$EVIDENCE/broker/runtime-root.txt")"
-pgrep -f -- "$STAGING/koala-net --production" >"$EVIDENCE/helpers-after.txt" || true
+pgrep -f -- "$STAGING/KoalaNet.app/Contents/MacOS/koala-net --production" >"$EVIDENCE/helpers-after.txt" || true
 python3 "$SCRIPT_DIR/validate_w06c2.py" "$EVIDENCE" | tee "$EVIDENCE/validator.stdout"
 cleanup
 find "$EVIDENCE/broker" -path '*/scratch/*' \( -name 'writable.ext4' -o -name 'root.ext4' \) -delete

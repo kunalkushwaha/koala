@@ -389,8 +389,8 @@ public struct Installer {
     func signings(_ directory: URL, payload: InstallPayload) -> [Signing] {
         [Signing(path: directory.appendingPathComponent("koala-manager"), identifier: InstallLayout.label,
                  entitlements: payload.url(InstallPayload.workerEntitlements)),
-         Signing(path: directory.appendingPathComponent("koala-net"), identifier: "dev.koala.network-helper",
-                 entitlements: nil),
+         Signing(path: directory.appendingPathComponent("KoalaNet.app"), identifier: "dev.koala.network-helper",
+                 entitlements: payload.url(InstallPayload.networkEntitlements)),
          Signing(path: directory.appendingPathComponent("KoalaImageExtractor.app"), identifier: "dev.koala.image-extractor",
                  entitlements: payload.url(InstallPayload.extractorEntitlements))]
     }
@@ -438,7 +438,7 @@ public struct Installer {
             "runtimeRoot": layout.runtimeRoot.path,
             "workerCodeIdentifier": InstallLayout.label,
             "imageExtractor": binaries.appendingPathComponent("KoalaImageExtractor.app/Contents/MacOS/koala-image-extractor").path,
-            "networkHelper": binaries.appendingPathComponent("koala-net").path,
+            "networkHelper": binaries.appendingPathComponent("KoalaNet.app/Contents/MacOS/koala-net").path,
         ]
         for key in ["logs", "maximumActiveConnections", "registryLeafSHA256"] {
             if let value = previous?[key] { object[key] = value }

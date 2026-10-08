@@ -43,7 +43,9 @@ mkdir -p "$PREFIX/bin" "$PREFIX/libexec/koala" "$PREFIX/share/koala/entitlements
 cp "$REL/koala" "$REL/koala-transfer" "$PREFIX/bin/"
 cp "$REL/koala-manager" "$PREFIX/libexec/koala/"
 GOFLAGS=-mod=readonly GOCACHE="$ROOT/.artifacts/portable/go-cache" GOMODCACHE="$GOMODCACHE_DIR" \
-  go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$PREFIX/libexec/koala/koala-net" ./cmd/koala-net
+  go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$OUTPUT/koala-net" ./cmd/koala-net
+# C06A: koala-net runs in the App Sandbox, which needs a bundle.
+bash "$SCRIPT_DIR/koala-net-app.sh" "$OUTPUT/koala-net" "$PREFIX/libexec/koala/KoalaNet.app" --unsigned
 APP="$PREFIX/libexec/koala/KoalaImageExtractor.app"
 mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
@@ -56,7 +58,7 @@ cat >"$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>1</string></dict></plist>
 PLIST
 cp "$ROOT/config/koala-worker.entitlements" "$ROOT/Configuration/koala-image-extractor.entitlements" \
-  "$PREFIX/share/koala/entitlements/"
+  "$ROOT/Configuration/koala-net.entitlements" "$PREFIX/share/koala/entitlements/"
 cp "$ROOT/LICENSE" "$PREFIX/LICENSE"
 python3 "$SCRIPT_DIR/release_payload.py" notice "$ROOT" "$BUILD/checkouts" "$GOMODCACHE_DIR" "$PREFIX/NOTICE"
 
@@ -69,7 +71,7 @@ sign() {  # IDENTIFIER PATH [ENTITLEMENTS]
 sign dev.koala.cli "$PREFIX/bin/koala"
 sign dev.koala.transfer "$PREFIX/bin/koala-transfer"
 sign dev.koala.manager "$PREFIX/libexec/koala/koala-manager" "$ROOT/config/koala-worker.entitlements"
-sign dev.koala.network-helper "$PREFIX/libexec/koala/koala-net"
+sign dev.koala.network-helper "$PREFIX/libexec/koala/KoalaNet.app" "$ROOT/Configuration/koala-net.entitlements"
 sign dev.koala.image-extractor "$APP" "$ROOT/Configuration/koala-image-extractor.entitlements"
 chmod -R u+rwX,go+rX,go-w "$PREFIX"
 

@@ -133,6 +133,23 @@ rootfs to VZ writable and remounts it read-only in the guest, so a shared,
 content-addressed runtime image is never attached directly: each run boots from
 its own APFS clone.
 
+Production adopts the network helper's App Sandbox in [C06A](tasks/C06A.md):
+- **Packaging:** `koala-net` ships as `KoalaNet.app` (a bare executable
+  can't be App Sandboxed). It is signed with `app-sandbox`, `network.client`
+  and `network.server`. Publication (S01B) listens on host addresses, which
+  needs `network.server`. Listeners stay limited to the activation's
+  requested addresses and ports.
+- **The provider's check:** after the helper's `ready` event, and before
+  the worker gets the packet path, the provider checks the running helper's
+  code identity, its entitlements and the kernel's sandbox state. It refuses
+  any other helper.
+- **Residual, measured:** Apple's App Sandbox base profile lets every
+  sandboxed process read and write `~/Library/Keychains`, so the helper can
+  read the login keychain database file. Its items stay encrypted, and
+  securityd's access control still guards them. The data-protection
+  keychain is denied. A Seatbelt profile can't be stacked on the App
+  Sandbox: App Sandbox setup traps in a process that is already sandboxed.
+
 All processes still run as the controlling user. Until these sandbox profiles are validated, a same-UID process boundary provides crash containment but is not a proven filesystem security boundary after a host-process compromise. A sandbox incompatibility is a design gate, not grounds for describing an unsandboxed build as hardened. Protection against compromised macOS, its hypervisor, or the controlling developer is outside the agreed threat model.
 
 ## VM and workload model

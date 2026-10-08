@@ -83,7 +83,7 @@ ruby -c "$RUN/out1/koala.rb" >"$EVIDENCE/cases/ruby-c.out" 2>&1 && echo 0 >"$EVI
 mkdir -p "$RUN/user"
 tar -xzf "$RUN/out1/$ARCHIVE" -C "$RUN/user"
 PA="$RUN/user/koala-$VERSION"
-for item in bin/koala bin/koala-transfer libexec/koala/koala-manager libexec/koala/koala-net libexec/koala/KoalaImageExtractor.app; do
+for item in bin/koala bin/koala-transfer libexec/koala/koala-manager libexec/koala/KoalaNet.app libexec/koala/KoalaImageExtractor.app; do
   name="$(basename "$item")"
   { codesign --verify --strict "$PA/$item" 2>&1 && echo "verify-ok"; codesign -dv "$PA/$item" 2>&1 | grep -E '^Identifier='
     codesign --display --entitlements - --xml "$PA/$item" 2>/dev/null; echo; } >"$EVIDENCE/cases/sign-$name.txt"

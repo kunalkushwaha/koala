@@ -51,6 +51,7 @@ REL="$BUILD/arm64-apple-macosx/release"
 mkdir -p "$RUN/bin"
 GOFLAGS=-mod=readonly GOCACHE="$ROOT/.artifacts/portable/go-cache" GOMODCACHE="$ROOT/.artifacts/portable/go-mod" \
   go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$RUN/bin/koala-net" ./cmd/koala-net
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/bin/koala-net" "$RUN/KoalaNet.app"   # C06A
 TOOL="$RUN/bin/koala-runtime"; cp "$REL/koala-runtime" "$TOOL"
 codesign --force --sign - --identifier dev.koala.runtime-tool "$TOOL"
 
@@ -90,10 +91,11 @@ payload() {  # DIR VERSION MANAGER-BINARY
   local dir="$1"
   mkdir -p "$dir/bin" "$dir/libexec/koala" "$dir/share/koala/entitlements"
   cp "$REL/koala" "$REL/koala-transfer" "$dir/bin/"
-  cp "$3" "$dir/libexec/koala/koala-manager"; cp "$RUN/bin/koala-net" "$dir/libexec/koala/"
+  cp "$3" "$dir/libexec/koala/koala-manager"; cp -R "$RUN/KoalaNet.app" "$dir/libexec/koala/"
   cp -R "$APP" "$dir/libexec/koala/"
   cp "$ROOT/config/koala-worker.entitlements" "$dir/share/koala/entitlements/"
-  cp "$ROOT/Configuration/koala-image-extractor.entitlements" "$dir/share/koala/entitlements/"
+  cp "$ROOT/Configuration/koala-image-extractor.entitlements" "$ROOT/Configuration/koala-net.entitlements" \
+    "$dir/share/koala/entitlements/"
   printf 'test payload\n' >"$dir/LICENSE"
   python3 - "$dir" "$2" "$REFERENCE" "$RUN/trust.json" <<'PY'
 import hashlib, json, os, sys
@@ -112,7 +114,7 @@ PA="$RUN/payload-a"; PB="$RUN/payload-b"; PC="$RUN/payload-c"; PD="$RUN/payload-
 payload "$PA" 0.0.1-r02a "$REL/koala-manager"
 payload "$PB" 0.0.2-r02a "$REL/koala-manager"
 payload "$PC" 0.0.3-r02a "$REL/koala-transfer"     # exits at once with --config: a manager that won't start
-cp -R "$PA" "$PD"; printf 'damaged' >>"$PD/libexec/koala/koala-net"
+cp -R "$PA" "$PD"; printf 'damaged' >>"$PD/libexec/koala/KoalaNet.app/Contents/MacOS/koala-net"
 
 kcase() {  # NAME PAYLOAD ARGS...
   local name="$1" prefix="$2"; shift 2
@@ -132,7 +134,7 @@ kcase version-a "$PA" --version
 kcase install-a "$PA" --json "${INSTALL[@]}"
 snapshot install-a
 cp "$PLIST" "$EVIDENCE/installed.plist"; cp "$INSTALL_ROOT/manager.json" "$EVIDENCE/manager.json"
-for item in koala-manager koala-net KoalaImageExtractor.app; do
+for item in koala-manager KoalaNet.app KoalaImageExtractor.app; do
   path="$INSTALL_ROOT/versions/0.0.1-r02a/$item"
   { codesign --verify --strict "$path" 2>&1 && echo "verify-ok"; codesign -dv "$path" 2>&1 | grep -E '^Identifier='
     codesign --display --entitlements - --xml "$path" 2>/dev/null; echo; } >"$EVIDENCE/cases/sign-$item.txt"

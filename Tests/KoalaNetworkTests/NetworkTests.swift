@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import KoalaNetwork
+@_spi(Testing) @testable import KoalaNetwork
 
 private func activation(run: String = "run-1") -> NetworkActivation {
     NetworkActivation(
@@ -147,7 +147,7 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     try Data(script.utf8).write(to: helper)
     #expect(chmod(helper.path, 0o700) == 0)
     let provider = try DedicatedNetworkSessionProvider(
-        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"))
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"), confinement: { _ in })
     let opened = try await provider.openSession(activation())
     _ = try await provider.activate(opened.handle)
     let suspended = try await provider.suspendEgress(opened.handle, reason: "route-change")
@@ -158,4 +158,76 @@ private func activation(run: String = "run-1") -> NetworkActivation {
         hostPrefixes: [], policyDigest: activation().policyDigest)
     #expect(resumed.phase == .active && resumed.routeRevision == 2)
     try? await provider.closeSession(opened.handle)
+}
+
+// C06A: a helper that is not App Sandboxed is refused after its `ready`
+// event and before the session is active. The script helper here is run by
+// /bin/sh: the wrong code identity, and no sandbox.
+@Test func anUnconfinedHelperIsRefusedBeforeTheSessionIsActive() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let ready = #"{"schemaVersion":1,"runId":"run-1","sequence":1,"kind":"ready","routeRevision":1,"#
+        + #""detail":{"published":[]}}"#
+    let helper = root.appendingPathComponent("helper.sh")
+    try Data("#!/bin/sh\nread line <&4\nprintf '%s\\n' '\(ready)' >&4\nread line <&4\n".utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+
+    // The default check: refused, and the session is failed.
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"))
+    let opened = try await provider.openSession(activation())
+    do {
+        _ = try await provider.activate(opened.handle)
+        Issue.record("an unconfined helper was activated")
+    } catch let error as NetworkProviderError {
+        guard case .helperFailed(let reason) = error else { Issue.record("\(error)"); return }
+        #expect(reason.hasPrefix("helper is not confined: "), "\(reason)")
+    }
+    let observed = try await provider.observe(opened.handle)
+    #expect(observed.phase == .failed && !observed.helperAlive)
+    try? await provider.closeSession(opened.handle)
+
+    // The check runs once, on the helper's own PID, after `ready`.
+    let checked = PIDs()
+    let accepting = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics-2"),
+        confinement: { checked.append($0) })
+    let second = try await accepting.openSession(activation())
+    #expect(checked.values.isEmpty, "not checked before ready")
+    _ = try? await accepting.activate(second.handle)
+    #expect(checked.values == [second.helperPID])
+    try? await accepting.closeSession(second.handle)
+}
+
+private final class PIDs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [pid_t] = []
+    var values: [pid_t] { lock.withLock { stored } }
+    func append(_ value: pid_t) { lock.withLock { stored.append(value) } }
+}
+
+// C06A: only the App Sandbox with client and server networking passes.
+@Test func confinementRequiresTheAppSandboxAndNothingMore() throws {
+    let sandbox = "com.apple.security.app-sandbox", client = "com.apple.security.network.client"
+    let server = "com.apple.security.network.server", id = NetworkHelperConfinement.identifier
+    try NetworkHelperConfinement.check(identifier: id, entitlements: [sandbox: true, client: true, server: true],
+                                       sandboxed: true)
+    try NetworkHelperConfinement.check(identifier: id, entitlements: [sandbox: true], sandboxed: true)
+    let refused: [(String?, [String: Any], Bool)] = [
+        (id, [sandbox: true, client: true, server: true], false),   // not sandboxed at run time
+        (id, [client: true, server: true], false),                  // no entitlements: the old signing
+        (id, [sandbox: false, client: true], true),
+        (id, [sandbox: "true"], true),
+        (id, [sandbox: true, client: true, "com.apple.security.files.user-selected.read-write": true], true),
+        (id, [sandbox: true, "com.apple.security.temporary-exception.files.absolute-path.read-only": ["/"]], true),
+        ("dev.koala.manager", [sandbox: true], true),
+        (nil, [sandbox: true], true),
+    ]
+    for (identifier, entitlements, sandboxed) in refused {
+        #expect(throws: NetworkProviderError.self, "\(String(describing: identifier)) \(entitlements) \(sandboxed)") {
+            try NetworkHelperConfinement.check(identifier: identifier, entitlements: entitlements, sandboxed: sandboxed)
+        }
+    }
 }

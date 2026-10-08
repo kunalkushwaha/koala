@@ -23,10 +23,11 @@ GOFLAGS=-mod=readonly go -C "$ROOT/NetworkHelper" test -count=1 -v ./... >"$EVID
 grep -E '^(ok|FAIL|---)' "$EVIDENCE/go-test.txt" | tee "$EVIDENCE/go-test-summary.txt"
 GOFLAGS=-mod=readonly go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' \
   -o "$BIN/koala-net" ./cmd/koala-net
-codesign --force --sign - --identifier dev.koala.network-helper "$BIN/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$BIN/koala-net" "$BIN/KoalaNet.app"
 swift build --product koala-network-fixture --scratch-path "$BUILD" >"$EVIDENCE/swift-build.txt" 2>&1
 FIXTURE="$BUILD/arm64-apple-macosx/debug/koala-network-fixture"
-"$FIXTURE" published "$BIN/koala-net" "$WORK/published" \
+"$FIXTURE" published "$BIN/KoalaNet.app/Contents/MacOS/koala-net" "$WORK/published" \
   >"$EVIDENCE/published.json" 2>"$EVIDENCE/published.stderr"
 cp -R "$WORK/published/diagnostics" "$EVIDENCE/helper-diagnostics"
 # Independent of the fixture: every reported port is free again now.
@@ -48,7 +49,7 @@ for entry in report["published"] + [{"protocol": "tcp", "hostAddress": "127.0.0.
     results.append({**entry, "rebound": ok})
 json.dump(results, sys.stdout, indent=2)
 PY
-"$FIXTURE" compiled "$BIN/koala-net" "$WORK/compiled" \
+"$FIXTURE" compiled "$BIN/KoalaNet.app/Contents/MacOS/koala-net" "$WORK/compiled" \
   >"$EVIDENCE/compiled.json" 2>"$EVIDENCE/compiled.stderr"
 python3 "$SCRIPT_DIR/validate_s01b1.py" "$EVIDENCE" | tee "$EVIDENCE/validator.stdout"
 if [ "${S01B1_QUICK:-0}" != "1" ]; then

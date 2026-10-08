@@ -48,7 +48,8 @@ codesign --force --sign - --identifier dev.koala.manager \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
 codesign --force --sign - --identifier dev.koala.job-volume-success-fixture \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$FIXTURE"
-codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app"
 codesign -d --entitlements :- "$MANAGER" >"$EVIDENCE/manager-entitlements.plist" 2>/dev/null
 APP="$RUN/KoalaImageExtractor.app"; mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
@@ -95,7 +96,7 @@ PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 
 # The test installation (R02 owns real installation), with the helper.
-python3 - "$RUN/manager.json" "$RUN/koala-net" <<'PY'
+python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" <<'PY'
 import json, sys
 config = json.load(open(sys.argv[1]))
 config["networkHelper"] = sys.argv[2]
@@ -148,7 +149,7 @@ exec_in() {  # NAME VM RUN SCRIPT
 }
 manager_pid() { pgrep -f -- "$MANAGER --config" | head -1; }
 
-helpers() { { pgrep -f -- "$RUN/koala-net --production" || true; } | sort -n | tr "\n" " "; }
+helpers() { { pgrep -f -- "$RUN/KoalaNet.app/Contents/MacOS/koala-net --production" || true; } | sort -n | tr "\n" " "; }
 vm_doc() {  # NAME NETWORK_JSON
   printf '{"apiVersion":"koala.dev/v1alpha1","kind":"VirtualMachine","spec":{"name":"%s","mode":"environment","profile":"lean","image":{"kind":"oci","reference":"%s/tools/busybox:v1","platform":"linux/arm64"},"resources":{"vcpus":1,"memoryMiB":512,"diskMiB":1024},"network":%s}}' \
     "$1" "$REGISTRY" "$2" >"$RUN/$1.json"

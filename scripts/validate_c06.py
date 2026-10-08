@@ -39,7 +39,7 @@ def main() -> int:
     checks.require(report["firstPID"] != report["secondPID"],
                    "sessions shared a helper process")
 
-    helper = root / "bin/koala-net"
+    helper = root / "bin/KoalaNet.app/Contents/MacOS/koala-net"  # C06A
     checks.require(helper.is_file() and os.access(helper, os.X_OK), "helper is not executable")
     checks.require(not helper.is_symlink(), "helper is a symlink")
     diagnostics = sorted((root / "work/diagnostics").glob("*.stderr.log"))

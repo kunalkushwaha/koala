@@ -89,14 +89,17 @@ public struct InstallManifest: Equatable, Sendable {
 public struct InstallPayload: Sendable {
     public static let manifestPath = "share/koala/install.json"
     public static let manager = "libexec/koala/koala-manager"
-    public static let networkHelper = "libexec/koala/koala-net"
+    /// C06A: an App Sandbox bundle, which a bare executable can't be.
+    public static let networkHelper = "libexec/koala/KoalaNet.app"
     public static let extractorApp = "libexec/koala/KoalaImageExtractor.app"
     public static let workerEntitlements = "share/koala/entitlements/koala-worker.entitlements"
     public static let extractorEntitlements = "share/koala/entitlements/koala-image-extractor.entitlements"
+    public static let networkEntitlements = "share/koala/entitlements/koala-net.entitlements"
     public static let requiredFiles = [
-        "bin/koala", "bin/koala-transfer", manager, networkHelper,
+        "bin/koala", "bin/koala-transfer", manager,
+        networkHelper + "/Contents/Info.plist", networkHelper + "/Contents/MacOS/koala-net",
         extractorApp + "/Contents/Info.plist", extractorApp + "/Contents/MacOS/koala-image-extractor",
-        workerEntitlements, extractorEntitlements, "LICENSE",
+        workerEntitlements, extractorEntitlements, networkEntitlements, "LICENSE",
     ]
 
     public let prefix: URL

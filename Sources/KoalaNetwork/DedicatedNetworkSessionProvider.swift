@@ -47,6 +47,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private let helper: URL
     private let diagnosticsRoot: URL
     private let limits: NetworkProviderLimits
+    private let confinement: @Sendable (pid_t) throws -> Void
     private var sessions: [NetworkSessionHandle: LiveNetworkSession] = [:]
     private var retiredRunIDs: Set<String> = []
     private var reservedFlows = 0
@@ -54,12 +55,24 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private var reservedSocketBytes = 0
     private var reservedDescriptors = 0
 
+    /// C06A: every helper must be App Sandboxed (`NetworkHelperConfinement`).
     public init(
         helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init()
+    ) throws {
+        try self.init(helper: helper, diagnosticsRoot: diagnosticsRoot, limits: limits,
+                      confinement: NetworkHelperConfinement.verify)
+    }
+
+    /// Tests only: another confinement check, so protocol tests can use
+    /// script helpers.
+    @_spi(Testing) public init(
+        helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
+        confinement: @escaping @Sendable (pid_t) throws -> Void
     ) throws {
         self.helper = helper.standardizedFileURL
         self.diagnosticsRoot = diagnosticsRoot.standardizedFileURL
         self.limits = limits
+        self.confinement = confinement
         try Self.validateHelper(self.helper)
         try Self.secureDirectory(self.diagnosticsRoot)
         guard limits.maxSessions > 0, limits.maxAggregateFlows > 0,
@@ -144,6 +157,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                 throw NetworkProviderError.protocolViolation("first event was \(event)")
             }
             guard sessions[handle] === record else { throw NetworkProviderError.staleHandle }
+            // C06A: after `ready`, so the helper's sandbox is in place; before
+            // `active`, so the worker never gets the packet path of an
+            // unconfined helper.
+            try confinement(record.pid)
             record.phase = .active
             return observation(record)
         } catch {

@@ -47,7 +47,8 @@ codesign --force --sign - --identifier dev.koala.manager \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
 codesign --force --sign - --identifier dev.koala.job-volume-success-fixture \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$FIXTURE"
-codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app"
 codesign -d --entitlements :- "$MANAGER" >"$EVIDENCE/manager-entitlements.plist" 2>/dev/null
 APP="$RUN/KoalaImageExtractor.app"; mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
@@ -95,7 +96,7 @@ PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 
 # The test installation (R02 owns real installation), with the helper.
-python3 - "$RUN/manager.json" "$RUN/koala-net" <<'PY'
+python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" <<'PY'
 import json, sys
 config = json.load(open(sys.argv[1]))
 config["networkHelper"] = sys.argv[2]

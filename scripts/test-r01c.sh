@@ -47,7 +47,8 @@ MANAGER="$RUN/koala-manager"; KOALA="$RUN/koala"; TOOL="$RUN/koala-runtime"
 cp "$REL/koala-manager" "$MANAGER"; cp "$REL/koala" "$KOALA"; cp "$REL/koala-runtime" "$TOOL"
 codesign --force --sign - --identifier dev.koala.manager --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
 codesign --force --sign - --identifier dev.koala.runtime-tool "$TOOL"
-codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app"
 APP="$RUN/KoalaImageExtractor.app"; mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
 cat >"$APP/Contents/Info.plist" <<'PLIST'
@@ -132,7 +133,7 @@ tool pull-resume pull --reference "$REFERENCE" --trust "$RUN/trust.json" --outpu
 mkdir -p "$RUN/roots"
 tool import import --release "$RUN/pulled" --trust "$RUN/trust.json" --artifact-root "$RUN/roots/artifacts" --state-root "$RUN/roots/state"
 SOCK="$RUN/sock/manager.sock"
-python3 - "$EVIDENCE/cases/import.out" "$RUN" "$SOCK" "$APP/Contents/MacOS/koala-image-extractor" "$PIN" "$RUN/koala-net" "$RUN/manager.json" <<'PY'
+python3 - "$EVIDENCE/cases/import.out" "$RUN" "$SOCK" "$APP/Contents/MacOS/koala-image-extractor" "$PIN" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" "$RUN/manager.json" <<'PY'
 import json, sys
 imported, run, sock, extractor, pin, helper, out = sys.argv[1:8]
 config = {"schemaVersion": 1, "stateRoot": f"{run}/roots/state", "storageRoot": f"{run}/roots/storage",

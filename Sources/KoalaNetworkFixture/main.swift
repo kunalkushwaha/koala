@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import KoalaConfiguration
 @_spi(Testing) import KoalaNetwork
+import KoalaSandboxSupport
 
 private struct SuiteReport: Codable {
     let schemaVersion: Int
@@ -40,6 +41,14 @@ private struct SuiteReport: Codable {
             if arguments.count == 3, arguments[0] == "compiled" {
                 let report = try await compiled(helper: URL(fileURLWithPath: arguments[1]),
                                                 work: URL(fileURLWithPath: arguments[2]))
+                FileHandle.standardOutput.write(
+                    try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
+                return
+            }
+            if arguments.count >= 4, arguments[0] == "confinement" {
+                let report = try await confinement(
+                    sandboxed: URL(fileURLWithPath: arguments[1]), bare: URL(fileURLWithPath: arguments[2]),
+                    work: URL(fileURLWithPath: arguments[3]), targets: Array(arguments.dropFirst(4)))
                 FileHandle.standardOutput.write(
                     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
                 return
@@ -289,6 +298,77 @@ private struct SuiteReport: Codable {
                           "published": describe(failedObservation?.published ?? []),
                           "helperPID": Int(collisionOpened.helperPID)],
         ]
+    }
+
+    /// C06A: a session with the App Sandboxed helper (publishing a loopback
+    /// port, which needs `network.server`) activates; while it runs, the
+    /// kernel's sandbox check denies it each TARGET, which this unsandboxed
+    /// fixture can open. The same helper signed bare is refused.
+    private static func confinement(sandboxed: URL, bare: URL, work: URL, targets: [String]) async throws -> [String: Any] {
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let routes = NetworkRouteSnapshot(routeRevision: 1, prohibitedPrefixes: [],
+                                          protectedPrefixes: ["192.168.127.0/24"], hostPrefixes: [])
+        let policy = try NetworkPolicyCompiler.compile(
+            VMNetwork(internet: true, allow: [], publish: [VMPublishedPort(protocol: "tcp", hostPort: 0, guestPort: 80)]),
+            routes: routes)
+        func session(_ helper: URL, _ name: String) async throws
+            -> (DedicatedNetworkSessionProvider, NetworkSessionOpenResult, Result<NetworkSessionObservation, Error>) {
+            let provider = try DedicatedNetworkSessionProvider(
+                helper: helper, diagnosticsRoot: work.appendingPathComponent("diagnostics-\(name)"))
+            let activation = policy.activation(
+                vmId: "vm-\(name)", runId: "run-\(name)", specGeneration: 1, routes: routes,
+                guest: NetworkEndpoint(ipv4: "192.168.127.2", mac: "5a:94:ef:e4:0c:ee"),
+                gateway: NetworkEndpoint(ipv4: "192.168.127.1", mac: "5a:94:ef:e4:0c:dd"),
+                quotas: NetworkQuotas(maxFlows: 4, maxPendingDials: 2))
+            let opened = try await provider.openSession(activation)
+            do {
+                let active = try await provider.activate(opened.handle)
+                return (provider, opened, .success(active))
+            } catch { return (provider, opened, .failure(error)) }
+        }
+
+        let (provider, opened, result) = try await session(sandboxed, "sandboxed")
+        var report: [String: Any] = ["helperPID": Int(opened.helperPID)]
+        switch result {
+        case .success(let active):
+            let pid = active.helperPID
+            report["activated"] = active.phase == .active
+            report["published"] = active.published.map { "\($0.hostAddress):\($0.hostPort)" }
+            report["sandboxed"] = koala_sandbox_is_sandboxed(pid) == 1
+            report["targets"] = targets.map { path -> [String: Any] in
+                let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+                if descriptor >= 0 { close(descriptor) }
+                return ["path": path, "fixtureCanOpen": descriptor >= 0,
+                        "readDenied": koala_sandbox_check_path(pid, "file-read-data", path) == 1,
+                        "writeDenied": koala_sandbox_check_path(pid, "file-write-data", path) == 1]
+            }
+            // A control: a system file every sandboxed process may read.
+            report["systemReadDenied"] = koala_sandbox_check_path(
+                pid, "file-read-data", "/System/Library/CoreServices/SystemVersion.plist") == 1
+        case .failure(let error):
+            report["activated"] = false; report["error"] = String(describing: error)
+        }
+        try? await provider.closeSession(opened.handle)
+
+        let (bareProvider, bareOpened, bareResult) = try await session(bare, "bare")
+        if case .failure(let error) = bareResult { report["bareError"] = String(describing: error) }
+        else { report["bareError"] = NSNull() }
+        let observed = try? await bareProvider.observe(bareOpened.handle)
+        report["barePhase"] = observed?.phase.rawValue ?? "unobservable"
+        report["bareHelperAlive"] = observed?.helperAlive ?? true
+        // The provider terminated it; the provider reaps it on close, so
+        // until then it may be a zombie.
+        var exited = false
+        for _ in 0..<200 where !exited {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            exited = proc_pidinfo(bareOpened.helperPID, PROC_PIDTBSDINFO, 0, &info, size) != size
+                || info.pbi_status == UInt32(SZOMB)
+            if !exited { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        report["bareProcessExited"] = exited
+        try? await bareProvider.closeSession(bareOpened.handle)
+        return report
     }
 
     private static func suite(helper: URL, work: URL) async throws -> SuiteReport {

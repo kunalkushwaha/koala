@@ -47,7 +47,8 @@ codesign --force --sign - --identifier dev.koala.manager \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
 codesign --force --sign - --identifier dev.koala.job-volume-success-fixture \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$FIXTURE"
-codesign --force --sign - --identifier dev.koala.network-helper "$RUN/koala-net"
+# C06A: the provider requires the App Sandbox, which needs a bundle.
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app"
 codesign -d --entitlements :- "$MANAGER" >"$EVIDENCE/manager-entitlements.plist" 2>/dev/null
 APP="$RUN/KoalaImageExtractor.app"; mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
@@ -96,7 +97,7 @@ PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 
 # The test installation (R02 owns real installation), with the helper.
-python3 - "$RUN/manager.json" "$RUN/koala-net" <<'PY'
+python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" <<'PY'
 import json, sys
 config = json.load(open(sys.argv[1]))
 config["networkHelper"] = sys.argv[2]
@@ -149,8 +150,8 @@ exec_in() {  # NAME VM RUN SCRIPT
 }
 manager_pid() { pgrep -f -- "$MANAGER --config" | head -1; }
 
-helpers() { { pgrep -f -- "$RUN/koala-net --production" || true; } | sort -n | tr "\n" " "; }
-GUEST_SERVICES='/bin/busybox mkdir -p /tmp/w8080 /tmp/w8081 && echo pub-8080 >/tmp/w8080/index.html && echo hidden-8081 >/tmp/w8081/index.html && /bin/busybox httpd -p 8080 -h /tmp/w8080 && /bin/busybox httpd -p 8081 -h /tmp/w8081 && exec /usr/local/bin/koala-udp-echo 9000'
+helpers() { { pgrep -f -- "$RUN/KoalaNet.app/Contents/MacOS/koala-net --production" || true; } | sort -n | tr "\n" " "; }
+GUEST_SERVICES='/bin/busybox mkdir -p /tmp/w8080 /tmp/w8081 && echo pub-8080 >/tmp/w8080/index.html && echo hidden-8081 >/tmp/w8081/index.html && /bin/busybox httpd -p 8080 -h /tmp/w8080 && /bin/busybox httpd -p 8081 -h /tmp/w8081 && exec /run/koala-control/usr/local/bin/koala-udp-echo 9000'  # W01F: the control root
 vm_doc() {  # NAME NETWORK_JSON: a service VM running the guest services
   python3 - "$RUN/$1.json" "$1" "$REGISTRY" "$2" "$GUEST_SERVICES" <<'PY'
 import json, sys
@@ -260,7 +261,7 @@ snapshot() {  # PHASE: inspect (JSON and human), the helper and its sockets
     for execution in $(sqlite3 "$db" "SELECT id FROM executions WHERE run_id='$run'"); do
       "$KOALA" --socket "$SOCK" logs "$vm" --run "$run" --execution "$execution" >>"$EVIDENCE/not-running-$1.txt" 2>&1 || true
     done
-    "$KOALA" --socket "$SOCK" logs "$vm" --run "$run" >"$EVIDENCE/serial-$1.log" 2>&1 || true
+    "$KOALA" --socket "$SOCK" logs "$vm" --serial --run "$run" >"$EVIDENCE/serial-$1.log" 2>&1 || true
     exit 1
   fi
   cli "inspect-$1" --json inspect pub

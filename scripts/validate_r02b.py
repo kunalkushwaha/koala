@@ -13,11 +13,13 @@ from pathlib import Path
 
 APACHE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 VERSION = "0.0.0-test"
-REQUIRED = ["bin/koala", "bin/koala-transfer", "libexec/koala/koala-manager", "libexec/koala/koala-net",
+REQUIRED = ["bin/koala", "bin/koala-transfer", "libexec/koala/koala-manager",
+            "libexec/koala/KoalaNet.app/Contents/Info.plist", "libexec/koala/KoalaNet.app/Contents/MacOS/koala-net",
             "libexec/koala/KoalaImageExtractor.app/Contents/Info.plist",
             "libexec/koala/KoalaImageExtractor.app/Contents/MacOS/koala-image-extractor",
             "share/koala/entitlements/koala-worker.entitlements",
-            "share/koala/entitlements/koala-image-extractor.entitlements", "LICENSE", "NOTICE"]
+            "share/koala/entitlements/koala-image-extractor.entitlements",
+            "share/koala/entitlements/koala-net.entitlements", "LICENSE", "NOTICE"]
 
 
 def sha256(path):
@@ -78,7 +80,7 @@ def main():
         require(component in notice, f"NOTICE credits {component.strip()}")
     for name, identifier, entitlement in [("koala", "dev.koala.cli", None), ("koala-transfer", "dev.koala.transfer", None),
                                           ("koala-manager", "dev.koala.manager", "com.apple.security.virtualization"),
-                                          ("koala-net", "dev.koala.network-helper", None),
+                                          ("KoalaNet.app", "dev.koala.network-helper", "com.apple.security.network.server"),  # C06A
                                           ("KoalaImageExtractor.app", "dev.koala.image-extractor", "<dict>")]:
         signed = text(f"sign-{name}.txt")
         require("verify-ok" in signed and f"Identifier={identifier}" in signed

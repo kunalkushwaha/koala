@@ -18,6 +18,11 @@ private let workerEntitlements = """
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>com.apple.security.virtualization</key><true/></dict></plist>
 """
+private let networkEntitlements = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>
+"""
 
 /// A payload prefix with every required file and a matching install.json.
 private func makePayload(_ root: URL, version: String, reference: String = "registry.test/koala/runtime@sha256:"
@@ -27,7 +32,8 @@ private func makePayload(_ root: URL, version: String, reference: String = "regi
     for relative in InstallPayload.requiredFiles {
         let url = prefix.appendingPathComponent(relative)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let body = relative.hasSuffix(".entitlements") ? Data(workerEntitlements.utf8) : Data("\(relative) \(version)".utf8)
+        let body = relative == InstallPayload.networkEntitlements ? Data(networkEntitlements.utf8)
+            : relative.hasSuffix(".entitlements") ? Data(workerEntitlements.utf8) : Data("\(relative) \(version)".utf8)
         try body.write(to: url)
         files[relative] = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
     }
@@ -213,13 +219,17 @@ private struct Fixture {
     #expect(fixture.mode(fixture.layout.managerConfiguration) == 0o600)
     #expect(fixture.mode(fixture.layout.root) == 0o700)
     let configuration = try fixture.configuration()
-    #expect(configuration["networkHelper"] as? String == binaries.appendingPathComponent("koala-net").path)
+    #expect(configuration["networkHelper"] as? String
+            == binaries.appendingPathComponent("KoalaNet.app/Contents/MacOS/koala-net").path)
     #expect(configuration["runtimeRoot"] as? String == fixture.layout.runtimeRoot.path)
     #expect(configuration["registryLeafSHA256"] as? String == "ab")
     #expect((configuration["defaultRuntimeDigests"] as? [String: String])?["lean"] != nil)
     // Signed with identifiers and entitlements, then verified, before launchd sees it.
     #expect(fixture.tools.calls.filter { $0.hasPrefix("codesign --force") }.count == 3)
     #expect(fixture.tools.signed[binaries.appendingPathComponent("koala-manager").path] == Data(workerEntitlements.utf8))
+    // C06A: the network helper is a bundle signed with the payload's entitlements.
+    #expect(fixture.tools.signed[binaries.appendingPathComponent("KoalaNet.app").path]
+            == Data(networkEntitlements.utf8))
     let order = fixture.tools.calls
     #expect(order.firstIndex(of: "pull ab")! < order.firstIndex(of: "import")!)
     #expect(order.firstIndex(of: "import")! < order.firstIndex(of: "launchctl bootstrap")!)
@@ -317,7 +327,7 @@ private struct Fixture {
     chmod(fixture.layout.root.path, 0o700)
 
     // A signature that does not verify after re-signing.
-    fixture.tools.brokenSignatures = ["koala-net"]
+    fixture.tools.brokenSignatures = ["KoalaNet.app"]
     await #expect(throws: InstallError.self) { try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil) }
     fixture.tools.brokenSignatures = []
     // A runtime that cannot be pulled.

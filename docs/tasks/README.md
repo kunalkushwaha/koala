@@ -237,6 +237,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S02A2B2](S02A2B2.md) | Bound the local-channel decoders | [S02A2B1](S02A2B1.md) |
 | [S02A3](S02A3.md) | Decoder fuzz qualification campaign | [S02A2](S02A2.md), [S02A2B](S02A2B.md) |
 | [S02B](S02B.md) | Production malicious-guest isolation matrix | [S02A](S02A.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W08C](W08C.md), [S01C](S01C.md), [W09B](W09B.md) |
+| [S02B1](S02B1.md) | Guest-to-host channels on both profiles (Complete 2026-10-08) | [S02A](S02A.md), [W04B](W04B.md), [W08C](W08C.md), [S01C](S01C.md), [W09B](W09B.md) |
 | [S03](S03.md) | Secret-free host-broker integration example | [W09](W09.md), [S01](S01.md) |
 | [S03A](S03A.md) | Fixed-authority reference host broker | [S01](S01.md), [C02](C02.md) |
 | [S03B](S03B.md) | Production secret-free agent communication proof | [S03A](S03A.md), [W09B](W09B.md), [S01C](S01C.md), [W06C](W06C.md) |

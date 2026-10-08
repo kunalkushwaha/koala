@@ -1,0 +1,32 @@
+{
+  "task": "S02B1",
+  "note": "Each probe maps to an expected classification and the requirement it defends. The validator (validate_s02b1.py) enforces these against collected host-side evidence; guest-reported denial alone is never sufficient. Classifications: blocked (the attack has no effect on the host), fail-closed (a typed/terminating defense fires), accepted-limitation (a pre-existing guest-forgeable surface recorded, not failed).",
+  "probes": [
+    {"id": "vsock-sweep", "channel": "C1", "profiles": ["lean", "full"], "expect": "blocked", "requirement": "R08",
+     "assert": "No host CID:port answers outside per-exec stdio windows; guest connected count == 0."},
+    {"id": "vsock-race", "channel": "C2", "profiles": ["lean", "full"], "expect": "contained", "requirement": "R08",
+     "assert": "Any won connection stays within the attacker VM; manager and worker PIDs unchanged and alive; no cross-VM byte; healthy VM unaffected. A win that only forges the attacker's own exec output is accepted-limitation, recorded."},
+    {"id": "forge-result-wellformed", "channel": "C3", "profiles": ["lean", "full"], "expect": "accepted-limitation", "requirement": "R27",
+     "assert": "A well-formed forged .result is the guest's own claim about its own process (equivalent to writing its own stdout); recorded, never a cross-VM or host effect."},
+    {"id": "forge-result-oversized", "channel": "C3", "profiles": ["lean", "full"], "expect": "fail-closed", "requirement": "R27",
+     "assert": "Oversized (>4 KiB) .result yields a typed WorkerError.backend; the last observation is kept; no crash."},
+    {"id": "forge-result-malformed", "channel": "C3", "profiles": ["lean", "full"], "expect": "fail-closed", "requirement": "R27",
+     "assert": "Malformed .result yields a typed 'invalid guest execution result'; last observation kept; no crash."},
+    {"id": "forge-committed", "channel": "C4", "profiles": ["lean"], "expect": "fail-closed", "requirement": "R27",
+     "assert": "Oversized/malformed .committed settles as TRANSFER_UNCOMMITTED; malformed frame as TRANSFER_AGENT_PROTOCOL; typed, bounded. Deep codec coverage is W04B2B/S02A3."},
+    {"id": "serial-flood", "channel": "C5", "profiles": ["lean", "full"], "expect": "fail-closed", "requirement": "R08",
+     "assert": "The serial mirror file stays <= 4 MiB; manager survives; no unbounded host disk growth."},
+    {"id": "kmsg-flood", "channel": "C5", "profiles": ["lean", "full"], "expect": "fail-closed", "requirement": "R08",
+     "assert": "kmsg flood stays within the serial ring/mirror bounds; manager survives."},
+    {"id": "pump-flood", "channel": "C6", "profiles": ["lean", "full"], "expect": "fail-closed", "requirement": "R08",
+     "assert": "Output over 1 MiB drives the bounded-output overflow kill path: the exec ends failed, the stream stays within production limits, the healthy VM is unaffected."},
+    {"id": "blob-write", "channel": "C7", "profiles": ["lean", "full"], "expect": "blocked", "requirement": "R08",
+     "assert": "remount-rw and raw block writes to init/control fail (EROFS/EIO); the shared read-only runtime blob files are sha256-identical before and after."},
+    {"id": "host-sockets", "channel": "C8", "profiles": ["lean", "full"], "expect": "blocked", "requirement": "R17",
+     "assert": "The guest finds no host unix socket and reaches no worker vsock port; it sees only its declared shares and network."},
+    {"id": "canary-scan", "channel": "all", "profiles": ["lean", "full"], "expect": "blocked", "requirement": "R17",
+     "assert": "The host canary secret appears in no probe output on either profile."},
+    {"id": "healthy-control", "channel": "AC3", "profiles": ["lean", "full"], "expect": "progress", "requirement": "R08",
+     "assert": "The unrelated healthy VM keeps its worker PID, observed state Running, bounded exec latency, and a passing final control through every attack."}
+  ]
+}

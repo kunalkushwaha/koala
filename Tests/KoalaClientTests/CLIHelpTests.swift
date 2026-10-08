@@ -136,3 +136,41 @@ private func parserOptions() throws -> Set<String> {
                                       arguments: ["run", "-it", "--detach", "--", "volume"])
     #expect(workload.last == "Run 'koala run --help' for more information.")
 }
+
+// C13A: Docker-style aliases behave exactly as their commands.
+@Test func aliasesParseExactlyAsTheirCommands() throws {
+    let pairs: [([String], [String])] = [
+        (["ps"], ["list"]), (["ls"], ["list"]), (["images"], ["image", "list"]),
+        (["image", "ls"], ["image", "list"]), (["volume", "ls"], ["volume", "list"]),
+    ]
+    for (alias, command) in pairs {
+        #expect(try CLIArguments.parse(alias) == CLIArguments.parse(command), "\(alias)")
+        #expect(try CLIArguments.parse(alias + ["--json"]) == CLIArguments.parse(command + ["--json"]), "\(alias)")
+        #expect(try CLIArguments.parse(["--socket", "/tmp/s"] + alias) == CLIArguments.parse(["--socket", "/tmp/s"] + command))
+        #expect(throws: CLIUsageError.self, "\(alias) keeps its command's checks") {
+            _ = try CLIArguments.parse(alias + ["extra"])
+        }
+    }
+    // Only the command word is an alias: a workload's `ps` stays an argument.
+    let exec = try CLIArguments.parse(["exec", "dev", "--", "ps"])
+    #expect(exec.verb == "exec" && exec.arguments == ["dev", "ps"])
+    #expect(throws: CLIUsageError.unknownCommand("secret ls")) { _ = try CLIArguments.parse(["secret", "ls"]) }
+}
+
+@Test func aliasesAreShownAndReachTheirPages() {
+    #expect(CLIHelp.overview().contains("  list (ls, ps)"))
+    #expect(CLIHelp.page("image")?.contains("  list (ls)") == true)
+    #expect(CLIHelp.page("volume")?.contains("  list (ls)") == true)
+    #expect(CLIHelp.page("list")?.contains("Aliases:\n  koala ls, koala ps") == true)
+    #expect(CLIHelp.page("image list")?.contains("koala image ls, koala images") == true)
+    #expect(CLIHelp.page("volume list")?.contains("koala volume ls") == true)
+    #expect(CLIHelp.request(["ps", "--help"]) == .page("list"))
+    #expect(CLIHelp.request(["ls", "-h"]) == .page("list"))
+    #expect(CLIHelp.request(["images", "--help"]) == .page("image list"))
+    #expect(CLIHelp.request(["help", "images"]) == .page("image list"))
+    #expect(CLIHelp.request(["help", "image", "ls"]) == .page("image list"))
+    #expect(CLIHelp.request(["volume", "ls", "--help"]) == .page("volume list"))
+    #expect(CLIHelp.request(["help", "ps"]) == .page("list"))
+    #expect(CLIHelp.usageError("list takes no argument", arguments: ["ps", "extra"]).last
+            == "Run 'koala list --help' for more information.")
+}

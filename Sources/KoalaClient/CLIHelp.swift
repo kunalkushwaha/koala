@@ -288,6 +288,28 @@ public enum CLIHelp {
     public static func command(_ name: String) -> Command? { commands.first { $0.name == name } }
     public static func group(_ name: String) -> Group? { groups.first { $0.name == name } }
 
+    /// C13A: every way to type `name`, besides `name` itself.
+    public static func aliases(of name: String) -> [String] {
+        let top = CLIArguments.aliases.filter { $0.value.joined(separator: " ") == name }.keys.sorted { a, b in
+            (a.count, a) < (b.count, b)
+        }
+        let parts = name.split(separator: " ").map(String.init)
+        let nested = parts.count == 2
+            ? CLIArguments.subcommandAliases.filter { $0.value == parts[1] }.keys.sorted().map { "\(parts[0]) \($0)" }
+            : []
+        return nested + top
+    }
+
+    /// `name`, followed by its one-word aliases in parentheses: `list (ps, ls)`.
+    static func label(_ name: String, within group: String? = nil) -> String {
+        let short = aliases(of: group.map { "\($0) \(name)" } ?? name).compactMap { alias -> String? in
+            let words = alias.split(separator: " ")
+            if let group { return words.count == 2 && words[0] == group ? String(words[1]) : nil }
+            return words.count == 1 ? alias : nil
+        }
+        return short.isEmpty ? name : "\(name) (\(short.joined(separator: ", ")))"
+    }
+
     static func summary(_ name: String) -> String {
         command(name)?.summary ?? group(name)?.summary ?? ""
     }
@@ -295,11 +317,11 @@ public enum CLIHelp {
     public static func overview() -> String {
         var lines = ["Usage:  koala [OPTIONS] COMMAND", "",
                      "Run Linux VMs for development and CI on your Mac.", ""]
-        let column = sections.flatMap(\.names).map(\.count).max()! + 4
+        let column = sections.flatMap(\.names).map { label($0).count }.max()! + 4
         for section in sections {
             lines.append("\(section.title):")
             for name in section.names {
-                lines += wrap(summary(name), first: "  " + pad(name, column), indent: column + 2)
+                lines += wrap(summary(name), first: "  " + pad(label(name), column), indent: column + 2)
             }
             lines.append("")
         }
@@ -313,9 +335,10 @@ public enum CLIHelp {
     public static func page(_ name: String) -> String? {
         if let group = group(name) {
             var lines = ["Usage:  koala \(group.name) COMMAND", "", "\(group.summary).", "", "Commands:"]
-            let column = group.subcommands.map(\.count).max()! + 4
+            let column = group.subcommands.map { label($0, within: group.name).count }.max()! + 4
             for sub in group.subcommands {
-                lines += wrap(summary("\(group.name) \(sub)"), first: "  " + pad(sub, column), indent: column + 2)
+                lines += wrap(summary("\(group.name) \(sub)"), first: "  " + pad(label(sub, within: group.name), column),
+                              indent: column + 2)
             }
             lines += ["", "Run 'koala \(group.name) COMMAND --help' for more information on a command."]
             return lines.joined(separator: "\n")
@@ -325,6 +348,8 @@ public enum CLIHelp {
             (index == 0 ? "Usage:  koala " : "        koala ") + usage
         }
         lines += ["", "\(command.summary)."]
+        let aliases = aliases(of: command.name)
+        if !aliases.isEmpty { lines += ["", "Aliases:"] + wrap(aliases.map { "koala " + $0 }.joined(separator: ", "), first: "  ", indent: 2) }
         if let about = command.about { lines += [""] + wrap(about, first: "", indent: 0) }
         if !command.options.isEmpty { lines += ["", "Options:"] + table(command.options) }
         if !command.examples.isEmpty {
@@ -368,7 +393,7 @@ public enum CLIHelp {
         if words.first == "help" {
             let topic = Array(words.dropFirst())
             if topic.isEmpty { return .overview }
-            guard let name = topicName(topic), name == topic.joined(separator: " ") else {
+            guard let name = topicName(topic), name == CLIArguments.expandingAliases(topic).joined(separator: " ") else {
                 return .unknownTopic(topic.joined(separator: " "))
             }
             return .page(name)
@@ -380,10 +405,13 @@ public enum CLIHelp {
     /// The command or group named by the first known word in `words`, and
     /// the following subcommand when there is one.
     public static func topicName(_ words: [String]) -> String? {
-        guard let start = words.firstIndex(where: { command($0) != nil || group($0) != nil }) else { return nil }
-        let first = words[start]
-        if let group = group(first), start + 1 < words.count, group.subcommands.contains(words[start + 1]) {
-            return "\(first) \(words[start + 1])"
+        guard let start = words.firstIndex(where: {
+            command($0) != nil || group($0) != nil || CLIArguments.aliases[$0] != nil
+        }) else { return nil }
+        let words = CLIArguments.expandingAliases(Array(words[start...]))
+        let first = words[0]
+        if let group = group(first), words.count > 1, group.subcommands.contains(words[1]) {
+            return "\(first) \(words[1])"
         }
         return first
     }

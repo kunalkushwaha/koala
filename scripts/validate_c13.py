@@ -33,7 +33,7 @@ def main():
         else:
             require(err.rstrip("\n").split("\n") == list(lines), f"'koala {args}' stderr: {err!r}")
 
-    require(len(runs) == 20, f"20 cases ran: {len(runs)}")
+    require(len(runs) == 23, f"23 cases ran: {len(runs)}")
     overview = ("Usage:  koala [OPTIONS] COMMAND", "Common commands:", "Management commands:", "Global options:",
                 "Run 'koala COMMAND --help'")
     for args in ("--help", "-h", "help"):
@@ -44,6 +44,10 @@ def main():
     page("volume --help", "Usage:  koala volume COMMAND", "Commands:", "create", "list", "rm")
     for name in ("create", "run", "exec", "cp", "system install"):
         page(f"{name} --help", f"Usage:  koala {name} ", "Options:", "Examples:")
+    # C13A: the aliases show their command's page.
+    page("ps --help", "Usage:  koala list ", "Aliases:\n  koala ls, koala ps")
+    page("images --help", "Usage:  koala image list", "koala image ls, koala images")
+    page("volume ls --help", "Usage:  koala volume list", "koala volume ls")
     error("", starts=overview[0])
     error("volume", starts="Usage:  koala volume COMMAND")
     error("foo", "koala: 'foo' is not a koala command.", "Run 'koala --help' for a list of commands.")

@@ -38,5 +38,8 @@ list extra
 start
 run --image x
 --bogus
+ps --help
+images --help
+volume ls --help
 EOF
 python3 scripts/validate_c13.py "$E" | tee "$E/validator.txt"

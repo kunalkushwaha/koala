@@ -441,6 +441,21 @@ public enum CLIArguments {
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
                                        "registry", "secret"]
+    /// C13A: Docker's names for the same commands. They are rewritten
+    /// before any check, so each behaves exactly as its command.
+    public static let aliases: [String: [String]] = ["ps": ["list"], "ls": ["list"], "images": ["image", "list"]]
+    public static let subcommandAliases: [String: String] = ["ls": "list"]
+
+    /// `words` with a leading alias, or a group's `ls`, spelled out.
+    public static func expandingAliases(_ words: [String]) -> [String] {
+        guard let first = words.first else { return words }
+        var expanded = aliases[first].map { $0 + words.dropFirst() } ?? words
+        if expanded.count >= 2, groups.contains(expanded[0]), let sub = subcommandAliases[expanded[1]],
+           verbs.contains("\(expanded[0])-\(sub)") {
+            expanded[1] = sub
+        }
+        return expanded
+    }
 
     public static func parse(_ arguments: [String]) throws -> ParsedCommand {
         var command = ParsedCommand(verb: "")
@@ -528,6 +543,7 @@ public enum CLIArguments {
             }
             index += 1
         }
+        positional = expandingAliases(positional)
         guard var verb = positional.first else { throw CLIUsageError.noCommand }
         positional.removeFirst()
         if groups.contains(verb) {

@@ -773,7 +773,7 @@ struct KoalaCommand {
         }
         let arguments = Array(CommandLine.arguments.dropFirst())
         switch CLIHelp.request(arguments) {
-        case .overview: emit(CLIHelp.overview()); exit(0)
+        case .overview: emit(CLIHelp.overview(mascot: isatty(1) == 1)); exit(0)
         case .page(let name): emit(CLIHelp.page(name) ?? CLIHelp.overview()); exit(0)
         case .unknownTopic(let topic):
             say("koala: no help for '\(TerminalText.escape(topic))'.")
@@ -787,7 +787,7 @@ struct KoalaCommand {
             // C13: a short message and where to read more, not the whole help.
             switch error {
             case .noCommand:
-                say(CLIHelp.overview())
+                say(CLIHelp.overview(mascot: isatty(2) == 1))
             case .unknownCommand(let name):
                 say("koala: '\(TerminalText.escape(name))' is not a koala command.")
                 let group = name.split(separator: " ").first.map(String.init) ?? ""

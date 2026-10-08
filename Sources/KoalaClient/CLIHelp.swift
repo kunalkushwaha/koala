@@ -314,6 +314,23 @@ public enum CLIHelp {
         command(name)?.summary ?? group(name)?.summary ?? ""
     }
 
+    /// C13B: Koala's own mascot, shown above the overview on a terminal.
+    public static let mascot = #"""
+         .-"-.       .-"-.
+        /     \.---./     \
+        \   ,-'     '-,   /
+         '-/  o     o  \-'
+           |    .-.    |
+           |   (___)   |
+            \         /
+             '-.___.-'
+        """#
+
+    /// The overview; with `mascot`, the mascot and a blank line first.
+    public static func overview(mascot: Bool) -> String {
+        mascot ? Self.mascot + "\n\n" + overview() : overview()
+    }
+
     public static func overview() -> String {
         var lines = ["Usage:  koala [OPTIONS] COMMAND", "",
                      "Run Linux VMs for development and CI on your Mac.", ""]

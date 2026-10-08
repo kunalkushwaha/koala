@@ -61,6 +61,13 @@ def main():
     error("run --image x", "koala run: missing or unexpected arguments.",
           "Usage:  koala run [OPTIONS] --image REF -- COMMAND [ARG...]", "Run 'koala run --help' for more information.")
     error("--bogus", "koala: unknown option --bogus", "Run 'koala --help' for more information.")
+    # C13B: redirected output has no mascot (every case above); a terminal does.
+    mascot = " .-\"-.       .-\"-."
+    for name in ("tty-help", "tty-bare"):
+        out = (Path(sys.argv[1]) / f"{name}.out").read_text()
+        require(out.startswith(mascot) and "\n\nUsage:  koala [OPTIONS] COMMAND" in out,
+                f"{name} starts with the mascot, then the overview: {out[:160]!r}")
+    require(not any(mascot in out + err for _, out, err in runs.values()), "redirected output has no mascot")
     widest = max(len(line) for _, out, err in runs.values() for line in (out + err).split("\n"))
     require(widest <= 80, f"every line fits 80 columns: {widest}")
     print(f"C13 validation passed: {count} checks ({len(runs)} cases, widest line {widest})")

@@ -1,5 +1,16 @@
 # Koala
 
+```text
+ .-"-.       .-"-.
+/     \.---./     \
+\   ,-'     '-,   /
+ '-/  o     o  \-'
+   |    .-.    |
+   |   (___)   |
+    \         /
+     '-.___.-'
+```
+
 Koala runs Linux VMs for development and CI on Apple silicon Macs (macOS 26
 or later). Koala is in **preview**: its security proofs are not complete.
 

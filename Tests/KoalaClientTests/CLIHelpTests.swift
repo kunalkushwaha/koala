@@ -174,3 +174,14 @@ private func parserOptions() throws -> Set<String> {
     #expect(CLIHelp.usageError("list takes no argument", arguments: ["ps", "extra"]).last
             == "Run 'koala list --help' for more information.")
 }
+
+// C13B: the mascot appears only when asked for, above an unchanged overview.
+@Test func mascotSitsAboveAnUnchangedOverview() {
+    let plain = CLIHelp.overview()
+    #expect(CLIHelp.overview(mascot: false) == plain)
+    #expect(CLIHelp.overview(mascot: true) == CLIHelp.mascot + "\n\n" + plain)
+    #expect(plain.hasPrefix("Usage:  koala"))
+    let lines = CLIHelp.mascot.split(separator: "\n", omittingEmptySubsequences: false)
+    #expect((6...10).contains(lines.count), "\(lines.count) lines")
+    #expect(lines.allSatisfy { $0.count <= 40 && $0.unicodeScalars.allSatisfy { (32...126).contains($0.value) } })
+}

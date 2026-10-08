@@ -42,4 +42,23 @@ ps --help
 images --help
 volume ls --help
 EOF
+# C13B: on a terminal (a pseudo-terminal), the overview has the mascot.
+for args in "--help" ""; do
+  name="tty-$( [[ -n "$args" ]] && echo help || echo bare )"
+  python3 - "$K" "$args" >"$E/$name.out" <<'PY'
+import os, pty, sys
+argv = ["koala"] + ([sys.argv[2]] if sys.argv[2] else [])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], argv)
+out = b""
+while True:
+    try: data = os.read(fd, 4096)
+    except OSError: break
+    if not data: break
+    out += data
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode().replace("\r", ""))
+PY
+done
 python3 scripts/validate_c13.py "$E" | tee "$E/validator.txt"

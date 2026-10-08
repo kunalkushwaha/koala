@@ -48,10 +48,11 @@ public enum TransferAgentCodec {
             let kind = rest[0]
             let mode = Int(u32(rest, 1)), size = u64(rest, 5)
             let digest = Data(rest[13..<45])
+            // S02A2B2: the encoder's 4,096-byte limits hold on decode too.
             let pathLength = Int(u16(rest, 45))
-            guard rest.count >= 49 + pathLength else { throw TransferError.invalidFrame("entry") }
+            guard pathLength <= 4096, rest.count >= 49 + pathLength else { throw TransferError.invalidFrame("entry") }
             let targetLength = Int(u16(rest, 47 + pathLength))
-            guard rest.count == 49 + pathLength + targetLength,
+            guard targetLength <= 4096, rest.count == 49 + pathLength + targetLength,
                   let path = String(bytes: rest[47..<47 + pathLength], encoding: .utf8),
                   let target = String(bytes: rest[(49 + pathLength)...], encoding: .utf8),
                   size <= UInt64(Int64.max) else {

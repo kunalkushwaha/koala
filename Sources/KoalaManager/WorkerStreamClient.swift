@@ -71,6 +71,10 @@ public struct UnixWorkerStreamClient: WorkerStreamConnecting, Sendable {
 
 // Internal, not private, so S02A1's fuzz target can reach decodeControl.
 final class UnixWorkerStreamSession: LocalWebSocketSession, @unchecked Sendable {
+    /// S02A2B2: one command's reply. A worker pulls at most 256 events and
+    /// 4 MiB per poll; more is a protocol violation, not output to buffer.
+    static let maximumFramesPerCommand = 1_024
+    static let maximumBytesPerCommand = 8 << 20
     private let queue = DispatchQueue(label: "dev.koala.worker-stream-client")
     private var descriptor: Int32
     private let response: WorkerStreamAttachResponse
@@ -139,9 +143,18 @@ final class UnixWorkerStreamSession: LocalWebSocketSession, @unchecked Sendable 
                         return
                     }
                     var outputs: [LocalWebSocketOutbound] = []
+                    var replyBytes = 0, replyFrames = 0
                     while true {
-                        let decoded = try WorkerStreamFrameCodec.decodeServer(
-                            WorkerControlServer.readFrame(descriptor))
+                        let frame = try WorkerControlServer.readFrame(descriptor)
+                        replyBytes += frame.count; replyFrames += 1
+                        // The outputs, plus the acknowledgement that ends them.
+                        guard replyFrames <= Self.maximumFramesPerCommand + 1 else {
+                            throw ManagerError.control("stream reply exceeds \(Self.maximumFramesPerCommand) frames")
+                        }
+                        guard replyBytes <= Self.maximumBytesPerCommand else {
+                            throw ManagerError.control("stream reply exceeds \(Self.maximumBytesPerCommand) bytes")
+                        }
+                        let decoded = try WorkerStreamFrameCodec.decodeServer(frame)
                         switch decoded {
                         case .acknowledgement(let operation):
                             guard operation == expectedAcknowledgement else {

@@ -43,6 +43,7 @@ enum FuzzTargets {
             let detail = try BoundedJSON.object(data)  // as DedicatedNetworkSessionProvider.ingest
             return try DedicatedNetworkSessionProvider.boundListeners(detail, requested: requestedListeners)
         },
+        "network-events": { try networkEvents($0) },  // the helper's event lines, in sequence (S02A2B2)
         // Source 1: the guest.
         "transfer-agent-codec": { try TransferAgentCodec.decode($0) },
         "transfer-agent-framing": { try framing($0) },
@@ -85,6 +86,30 @@ enum FuzzTargets {
     ]
 
     static let fixedKey = Data(repeating: 7, count: 32)
+
+    /// S02A2B2: event lines applied in order to one session's state. A
+    /// refused line must leave the state unchanged, and an accepted one
+    /// must keep the flow, sequence and revision invariants.
+    static func networkEvents(_ data: Data) throws -> Any {
+        var state = NetworkEventState(
+            runId: "run-fuzz", maxFlows: 2, requested: requestedListeners, phase: .opened, lastSequence: 0,
+            routeRevision: 1, activeFlows: 0, openedFlows: 0, closedFlows: 0, denialEvents: 0,
+            published: [], closeReason: nil)
+        var kinds: [String] = []
+        for line in data.split(separator: 0x0a, omittingEmptySubsequences: false).prefix(64) {
+            let before = state
+            guard let kind = try? state.apply(Data(line)) else {
+                precondition(state == before, "a refused event changed the session state")
+                continue
+            }
+            kinds.append(kind)
+            precondition((0...state.maxFlows).contains(state.activeFlows), "active flows out of range")
+            precondition(state.lastSequence == before.lastSequence + 1, "sequence did not advance by one")
+            precondition(state.routeRevision >= before.routeRevision, "route revision went back")
+            precondition((state.closeReason?.count ?? 0) <= 600, "close reason unbounded")
+        }
+        return kinds
+    }
 
     static let requestedListeners = [
         NetworkPublishedPort(protocolName: .tcp, scope: .loopback, hostAddress: "127.0.0.1", hostPort: 8080, guestPort: 80),

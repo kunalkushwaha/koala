@@ -198,3 +198,17 @@ private func errorCode(_ response: APIResponse) throws -> String? {
     // About 4,000 levels crashed the manager before S02A2.
     #expect(throws: StrictJSONError.invalid) { _ = try StrictJSON.canonicalObject(nested(4_096)) }
 }
+
+// S02A2B2: a cursor token is a few hundred bytes; longer ones are refused
+// before decoding, even when correctly signed.
+@Test func cursorTokensHaveABoundedLength() throws {
+    let codec = CursorCodec(keyData: Data(repeating: 7, count: 32))
+    let longest = PageCursor(lastID: String(repeating: "a", count: CursorCodec.maximumLastIDBytes), limit: 1)
+    let token = try codec.encode(longest)
+    #expect(token.utf8.count <= CursorCodec.maximumTokenBytes)
+    #expect(try codec.decode(token) == longest)
+    #expect(throws: CursorError.invalid) {
+        try codec.encode(PageCursor(lastID: String(repeating: "a", count: CursorCodec.maximumLastIDBytes + 1), limit: 1))
+    }
+    #expect(throws: CursorError.invalid) { try codec.decode(String(repeating: "A", count: 2_048)) }
+}

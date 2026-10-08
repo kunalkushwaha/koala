@@ -187,7 +187,8 @@ public enum WorkerStreamFrameCodec {
         }
         switch bytes[1] {
         case 129:
-            guard bytes.count >= 12,
+            // S02A2B2: the encoder's payload limit holds on decode too.
+            guard bytes.count >= 12, bytes.count <= 11 + maximumPayload,
                   let channel = ExecutionStreamChannel(rawValue: bytes[10]) else {
                 throw WorkerError.authenticationFailed
             }

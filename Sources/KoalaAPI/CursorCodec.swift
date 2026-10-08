@@ -23,6 +23,9 @@ public struct CursorCodec: Sendable {
     }
 
     private let key: SymmetricKey
+    /// S02A2B2: IDs are UUIDs or names; a token for the longest ID fits.
+    public static let maximumLastIDBytes = 512
+    public static let maximumTokenBytes = 1_024
 
     public init() { self.key = SymmetricKey(size: .bits256) }
 
@@ -31,7 +34,8 @@ public struct CursorCodec: Sendable {
     }
 
     public func encode(_ cursor: PageCursor) throws -> String {
-        guard !cursor.lastID.isEmpty, (1...1000).contains(cursor.limit) else {
+        guard !cursor.lastID.isEmpty, cursor.lastID.utf8.count <= Self.maximumLastIDBytes,
+              (1...1000).contains(cursor.limit) else {
             throw CursorError.invalid
         }
         let encoder = JSONEncoder()
@@ -43,7 +47,8 @@ public struct CursorCodec: Sendable {
     }
 
     public func decode(_ token: String) throws -> PageCursor {
-        guard let combined = Data(base64URL: token), combined.count > 32 else {
+        guard token.utf8.count <= Self.maximumTokenBytes,
+              let combined = Data(base64URL: token), combined.count > 32 else {
             throw CursorError.invalid
         }
         let payload = combined.dropLast(32)
@@ -52,6 +57,7 @@ public struct CursorCodec: Sendable {
             signature, authenticating: payload, using: key),
               let decoded = try? JSONDecoder().decode(Payload.self, from: payload),
               decoded.version == 1, !decoded.lastID.isEmpty,
+              decoded.lastID.utf8.count <= Self.maximumLastIDBytes,
               (1...1000).contains(decoded.limit) else {
             throw CursorError.invalid
         }

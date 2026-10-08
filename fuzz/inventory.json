@@ -625,13 +625,23 @@
    "id": "network-events",
    "source": "worker",
    "file": "Sources/KoalaNetwork/DedicatedNetworkSessionProvider.swift",
-   "symbol": "DedicatedNetworkSessionProvider.ingest, readLine",
+   "symbol": "NetworkEventState.apply (DedicatedNetworkSessionProvider.ingest), readLine",
    "decodes": "NDJSON events from the Go helper",
    "kind": "stateful",
-   "limits": "1 MiB lines; key allowlist; sequence checks",
+   "limits": "1 MiB lines; depth 64; key allowlist; sequence, revision and flow checks",
    "expected": "throws or returns an error value",
-   "target": "network-ready-listeners",
-   "justification": "the event JSON is parsed by JSONSerialization (foundation-json target) and the ready report by boundListeners (this target); the sequence and transition checks in ingest need a live session record and are covered by NetworkTests. Extracting them into a pure function is an S02A2 candidate."
+   "target": "network-events"
+  },
+  {
+   "id": "network-ready-report",
+   "source": "worker",
+   "file": "Sources/KoalaNetwork/DedicatedNetworkSessionProvider.swift",
+   "symbol": "DedicatedNetworkSessionProvider.boundListeners",
+   "decodes": "the ready event's published listeners",
+   "kind": "pure",
+   "limits": "exactly the requested listeners, in order",
+   "expected": "throws or returns an error value",
+   "target": "network-ready-listeners"
   },
   {
    "id": "extractor-result",

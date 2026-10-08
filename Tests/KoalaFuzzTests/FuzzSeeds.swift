@@ -85,6 +85,21 @@ private func seeds() throws -> [String: [Data]] {
         "network-ready-listeners": utf8("[{\"protocol\":\"tcp\",\"scope\":\"loopback\",\"hostAddress\":\"127.0.0.1\",\"hostPort\":8080,\"guestPort\":80},"
                                         + "{\"protocol\":\"udp\",\"scope\":\"loopback\",\"hostAddress\":\"127.0.0.1\",\"hostPort\":40000,\"guestPort\":53}]",
                                         "[]", "null", "[{}]"),
+        "network-events": utf8(
+            [#"{"schemaVersion":1,"runId":"run-fuzz","sequence":1,"kind":"ready","routeRevision":1,"detail":{"published":[{"protocol":"tcp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":8080,"guestPort":80},{"protocol":"udp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":40000,"guestPort":53}]}}"#,
+             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":2,"kind":"flow-open","routeRevision":1}"#,
+             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":3,"kind":"flow-open","routeRevision":1}"#,
+             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":4,"kind":"flow-close","routeRevision":1}"#,
+             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":5,"kind":"frame-denied","routeRevision":1,"detail":{}}"#,
+             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":6,"kind":"suspended","routeRevision":1}"#,
+             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":7,"kind":"resumed","routeRevision":2}"#,
+             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":8,"kind":"closed","routeRevision":2,"detail":{"reason":"error","error":"x"}}"#,
+            ].joined(separator: "\n"),
+            #"{"schemaVersion":1,"runId":"run-fuzz","sequence":2,"kind":"flow-open","routeRevision":1}"#,
+            #"{"schemaVersion":1,"runId":"other","sequence":1,"kind":"ready","routeRevision":1}"#,
+            // One flow-open past maxFlows (2): the third must be refused.
+            (2...4).map { #"{"schemaVersion":1,"runId":"run-fuzz","sequence":\#($0 - 1),"kind":"flow-open","routeRevision":1}"# }
+                .joined(separator: "\n")),
         "ipv4": utf8("192.168.64.1", "0.0.0.0", "255.255.255.255", "1.2.3", "01.2.3.4", "1.2.3.4.5"),
         "transfer-agent-codec": agentFrames,
         "transfer-agent-framing": agentFrames.map { Data([7]) + framed(1, $0) }

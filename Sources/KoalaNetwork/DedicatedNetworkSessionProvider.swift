@@ -305,44 +305,19 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     }
 
     private func ingest(_ data: Data, record: LiveNetworkSession) throws -> String {
-        guard data.count <= 1 << 20,
-              let object = try BoundedJSON.object(data) as? [String: Any] else {
-            throw NetworkProviderError.protocolViolation("event is not a bounded object")
-        }
-        let allowed: Set<String> = ["schemaVersion", "runId", "sequence", "kind", "routeRevision", "detail"]
-        guard Set(object.keys).isSubset(of: allowed), object["schemaVersion"] as? Int == 1,
-              object["runId"] as? String == record.activation.runId,
-              let sequence = Self.positiveInteger(object["sequence"]),
-              sequence == record.lastSequence + 1,
-              let revision = Self.positiveInteger(object["routeRevision"]),
-              let kind = object["kind"] as? String,
-              ["ready", "flow-open", "flow-close", "frame-denied", "suspended", "resumed", "closed"].contains(kind),
-              object["detail"] == nil || object["detail"] is [String: Any],
-              kind == "resumed" ? revision > record.routeRevision : revision == record.routeRevision else {
-            throw NetworkProviderError.protocolViolation("invalid event envelope")
-        }
-        guard kind != "ready" || (record.phase == .opened && sequence == 1),
-              kind != "flow-open" || record.activeFlows < record.activation.quotas.maxFlows,
-              kind != "flow-close" || record.activeFlows > 0 else {
-            throw NetworkProviderError.protocolViolation("invalid event transition")
-        }
-        if kind == "ready" {
-            record.published = try Self.boundListeners(
-                (object["detail"] as? [String: Any])?["published"], requested: record.activation.publish)
-        }
-        record.lastSequence = sequence; record.routeRevision = revision
-        switch kind {
-        case "flow-open": record.activeFlows += 1; record.openedFlows += 1
-        case "flow-close": record.activeFlows = max(0, record.activeFlows - 1); record.closedFlows += 1
-        case "frame-denied": record.denialEvents += 1
-        case "closed":
-            record.activeFlows = 0
-            if let detail = object["detail"] as? [String: Any] {
-                let parts = [detail["reason"], detail["error"]].compactMap { $0 as? String }
-                if !parts.isEmpty { record.closeReason = String(parts.joined(separator: ": ").prefix(600)) }
-            }
-        default: break
-        }
+        // S02A2B2: the transition is a pure function, so it can be fuzzed;
+        // the record changes only when the event is accepted.
+        var state = NetworkEventState(
+            runId: record.activation.runId, maxFlows: record.activation.quotas.maxFlows,
+            requested: record.activation.publish, phase: record.phase, lastSequence: record.lastSequence,
+            routeRevision: record.routeRevision, activeFlows: record.activeFlows,
+            openedFlows: record.openedFlows, closedFlows: record.closedFlows,
+            denialEvents: record.denialEvents, published: record.published, closeReason: record.closeReason)
+        let kind = try state.apply(data)
+        record.lastSequence = state.lastSequence; record.routeRevision = state.routeRevision
+        record.activeFlows = state.activeFlows; record.openedFlows = state.openedFlows
+        record.closedFlows = state.closedFlows; record.denialEvents = state.denialEvents
+        record.published = state.published; record.closeReason = state.closeReason
         return kind
     }
 
@@ -663,10 +638,74 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             && raw.dropFirst(7).utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    private static func positiveInteger(_ raw: Any?) -> UInt64? {
+    static func positiveInteger(_ raw: Any?) -> UInt64? {
         guard let number = raw as? NSNumber,
               CFGetTypeID(number) != CFBooleanGetTypeID(),
               let value = UInt64(number.stringValue), value > 0 else { return nil }
         return value
+    }
+}
+
+/// S02A2B2: what a helper lifecycle event may change, and the checked
+/// transition `DedicatedNetworkSessionProvider` applies to each event line.
+struct NetworkEventState: Equatable, Sendable {
+    let runId: String
+    let maxFlows: Int
+    let requested: [NetworkPublishedPort]
+    let phase: NetworkSessionPhase
+    var lastSequence: UInt64
+    var routeRevision: UInt64
+    var activeFlows: Int
+    var openedFlows: UInt64
+    var closedFlows: UInt64
+    var denialEvents: UInt64
+    var published: [NetworkPublishedPort]
+    var closeReason: String?
+
+    /// Applies one event line and returns its kind; on any error the state
+    /// is unchanged.
+    mutating func apply(_ data: Data) throws -> String {
+        guard data.count <= 1 << 20,
+              let object = try BoundedJSON.object(data) as? [String: Any] else {
+            throw NetworkProviderError.protocolViolation("event is not a bounded object")
+        }
+        let positive = DedicatedNetworkSessionProvider.positiveInteger
+        let allowed: Set<String> = ["schemaVersion", "runId", "sequence", "kind", "routeRevision", "detail"]
+        guard Set(object.keys).isSubset(of: allowed), object["schemaVersion"] as? Int == 1,
+              object["runId"] as? String == runId,
+              let sequence = positive(object["sequence"]),
+              sequence == lastSequence + 1,
+              let revision = positive(object["routeRevision"]),
+              let kind = object["kind"] as? String,
+              ["ready", "flow-open", "flow-close", "frame-denied", "suspended", "resumed", "closed"].contains(kind),
+              object["detail"] == nil || object["detail"] is [String: Any],
+              kind == "resumed" ? revision > routeRevision : revision == routeRevision else {
+            throw NetworkProviderError.protocolViolation("invalid event envelope")
+        }
+        guard kind != "ready" || (phase == .opened && sequence == 1),
+              kind != "flow-open" || activeFlows < maxFlows,
+              kind != "flow-close" || activeFlows > 0 else {
+            throw NetworkProviderError.protocolViolation("invalid event transition")
+        }
+        var next = self
+        if kind == "ready" {
+            next.published = try DedicatedNetworkSessionProvider.boundListeners(
+                (object["detail"] as? [String: Any])?["published"], requested: requested)
+        }
+        next.lastSequence = sequence; next.routeRevision = revision
+        switch kind {
+        case "flow-open": next.activeFlows += 1; next.openedFlows += 1
+        case "flow-close": next.activeFlows = max(0, next.activeFlows - 1); next.closedFlows += 1
+        case "frame-denied": next.denialEvents += 1
+        case "closed":
+            next.activeFlows = 0
+            if let detail = object["detail"] as? [String: Any] {
+                let parts = [detail["reason"], detail["error"]].compactMap { $0 as? String }
+                if !parts.isEmpty { next.closeReason = String(parts.joined(separator: ": ").prefix(600)) }
+            }
+        default: break
+        }
+        self = next
+        return kind
     }
 }

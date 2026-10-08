@@ -183,5 +183,6 @@ private func parserOptions() throws -> Set<String> {
     #expect(plain.hasPrefix("Usage:  koala"))
     let lines = CLIHelp.mascot.split(separator: "\n", omittingEmptySubsequences: false)
     #expect((6...16).contains(lines.count), "\(lines.count) lines")
-    #expect(lines.allSatisfy { $0.count <= 40 && $0.unicodeScalars.allSatisfy { (32...126).contains($0.value) } })
+    // Braille dots only (U+2800 is a blank cell), at most 40 columns.
+    #expect(lines.allSatisfy { $0.count <= 40 && $0.unicodeScalars.allSatisfy { (0x2800...0x28FF).contains($0.value) } })
 }

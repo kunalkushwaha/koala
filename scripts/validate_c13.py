@@ -62,7 +62,7 @@ def main():
           "Usage:  koala run [OPTIONS] --image REF -- COMMAND [ARG...]", "Run 'koala run --help' for more information.")
     error("--bogus", "koala: unknown option --bogus", "Run 'koala --help' for more information.")
     # C13B: redirected output has no mascot (every case above); a terminal does.
-    mascot = "    ,-\"\"-.           ,-\"\"-."
+    mascot = '⠀⠀⢀⣠⡴⠶⠶⢦⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣠⡴⠶⠶⢦⣄⡀'
     for name in ("tty-help", "tty-bare"):
         out = (Path(sys.argv[1]) / f"{name}.out").read_text()
         require(out.startswith(mascot) and "\n\nUsage:  koala [OPTIONS] COMMAND" in out,

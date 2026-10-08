@@ -13,6 +13,9 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
         public init(username: String, password: Data) { self.username = username; self.password = password } }
 
     public static let maximumManifestBytes = 1 << 20
+    /// S02A2B1: every response without a body file is at most a manifest.
+    static let maximumResponseBytes = maximumManifestBytes
+    static let maximumTokenBytes = 64 * 1_024
 
     let registry: String
     let repository: String
@@ -22,10 +25,19 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
     private var token: String?
     private let lock = NSLock()
 
-    public init(registry: String, repository: String, credential: Credential? = nil, pinnedLeafSHA256: String? = nil) {
+    public convenience init(registry: String, repository: String, credential: Credential? = nil,
+                            pinnedLeafSHA256: String? = nil) {
+        self.init(registry: registry, repository: repository, credential: credential,
+                  pinnedLeafSHA256: pinnedLeafSHA256, protocolClasses: nil)
+    }
+
+    /// `protocolClasses` lets tests answer with a scripted registry.
+    init(registry: String, repository: String, credential: Credential?, pinnedLeafSHA256: String?,
+         protocolClasses: [AnyClass]?) {
         self.registry = registry; self.repository = repository; self.credential = credential
         delegate = PinningDelegate(pinned: pinnedLeafSHA256?.lowercased())
         let configuration = URLSessionConfiguration.ephemeral
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -51,8 +63,12 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
             if let token = lock.withLock({ token }) { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
             let (data, response): (Data, URLResponse)
             do {
+                // Upload replies come from the maintainer's own registry,
+                // authenticated, when publishing; they stay unbounded.
                 if let body { (data, response) = try await session.upload(for: request, fromFile: body) }
-                else { (data, response) = try await session.data(for: request) }
+                else { (data, response) = try await BoundedHTTP.data(session, for: request, maximumBytes: Self.maximumResponseBytes) }
+            } catch BoundedHTTPError.tooLarge {
+                throw ReleaseError.invalid("\(registry) sent a response larger than \(Self.maximumResponseBytes) bytes")
             } catch {
                 throw ReleaseError.invalid("cannot reach \(registry): \(error.localizedDescription)")
             }
@@ -83,8 +99,10 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
             let basic = Data("\(credential.username):".utf8) + credential.password
             request.setValue("Basic \(basic.base64EncodedString())", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
+        let data: Data, response: HTTPURLResponse
+        do { (data, response) = try await BoundedHTTP.data(session, for: request, maximumBytes: Self.maximumTokenBytes) }
+        catch { throw ReleaseError.invalid("\(registry) did not issue a token: \(error)") }
+        guard response.statusCode == 200,
               let object = try? BoundedJSON.object(data) as? [String: Any],
               let value = (object["token"] as? String) ?? (object["access_token"] as? String), !value.isEmpty else {
             throw ReleaseError.invalid("\(registry) did not issue a token (check the credentials)")
@@ -145,18 +163,21 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
     /// Downloads a blob to `output`, refusing more than `size` bytes and any
     /// content whose digest differs.
     public func blob(_ digest: String, size: Int64, to output: URL) async throws {
-        let (temporary, response): (URL, URLResponse)
+        // S02A2B1: streamed, and stopped once it passes the declared size.
+        let temporary = output.deletingLastPathComponent()
+            .appendingPathComponent(".\(output.lastPathComponent).\(UUID().uuidString.prefix(8)).download")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let http: HTTPURLResponse
         do {
             var request = URLRequest(url: try url("blobs/\(digest)"))
             if let token = lock.withLock({ token }) { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-            (temporary, response) = try await session.download(for: request)
+            http = try await BoundedHTTP.download(session, for: request, to: temporary, maximumBytes: size)
+        } catch BoundedHTTPError.tooLarge {
+            throw ReleaseError.verification("blob \(digest) is larger than its declared \(size) bytes")
         } catch {
             throw ReleaseError.invalid("cannot reach \(registry): \(error.localizedDescription)")
         }
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw ReleaseError.invalid("blob \(digest): HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
-        }
+        guard http.statusCode == 200 else { throw ReleaseError.invalid("blob \(digest): HTTP \(http.statusCode)") }
         guard try ReleaseFiles.size(temporary) == size, "sha256:" + (try ReleaseFiles.sha256(temporary)) == digest else {
             throw ReleaseError.verification("blob \(digest) does not match its digest or size")
         }

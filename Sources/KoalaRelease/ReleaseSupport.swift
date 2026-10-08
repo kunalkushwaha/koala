@@ -93,6 +93,23 @@ enum ReleaseFiles {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// S02A2B1: the contents of a file, refused when it holds more than
+    /// `maximumBytes` (checked on the open file, then while reading).
+    static func read(_ url: URL, maximumBytes: Int64) throws -> Data {
+        let descriptor = open(url.path, O_RDONLY)
+        guard descriptor >= 0 else { throw ReleaseError.invalid("open \(url.lastPathComponent): errno \(errno)") }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG else {
+            throw ReleaseError.invalid("\(url.lastPathComponent) is not a regular file")
+        }
+        guard Int64(status.st_size) <= maximumBytes,
+              let data = try handle.read(upToCount: Int(maximumBytes) + 1), Int64(data.count) <= maximumBytes else {
+            throw ReleaseError.invalid("\(url.lastPathComponent) is larger than \(maximumBytes) bytes")
+        }
+        return data
+    }
+
     static func size(_ url: URL) throws -> Int64 {
         var status = stat()
         guard lstat(url.path, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG else {

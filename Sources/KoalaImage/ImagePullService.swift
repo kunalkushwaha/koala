@@ -4,15 +4,18 @@ import KoalaAPI
 
 public struct ImagePullLimits: Sendable {
     public let manifestBytes: Int
+    /// S02A2B1: the config is read whole; real ones are kilobytes.
+    public let configBytes: Int
     public let blobBytes: Int64
     public let imageBytes: Int64
     public let layerCount: Int
 
     public init(
-        manifestBytes: Int = 4 * 1024 * 1024, blobBytes: Int64 = 8 * 1024 * 1024 * 1024,
+        manifestBytes: Int = 4 * 1024 * 1024, configBytes: Int = 4 * 1024 * 1024,
+        blobBytes: Int64 = 8 * 1024 * 1024 * 1024,
         imageBytes: Int64 = 16 * 1024 * 1024 * 1024, layerCount: Int = 1024
     ) {
-        self.manifestBytes = manifestBytes; self.blobBytes = blobBytes
+        self.manifestBytes = manifestBytes; self.configBytes = configBytes; self.blobBytes = blobBytes
         self.imageBytes = imageBytes; self.layerCount = layerCount
     }
 }
@@ -115,7 +118,7 @@ public actor ImagePullService {
             guard [OCIMediaType.config, OCIMediaType.dockerConfig].contains(manifest.config.mediaType) else {
                 throw ImageError.unsupportedMediaType(manifest.config.mediaType)
             }
-            try Self.validateDescriptor(manifest.config, maximum: limits.blobBytes)
+            try Self.validateDescriptor(manifest.config, maximum: Int64(limits.configBytes))
             for layer in manifest.layers {
                 guard OCIMediaType.layerPrefixes.contains(where: { layer.mediaType.hasPrefix($0) }) else {
                     throw ImageError.unsupportedMediaType(layer.mediaType)

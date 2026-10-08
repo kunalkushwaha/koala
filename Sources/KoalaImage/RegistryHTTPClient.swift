@@ -16,7 +16,12 @@ public struct RegistryChallenge: Equatable, Sendable {
     public let scheme: Scheme
     public let parameters: [String: String]
 
+    /// S02A2B1: real challenges are about 100 bytes with three parameters.
+    public static let maximumBytes = 4_096
+    public static let maximumParameters = 16
+
     public static func parse(_ value: String) throws -> RegistryChallenge {
+        guard value.utf8.count <= maximumBytes else { throw ImageError.invalidChallenge }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let space = trimmed.firstIndex(of: " "),
               let scheme = Scheme(rawValue: trimmed[..<space].lowercased()) else {
@@ -48,7 +53,7 @@ public struct RegistryChallenge: Equatable, Sendable {
                     output.append(tail[cursor]); cursor = tail.index(after: cursor)
                 } else { output.append(character) }
             }
-            guard closed, !key.isEmpty, values[key] == nil else {
+            guard closed, !key.isEmpty, values[key] == nil, values.count < maximumParameters else {
                 throw ImageError.invalidChallenge
             }
             values[key] = output
@@ -58,6 +63,8 @@ public struct RegistryChallenge: Equatable, Sendable {
 }
 
 public final class RegistryHTTPClient: @unchecked Sendable {
+    /// Token responses are a few hundred bytes to a few KiB.
+    public static let maximumTokenBytes = 64 * 1_024
     public static let manifestAccept = [
         OCIMediaType.index, OCIMediaType.dockerIndex,
         OCIMediaType.manifest, OCIMediaType.dockerManifest,
@@ -219,11 +226,13 @@ public final class RegistryHTTPClient: @unchecked Sendable {
         var tokenRequest = URLRequest(url: tokenURL)
         // No login: an anonymous token, as public registries issue (C04B).
         if let basicHeader { tokenRequest.setValue(basicHeader, forHTTPHeaderField: "Authorization") }
-        let (data, tokenResponse) = try await session.data(for: tokenRequest)
         // Real token services answer non-canonical JSON with extra fields
         // (expires_in, issued_at); bound it instead of requiring canonical form.
-        guard let tokenHTTP = tokenResponse as? HTTPURLResponse, tokenHTTP.statusCode == 200,
-              data.count <= 64 * 1_024,
+        // S02A2B1: the limit holds while the body arrives.
+        let data: Data, tokenHTTP: HTTPURLResponse
+        do { (data, tokenHTTP) = try await BoundedHTTP.data(session, for: tokenRequest, maximumBytes: Self.maximumTokenBytes) }
+        catch is BoundedHTTPError { throw ImageError.unauthorized }
+        guard tokenHTTP.statusCode == 200,
               let object = try? BoundedJSON.object(data) as? [String: Any],
               let token = (object["token"] as? String) ?? (object["access_token"] as? String),
               !token.isEmpty else { throw ImageError.unauthorized }

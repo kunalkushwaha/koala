@@ -16,8 +16,11 @@ public struct VerifiedRelease {
 
 /// Trusted release keys: `{"keyId": "base64 Ed25519 public key"}`.
 public enum ReleaseTrust {
+    /// S02A2B1: a trust file holds a few keys.
+    public static let maximumBytes: Int64 = 1 << 20
+
     public static func load(_ url: URL) throws -> [String: Data] {
-        let object = try ReleaseJSON.object(Data(contentsOf: url))
+        let object = try ReleaseJSON.object(ReleaseFiles.read(url, maximumBytes: maximumBytes))
         var keys: [String: Data] = [:]
         for (keyID, value) in object {
             guard let text = value as? String, let raw = Data(base64Encoded: text), raw.count == 32 else {
@@ -36,8 +39,10 @@ public enum ReleaseTrust {
 public enum ReleaseVerifier {
     public static func verify(_ release: URL, trust: [String: Data]) throws -> VerifiedRelease {
         let root = release.standardizedFileURL
-        let indexData = try Data(contentsOf: root.appendingPathComponent(ReleaseIndex.fileName))
-        let signature = try Data(contentsOf: root.appendingPathComponent(ReleaseIndex.signatureName))
+        let indexData = try ReleaseFiles.read(root.appendingPathComponent(ReleaseIndex.fileName),
+                                              maximumBytes: ReleaseOCI.maximumIndexBytes)
+        let signature = try ReleaseFiles.read(root.appendingPathComponent(ReleaseIndex.signatureName),
+                                              maximumBytes: ReleaseOCI.maximumSignatureBytes)
         let signer = try ReleaseSignature.verify(signature, payload: indexData, trust: trust)
         let index: ReleaseIndex
         do { index = try JSONDecoder().decode(ReleaseIndex.self, from: indexData) }

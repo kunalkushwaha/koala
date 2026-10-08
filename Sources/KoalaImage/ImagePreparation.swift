@@ -201,21 +201,28 @@ public actor ImagePreparationService: ImagePreparer {
     private func inputs(for image: ResolvedImage) async throws -> (layers: [OCIDescriptor], diffIDs: [String], urls: [URL]) {
         let manifestRecord = try await state.artifact(digest: image.manifestDigest)
         let manifestURL = imageRoot.appendingPathComponent(manifestRecord.relativePath)
+        // S02A2B1: both are read whole, so their sizes are checked first.
+        let pull = ImagePullLimits()
+        let storedManifest = try Self.inspectFile(manifestURL)
         guard manifestRecord.kind == "oci-manifest",
               manifestRecord.relativePath == "blobs/sha256/\(image.manifestDigest.dropFirst(7))",
-              try Self.inspectFile(manifestURL).digest == image.manifestDigest else {
+              storedManifest.digest == image.manifestDigest else {
             throw ImageError.contentUnavailable(image.manifestDigest)
         }
+        guard storedManifest.logicalBytes <= Int64(pull.manifestBytes) else { throw ImageError.responseTooLarge }
         let manifest = try JSONDecoder().decode(
             OCIManifest.self,
             from: StrictJSON.canonicalObject(Data(contentsOf: manifestURL)))
         guard manifest.layers.map(\.digest) == image.layerDigests else {
             throw ImageError.invalidDescriptor
         }
+        guard manifest.config.size <= Int64(pull.configBytes) else { throw ImageError.responseTooLarge }
         let configURL = try await content.readyURL(descriptor: manifest.config)
-        guard try Self.inspectFile(configURL).digest == manifest.config.digest else {
+        let storedConfig = try Self.inspectFile(configURL)
+        guard storedConfig.digest == manifest.config.digest else {
             throw ImageError.contentUnavailable(manifest.config.digest)
         }
+        guard storedConfig.logicalBytes <= Int64(pull.configBytes) else { throw ImageError.responseTooLarge }
         let config = try JSONDecoder().decode(
             RootfsConfig.self,
             from: StrictJSON.canonicalObject(Data(contentsOf: configURL)))

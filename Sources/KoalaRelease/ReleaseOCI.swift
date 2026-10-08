@@ -11,6 +11,10 @@ public enum ReleaseOCI {
     public static let emptyMediaType = "application/vnd.oci.empty.v1+json"
     public static let emptyConfig = Data("{}".utf8)
     public static let maximumChunkBytes = 32 * 1_048_576
+    /// S02A2B1: the signed index and its signature are read before anything
+    /// is trusted; real ones are a few KiB and a few hundred bytes.
+    public static let maximumIndexBytes: Int64 = 1 << 20
+    public static let maximumSignatureBytes: Int64 = 64 << 10
 
     public struct Layer: Codable, Equatable {
         public let mediaType: String
@@ -106,13 +110,18 @@ public enum ReleaseOCI {
         try ReleaseFiles.directory(partial)
 
         // The signed index first: nothing else is trusted before it verifies.
-        for name in [ReleaseIndex.fileName, ReleaseIndex.signatureName] {
+        // Each is one small chunk that inflates to a small file.
+        for (name, limit) in [(ReleaseIndex.fileName, maximumIndexBytes), (ReleaseIndex.signatureName, maximumSignatureBytes)] {
             guard let layers = files[name] else { throw ReleaseError.verification("the manifest has no \(name)") }
-            try await fetch(layers, client: client, to: output.appendingPathComponent(name), partial: partial)
+            guard layers.count == 1 else { throw ReleaseError.verification("\(name) must be one chunk") }
+            guard layers[0].size <= limit else { throw ReleaseError.verification("\(name) is larger than \(limit) bytes") }
+            try await fetch(layers, client: client, to: output.appendingPathComponent(name), partial: partial,
+                            maximumBytes: limit)
         }
-        let indexData = try Data(contentsOf: output.appendingPathComponent(ReleaseIndex.fileName))
-        _ = try ReleaseSignature.verify(Data(contentsOf: output.appendingPathComponent(ReleaseIndex.signatureName)),
-                                        payload: indexData, trust: trust)
+        let indexData = try ReleaseFiles.read(output.appendingPathComponent(ReleaseIndex.fileName), maximumBytes: maximumIndexBytes)
+        _ = try ReleaseSignature.verify(
+            ReleaseFiles.read(output.appendingPathComponent(ReleaseIndex.signatureName), maximumBytes: maximumSignatureBytes),
+            payload: indexData, trust: trust)
         let index = try JSONDecoder().decode(ReleaseIndex.self, from: indexData)
         guard Set(files.keys) == Set(index.files.map(\.path) + [ReleaseIndex.fileName, ReleaseIndex.signatureName]) else {
             throw ReleaseError.verification("the manifest's files differ from the signed index")
@@ -131,7 +140,12 @@ public enum ReleaseOCI {
             guard layers.allSatisfy({ $0.annotations["dev.koala.file.sha256"] == file.sha256 }) else {
                 throw ReleaseError.verification("\(file.path): the manifest names another digest than the index")
             }
-            try await fetch(layers, client: client, to: target, partial: partial)
+            // DEFLATE barely grows incompressible data, so a signed size needs
+            // at most this many 32 MiB chunks.
+            guard file.sizeBytes >= 0, layers.count <= Int(file.sizeBytes / Int64(maximumChunkBytes)) + 2 else {
+                throw ReleaseError.verification("\(file.path): more chunks than its signed size needs")
+            }
+            try await fetch(layers, client: client, to: target, partial: partial, maximumBytes: file.sizeBytes)
             guard try ReleaseFiles.size(target) == file.sizeBytes, try ReleaseFiles.sha256(target) == file.sha256 else {
                 try? FileManager.default.removeItem(at: target)
                 throw ReleaseError.verification("\(file.path) does not match the signed index")
@@ -147,7 +161,8 @@ public enum ReleaseOCI {
         !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains { $0 == ".." || $0 == "." || $0.hasPrefix(".") }
     }
 
-    private static func fetch(_ layers: [Layer], client: ReleaseRegistryClient, to target: URL, partial: URL) async throws {
+    private static func fetch(_ layers: [Layer], client: ReleaseRegistryClient, to target: URL, partial: URL,
+                              maximumBytes: Int64) async throws {
         let ordered = layers.sorted { Int($0.annotations["dev.koala.chunk.index"] ?? "") ?? 0 < Int($1.annotations["dev.koala.chunk.index"] ?? "") ?? 0 }
         guard ordered.enumerated().allSatisfy({ $0.element.annotations["dev.koala.chunk.index"] == String($0.offset)
                 && $0.element.annotations["dev.koala.chunk.count"] == String(ordered.count) }) else {
@@ -163,7 +178,8 @@ public enum ReleaseOCI {
         }
         let staging = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).pulling")
         try? FileManager.default.removeItem(at: staging)
-        try decompress(chunks, to: staging)
+        do { try decompress(chunks, to: staging, maximumBytes: maximumBytes) }
+        catch { try? FileManager.default.removeItem(at: staging); throw error }
         guard rename(staging.path, target.path) == 0 else { throw ReleaseError.invalid("publish \(target.path)") }
         for chunk in chunks { try? FileManager.default.removeItem(at: chunk) }
     }
@@ -195,8 +211,8 @@ public enum ReleaseOCI {
     }
 
     /// Decompresses the concatenated chunks into `target`, leaving runs of
-    /// zero blocks as holes.
-    static func decompress(_ chunks: [URL], to target: URL) throws {
+    /// zero blocks as holes, and stops once the output passes `maximumBytes`.
+    static func decompress(_ chunks: [URL], to target: URL, maximumBytes: Int64 = .max) throws {
         let descriptor = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw ReleaseError.invalid("create \(target.path): errno \(errno)") }
         defer { close(descriptor) }
@@ -207,6 +223,9 @@ public enum ReleaseOCI {
             pending.append(data)
             while pending.count >= block || (final && !pending.isEmpty) {
                 let take = min(block, pending.count)
+                guard Int64(length) + Int64(take) <= maximumBytes else {
+                    throw ReleaseError.verification("\(target.lastPathComponent) is larger than \(maximumBytes) bytes")
+                }
                 let piece = pending.prefix(take)
                 if piece.allSatisfy({ $0 == 0 }) {
                     length += off_t(take)

@@ -504,7 +504,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaReleaseTests",
-            dependencies: ["KoalaCore", "KoalaRelease", "KoalaRuntimeBundle"],
+            dependencies: ["KoalaCore", "KoalaImage", "KoalaRelease", "KoalaRuntimeBundle"],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(

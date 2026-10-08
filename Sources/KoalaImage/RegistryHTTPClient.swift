@@ -293,6 +293,15 @@ private final class RegistrySessionDelegate: NSObject, URLSessionTaskDelegate, @
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
+    /// S02A2B3: `URLSession.bytes(for:)` (BoundedHTTP) asks the task-level
+    /// method and never the session-level one, so a pin would be skipped.
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+    }
+
     static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
         lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
             && lhs.host?.lowercased() == rhs.host?.lowercased()

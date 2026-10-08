@@ -149,6 +149,10 @@ koala system stop --stop-vms
 
 ## Next steps
 
+`koala --help` lists every command. `koala COMMAND --help` shows one
+command's usage, options and examples: for example `koala create --help` or
+`koala volume create --help`.
+
 - [Jobs and VMs](vms.md): services, VM spec files and resources.
 - [Working inside a VM](working-in-vms.md): `exec`, `cp`, logs.
 <!-- source-only -->

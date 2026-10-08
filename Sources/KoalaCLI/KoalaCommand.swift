@@ -771,24 +771,34 @@ struct KoalaCommand {
         if Array(CommandLine.arguments.dropFirst()) == ["--version"] {
             emit("koala \(installedVersion())"); exit(0)
         }
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        switch CLIHelp.request(arguments) {
+        case .overview: emit(CLIHelp.overview()); exit(0)
+        case .page(let name): emit(CLIHelp.page(name) ?? CLIHelp.overview()); exit(0)
+        case .unknownTopic(let topic):
+            say("koala: no help for '\(TerminalText.escape(topic))'.")
+            say("Run 'koala --help' for a list of commands.")
+            exit(2)
+        case nil: break
+        }
         let command: ParsedCommand
-        do { command = try CLIArguments.parse(Array(CommandLine.arguments.dropFirst())) }
-        catch CLIUsageError.invalid(let message) {
-            say("koala: \(message)")
-            say("usage: koala [--socket PATH] [--json] [--wait] [--timeout S] COMMAND\n" +
-                "  create -f FILE | list | inspect VM [--export] | start VM | stop VM | rm VM\n" +
-                "  system info | system start | system stop [--stop-vms] | --version\n" +
-                "  system install [--stop-vms] [--root DIR] [--registry-leaf-sha256 HEX]\n" +
-                "  system uninstall [--stop-vms] [--purge --yes] [--root DIR]\n" +
-                "  config validate -f FILE | image pull REF [--registry-login ID] | image list | image prune\n" +
-                "  runtime update VM --bundle DIGEST [--rollback] | logs VM (--execution ID | --serial) | events\n" +
-                "  exec [-it] VM -- ARGV... | run --image REF [--detach] -- ARGV... | attach EXECUTION\n" +
-                "  execution inspect EXECUTION | execution cancel EXECUTION | console [--follow] VM | stats VM\n" +
-                "  volume create NAME --size <n>MiB|<n>GiB | volume list | volume rm NAME\n" +
-                "  cp [--replace] [--transfer-helper PATH] SRC DST (one side VM:/path) | update VM -f FILE\n" +
-                "  registry login REGISTRY --username U [--password-stdin] | registry logout LOGIN_ID\n" +
-                "  secret set NAME [--value-stdin] | secret inspect NAME | secret rm NAME\n" +
-                "  create flags: --publish [ADDR:]HOST:GUEST[/tcp|/udp] --volume NAME:/path[:ro] --mount /host:/guest[:rw]")
+        do { command = try CLIArguments.parse(arguments) }
+        catch let error as CLIUsageError {
+            // C13: a short message and where to read more, not the whole help.
+            switch error {
+            case .noCommand:
+                say(CLIHelp.overview())
+            case .unknownCommand(let name):
+                say("koala: '\(TerminalText.escape(name))' is not a koala command.")
+                let group = name.split(separator: " ").first.map(String.init) ?? ""
+                say(CLIHelp.group(group) != nil && name.contains(" ")
+                    ? "Run 'koala \(group) --help' for its commands."
+                    : "Run 'koala --help' for a list of commands.")
+            case .needsSubcommand(let group):
+                say(CLIHelp.page(group) ?? CLIHelp.overview())
+            case .invalid(let message):
+                CLIHelp.usageError(message, arguments: arguments).forEach(say)
+            }
             exit(2)
         } catch { exit(2) }
         var configuration = KoalaClientConfiguration()

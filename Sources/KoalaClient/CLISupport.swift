@@ -423,6 +423,11 @@ public enum ExecutionOutputPolicy {
 
 public enum CLIUsageError: Error, Equatable {
     case invalid(String)
+    /// C13: no command at all, an unknown one, or a group without its
+    /// subcommand ("volume").
+    case noCommand
+    case unknownCommand(String)
+    case needsSubcommand(String)
 }
 
 public enum CLIArguments {
@@ -523,14 +528,15 @@ public enum CLIArguments {
             }
             index += 1
         }
-        guard var verb = positional.first else { throw usage() }
+        guard var verb = positional.first else { throw CLIUsageError.noCommand }
         positional.removeFirst()
         if groups.contains(verb) {
-            guard let sub = positional.first else { throw usage() }
+            guard let sub = positional.first else { throw CLIUsageError.needsSubcommand(verb) }
+            guard verbs.contains(verb + "-" + sub) else { throw CLIUsageError.unknownCommand(verb + " " + sub) }
             verb += "-" + sub
             positional.removeFirst()
         }
-        guard verbs.contains(verb) else { throw usage() }
+        guard verbs.contains(verb) else { throw CLIUsageError.unknownCommand(verb) }
         command.verb = verb
         command.arguments = positional
         let count = positional.count
@@ -659,12 +665,6 @@ public enum CLIArguments {
                     "--username and --password-stdin apply to registry login")
         try require(!command.valueStdin || verb == "secret-set", "--value-stdin applies to secret set")
         return command
-    }
-
-    static func usage() -> CLIUsageError {
-        .invalid("expected a command: create, list, inspect, start, stop, rm, run, exec, attach, " +
-                 "execution inspect|cancel, cp, console, stats, registry login|logout, secret set|inspect|rm, volume create|list|rm, system info|start|stop|install|uninstall, " +
-                 "config validate, image pull|list|prune, runtime update, logs, events")
     }
 }
 

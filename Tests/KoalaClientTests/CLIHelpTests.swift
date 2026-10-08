@@ -182,6 +182,6 @@ private func parserOptions() throws -> Set<String> {
     #expect(CLIHelp.overview(mascot: true) == CLIHelp.mascot + "\n\n" + plain)
     #expect(plain.hasPrefix("Usage:  koala"))
     let lines = CLIHelp.mascot.split(separator: "\n", omittingEmptySubsequences: false)
-    #expect((6...10).contains(lines.count), "\(lines.count) lines")
+    #expect((6...16).contains(lines.count), "\(lines.count) lines")
     #expect(lines.allSatisfy { $0.count <= 40 && $0.unicodeScalars.allSatisfy { (32...126).contains($0.value) } })
 }

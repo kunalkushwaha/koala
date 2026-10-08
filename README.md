@@ -1,14 +1,20 @@
 # Koala
 
 ```text
- .-"-.       .-"-.
-/     \.---./     \
-\   ,-'     '-,   /
- '-/  o     o  \-'
-   |    .-.    |
-   |   (___)   |
-    \         /
-     '-.___.-'
+    ,-""-.           ,-""-.
+   / ,-. `.-"""""-.' ,-. \
+   \ \  ,'           `.  / /
+    `-./   ,-.   ,-.   \.-'
+       |   `o'   `o'   |
+       |      ___      |
+        \    (___)    /
+         `.   `-'   ,'
+       ,-'`._______.'`-.
+      /  ,'  .:::::.  `. \
+     |  |   :::::::::   | |
+      \  \   `:::::'   / /
+       `._`.  _____  ,'_,'
+          (___/     \___)
 ```
 
 Koala is a developer microVM runtime for macOS 26 or newer on Apple silicon, using Apple's Virtualization framework. The initial scope includes ARM64 Linux guests, OCI and ready-to-use Linux images, disposable jobs, persistent environments, and explicit host-access grants.

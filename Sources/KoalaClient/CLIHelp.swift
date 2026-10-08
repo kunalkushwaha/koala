@@ -316,14 +316,20 @@ public enum CLIHelp {
 
     /// C13B: Koala's own mascot, shown above the overview on a terminal.
     public static let mascot = #"""
-         .-"-.       .-"-.
-        /     \.---./     \
-        \   ,-'     '-,   /
-         '-/  o     o  \-'
-           |    .-.    |
-           |   (___)   |
-            \         /
-             '-.___.-'
+            ,-""-.           ,-""-.
+           / ,-. `.-"""""-.' ,-. \
+           \ \  ,'           `.  / /
+            `-./   ,-.   ,-.   \.-'
+               |   `o'   `o'   |
+               |      ___      |
+                \    (___)    /
+                 `.   `-'   ,'
+               ,-'`._______.'`-.
+              /  ,'  .:::::.  `. \
+             |  |   :::::::::   | |
+              \  \   `:::::'   / /
+               `._`.  _____  ,'_,'
+                  (___/     \___)
         """#
 
     /// The overview; with `mascot`, the mascot and a blank line first.

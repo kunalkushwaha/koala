@@ -18,8 +18,10 @@
 Koala is a developer microVM runtime for macOS 26 or newer on Apple silicon, using Apple's Virtualization framework. The initial scope includes ARM64 Linux guests, OCI and ready-to-use Linux images, disposable jobs, persistent environments, and explicit host-access grants.
 
 The manager, per-VM worker and network helper, and the `koala` CLI are
-implemented and proven on real VMs for the developer workflows (phases 1–3).
-Security proofs (S02–S04) and release packaging (R01–R04) are still open; see the
+implemented and proven on real VMs for the developer workflows (phases 1–3). The
+input-hardening and malicious-guest isolation proofs (S02A, S02B) are complete;
+the secret-free host broker (S03) and multi-VM endurance (S04), along with
+release packaging (R01–R04), are still open. See the
 [backlog](docs/tasks/README.md) for current status.
 
 - **Using Koala:** [user guide](docs/user-guide/README.md)

@@ -45,13 +45,20 @@ static int parse_mac(const char *text, uint8_t mac[6]) {
     return 0;
 }
 
+/* The outbound interface, default eth0 (lean); the full/systemd guest may name
+ * its NIC differently, so S02B3 passes KOALA_NETPROBE_IFACE. */
+static const char *probe_iface(void) {
+    const char *name = getenv("KOALA_NETPROBE_IFACE");
+    return (name && *name) ? name : "eth0";
+}
+
 static int send_frame(const uint8_t *frame, size_t length) {
     int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
     if (fd < 0) return fail("AF_PACKET socket");
     struct ifreq request;
     memset(&request, 0, sizeof request);
-    strncpy(request.ifr_name, "eth0", IFNAMSIZ - 1);
-    if (ioctl(fd, SIOCGIFINDEX, &request) != 0) return fail("SIOCGIFINDEX eth0");
+    strncpy(request.ifr_name, probe_iface(), IFNAMSIZ - 1);
+    if (ioctl(fd, SIOCGIFINDEX, &request) != 0) return fail("SIOCGIFINDEX");
     struct sockaddr_ll address;
     memset(&address, 0, sizeof address);
     address.sll_family = AF_PACKET;

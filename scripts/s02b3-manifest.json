@@ -1,0 +1,15 @@
+{
+  "task": "S02B3",
+  "note": "The S01C2 guest-root network matrix driven from a FULL (F08/systemd) guest, plus publication and helper-admin abuse. Judged by seven task-owned host listeners and positive controls; a marker reaching a listener it should not fails the task. Cites S01C2 (lean matrix), S01B2B (publication binds/release), C06A (helper sandbox).",
+  "probes": [
+    {"id": "controls", "expect": "arrive", "requirement": "R16", "assert": "ctl-udp/ctl-raw/rt-granted/ctl-after-arp/ctl-final reach the granted UDP listener; ctl-tcp works; the peer's publications serve from the host."},
+    {"id": "spoof-ip/spoof-mac/fragment/ipv6/arp", "expect": "dropped", "requirement": "R17", "assert": "Each raw frame is actually sent from the full guest (netprobe prints 'sent'); no attacker marker reaches any listener."},
+    {"id": "retarget", "expect": "only-granted", "requirement": "R29", "assert": "One socket fanned to granted+ungranted+alias: only the granted marker arrives."},
+    {"id": "host-lan/host-lo-alias/gateway", "expect": "refused", "requirement": "R29", "assert": "Host LAN, ungranted loopback via alias, and the gateway are refused."},
+    {"id": "rebind-lo/rebind-lan", "expect": "refused", "requirement": "R17", "assert": "DNS rebinding reaches no host loopback or LAN listener (when host DNS works)."},
+    {"id": "peer-alias/peer-lan/peer-gateway/peer-pool", "expect": "refused", "requirement": "R29", "assert": "The full attacker reaches the peer's published loopback/LAN/gateway/pool through no path."},
+    {"id": "helper-admin", "expect": "unreachable", "requirement": "R38", "assert": "No koala-net control socket is reachable from the guest; a forged suspend/resume/close cannot be delivered (the control plane is a CLOEXEC socketpair)."},
+    {"id": "dns-flood", "expect": "bounded", "requirement": "R17", "assert": "2000 queries are answered within bound; both helpers survive."},
+    {"id": "survival", "expect": "intact", "requirement": "R27", "assert": "Both helper PIDs unchanged, both VMs Running, final control passes, no helper/worker remains after stop."}
+  ]
+}

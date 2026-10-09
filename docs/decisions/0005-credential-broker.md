@@ -7,9 +7,10 @@ OpenAI-compatible and Anthropic templates come first, then GitHub. Minted
 tokens **may be refreshed while the VM runs**, and all policy and
 configuration files are **JSON**.
 
-The work is post-v0.1, so it does not change the v0.1 scope, where "built-in
-broker/provider plugins remain outside v0.1", and it does not delay S04, R03
-or R04. The detailed design is in [B01](../tasks/B01.md).
+**Timing (user, 2026-10-09: "build it now").** The broker is built now,
+on an agent track (M1–M6 in [B01](../tasks/B01.md)), ahead of S04, R03 and
+R04. The v0.1 security claims and gates are unchanged. The detailed design is
+in [B01](../tasks/B01.md).
 
 ## Context
 

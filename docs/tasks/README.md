@@ -272,14 +272,16 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [R03](R03.md) | Performance and density acceptance | [R02](R02.md), [S04](S04.md) |
 | [R04](R04.md) | v0.1 acceptance and release review | [R03](R03.md), [S03](S03.md) |
 
-## Post-v0.1 proposals
+## Agent track (user, 2026-10-09)
 
-These are designs only. They are outside the v0.1 scope and do not block any
-v0.1 gate.
+The user asked to build this now, ahead of S04, R03 and R04, so that
+Hermes-like agents can run in microVMs. Milestones M1–M6, with target dates,
+are in [B01](B01.md#agent-track-and-milestones-planned-2026-10-09). The v0.1
+gates are unchanged.
 
 | Task | Outcome | Depends on |
 | --- | --- | --- |
-| [B01](B01.md) | Policy-driven credential broker: one engine, policies as data, manager-bound VM identity (direction accepted 2026-10-09; [ADR 0005](../decisions/0005-credential-broker.md)) | [S03](S03.md), [S01](S01.md), [W06](W06.md), v0.1 release |
+| [B01](B01.md) | Policy-driven credential broker: one engine, policies as data, manager-bound VM identity ([ADR 0005](../decisions/0005-credential-broker.md); building: B01A1, then B01A2, then B01A3) | [S03](S03.md), [S01](S01.md), [W06](W06.md) |
 
 ## Requirement traceability
 

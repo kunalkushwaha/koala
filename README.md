@@ -15,51 +15,104 @@
 ⠀⠀⠀⠀⠈⠻⠷⠤⠬⠿⠛⠛⠛⠛⠿⠥⠤⠾⠟⠁
 ```
 
-Koala is a developer microVM runtime for macOS 26 or newer on Apple silicon, using Apple's Virtualization framework. The initial scope includes ARM64 Linux guests, OCI and ready-to-use Linux images, disposable jobs, persistent environments, and explicit host-access grants.
+**Run Linux workloads on your Mac, each in its own lightweight virtual machine.**
 
-The manager, per-VM worker and network helper, and the `koala` CLI are
-implemented and proven on real VMs for the developer workflows (phases 1–3). The
-input-hardening and malicious-guest isolation proofs (S02A, S02B) are complete;
-the secret-free host broker (S03) and multi-VM endurance (S04), along with
-release packaging (R01–R04), are still open. See the
-[backlog](docs/tasks/README.md) for current status.
+Koala is a command-line tool for macOS developers. It runs jobs, services and
+development environments in ARM64 Linux VMs on Apple silicon, using Apple's
+Virtualization framework. Each VM has its own kernel, disk and network, and
+gets only the access you grant it.
 
-- **Using Koala:** [user guide](docs/user-guide/README.md)
-- **Working on Koala:** [developer guide](docs/developer-guide.md)
+> **Preview:** `0.1.0-preview.3` is published, and v0.1 is in development. The
+> [user guide](docs/user-guide/README.md) describes only what works today.
 
-- [Agreed requirements](docs/requirements.md)
-- [Full architecture and design](docs/design.md)
-- [Local API and CLI contract](docs/api.md)
-- [Configuration-file contract](docs/configuration.md)
-- [Guest protocol](docs/guest-protocol.md)
-- [State store and SQL schema](docs/state-store.md)
-- [Review resolutions and accepted decisions](docs/review-resolution.md)
-- [Mandatory development loop](docs/development.md) and [repository instructions](AGENTS.md)
-- [Implementation backlog, with dependencies and acceptance criteria](docs/tasks/README.md)
-- [Architecture diagram](docs/diagrams/architecture.svg)
-- [Diagram sources](docs/diagrams/) (Mermaid, extracted from the design; `render_architecture.py --check` reports drift)
+## What you can do
 
-![Koala architecture](docs/diagrams/architecture.svg)
+- **Run a throwaway job:** a command in a fresh VM that is removed when the
+  command ends.
+- **Keep an environment or a service:** a VM that keeps running after your
+  terminal closes. Run commands in it, open a shell, and copy files in and out.
+- **Use the images you already have:** Docker-style (OCI) images from Docker
+  Hub or a private registry.
+- **Choose a profile:** *lean* VMs run one image with a minimal init; *full*
+  VMs run a Linux distribution with systemd and Docker Engine.
+- **Grant access explicitly:** share a host folder, publish a port, allow a
+  service on your Mac, or give a secret to one VM.
+- **No `sudo`:** a background manager that runs as you keeps track of your VMs.
 
-The accepted design uses Swift for the manager, CLI and VM workers, with a Go networking backend running as one dedicated helper per VM. v0.1 includes lean workloads and a full systemd/Docker Linux profile. Network-policy edits require stop/restart; live edits and peer-VM grants are deferred alongside SDK delivery, GPU delegation, snapshots and cloning. Phase 1 measured and froze the feasibility budgets; production acceptance remains tied to the requirements and task evidence.
+## Requirements
 
-Every implementation task follows **design → implement → test → verify → review**. Required gates and evidence must be complete before a task is marked done.
+- A Mac with Apple silicon.
+- macOS 26 or newer.
+- Images built for `linux/arm64`. Intel (x86-64) images are not supported.
 
-## Development baseline
-
-F01 supplies the initial reproducible build and experiment harness. On the pinned Apple-silicon macOS 26 toolchain:
+## Install
 
 ```sh
-scripts/check-portable.sh
-scripts/check-integration.sh
-scripts/run-experiment.sh example .artifacts/f01/bin/koala-harness self-test
+brew install kunalkushwaha/koala/koala
+koala system install
 ```
 
-`check-portable.sh` validates pinned configuration and the Go stub without making macOS/VZ claims. `check-integration.sh` fails unless it is running on Apple silicon with macOS 26+, then builds, tests, ad-hoc signs and inspects the Swift host harness and Go helper stub. Build output goes to `.artifacts/f01`; experiment logs and result metadata go to unique directories under `.artifacts/experiments`. These generated paths are ignored by version control.
+`koala system install` sets up the background manager and starts it. To
+install from a release archive, or to upgrade or uninstall, see
+[getting started](docs/user-guide/getting-started.md).
 
-Ad-hoc signing is also the v0.1 release signing: binaries ship through GitHub
-releases and a Homebrew tap without Developer ID signing or notarization
-([R02](docs/tasks/R02.md)). Per-task status, evidence and the next task are in
-the [backlog](docs/tasks/README.md); the
-[developer guide](docs/developer-guide.md) covers building, testing and the
-real-VM harnesses.
+## Quick start
+
+Run a throwaway job:
+
+```sh
+koala run --image docker.io/library/alpine:3 -- /bin/sh -c 'echo hello from the guest; uname -m'
+```
+
+Create a VM that stays up, and work in it:
+
+```sh
+koala create dev --image docker.io/library/alpine:3 --wait
+koala start dev --wait
+koala exec -it dev -- /bin/sh        # an interactive shell; type exit to leave
+koala stop dev --wait
+```
+
+## What a VM can reach
+
+By default, a VM gets:
+
+- **Internet access**, which you can switch off.
+- **No files from your Mac**, except folders you share. Shares are read-only
+  unless you ask for read-write.
+- **No secrets**, except named secrets you give to that VM.
+- **No access to services on your Mac or to your LAN** unless you grant it,
+  and none to other VMs.
+- **Published ports on `127.0.0.1` only**, unless you ask for the LAN.
+
+Koala treats everything inside a VM as untrusted, and trusts you, the
+logged-in macOS user. VMs do not keep running after you log out or restart
+your Mac. See [limits](docs/user-guide/limits.md) for the details.
+
+## Documentation
+
+The [user guide](docs/user-guide/README.md) covers:
+
+- [Getting started](docs/user-guide/getting-started.md): install, start the
+  manager, and run a first job and a first VM.
+- [Jobs and VMs](docs/user-guide/vms.md): jobs, services, environments and VM
+  spec files.
+- [Working inside a VM](docs/user-guide/working-in-vms.md): `exec`, terminals,
+  `attach`, `cp`, logs and the console.
+- [Images and private registries](docs/user-guide/images.md)
+- [Secrets](docs/user-guide/secrets.md)
+- [Networking](docs/user-guide/networking.md): internet, host services, the
+  LAN and published ports.
+- [Shares, volumes and disks](docs/user-guide/storage.md)
+- [Profiles: lean and full](docs/user-guide/profiles.md)
+- [Limits and behaviour](docs/user-guide/limits.md)
+- [Troubleshooting](docs/user-guide/troubleshooting.md)
+
+## Contributing
+
+Koala is written in Swift, with a network helper in Go. To build it, run the
+tests or change the design, start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Koala is licensed under the [Apache License 2.0](LICENSE).

@@ -51,9 +51,9 @@ untrusted. Koala does **not** promise:
 - Dedicated CPU cores or a cap on total Mac memory use. See
   [limits](limits.md#memory-cpu-and-disk).
 
-The security testing planned for release (adversarial guests, crash and
-endurance qualification) is not finished yet ([S02](../tasks/S02.md),
-[S04](../tasks/S04.md)).
+The adversarial-guest security testing is complete ([S02](../tasks/S02.md)).
+Crash and endurance qualification, planned for release, is not finished yet
+([S04](../tasks/S04.md)).
 
 ## Requirements
 

@@ -95,6 +95,11 @@ public struct InstallPayload: Sendable {
     public static let workerEntitlements = "share/koala/entitlements/koala-worker.entitlements"
     public static let extractorEntitlements = "share/koala/entitlements/koala-image-extractor.entitlements"
     public static let networkEntitlements = "share/koala/entitlements/koala-net.entitlements"
+    /// B01A2b: the App-Sandboxed credential broker. Optional, so archives
+    /// without it still install; a payload has it only when both files are
+    /// listed (and therefore hash-verified).
+    public static let brokerApp = "libexec/koala/KoalaBroker.app"
+    public static let brokerEntitlements = "share/koala/entitlements/koala-broker.entitlements"
     public static let requiredFiles = [
         "bin/koala", "bin/koala-transfer", manager,
         networkHelper + "/Contents/Info.plist", networkHelper + "/Contents/MacOS/koala-net",
@@ -125,6 +130,12 @@ public struct InstallPayload: Sendable {
     }
 
     public func url(_ relative: String) -> URL { prefix.appendingPathComponent(relative) }
+
+    public var hasBroker: Bool {
+        manifest.files[Self.brokerApp + "/Contents/MacOS/koala-broker"] != nil
+            && manifest.files[Self.brokerApp + "/Contents/Info.plist"] != nil
+            && manifest.files[Self.brokerEntitlements] != nil
+    }
 
     /// Every listed file is a regular file reached without symlinks, and
     /// matches its hash; every required file is listed.

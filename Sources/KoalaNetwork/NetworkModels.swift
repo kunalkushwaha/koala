@@ -238,6 +238,10 @@ public struct NetworkProviderLimits: Equatable, Sendable {
 
 public protocol NetworkSessionProvider: Sendable {
     func openSession(_ activation: NetworkActivation) async throws -> NetworkSessionOpenResult
+    /// B01A2b: with broker grants, `brokerChannel` is the helper's end of the
+    /// run's koala-broker channel, inherited by the helper as FD 5. The
+    /// provider duplicates it; the caller keeps ownership of its descriptor.
+    func openSession(_ activation: NetworkActivation, brokerChannel: Int32?) async throws -> NetworkSessionOpenResult
     func activate(_ handle: NetworkSessionHandle) async throws -> NetworkSessionObservation
     func observe(_ handle: NetworkSessionHandle) async throws -> NetworkSessionObservation
     func suspendEgress(_ handle: NetworkSessionHandle, reason: String) async throws -> NetworkSessionObservation
@@ -248,4 +252,15 @@ public protocol NetworkSessionProvider: Sendable {
         policyDigest: String
     ) async throws -> NetworkSessionObservation
     func closeSession(_ handle: NetworkSessionHandle) async throws
+}
+
+extension NetworkSessionProvider {
+    /// Providers without broker support refuse any broker channel.
+    public func openSession(_ activation: NetworkActivation, brokerChannel: Int32?) async throws
+        -> NetworkSessionOpenResult {
+        guard brokerChannel == nil, (activation.brokers ?? []).isEmpty else {
+            throw NetworkProviderError.invalidActivation("this provider does not support broker grants")
+        }
+        return try await openSession(activation)
+    }
 }

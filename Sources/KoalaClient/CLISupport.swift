@@ -438,9 +438,10 @@ public enum CLIArguments {
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
+        "credential-set", "credential-inspect", "credential-rm",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
-                                       "registry", "secret"]
+                                       "registry", "secret", "credential"]
     /// C13A: Docker's names for the same commands. They are rewritten
     /// before any check, so each behaves exactly as its command.
     public static let aliases: [String: [String]] = ["ps": ["list"], "ls": ["list"], "images": ["image", "list"]]
@@ -618,6 +619,12 @@ public enum CLIArguments {
             try require((1...1024).contains(command.username?.utf8.count ?? 0), "--username takes 1 to 1024 bytes")
         case "registry-logout":
             try require(count == 1, "registry logout LOGIN_ID (the ID registry login printed)")
+        case "credential-set", "credential-inspect", "credential-rm":
+            // B01A2b: host-side broker credentials; they never enter a VM.
+            try require(count == 1, verb == "credential-set" ? "credential set NAME [--value-stdin] [--json]"
+                                                              : "credential \(verb.dropFirst(11)) NAME")
+            try require(CredentialNames.validSecret(positional[0]),
+                        "a credential name is 1 to 128 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
         case "secret-set", "secret-inspect", "secret-rm":
             try require(count == 1, verb == "secret-set" ? "secret set NAME [--value-stdin] [--json]"
                                                           : "secret \(verb.dropFirst(7)) NAME")
@@ -679,7 +686,8 @@ public enum CLIArguments {
                     "--replace and --transfer-helper apply to cp")
         try require((command.username == nil && !command.passwordStdin) || verb == "registry-login",
                     "--username and --password-stdin apply to registry login")
-        try require(!command.valueStdin || verb == "secret-set", "--value-stdin applies to secret set")
+        try require(!command.valueStdin || verb == "secret-set" || verb == "credential-set",
+                    "--value-stdin applies to secret set and credential set")
         return command
     }
 }

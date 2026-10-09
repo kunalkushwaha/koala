@@ -72,16 +72,20 @@ public actor ExecutionService: LocalWebSocketAttaching {
     private let worker: any WorkerExecutionCommunicating
     private let streams: any WorkerStreamConnecting
     private let enforcer: ExecutionEnforcer
+    /// B01A2b: the run's broker-grant environment, if any.
+    private let brokerEnvironment: (@Sendable (String) async -> [String: String])?
 
     public init(
         store: StateStore, lifecycle: LifecycleManager,
         metadata: any ImageProcessMetadataProviding,
         worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient(),
         streams: any WorkerStreamConnecting = UnixWorkerStreamClient(),
-        enforcer: ExecutionEnforcer? = nil
+        enforcer: ExecutionEnforcer? = nil,
+        brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil
     ) {
         self.store = store; self.lifecycle = lifecycle
         self.metadata = metadata; self.worker = worker; self.streams = streams
+        self.brokerEnvironment = brokerEnvironment
         self.enforcer = enforcer ?? ExecutionEnforcer(
             store: store, lifecycle: lifecycle, worker: worker)
     }
@@ -102,7 +106,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
             try await enforcer.rescan()
             let receipt = try await lifecycle.withReadyWorker(
                 vmID: vmID, runID: input.runID
-            ) { [store, metadata, worker] vm, run, handle in
+            ) { [store, metadata, worker, brokerEnvironment] vm, run, handle in
                 if vm.mode == .job {
                     guard try await store.primaryExecution(runID: run.id)?.state == .running
                     else { throw ExecutionServiceError.invalidState }
@@ -114,7 +118,8 @@ public actor ExecutionService: LocalWebSocketAttaching {
                 let resolved: WorkerExecutionSpec
                 do {
                     resolved = try ProcessResolver.additional(
-                        image: image.process, request: input, users: image.users)
+                        image: image.process, request: input, users: image.users,
+                        broker: await brokerEnvironment?(run.id) ?? [:])
                 } catch { throw ExecutionServiceError.invalidArgument }
                 let canonical = try resolved.canonicalData()
                 let digest = try resolved.digest()
@@ -300,12 +305,15 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
     private let store: StateStore
     private let metadata: any ImageProcessMetadataProviding
     private let worker: any WorkerExecutionCommunicating
+    private let brokerEnvironment: (@Sendable (String) async -> [String: String])?
 
     public init(
         store: StateStore, metadata: any ImageProcessMetadataProviding,
-        worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient()
+        worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient(),
+        brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil
     ) {
         self.store = store; self.metadata = metadata; self.worker = worker
+        self.brokerEnvironment = brokerEnvironment
     }
 
     public func startPrimary(
@@ -324,7 +332,8 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
                 Data(spec.normalizedJSON.utf8)).spec
             let image = try await metadata.metadata(for: parsed)
             resolved = try ProcessResolver.primary(
-                image: image.process, overrides: parsed.process, users: image.users)
+                image: image.process, overrides: parsed.process, users: image.users,
+                broker: await brokerEnvironment?(run.id) ?? [:])
             switch parsed.process.timeout {
             case .omitted, .unlimited:
                 deadlineAt = nil

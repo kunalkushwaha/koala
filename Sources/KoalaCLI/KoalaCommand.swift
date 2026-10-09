@@ -102,6 +102,9 @@ struct Runner {
             case "secret-set": return try await secretSet()
             case "secret-inspect": return try await secretInspect()
             case "secret-rm": return try await secretRemove()
+            case "credential-set": return try await credentialSet()
+            case "credential-inspect": return try await credentialInspect()
+            case "credential-rm": return try await credentialRemove()
             default: return 2
             }
         } catch let error as ServiceControlError {

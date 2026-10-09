@@ -53,7 +53,7 @@ public actor NetworkSessionTable {
     // MARK: Sessions
 
     public func open(
-        vmID: String, runID: String, specGeneration: UInt64, network: VMNetwork
+        vmID: String, runID: String, specGeneration: UInt64, network: VMNetwork, brokerChannel: Int32? = nil
     ) async throws -> NetworkSessionAttachment {
         let snapshot = routes
         let policy: CompiledNetworkPolicy
@@ -66,7 +66,7 @@ public actor NetworkSessionTable {
             vmId: vmID, runId: runID, specGeneration: specGeneration, routes: snapshot,
             guest: Self.guest, gateway: Self.gateway, quotas: Self.quotas)
         let opened: NetworkSessionOpenResult
-        do { opened = try await provider.openSession(activation) } catch {
+        do { opened = try await provider.openSession(activation, brokerChannel: brokerChannel) } catch {
             if error is CancellationError { throw error }
             throw NetworkSessionTableError.unavailable(String(describing: error))
         }

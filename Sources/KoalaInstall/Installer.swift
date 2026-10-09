@@ -365,7 +365,9 @@ public struct Installer {
         try? FileManager.default.removeItem(at: partial)
         try directory(partial)
         do {
-            for source in [InstallPayload.manager, InstallPayload.networkHelper, InstallPayload.extractorApp] {
+            let sources = [InstallPayload.manager, InstallPayload.networkHelper, InstallPayload.extractorApp]
+                + (payload.hasBroker ? [InstallPayload.brokerApp] : [])
+            for source in sources {
                 let destination = partial.appendingPathComponent(URL(fileURLWithPath: source).lastPathComponent)
                 try FileManager.default.copyItem(at: payload.url(source), to: destination)
             }
@@ -393,6 +395,10 @@ public struct Installer {
                  entitlements: payload.url(InstallPayload.networkEntitlements)),
          Signing(path: directory.appendingPathComponent("KoalaImageExtractor.app"), identifier: "dev.koala.image-extractor",
                  entitlements: payload.url(InstallPayload.extractorEntitlements))]
+            + (payload.hasBroker
+                ? [Signing(path: directory.appendingPathComponent("KoalaBroker.app"), identifier: "dev.koala.broker",
+                           entitlements: payload.url(InstallPayload.brokerEntitlements))]
+                : [])
     }
 
     /// Strict signature validity, and exactly the payload's entitlements.
@@ -440,6 +446,9 @@ public struct Installer {
             "imageExtractor": binaries.appendingPathComponent("KoalaImageExtractor.app/Contents/MacOS/koala-image-extractor").path,
             "networkHelper": binaries.appendingPathComponent("KoalaNet.app/Contents/MacOS/koala-net").path,
         ]
+        // B01A2b: only when this version installed the broker.
+        let broker = binaries.appendingPathComponent("KoalaBroker.app/Contents/MacOS/koala-broker")
+        if FileManager.default.isExecutableFile(atPath: broker.path) { object["brokerHelper"] = broker.path }
         for key in ["logs", "maximumActiveConnections", "registryLeafSHA256"] {
             if let value = previous?[key] { object[key] = value }
         }

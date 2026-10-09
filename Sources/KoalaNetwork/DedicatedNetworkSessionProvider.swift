@@ -98,13 +98,23 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     public func openSession(
         _ activation: NetworkActivation
     ) async throws -> NetworkSessionOpenResult {
+        try await openSession(activation, brokerChannel: nil)
+    }
+
+    public func openSession(
+        _ activation: NetworkActivation, brokerChannel: Int32?
+    ) async throws -> NetworkSessionOpenResult {
         try Self.validate(activation)
+        // B01A2b: a broker channel exactly when the activation has brokers.
+        guard (brokerChannel != nil) == !(activation.brokers ?? []).isEmpty else {
+            throw NetworkProviderError.invalidActivation("broker channel and broker grants disagree")
+        }
         guard !retiredRunIDs.contains(activation.runId),
               !sessions.values.contains(where: { $0.activation.runId == activation.runId }) else {
             throw NetworkProviderError.invalidActivation("run ID was already used")
         }
         let socketBytes = 2 * (Int(limits.packetSendBytes) + Int(limits.packetReceiveBytes))
-        let descriptors = 5
+        let descriptors = brokerChannel == nil ? 5 : 6
         guard sessions.values.lazy.filter(\.reserved).count < limits.maxSessions else {
             throw NetworkProviderError.resourceExhausted("session limit")
         }
@@ -123,7 +133,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         }
 
         let handle = NetworkSessionHandle(rawValue: UUID().uuidString.lowercased())
-        let spawned = try spawn(handle: handle)
+        let spawned = try spawn(handle: handle, brokerChannel: brokerChannel)
         let packetEndpoint = NetworkPacketEndpoint(descriptor: spawned.packetFD)
         let record = LiveNetworkSession(
             handle: handle, activation: activation, pid: spawned.pid,
@@ -394,7 +404,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         reservedFlows -= record.activation.quotas.maxFlows
         reservedPendingDials -= record.activation.quotas.maxPendingDials
         reservedSocketBytes -= 2 * (Int(limits.packetSendBytes) + Int(limits.packetReceiveBytes))
-        reservedDescriptors -= 5
+        reservedDescriptors -= (record.activation.brokers ?? []).isEmpty ? 5 : 6
     }
 
     private func observation(_ record: LiveNetworkSession) -> NetworkSessionObservation {
@@ -415,7 +425,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 
     private struct Spawned { let pid: pid_t; let packetFD: Int32; let lifecycleFD: Int32 }
 
-    private func spawn(handle: NetworkSessionHandle) throws -> Spawned {
+    private func spawn(handle: NetworkSessionHandle, brokerChannel: Int32? = nil) throws -> Spawned {
         var packet: [Int32] = [-1, -1], lifecycle: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &packet) == 0 else {
             throw NetworkProviderError.system("packet socketpair", errno)
@@ -448,7 +458,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             defer { close(stderr); close(null) }
             let packetChild = try Self.spawnDuplicate(packet[1])
             let lifecycleChild = try Self.spawnDuplicate(lifecycle[1])
-            defer { close(packetChild); close(lifecycleChild) }
+            let brokerChild = try brokerChannel.map { try Self.spawnDuplicate($0) }
+            defer { close(packetChild); close(lifecycleChild); if let brokerChild { close(brokerChild) } }
             var actions: posix_spawn_file_actions_t? = nil
             var attributes: posix_spawnattr_t? = nil
             guard posix_spawn_file_actions_init(&actions) == 0,
@@ -459,8 +470,9 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else {
                 throw NetworkProviderError.system("spawn close-on-exec", errno)
             }
-            for (source, target) in [(null, Int32(0)), (null, 1), (stderr, 2),
-                                     (packetChild, 3), (lifecycleChild, 4)] {
+            var map: [(Int32, Int32)] = [(null, 0), (null, 1), (stderr, 2), (packetChild, 3), (lifecycleChild, 4)]
+            if let brokerChild { map.append((brokerChild, 5)) }  // B01A2b: the koala-broker channel
+            for (source, target) in map {
                 guard posix_spawn_file_actions_adddup2(&actions, source, target) == 0 else {
                     throw NetworkProviderError.system("spawn descriptor map", errno)
                 }

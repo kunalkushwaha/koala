@@ -71,11 +71,15 @@ public enum RunNetworkError: Error, Equatable, Sendable, CustomStringConvertible
     case unavailable(String)
     /// The spec does not compile into a session activation.
     case policyInvalid(pointer: String, reason: String)
+    /// B01A2b: koala-broker refused a broker grant (an unknown or disabled
+    /// policy, or limits that loosen it), like a missing secret.
+    case grantRequired(String)
 
     public var code: String {
         switch self {
         case .unavailable: "NETWORK_UNAVAILABLE"
         case .policyInvalid: "NETWORK_POLICY_INVALID"
+        case .grantRequired: "GRANT_REQUIRED"
         }
     }
 
@@ -83,6 +87,7 @@ public enum RunNetworkError: Error, Equatable, Sendable, CustomStringConvertible
         switch self {
         case .unavailable(let reason): "network unavailable: \(reason)"
         case .policyInvalid(let pointer, let reason): "network policy invalid at \(pointer): \(reason)"
+        case .grantRequired(let reason): "grant required: \(reason)"
         }
     }
 }
@@ -98,6 +103,12 @@ public protocol RunNetworkSessions: Sendable {
     /// Drains helper events and returns the runs whose session has failed.
     func failedRuns() async -> [String]
     func hasSession(runID: String) async -> Bool
+    /// B01A2b: guest environment from the run's broker grants (non-secret).
+    func brokerEnvironment(runID: String) async -> [String: String]
+}
+
+extension RunNetworkSessions {
+    public func brokerEnvironment(runID: String) async -> [String: String] { [:] }
 }
 
 public struct WorkerLaunchRequest: Sendable, Equatable {

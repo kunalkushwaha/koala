@@ -30,7 +30,7 @@ GOMODCACHE_DIR="$ROOT/.artifacts/portable/go-mod"
 
 # 1. Build (the pinned toolchain; config/toolchains.json).
 swift --version 2>&1 | head -1
-for product in koala koala-transfer koala-manager koala-image-extractor; do
+for product in koala koala-transfer koala-manager koala-image-extractor koala-broker; do
   swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
     -c release --product "$product" 2>&1 | tail -1
 done
@@ -46,6 +46,12 @@ GOFLAGS=-mod=readonly GOCACHE="$ROOT/.artifacts/portable/go-cache" GOMODCACHE="$
   go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$OUTPUT/koala-net" ./cmd/koala-net
 # C06A: koala-net runs in the App Sandbox, which needs a bundle.
 bash "$SCRIPT_DIR/koala-net-app.sh" "$OUTPUT/koala-net" "$PREFIX/libexec/koala/KoalaNet.app" --unsigned
+# B01A2b: koala-broker runs in the App Sandbox too (outbound network only).
+cp "$REL/koala-broker" "$OUTPUT/koala-broker"
+bash "$SCRIPT_DIR/koala-broker-app.sh" "$OUTPUT/koala-broker" "$PREFIX/libexec/koala/KoalaBroker.app" --unsigned
+mkdir -p "$PREFIX/share/koala/broker-templates"
+cp "$ROOT/Configuration/broker-templates/"*.json "$ROOT/Configuration/broker-templates/README.md" \
+  "$PREFIX/share/koala/broker-templates/"
 APP="$PREFIX/libexec/koala/KoalaImageExtractor.app"
 mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
@@ -58,7 +64,8 @@ cat >"$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>1</string></dict></plist>
 PLIST
 cp "$ROOT/config/koala-worker.entitlements" "$ROOT/Configuration/koala-image-extractor.entitlements" \
-  "$ROOT/Configuration/koala-net.entitlements" "$PREFIX/share/koala/entitlements/"
+  "$ROOT/Configuration/koala-net.entitlements" "$ROOT/Configuration/koala-broker.entitlements" \
+  "$PREFIX/share/koala/entitlements/"
 cp "$ROOT/LICENSE" "$PREFIX/LICENSE"
 python3 "$SCRIPT_DIR/release_payload.py" notice "$ROOT" "$BUILD/checkouts" "$GOMODCACHE_DIR" "$PREFIX/NOTICE"
 
@@ -73,6 +80,7 @@ sign dev.koala.transfer "$PREFIX/bin/koala-transfer"
 sign dev.koala.manager "$PREFIX/libexec/koala/koala-manager" "$ROOT/config/koala-worker.entitlements"
 sign dev.koala.network-helper "$PREFIX/libexec/koala/KoalaNet.app" "$ROOT/Configuration/koala-net.entitlements"
 sign dev.koala.image-extractor "$APP" "$ROOT/Configuration/koala-image-extractor.entitlements"
+sign dev.koala.broker "$PREFIX/libexec/koala/KoalaBroker.app" "$ROOT/Configuration/koala-broker.entitlements"
 chmod -R u+rwX,go+rX,go-w "$PREFIX"
 
 # 3. install.json, then the archive and its checksum.

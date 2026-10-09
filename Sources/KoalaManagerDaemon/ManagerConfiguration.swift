@@ -31,12 +31,15 @@ struct DaemonConfiguration: Decodable {
     /// The signed `koala-net` (S01B2A). Absent: VMs boot without a NIC, and a
     /// spec with grants or publication is refused with NETWORK_UNAVAILABLE.
     let networkHelper: String?
+    /// The signed `KoalaBroker.app/Contents/MacOS/koala-broker` (B01A2b).
+    /// Absent: a spec with broker grants is refused with NETWORK_UNAVAILABLE.
+    let brokerHelper: String?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
-        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper
+        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {
@@ -68,7 +71,7 @@ struct DaemonConfiguration: Decodable {
         }
         guard value.schemaVersion == 1 else { throw DaemonError.configuration("schemaVersion") }
         for path in [value.stateRoot, value.storageRoot, value.runtimeRoot, value.artifactRoot,
-                     value.scratchRoot, value.imageExtractor] + [value.socket].compactMap({ $0 })
+                     value.scratchRoot, value.imageExtractor] + [value.socket, value.brokerHelper].compactMap({ $0 })
         where !path.hasPrefix("/") {
             throw DaemonError.configuration("path is not absolute: \(path)")
         }

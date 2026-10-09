@@ -1,6 +1,7 @@
 // koala-broker-fixture (S03A, test only):
 //   keychain-create KEYCHAIN SERVICE ACCOUNT CANARY_FILE BROKER_BINARY
 //   keychain-add KEYCHAIN SERVICE ACCOUNT CANARY_FILE BROKER_BINARY [PREFIX]   (B01A1)
+//   item-delete KEYCHAIN SERVICE ACCOUNT   (B01A2b; verified)
 //   keychain-delete KEYCHAIN
 //   upstream SOCKET CAPTURE
 //
@@ -71,6 +72,23 @@ func addCanary(_ keychain: SecKeychain, service: String, account: String, canary
     guard fd >= 0 else { fail("canary file \(errno)") }
     _ = canary.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     close(fd)
+}
+
+/// B01A2b: deletes one item (service + account) from a keychain — used for
+/// the login-keychain canary — and checks it is gone.
+func itemDelete(path: String, service: String, account: String) {
+    var keychain: SecKeychain?
+    guard SecKeychainOpen(path, &keychain) == errSecSuccess, let keychain else { fail("open") }
+    let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account,
+        kSecMatchSearchList: [keychain],
+    ]
+    let status = SecItemDelete(query as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { fail("delete item \(status)") }
+    var lookup = query
+    lookup[kSecMatchLimit] = kSecMatchLimitOne
+    guard SecItemCopyMatching(lookup as CFDictionary, nil) == errSecItemNotFound else { fail("item still present") }
+    print("item deleted")
 }
 
 func keychainDelete(path: String) {
@@ -273,6 +291,8 @@ case "keychain-create" where arguments.count == 7:
 case "keychain-add" where arguments.count == 7 || arguments.count == 8:
     keychainAdd(path: arguments[2], service: arguments[3], account: arguments[4], canaryFile: arguments[5],
                 broker: arguments[6], prefix: arguments.count == 8 ? arguments[7] : "")
+case "item-delete" where arguments.count == 5:
+    itemDelete(path: arguments[2], service: arguments[3], account: arguments[4])
 case "keychain-delete" where arguments.count == 3:
     keychainDelete(path: arguments[2])
 case "upstream" where arguments.count == 4:

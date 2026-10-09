@@ -1,7 +1,7 @@
 // koala-broker (B01A1): the policy-driven credential broker. The manager starts
 // it with its control socket on FD 3; it exits when that socket closes.
 //
-//   koala-broker --policies DIR --audit FILE [--keychain PATH]
+//   koala-broker [--policies DIR] (--audit FILE | --audit-fd N) [--keychain PATH]
 
 import Darwin
 import Foundation
@@ -9,13 +9,18 @@ import KoalaBroker
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 var options: [String: String] = [:]
-while arguments.count >= 2, ["--policies", "--audit", "--keychain"].contains(arguments[0]) {
+while arguments.count >= 2, ["--policies", "--audit", "--audit-fd", "--keychain"].contains(arguments[0]) {
     options[arguments[0]] = arguments[1]
     arguments.removeFirst(2)
 }
-guard arguments.isEmpty, let policies = options["--policies"], let audit = options["--audit"],
-      policies.hasPrefix("/"), audit.hasPrefix("/") else {
-    brokerLog("usage: koala-broker --policies /DIR --audit /FILE [--keychain /PATH]")
+// Host tests: --policies DIR --audit FILE. The App-Sandboxed production broker
+// (B01A2b) reads no files outside its container: policies arrive over FD 3 and
+// the audit log is an inherited descriptor (--audit-fd 4).
+let auditFD = options["--audit-fd"].flatMap { Int32($0) }
+guard arguments.isEmpty, options["--policies"].map({ $0.hasPrefix("/") }) ?? true,
+      (options["--audit"] != nil) != (auditFD != nil), options["--audit"].map({ $0.hasPrefix("/") }) ?? true,
+      auditFD.map({ $0 > 3 }) ?? true else {
+    brokerLog("usage: koala-broker [--policies /DIR] (--audit /FILE | --audit-fd N) [--keychain /PATH]")
     exit(2)
 }
 var control = stat()
@@ -31,7 +36,8 @@ if getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < 4096 {
     setrlimit(RLIMIT_NOFILE, &files)
 }
 do {
-    let engine = try BrokerEngine(policies: policies, auditPath: audit, keychain: options["--keychain"])
+    let audit = try auditFD.map { try BrokerAudit(descriptor: $0) } ?? BrokerAudit(path: options["--audit"]!)
+    let engine = try BrokerEngine(policies: options["--policies"], audit: audit, keychain: options["--keychain"])
     engine.serveControl(3)
     brokerLog("control socket closed; stopping")
     exit(0)

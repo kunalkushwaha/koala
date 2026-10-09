@@ -128,4 +128,36 @@ extension Runner {
         say("removed secret \(TerminalText.escape(command.arguments[0])) (copies already in guests are not retracted)")
         return 0
     }
+
+    /// B01A2b: `koala credential set NAME [--value-stdin]`. The manager passes
+    /// the value to koala-broker, which writes its own Keychain item.
+    func credentialSet() async throws -> Int32 {
+        let name = command.arguments[0]
+        guard var value = readValue(fromStdin: command.valueStdin, trimLine: false,
+                                    prompt: "Key for credential \(name): ") else {
+            return interrupt.raised ? 130 : 2
+        }
+        defer { SecretInput.wipe(&value) }
+        var body = Data(value)
+        defer { body.resetBytes(in: 0..<body.count) }
+        let reply = try await client.setCredential(name: name, value: body)
+        say("credential \(TerminalText.escape(name)) stored for the broker")
+        for error in (reply["errors"] as? [String]) ?? [] { say("koala: policy not loaded: \(TerminalText.escape(error))") }
+        if command.json { emit(jsonText(reply)) }
+        return 0
+    }
+
+    func credentialInspect() async throws -> Int32 {
+        let reply = try await client.credential(name: command.arguments[0])
+        if command.json { emit(jsonText(reply)); return 0 }
+        emit("name: \(TerminalText.escape("\(reply["name"] ?? "-")"))")
+        emit("exists: \(reply["exists"] ?? "-")")
+        return 0
+    }
+
+    func credentialRemove() async throws -> Int32 {
+        try await client.deleteCredential(name: command.arguments[0])
+        say("removed credential \(TerminalText.escape(command.arguments[0]))")
+        return 0
+    }
 }

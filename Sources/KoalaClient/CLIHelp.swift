@@ -58,7 +58,7 @@ public enum CLIHelp {
     public static let sections: [(title: String, names: [String])] = [
         ("Common commands", ["run", "create", "start", "stop", "exec", "list", "logs", "cp"]),
         ("More VM commands", ["inspect", "rm", "update", "attach", "console", "stats", "events"]),
-        ("Management commands", ["volume", "image", "registry", "secret", "execution", "system",
+        ("Management commands", ["volume", "image", "registry", "secret", "credential", "execution", "system",
                                  "config", "runtime"]),
     ]
 
@@ -67,6 +67,7 @@ public enum CLIHelp {
         Group(name: "image", summary: "Manage images", subcommands: ["pull", "list", "prune"]),
         Group(name: "registry", summary: "Log in to registries", subcommands: ["login", "logout"]),
         Group(name: "secret", summary: "Manage secrets for VMs", subcommands: ["set", "inspect", "rm"]),
+        Group(name: "credential", summary: "Manage keys the broker uses on this Mac", subcommands: ["set", "inspect", "rm"]),
         Group(name: "execution", summary: "Inspect or cancel commands", subcommands: ["inspect", "cancel"]),
         Group(name: "system", summary: "Install and run Koala",
               subcommands: ["install", "uninstall", "info", "start", "stop"]),
@@ -235,6 +236,19 @@ public enum CLIHelp {
                 examples: ["koala secret inspect agent-token"]),
         Command(name: "secret rm", summary: "Delete a secret", usage: ["secret rm NAME"], about: nil,
                 options: [], examples: ["koala secret rm agent-token"]),
+        Command(
+            name: "credential set", summary: "Store a key for the broker (it never enters a VM)",
+            usage: ["credential set NAME [--value-stdin]"],
+            about: "The broker adds it to requests on this Mac; a VM gets a broker grant, never the key. "
+                + "The value is read from a prompt, or from stdin with --value-stdin.",
+            options: [Option("--value-stdin", "Read the value from stdin, byte for byte"), json],
+            examples: ["koala credential set openai-main",
+                       "koala credential set openai-main --value-stdin < key.txt"]),
+        Command(name: "credential inspect", summary: "Show whether a broker key exists, never its value",
+                usage: ["credential inspect NAME"], about: nil, options: [json],
+                examples: ["koala credential inspect openai-main"]),
+        Command(name: "credential rm", summary: "Delete a broker key", usage: ["credential rm NAME"], about: nil,
+                options: [], examples: ["koala credential rm openai-main"]),
         Command(name: "execution inspect", summary: "Show a command's status and result",
                 usage: ["execution inspect EXECUTION"], about: nil, options: [json],
                 examples: ["koala execution inspect EXECUTION_ID"]),

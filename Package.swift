@@ -232,7 +232,7 @@ let package = Package(
         ),
         .target(
             name: "KoalaNetwork",
-            dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaSandboxSupport"]
+            dependencies: ["KoalaBroker", "KoalaConfiguration", "KoalaCore", "KoalaSandboxSupport"]
         ),
         .target(
             name: "KoalaWorker",

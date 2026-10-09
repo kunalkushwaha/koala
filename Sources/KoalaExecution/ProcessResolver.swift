@@ -91,15 +91,19 @@ public enum ProcessResolver {
     public static let maximumEnvironmentValueBytes = 16_384
     public static let maximumEnvironmentTotalBytes = 256 << 10
 
+    /// `broker` is the run's broker-grant environment (B01A2b, non-secret).
+    /// Precedence, lowest first: image, broker, spec `process.environment`;
+    /// environment-mode secrets are applied by the worker above all of these.
     public static func primary(
         image: OCIProcessConfiguration, overrides: VMProcess,
-        users: GuestPasswdDatabase? = nil
+        users: GuestPasswdDatabase? = nil, broker: [String: String] = [:]
     ) throws -> WorkerExecutionSpec {
         let entrypoint = overrides.entrypoint ?? image.entrypoint ?? []
         let arguments = overrides.arguments ?? image.arguments ?? []
         let argv = entrypoint + arguments
         guard !argv.isEmpty else { throw ProcessResolutionError.emptyCommand }
         var environment = try imageEnvironment(image.environment)
+        for (key, value) in broker { environment[key] = value }
         for (key, value) in overrides.environment ?? [:] { environment[key] = value }
         return try resolved(
             argv: argv, environment: environment,
@@ -109,11 +113,13 @@ public enum ProcessResolver {
             maximumArguments: maximumArguments)
     }
 
+    /// Precedence for `exec`, lowest first: image, broker, the request's own.
     public static func additional(
         image: OCIProcessConfiguration, request: AdditionalExecutionInput,
-        users: GuestPasswdDatabase? = nil
+        users: GuestPasswdDatabase? = nil, broker: [String: String] = [:]
     ) throws -> WorkerExecutionSpec {
         var environment = try imageEnvironment(image.environment)
+        for (key, value) in broker { environment[key] = value }
         for (key, value) in request.environment { environment[key] = value }
         return try resolved(
             argv: request.arguments, environment: environment,

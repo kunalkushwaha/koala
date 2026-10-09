@@ -1,0 +1,352 @@
+import Darwin
+import Foundation
+import KoalaBroker
+import KoalaSandboxSupport
+
+// B01A2b: the manager's side of koala-broker. One App-Sandboxed broker per
+// manager, started on first use. The manager keeps the broker end of every
+// live run's channel: the socket outlives a broker crash, so after a restart
+// each run is re-attached with the same socket and koala-net's FD 5 never
+// changes (no rebind protocol).
+
+public struct BrokerHostConfiguration: Sendable, Equatable {
+    /// `…/KoalaBroker.app/Contents/MacOS/koala-broker`.
+    public let helper: String
+    /// Manager-owned policy files (mode 0600), pushed to the broker.
+    public let policies: String
+    /// The audit log, opened by the manager and inherited as FD 4.
+    public let audit: String
+    /// The broker's stderr.
+    public let diagnostics: String
+
+    public init(helper: String, policies: String, audit: String, diagnostics: String) {
+        self.helper = helper; self.policies = policies; self.audit = audit; self.diagnostics = diagnostics
+    }
+}
+
+public enum BrokerHostError: Error, Equatable, Sendable, CustomStringConvertible {
+    /// The broker could not be started, verified or reached.
+    case unavailable(String)
+    /// The broker refused the attach (an unknown or disabled policy, or
+    /// limits that loosen the policy): the run must not start.
+    case refused(grant: String?, code: String, reason: String?)
+
+    public var description: String {
+        switch self {
+        case .unavailable(let reason): "koala-broker unavailable: \(reason)"
+        case .refused(let grant, let code, let reason):
+            "broker grant \(grant ?? "?") refused: \(code)" + (reason.map { " (\($0))" } ?? "")
+        }
+    }
+}
+
+/// What the manager attaches for one run.
+public struct BrokerAttachment: Sendable {
+    /// The helper's end of the channel; the caller passes it to koala-net
+    /// (FD 5) and then closes its copy.
+    public let helperEnd: Int32
+    /// Guest environment from the grants' policies (non-secret).
+    public let environment: [String: String]
+}
+
+/// C06A-style confinement for koala-broker: the App Sandbox and outbound
+/// networking only.
+public enum BrokerConfinement {
+    public static let identifier = "dev.koala.broker"
+    public static let allowedEntitlements: Set<String> = [
+        NetworkHelperConfinement.appSandbox, "com.apple.security.network.client",
+    ]
+
+    @Sendable public static func verify(pid: pid_t) throws {
+        let signing = try NetworkHelperConfinement.signing(pid: pid)
+        try check(identifier: signing.identifier, entitlements: signing.entitlements,
+                  sandboxed: koala_sandbox_is_sandboxed(pid) == 1)
+    }
+
+    static func check(identifier observed: String?, entitlements: [String: Any], sandboxed: Bool) throws {
+        guard observed == identifier else { throw refused("signing identifier \(observed ?? "none")") }
+        guard entitlements[NetworkHelperConfinement.appSandbox] as? Bool == true else {
+            throw refused("no App Sandbox entitlement")
+        }
+        let extra = Set(entitlements.keys).subtracting(allowedEntitlements)
+        guard extra.isEmpty else { throw refused("unexpected entitlements \(extra.sorted())") }
+        guard sandboxed else { throw refused("the process is not sandboxed") }
+    }
+
+    private static func refused(_ reason: String) -> BrokerHostError {
+        .unavailable("koala-broker is not confined: \(reason)")
+    }
+}
+
+public actor BrokerSupervisor {
+    private struct Live {
+        let vm: String
+        let run: String
+        let grants: [[String: Any]]
+        /// The manager's reference to the broker end of the run's channel.
+        let brokerEnd: Int32
+        let environment: [String: String]
+    }
+
+    private let configuration: BrokerHostConfiguration
+    private let verify: @Sendable (pid_t) throws -> Void
+    private var pid: pid_t = 0
+    private var control: Int32 = -1
+    private var runs: [String: Live] = [:]
+    private var failures = 0
+    private var nextStart = Date.distantPast
+    public private(set) var restarts = 0
+
+    public init(configuration: BrokerHostConfiguration,
+                verify: @escaping @Sendable (pid_t) throws -> Void = BrokerConfinement.verify) {
+        self.configuration = configuration
+        self.verify = verify
+    }
+
+    public var running: Bool { pid > 0 }
+    public var pidForTesting: pid_t { pid }
+
+    // MARK: Runs
+
+    /// Attaches a run's broker grants. On success the manager holds the
+    /// broker end; the returned helper end goes to koala-net.
+    public func attach(vmID: String, runID: String, grants: [NetworkBrokerGrant]) throws -> BrokerAttachment {
+        try ensureRunning()
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0 else {
+            throw BrokerHostError.unavailable("channel socketpair (\(errno))")
+        }
+        for descriptor in pair {
+            _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+            var one: Int32 = 1
+            setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        }
+        let grantObjects: [[String: Any]] = grants.map { grant in
+            var object: [String: Any] = ["name": grant.name, "policy": grant.policy]
+            if !grant.limits.isEmpty { object["limits"] = grant.limits }
+            return object
+        }
+        let reply: [String: Any]
+        do {
+            reply = try request(["op": "attach", "vm": vmID, "run": runID, "grants": grantObjects], descriptor: pair[1])
+        } catch {
+            pair.forEach { close($0) }
+            throw error
+        }
+        guard reply["ok"] as? Bool == true else {
+            pair.forEach { close($0) }
+            throw BrokerHostError.refused(grant: reply["policy"] as? String, code: reply["code"] as? String ?? "refused",
+                                          reason: reply["reason"] as? String)
+        }
+        var environment: [String: String] = [:]
+        for grant in grants {
+            for (key, value) in (reply["environment"] as? [String: [String: String]])?[grant.name] ?? [:] {
+                environment[key] = value
+            }
+        }
+        runs[runID] = Live(vm: vmID, run: runID, grants: grantObjects, brokerEnd: pair[1], environment: environment)
+        return BrokerAttachment(helperEnd: pair[0], environment: environment)
+    }
+
+    /// Detaches a run (idempotent) and releases the manager's channel end.
+    public func detach(runID: String) {
+        guard let live = runs.removeValue(forKey: runID) else { return }
+        if pid > 0 { _ = try? request(["op": "detach", "vm": live.vm, "run": live.run]) }
+        close(live.brokerEnd)
+    }
+
+    public func environment(runID: String) -> [String: String] { runs[runID]?.environment ?? [:] }
+
+    // MARK: Supervision
+
+    /// Called from the manager's tick: notices a dead broker and, while runs
+    /// need it, restarts it (with backoff) and re-attaches every live run with
+    /// its existing channel. Returns the runs that could not be re-attached.
+    @discardableResult
+    public func check(now: Date = Date()) -> [String] {
+        if pid > 0 {
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == pid { markDead() }
+        }
+        guard pid == 0, !runs.isEmpty, now >= nextStart else { return [] }
+        do {
+            try start()
+        } catch {
+            return []
+        }
+        restarts += 1
+        var lost: [String] = []
+        for (runID, live) in runs {
+            let reply = try? request(["op": "attach", "vm": live.vm, "run": live.run, "grants": live.grants],
+                                     descriptor: live.brokerEnd)
+            if reply?["ok"] as? Bool != true { lost.append(runID) }
+        }
+        return lost.sorted()
+    }
+
+    /// Re-reads the policy directory and pushes it (also after credential
+    /// changes). Returns the broker's per-policy errors.
+    @discardableResult
+    public func pushPolicies() throws -> [String] {
+        guard pid > 0 else { return [] }
+        let reply = try request(["op": "policies", "items": try policyItems()])
+        return reply["errors"] as? [String] ?? []
+    }
+
+    /// Passes a control request through (status, disable, enable, reload).
+    public func passthrough(_ message: [String: Any]) throws -> [String: Any] {
+        try ensureRunning()
+        return try request(message)
+    }
+
+    /// The same, as JSON bytes, for callers outside the actor.
+    public func passthrough(json: Data) throws -> Data {
+        guard let message = try JSONSerialization.jsonObject(with: json) as? [String: Any] else {
+            throw BrokerHostError.unavailable("bad request")
+        }
+        return try JSONSerialization.data(withJSONObject: try passthrough(message))
+    }
+
+    public func stop() {
+        if control >= 0 { close(control); control = -1 }
+        if pid > 0 {
+            var status: Int32 = 0
+            for _ in 0..<40 where waitpid(pid, &status, WNOHANG) == 0 { usleep(50_000) }
+            if waitpid(pid, &status, WNOHANG) == 0 { _ = Darwin.kill(pid, SIGKILL); _ = waitpid(pid, &status, 0) }
+            pid = 0
+        }
+    }
+
+    // MARK: Process
+
+    private func ensureRunning() throws {
+        if pid > 0 {
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == pid { markDead() } else { return }
+        }
+        try start()
+    }
+
+    private func markDead() {
+        if control >= 0 { close(control); control = -1 }
+        pid = 0
+        failures += 1
+        nextStart = Date().addingTimeInterval(min(30, pow(2, Double(min(failures, 5)) - 1)))
+    }
+
+    private func start() throws {
+        let helper = configuration.helper
+        var info = stat()
+        guard lstat(helper, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+              info.st_mode & 0o111 != 0 else {
+            throw BrokerHostError.unavailable("unsafe or missing helper \(helper)")
+        }
+        try FileManager.default.createDirectory(
+            atPath: (configuration.audit as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw BrokerHostError.unavailable("control socketpair") }
+        pair.forEach { _ = fcntl($0, F_SETFD, FD_CLOEXEC) }
+        var noPipe: Int32 = 1
+        setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let audit = open(configuration.audit, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let stderr = open(configuration.diagnostics, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let null = open("/dev/null", O_RDWR | O_CLOEXEC)
+        defer {
+            close(pair[1])
+            for descriptor in [audit, stderr, null] where descriptor >= 0 { close(descriptor) }
+        }
+        guard audit >= 0, stderr >= 0, null >= 0 else {
+            close(pair[0])
+            throw BrokerHostError.unavailable("open broker files (\(errno))")
+        }
+        var actions: posix_spawn_file_actions_t? = nil
+        var attributes: posix_spawnattr_t? = nil
+        posix_spawn_file_actions_init(&actions)
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
+        for (source, target) in [(null, Int32(0)), (null, 1), (stderr, 2), (pair[1], 3), (audit, 4)] {
+            posix_spawn_file_actions_adddup2(&actions, source, target)
+        }
+        let arguments = [helper, "--audit-fd", "4"]
+        var argv = arguments.map { strdup($0) as UnsafeMutablePointer<CChar>? }; argv.append(nil)
+        defer { argv.compactMap { $0 }.forEach { free($0) } }
+        // The sandbox container lives under HOME; nothing else is passed.
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        var envp: [UnsafeMutablePointer<CChar>?] = [strdup("HOME=" + home), nil]
+        defer { envp.compactMap { $0 }.forEach { free($0) } }
+        var child: pid_t = 0
+        let result = posix_spawn(&child, helper, &actions, &attributes, &argv, &envp)
+        guard result == 0 else {
+            close(pair[0])
+            throw BrokerHostError.unavailable("posix_spawn koala-broker (\(result))")
+        }
+        pid = child
+        control = pair[0]
+        do {
+            // The first exchange proves the broker is up (and its sandbox is in
+            // place: it is set up before main), then confinement is checked.
+            _ = try request(["op": "policies", "items": try policyItems()])
+            try verify(child)
+        } catch {
+            stop()
+            failures += 1
+            nextStart = Date().addingTimeInterval(min(30, pow(2, Double(min(failures, 5)) - 1)))
+            throw (error as? BrokerHostError) ?? BrokerHostError.unavailable("\(error)")
+        }
+        failures = 0
+    }
+
+    /// Every valid policy file in the manager's directory, as sent to the
+    /// broker. Files that fail the broker's own checks are skipped here and
+    /// reported by the broker.
+    private func policyItems() throws -> [[String: String]] {
+        let directory = configuration.policies
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+            .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+        var items: [[String: String]] = []
+        for name in names.prefix(64) {
+            guard (try? BrokerPolicy.load(directory: directory, name: name)) != nil,
+                  let data = FileManager.default.contents(atPath: directory + "/" + name + ".json") else { continue }
+            items.append(["name": name, "json": String(decoding: data, as: UTF8.self)])
+        }
+        return items
+    }
+
+    // MARK: Control protocol (4-byte length + JSON; one request at a time)
+
+    private func request(_ message: [String: Any], descriptor: Int32? = nil) throws -> [String: Any] {
+        guard control >= 0 else { throw BrokerHostError.unavailable("not running") }
+        let data = try JSONSerialization.data(withJSONObject: message)
+        let size = UInt32(data.count)
+        let frame = [UInt8(size >> 24), UInt8((size >> 16) & 0xff), UInt8((size >> 8) & 0xff), UInt8(size & 0xff)]
+            + Array(data)
+        guard sendWithDescriptor(control, frame, descriptor: descriptor) else {
+            markDead()
+            throw BrokerHostError.unavailable("control write failed")
+        }
+        guard let header = readExactly(4) else { markDead(); throw BrokerHostError.unavailable("control read failed") }
+        let length = Int(header[0]) << 24 | Int(header[1]) << 16 | Int(header[2]) << 8 | Int(header[3])
+        guard length <= 1 << 20, let body = readExactly(length),
+              let reply = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any] else {
+            markDead()
+            throw BrokerHostError.unavailable("bad control reply")
+        }
+        return reply
+    }
+
+    private func readExactly(_ count: Int) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: count)
+        var offset = 0
+        while offset < count {
+            let got = bytes[offset...].withUnsafeMutableBytes { read(control, $0.baseAddress, $0.count) }
+            if got <= 0 { return nil }
+            offset += got
+        }
+        return bytes
+    }
+}

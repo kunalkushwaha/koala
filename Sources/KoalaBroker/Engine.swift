@@ -15,6 +15,17 @@ public final class BrokerAudit: @unchecked Sendable {
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
+    /// An inherited, already open audit file (opened O_APPEND by the manager).
+    public init(descriptor: Int32) throws {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              fcntl(descriptor, F_GETFL) & O_ACCMODE != O_RDONLY else {
+            throw PolicyError("audit: descriptor \(descriptor) is not a writable file")
+        }
+        _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+        handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
     /// Metadata only: never bodies, header values or query values.
     public func record(_ fields: [String: Any]) {
         var line = fields
@@ -33,31 +44,53 @@ final class PolicyStore: @unchecked Sendable {
         let credential: BrokerCredential?
     }
 
-    let directory: String
+    /// The policy directory (host tests), or nil when the manager pushes
+    /// policies over control (the App-Sandboxed production broker, B01A2b).
+    let directory: String?
     let keychain: String?
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
     private var disabled = Set<String>()
+    private var pushed: [(name: String, data: Data)] = []
 
-    init(directory: String, keychain: String?) {
+    init(directory: String?, keychain: String?) {
         self.directory = directory
         self.keychain = keychain
     }
 
-    /// Re-reads every `*.json`; returns the names whose content or credential
-    /// changed or that disappeared, and the per-file errors.
+    /// Replaces the pushed policy set, then reloads it.
+    func install(_ items: [(name: String, data: Data)]) -> (changed: [String], loaded: [String], errors: [String]) {
+        lock.withLock { pushed = items }
+        return reload()
+    }
+
+    /// Re-reads the policies (the directory's `*.json`, or the pushed set) and
+    /// their credentials; returns the names whose content or credential
+    /// changed or that disappeared, and the per-policy errors.
     func reload() -> (changed: [String], loaded: [String], errors: [String]) {
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
-            .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
         var next: [String: Entry] = [:]
         var errors: [String] = []
-        for name in names {
+        func add(_ name: String, _ load: () throws -> BrokerPolicy) {
             do {
-                let policy = try BrokerPolicy.load(directory: directory, name: name)
+                let policy = try load()
                 let credential = try policy.credentialName.map { try BrokerCredential.load(name: $0, keychain: keychain) }
                 next[name] = Entry(policy: policy, credential: credential)
             } catch {
                 errors.append("\(name): \(error)")
+            }
+        }
+        if let directory {
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+                .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+            for name in names { add(name) { try BrokerPolicy.load(directory: directory, name: name) } }
+        } else {
+            for item in lock.withLock({ pushed }) {
+                add(item.name) {
+                    guard validName(item.name), item.data.count <= 64 * 1024 else { throw PolicyError("invalid pushed policy") }
+                    let policy = try BrokerPolicy.parse(item.data)
+                    guard policy.name == item.name else { throw PolicyError("name does not match") }
+                    return policy
+                }
             }
         }
         return lock.withLock {
@@ -168,9 +201,11 @@ public final class BrokerEngine: @unchecked Sendable {
     private let lock = NSLock()
     private var runs: [String: AttachedRun] = [:]   // "vm/run"
 
-    public init(policies: String, auditPath: String, keychain: String?) throws {
+    /// `policies` nil: the manager pushes them (`op: policies`). `audit` is
+    /// a path (host tests) or an inherited descriptor (the sandboxed broker).
+    public init(policies: String?, audit: BrokerAudit, keychain: String?) throws {
         store = PolicyStore(directory: policies, keychain: keychain)
-        audit = try BrokerAudit(path: auditPath)
+        self.audit = audit
         let result = store.reload()
         for error in result.errors { brokerLog("policy not loaded: \(error)") }
         brokerLog("ready policies=\(result.loaded.count)")
@@ -183,7 +218,7 @@ public final class BrokerEngine: @unchecked Sendable {
         while true {
             guard let header = receiveWithDescriptor(fd, capacity: 4), header.bytes.count == 4 else { return }
             let length = Int(header.bytes[0]) << 24 | Int(header.bytes[1]) << 16 | Int(header.bytes[2]) << 8 | Int(header.bytes[3])
-            guard length <= 16384, let body = length == 0 ? [] : readExactly(fd, length) else {
+            guard length <= 1 << 20, let body = length == 0 ? [] : readExactly(fd, length) else {
                 header.descriptor.map { _ = close($0) }
                 return
             }
@@ -211,6 +246,26 @@ public final class BrokerEngine: @unchecked Sendable {
                 return ["ok": false, "code": "bad_message"]
             }
             return ["ok": true, "cancelled": detach(key: "\(vm)/\(run)", reason: "detached")]
+        case "policies":
+            // B01A2b: the whole policy set, from the manager, which validated
+            // it first; parsed again here with the same rules.
+            guard let items = message["items"] as? [[String: Any]], items.count <= 64 else {
+                return ["ok": false, "code": "bad_message"]
+            }
+            var pushed: [(name: String, data: Data)] = []
+            for item in items {
+                guard item.count == 2, let name = item["name"] as? String, let text = item["json"] as? String else {
+                    return ["ok": false, "code": "bad_message"]
+                }
+                pushed.append((name, Data(text.utf8)))
+            }
+            guard store.directory == nil else { return ["ok": false, "code": "directory_mode"] }
+            let result = store.install(pushed)
+            var cancelled = 0
+            for name in result.changed { cancelled += cancel(policy: name, status: 503, code: "policy_changed") }
+            audit.record(["event": "policies", "policies": result.loaded.count, "changed": result.changed.count,
+                          "errors": result.errors.count, "cancelled": cancelled])
+            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": cancelled]
         case "reload":
             let result = store.reload()
             var cancelled = 0
@@ -224,6 +279,41 @@ public final class BrokerEngine: @unchecked Sendable {
             let cancelled = op == "disable" ? cancel(policy: name, status: 503, code: "policy_disabled") : 0
             audit.record(["event": op, "policy": name, "cancelled": cancelled])
             return ["ok": true, "cancelled": cancelled]
+        case "credential-set":
+            // B01A2b: the value arrives base64 over the manager's control
+            // socket and is written by this process, so the item's partition
+            // list names the broker. It is never logged or echoed.
+            guard let name = message["name"] as? String, validName(name, max: 128),
+                  let encoded = message["value"] as? String, encoded.utf8.count <= 8192,
+                  var bytes = Data(base64Encoded: encoded).map({ [UInt8]($0) }) else {
+                return ["ok": false, "code": "bad_message"]
+            }
+            defer { wipe(&bytes) }
+            guard (try? BrokerCredential(bytes)) != nil else { return ["ok": false, "code": "invalid_value"] }
+            do {
+                try BrokerCredential.store(name: name, value: bytes, keychain: store.keychain)
+            } catch {
+                return ["ok": false, "code": "keychain", "reason": "\(error)"]
+            }
+            audit.record(["event": "credential-set", "credential": name])
+            let result = store.reload()
+            var cancelled = 0
+            for changed in result.changed { cancelled += cancel(policy: changed, status: 503, code: "policy_changed") }
+            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": cancelled]
+        case "credential-delete", "credential-exists":
+            guard let name = message["name"] as? String, validName(name, max: 128) else {
+                return ["ok": false, "code": "bad_message"]
+            }
+            do {
+                if op == "credential-exists" {
+                    return ["ok": true, "exists": try BrokerCredential.exists(name: name, keychain: store.keychain)]
+                }
+                let deleted = try BrokerCredential.delete(name: name, keychain: store.keychain)
+                audit.record(["event": "credential-delete", "credential": name, "deleted": deleted])
+                return ["ok": true, "deleted": deleted]
+            } catch {
+                return ["ok": false, "code": "keychain", "reason": "\(error)"]
+            }
         case "status":
             return ["ok": true, "runs": lock.withLock { runs.values.map(status) }]
         default:

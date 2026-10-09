@@ -116,10 +116,16 @@ func (b *brokerChannel) Connect(grant string) (net.Conn, error) {
 	b.mu.Unlock()
 
 	message, _ := json.Marshal(map[string]any{"grant": grant, "id": id})
+	// The manager keeps the broker end of this channel, so it survives a
+	// broker restart (B01A2b): while the broker is down, datagrams queue, and
+	// a full queue is a timeout for this connection, not a lost channel.
+	_ = b.conn.SetWriteDeadline(time.Now().Add(BrokerAckTimeout))
 	if _, _, err := b.conn.WriteMsgUnix(message, syscall.UnixRights(pair[1]), nil); err != nil {
 		b.forget(id)
 		release()
-		b.fail()
+		if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+			b.fail()
+		}
 		return nil, errBrokerUnavailable
 	}
 	timer := time.NewTimer(BrokerAckTimeout)

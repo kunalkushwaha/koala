@@ -32,7 +32,7 @@ public enum NetworkHelperConfinement {
         guard sandboxed else { throw refused("the process is not sandboxed") }
     }
 
-    private static func signing(pid: pid_t) throws -> (identifier: String?, entitlements: [String: Any]) {
+    static func signing(pid: pid_t) throws -> (identifier: String?, entitlements: [String: Any]) {
         var code: SecCode?
         let attributes = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
         var status = SecCodeCopyGuestWithAttributes(nil, attributes, [], &code)

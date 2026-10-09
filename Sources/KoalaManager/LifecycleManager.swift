@@ -106,7 +106,7 @@ public actor LifecycleManager {
                 let detail: String
                 switch error as? RunNetworkError {
                 case .policyInvalid(let pointer, let reason): detail = "\(pointer): \(reason)"
-                case .unavailable(let reason): detail = reason
+                case .unavailable(let reason), .grantRequired(let reason): detail = reason
                 case nil: detail = String(describing: error)
                 }
                 return try await confirm(

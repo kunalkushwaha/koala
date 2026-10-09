@@ -149,3 +149,40 @@ func TestBrokerChannelClosesStrayDescriptors(t *testing.T) {
 		t.Fatalf("stray descriptor not closed: n=%d err=%v", n, err)
 	}
 }
+
+// B01A2b: the channel outlives a broker restart. With nobody reading, queued
+// connections time out one by one without closing the channel; once a
+// (new) broker reads and acks, connections work again.
+func TestBrokerChannelSurvivesAnAbsentReader(t *testing.T) {
+	previous := BrokerAckTimeout
+	BrokerAckTimeout = 200 * time.Millisecond
+	defer func() { BrokerAckTimeout = previous }()
+	helper, broker := channelPair(t)
+	channel := newBrokerChannel(helper)
+	defer channel.Close()
+	for i := 0; i < 3; i++ {
+		if _, err := channel.Connect("openai"); err != errBrokerUnavailable {
+			t.Fatalf("expected a timeout while the broker is away, got %v", err)
+		}
+	}
+	if channel.isClosed() {
+		t.Fatal("timeouts closed the channel")
+	}
+	// The "restarted" broker drains the queue and acks the next connection.
+	go func() {
+		for {
+			message, passed := receive(t, broker)
+			_ = passed.Close()
+			if message["id"] == float64(4) {
+				_, _ = broker.Write([]byte(`{"ack":4}`))
+				return
+			}
+		}
+	}()
+	BrokerAckTimeout = 2 * time.Second
+	conn, err := channel.Connect("openai")
+	if err != nil {
+		t.Fatalf("after the broker returned: %v", err)
+	}
+	_ = conn.Close()
+}

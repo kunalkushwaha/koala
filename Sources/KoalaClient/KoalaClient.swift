@@ -340,6 +340,20 @@ public final class KoalaClient: Sendable {
         _ = try await call(method: "DELETE", path: "/v1/secrets/\(Self.segment(name))")
     }
 
+    /// B01A2b: `POST /v1/broker/credentials/{name}`; koala-broker writes it.
+    public func setCredential(name: String, value: Data) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/broker/credentials/\(Self.segment(name))",
+                       body: value, contentType: "application/octet-stream").json()
+    }
+
+    public func credential(name: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/broker/credentials/\(Self.segment(name))").json()
+    }
+
+    public func deleteCredential(name: String) async throws {
+        _ = try await call(method: "DELETE", path: "/v1/broker/credentials/\(Self.segment(name))")
+    }
+
     /// `POST /v1/vms/{id}/file-transfers`; the answer is the transfer view.
     public func createFileTransfer(vmID: String, body: [String: Any], idempotencyKey: String)
         async throws -> [String: Any] {

@@ -102,9 +102,21 @@ struct Manager {
             initialRoutes = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [])
             initialRouteFailure = "initial route scan failed: \(error)"
         }
+        let brokerRoot = url(c.stateRoot).appendingPathComponent("broker")
         let network = try DaemonNetworkSessions(
             helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics,
-            routes: HostRouteRevisions(initial: initialRoutes).current)
+            routes: HostRouteRevisions(initial: initialRoutes).current,
+            broker: c.brokerHelper.map {
+                BrokerHostConfiguration(
+                    helper: $0, policies: brokerRoot.appendingPathComponent("policies").path,
+                    audit: brokerRoot.appendingPathComponent("audit.jsonl").path,
+                    diagnostics: brokerRoot.appendingPathComponent("broker.stderr.log").path)
+            })
+        if c.brokerHelper != nil {
+            try FileManager.default.createDirectory(
+                at: brokerRoot.appendingPathComponent("policies"), withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+        }
         if c.networkHelper == nil { log("no network helper configured: VMs boot without a NIC") }
         let routeMonitor = HostRouteMonitor(initial: initialRoutes) { event in
             switch event {
@@ -121,7 +133,9 @@ struct Manager {
         }
         let lifecycle = LifecycleManager(
             store: state, admission: admission, runtime: runtime,
-            primary: PrimaryExecutionCoordinator(store: state, metadata: metadata),
+            primary: PrimaryExecutionCoordinator(
+                store: state, metadata: metadata,
+                brokerEnvironment: { runID in await network.brokerEnvironment(runID: runID) }),
             cleanup: cleanup,
             secrets: NamedGuestSecretResolver { name in
                 do { return try await named.load(name: name).value } catch NamedSecretError.approvalPending {
@@ -133,7 +147,8 @@ struct Manager {
         responder.install(lifecycle)
         let enforcer = ExecutionEnforcer(store: state, lifecycle: lifecycle)
         let executions = ExecutionService(
-            store: state, lifecycle: lifecycle, metadata: metadata, enforcer: enforcer)
+            store: state, lifecycle: lifecycle, metadata: metadata, enforcer: enforcer,
+            brokerEnvironment: { runID in await network.brokerEnvironment(runID: runID) })
 
         // Jobs and VMs share the artifact steps; resolvers per mode family.
         var status = stat()
@@ -196,7 +211,8 @@ struct Manager {
         try await vmLifecycle.recover()
         try await coordinator.start()
 
-        let routes = VMRoutes.make(service: definitions, lifecycle: vmLifecycle)
+        let routes = BrokerRoutes.make(broker: network.broker)
+            + VMRoutes.make(service: definitions, lifecycle: vmLifecycle)
             + JobRoutes.routes(service: jobs)
             + ExecutionRoutes.make(service: executions)
             + transfers.routes

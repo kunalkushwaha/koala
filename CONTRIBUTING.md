@@ -14,10 +14,10 @@ The manager, the per-VM worker and network helper, and the `koala` CLI are
 implemented and proven on real VMs for the developer workflows (phases 1–3).
 
 The input-hardening and malicious-guest isolation proofs
-([S02A](docs/tasks/S02A.md), [S02B](docs/tasks/S02B.md)) are complete. Still
-open:
+([S02A](docs/tasks/S02A.md), [S02B](docs/tasks/S02B.md)) are complete, and so
+is the secret-free host-broker example ([S03](docs/tasks/S03.md),
+[docs/examples/host-broker.md](docs/examples/host-broker.md)). Still open:
 
-- the secret-free host broker ([S03](docs/tasks/S03.md));
 - multi-VM endurance and final reconciliation ([S04](docs/tasks/S04.md));
 - release packaging ([R01](docs/tasks/R01.md)–[R04](docs/tasks/R04.md)).
 

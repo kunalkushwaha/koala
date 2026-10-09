@@ -272,6 +272,15 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [R03](R03.md) | Performance and density acceptance | [R02](R02.md), [S04](S04.md) |
 | [R04](R04.md) | v0.1 acceptance and release review | [R03](R03.md), [S03](S03.md) |
 
+## Post-v0.1 proposals
+
+These are designs only. They are outside the v0.1 scope and do not block any
+v0.1 gate.
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| [B01](B01.md) | Policy-driven credential broker: one engine, policies as data, manager-bound VM identity (proposed; [ADR 0005](../decisions/0005-credential-broker.md)) | [S03](S03.md), [S01](S01.md), [W06](W06.md), v0.1 release |
+
 ## Requirement traceability
 
 The rows below identify owning work, not proof of completion. Each task must link actual evidence before closing. R05, R10, R11 and R13 are future capabilities: their v0.1 work is limited to reviewed extension contracts. R36/R38 enforce deferrals. R39 applies to every task.

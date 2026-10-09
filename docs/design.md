@@ -568,7 +568,7 @@ Broker policy names allowed operations, fixed upstream origins, resource scopes,
 
 The agent receives the results and data needed to do its job, which may themselves be sensitive. Keeping a key out of the VM prevents direct key theft, but a compromised guest can still exercise any broker capability granted to it. Host policy, rate limits, auditing, revocation, and fail-closed broker failure are therefore part of this integration. Other host files and direct internet access remain independently controlled; `internet=false` plus the explicit broker grant is a useful configuration when the broker should be the guest's only external service path.
 
-Applications that support a configurable API base URL or tool interface can often use an adapter endpoint. Software that insists on holding real credentials or opening end-to-end authenticated sessions itself may require changes or a host-side component. The design does not promise transparent compatibility with every agent application.
+Applications that support a configurable API base URL or tool interface can often use an adapter endpoint. Software that insists on holding real credentials or opening end-to-end authenticated sessions itself may require changes or a host-side component. The design does not promise transparent compatibility with every agent application. A post-v0.1 proposal for a built-in, policy-driven broker, with manager-bound VM identity and no host listener, is [ADR 0005](decisions/0005-credential-broker.md) ([B01](tasks/B01.md)); it is not accepted.
 
 ## Failure handling and durability
 

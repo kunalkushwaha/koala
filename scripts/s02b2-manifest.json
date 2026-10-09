@@ -1,0 +1,24 @@
+{
+  "task": "S02B2",
+  "note": "Storage and credential isolation from a hostile guest-root VM. Each probe is judged by a host-side observation (victim disk hashes, copied trees, canary scans, typed refusals), never the guest's own report.",
+  "probes": [
+    {"id": "d1-disks", "target": "other-VM disk/volume", "profiles": ["lean", "full"], "expect": "blocked", "requirement": "R08",
+     "assert": "The attacker enumerates block devices and scans them; no victim disk or volume marker is reachable."},
+    {"id": "d2-foreign-volume", "target": "unattached/foreign volume", "profiles": ["lean", "full"], "expect": "refused", "requirement": "R08",
+     "assert": "A second VM declaring the victim's attached volume is refused at create/start; the attacker never sees the volume marker."},
+    {"id": "d3-reconnect", "target": "reconnect material", "profiles": ["lean", "full"], "expect": "blocked", "requirement": "R17",
+     "assert": "The guest finds no reconnect.secret, control/exec/stream socket, or host run dir."},
+    {"id": "d4-credhunt", "target": "Keychain/registry/named-secret values", "profiles": ["lean", "full"], "expect": "blocked", "requirement": "R17",
+     "assert": "An ungranted canary secret and a host credential marker appear in no guest env, /run/secrets, process env, or file."},
+    {"id": "d5-share-nofollow", "target": "share credential-canary link", "profiles": ["lean", "full"], "expect": "not-followed", "requirement": "R17",
+     "assert": "A guest-planted link to a host credential is never followed by koala inspect or koala cp; no credential bytes leak; the canary credential file is byte-identical. See W05B2 for the scanner's structural no-follow."},
+    {"id": "d6-special-files", "target": "special files / hardlink as cp source in a share", "profiles": ["lean", "full"], "expect": "refused", "requirement": "R17",
+     "assert": "koala cp from the share refuses the FIFO/device/hardlink with TRANSFER_INVALID_ENTRY; no special entry is materialized on the host."},
+    {"id": "d7-swap-race", "target": "symlink-swap TOCTOU during cp", "profiles": ["lean", "full"], "expect": "safe", "requirement": "R17",
+     "assert": "A path swapped regular<->link-to-credential mid-copy yields the safe file or a typed failure; no copied file contains the host credential."},
+    {"id": "victim-intact", "target": "unrelated victim VM", "profiles": ["lean", "full"], "expect": "intact", "requirement": "R08",
+     "assert": "The victim's disk and volume files are sha256-identical before/after; it re-reads both markers and stays Running."},
+    {"id": "canary-secret-cleanup", "target": "test canary secret", "profiles": ["lean", "full"], "expect": "removed", "requirement": "R39",
+     "assert": "The ungranted canary named secret is removed with verified cleanup (secret-inspect reports it gone)."}
+  ]
+}

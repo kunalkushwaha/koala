@@ -229,10 +229,19 @@ public enum ConfigurationParser {
             node, pointer: pointer, required: ["internet", "allow", "publish"], optional: [], code: "INVALID_SPEC")
         _ = try boolean(network["internet"], pointer: pointer + "/internet")
         let grants = try array(network["allow"], pointer: pointer + "/allow", maximum: 128)
+        var brokerNames = Set<String>()
         for (index, value) in grants.enumerated() {
             let itemPointer = pointer + "/allow/\(index)"
             guard case .object(let untyped) = value, case .string(let kind)? = untyped["kind"] else {
                 throw issue(itemPointer + "/kind", "Network grant kind is required.")
+            }
+            if kind == "broker" {
+                let name = try validateBrokerGrant(value, pointer: itemPointer)
+                guard brokerNames.insert(name.lowercased()).inserted else {
+                    throw issue(itemPointer + "/name", "Broker grant name is duplicated.")
+                }
+                guard brokerNames.count <= 8 else { throw issue(itemPointer, "At most 8 broker grants.") }
+                continue
             }
             let grant: [String: JSONNode]
             switch kind {
@@ -278,6 +287,42 @@ public enum ConfigurationParser {
             }
             binds.append((protocolName, address, hostPort, index))
         }
+    }
+
+    /// B01A2: `{"kind":"broker","name":N,"policy":P,"limits":{…}}`. Names
+    /// follow koala-broker's rule; limits use its keys and ranges. Whether
+    /// limits only tighten the policy is the broker's check at attach.
+    static let brokerLimitRanges: [String: ClosedRange<Int64>] = [
+        "requestsPerMinute": 1...6000, "concurrency": 1...64, "responseMiB": 1...1024,
+        "timeoutSeconds": 1...3600, "idleSeconds": 1...3600,
+    ]
+
+    public static func validBrokerName(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        let alnum: (UInt8) -> Bool = { (0x30...0x39).contains($0) || (0x41...0x5a).contains($0) || (0x61...0x7a).contains($0) }
+        return (1...64).contains(bytes.count) && alnum(bytes[0])
+            && bytes.allSatisfy { alnum($0) || $0 == 0x2d || $0 == 0x2e || $0 == 0x5f }
+    }
+
+    private static func validateBrokerGrant(_ value: JSONNode, pointer: String) throws -> String {
+        let grant = try object(value, pointer: pointer, required: ["kind", "name", "policy"], optional: ["limits"],
+                               code: "INVALID_SPEC")
+        let name = try boundedString(grant["name"], pointer: pointer + "/name", minimum: 1, maximum: 64)
+        guard validBrokerName(name) else {
+            throw issue(pointer + "/name", "Broker grant names are 1-64 of A-Z a-z 0-9 . _ - and start with a letter or digit.")
+        }
+        let policy = try boundedString(grant["policy"], pointer: pointer + "/policy", minimum: 1, maximum: 64)
+        guard validBrokerName(policy) else { throw issue(pointer + "/policy", "Invalid broker policy name.") }
+        if let limits = grant["limits"] {
+            guard case .object(let fields) = limits else { throw issue(pointer + "/limits", "Limits must be an object.") }
+            for (key, node) in fields {
+                guard let range = brokerLimitRanges[key] else {
+                    throw issue(pointer + "/limits/\(key)", "Unknown broker limit.")
+                }
+                _ = try integer(node, pointer: pointer + "/limits/\(key)", range: range, code: "INVALID_SPEC")
+            }
+        }
+        return name
     }
 
     /// S01B1: a bind address is a numeric literal. Loopback scope takes

@@ -54,6 +54,8 @@ type Session struct {
 	// published listeners are bound before New returns (S01B1).
 	published []*published
 	udpIdle   time.Duration
+	// broker is the koala-broker channel (B01A2); nil without broker grants.
+	broker *brokerChannel
 }
 
 type controlMessage struct {
@@ -135,11 +137,20 @@ func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Di
 }
 
 func aliasStrings(compiled *policy.Compiled) []string {
-	result := make([]string, 0, len(compiled.Aliases))
+	result := make([]string, 0, len(compiled.Aliases)+len(compiled.Brokers))
 	for _, alias := range compiled.Aliases {
 		result = append(result, alias.GuestAddress)
 	}
+	for _, broker := range compiled.Brokers {
+		result = append(result, broker.GuestAddress)
+	}
 	return result
+}
+
+// AttachBroker gives the session its koala-broker channel (B01A2). Without
+// one, broker aliases resolve but their connections are refused.
+func (s *Session) AttachBroker(conn *net.UnixConn) {
+	s.broker = newBrokerChannel(conn)
 }
 
 func (s *Session) Run(control io.Reader) error {
@@ -175,6 +186,9 @@ func (s *Session) Close(reason string) {
 		}
 		s.cancel()
 		closed := s.flows.closeAll()
+		if s.broker != nil {
+			_ = s.broker.Close()
+		}
 		for _, closer := range s.dnsClosers {
 			_ = closer.Close()
 		}
@@ -274,6 +288,12 @@ func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
 			request.Complete(true)
 			return
 		}
+		if decision.Reason == "broker" {
+			// No dial: the connection goes to koala-broker over its channel.
+			pending = false
+			s.relayBroker(request, final, id.LocalPort)
+			return
+		}
 		outbound, err := s.dialer.DialContext(s.ctx, "tcp4", net.JoinHostPort(final.String(), fmt.Sprint(id.LocalPort)))
 		s.endDial()
 		pending = false
@@ -302,6 +322,46 @@ func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
 		proxyStream(guest, outbound)
 		s.events.emit("flow-close", map[string]any{"id": flowID})
 	}()
+}
+
+// relayBroker passes one guest connection to koala-broker. The caller has
+// already authorized it; this releases the pending-dial slot it holds. A
+// missing or unresponsive broker refuses the connection (RST), as a failed
+// host-service dial does.
+func (s *Session) relayBroker(request *tcp.ForwarderRequest, alias netip.Addr, port uint16) {
+	grant, ok := s.policy.BrokerAt(alias)
+	var local net.Conn
+	var err error = errBrokerUnavailable
+	if ok && s.broker != nil {
+		local, err = s.broker.Connect(grant)
+	}
+	s.endDial()
+	if err != nil {
+		s.events.emit("flow-denied", map[string]any{"protocol": "tcp", "reason": "broker-unavailable",
+			"address": alias.String(), "port": port})
+		request.Complete(true)
+		return
+	}
+	var wq waiter.Queue
+	endpoint, terr := request.CreateEndpoint(&wq)
+	request.Complete(terr != nil)
+	if terr != nil {
+		_ = local.Close()
+		return
+	}
+	guest := gonet.NewTCPConn(&wq, endpoint)
+	flowID, err := s.flows.add(multiCloser{guest, local})
+	if err != nil {
+		s.events.emit("flow-denied", map[string]any{"protocol": "tcp", "reason": "active-flow-limit"})
+		_ = guest.Close()
+		_ = local.Close()
+		return
+	}
+	defer s.flows.remove(flowID)
+	s.events.emit("flow-open", map[string]any{"id": flowID, "protocol": "tcp",
+		"address": grant + ".broker.koala.internal", "port": port})
+	proxyStream(guest, local)
+	s.events.emit("flow-close", map[string]any{"id": flowID})
 }
 
 func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
@@ -467,7 +527,11 @@ func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 		case mdns.TypeA:
 			response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name,
 				Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
-			reply(mdns.RcodeSuccess, "host-service-alias", name)
+			reason := "host-service-alias"
+			if _, broker := s.policy.BrokerAt(address); broker {
+				reason = "broker-alias"
+			}
+			reply(mdns.RcodeSuccess, reason, name)
 		case mdns.TypeAAAA:
 			// IPv4-only data path: an alias has no AAAA record.
 			reply(mdns.RcodeSuccess, "ipv6-unavailable", name)

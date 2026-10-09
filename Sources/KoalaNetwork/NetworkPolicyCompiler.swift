@@ -37,6 +37,16 @@ public struct NetworkAliasView: Codable, Equatable, Sendable {
     public let grants: [String]   // "tcp/8080", sorted
 }
 
+/// B01A2: a broker grant after compilation: its alias, plus what the manager
+/// attaches it to in koala-broker.
+public struct NetworkBrokerGrant: Equatable, Sendable {
+    public let name: String
+    public let dnsName: String
+    public let guestAddress: String
+    public let policy: String
+    public let limits: [String: Int]
+}
+
 public struct CompiledNetworkPolicy: Equatable, Sendable {
     public let internet: Bool
     public let grants: [NetworkGrant]
@@ -44,6 +54,8 @@ public struct CompiledNetworkPolicy: Equatable, Sendable {
     public let aliasViews: [NetworkAliasView]
     /// Inbound listeners in spec order (S01B1).
     public let publish: [NetworkPublishedPort]
+    /// Broker grants in spec order (B01A2).
+    public var brokers: [NetworkBrokerGrant] = []
     /// `sha256:` over the user policy only (internet, grants, aliases and,
     /// when present, publication).
     public let digest: String
@@ -57,7 +69,7 @@ public struct CompiledNetworkPolicy: Equatable, Sendable {
             policyDigest: digest, internet: internet, guest: guest, gateway: gateway,
             prohibitedPrefixes: routes.prohibitedPrefixes, protectedPrefixes: routes.protectedPrefixes,
             hostPrefixes: routes.hostPrefixes, grants: grants, aliases: aliases, quotas: quotas,
-            publish: publish)
+            publish: publish, brokers: brokers.map { NetworkBrokerAlias(name: $0.name, guestAddress: $0.guestAddress) })
     }
 }
 
@@ -84,12 +96,22 @@ public enum NetworkPolicyCompiler {
         var lans: [(Prefix, NetworkProtocol, UInt16, String)] = []
         var hosts: [(UInt32, NetworkProtocol, UInt16, String)] = []
         var aliasOrder: [UInt32] = []
+        var brokerEntries: [(name: String, policy: String, limits: [String: Int], pointer: String)] = []
         for (index, entry) in network.allow.enumerated() {
             let pointer = "/network/allow/\(index)"
             let protocolName: String, ports: [Int]
             switch entry {
             case .hostService(_, let name, let values), .lan(_, let name, let values):
                 protocolName = name; ports = values
+            case .broker(let name, let policy, let limits):
+                guard brokerEntries.count < 8 else {
+                    throw NetworkPolicyError(pointer: pointer, reason: "at most 8 broker grants")
+                }
+                guard !brokerEntries.contains(where: { $0.name.lowercased() == name.lowercased() }) else {
+                    throw NetworkPolicyError(pointer: pointer + "/name", reason: "duplicate broker grant name")
+                }
+                brokerEntries.append((name, policy, limits, pointer))
+                continue
             }
             guard let proto = NetworkProtocol(rawValue: protocolName) else {
                 throw NetworkPolicyError(pointer: pointer + "/protocol", reason: "unsupported protocol")
@@ -116,6 +138,8 @@ public enum NetworkPolicyCompiler {
                     hosts.append((address, proto, port, pointer))
                     grants.append(NetworkGrant(protocolName: proto, address: IPv4.format(address), port: port))
                 }
+            case .broker:
+                continue  // handled above
             case .lan(let raw, _, _):
                 guard let prefix = Prefix(raw), prefix.isCanonical else {
                     throw NetworkPolicyError(pointer: pointer + "/cidr",
@@ -141,7 +165,7 @@ public enum NetworkPolicyCompiler {
         for host in hosts where lans.contains(where: { $0.1 == host.1 && $0.2 == host.2 && $0.0.contains(host.0) }) {
             throw NetworkPolicyError(pointer: host.3, reason: "also covered by a LAN grant")
         }
-        guard aliasOrder.count <= maximumAliases else {
+        guard aliasOrder.count + brokerEntries.count <= maximumAliases else {
             throw NetworkPolicyError(pointer: "/network/allow", reason: "more than \(maximumAliases) host-service addresses")
         }
         var aliases: [NetworkAlias] = []
@@ -155,10 +179,20 @@ public enum NetworkPolicyCompiler {
                 name: name, guestAddress: guest, finalAddress: final,
                 grants: hosts.filter { $0.0 == address }.map { "\($0.1.rawValue)/\($0.2)" }.sorted()))
         }
+        // Broker aliases follow the host aliases in the same pool.
+        let brokers = brokerEntries.enumerated().map { offset, entry in
+            NetworkBrokerGrant(
+                name: entry.name, dnsName: entry.name.lowercased() + ".broker.koala.internal",
+                guestAddress: IPv4.format(aliasPrefix.0 | UInt32(aliasOrder.count + offset + 1)),
+                policy: entry.policy, limits: entry.limits)
+        }
         let publish = try compilePublish(network.publish)
-        return CompiledNetworkPolicy(
+        var compiled = CompiledNetworkPolicy(
             internet: network.internet, grants: grants, aliases: aliases, aliasViews: views, publish: publish,
-            digest: digest(internet: network.internet, grants: grants, aliases: aliases, publish: publish))
+            digest: digest(internet: network.internet, grants: grants, aliases: aliases, publish: publish,
+                           brokers: brokers))
+        compiled.brokers = brokers
+        return compiled
     }
 
     /// S01B1: the parser's publication rules, repeated so the compiler never
@@ -213,7 +247,7 @@ public enum NetworkPolicyCompiler {
 
     /// Canonical JSON of the user policy: sorted keys and grants.
     static func digest(internet: Bool, grants: [NetworkGrant], aliases: [NetworkAlias],
-                       publish: [NetworkPublishedPort] = []) -> String {
+                       publish: [NetworkPublishedPort] = [], brokers: [NetworkBrokerGrant] = []) -> String {
         // Sorted by an explicit key: dictionary descriptions are unordered.
         let canonicalGrants = grants.sorted {
             ($0.kind.rawValue, $0.protocolName.rawValue, $0.address ?? "", $0.cidr ?? "", $0.port)
@@ -234,6 +268,13 @@ public enum NetworkPolicyCompiler {
             document["publish"] = publish.map {
                 ["protocol": $0.protocolName.rawValue, "scope": $0.scope.rawValue, "hostAddress": $0.hostAddress,
                  "hostPort": Int($0.hostPort), "guestPort": Int($0.guestPort)] as [String: Any]
+            }
+        }
+        // B01A2: likewise absent when there are no broker grants.
+        if !brokers.isEmpty {
+            document["brokers"] = brokers.map {
+                ["name": $0.name, "guestAddress": $0.guestAddress, "policy": $0.policy, "limits": $0.limits]
+                    as [String: Any]
             }
         }
         let data = (try? JSONSerialization.data(withJSONObject: document, options: [.sortedKeys])) ?? Data()

@@ -140,6 +140,60 @@
                       "ports"
                     ],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "B01A2: the guest reaches NAME.broker.koala.internal on TCP port 80, relayed to koala-broker under POLICY; limits may only tighten the policy's.",
+                    "properties": {
+                      "kind": {
+                        "const": "broker"
+                      },
+                      "limits": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "concurrency": {
+                            "maximum": 64,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "idleSeconds": {
+                            "maximum": 3600,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "requestsPerMinute": {
+                            "maximum": 6000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "responseMiB": {
+                            "maximum": 1024,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "timeoutSeconds": {
+                            "maximum": 3600,
+                            "minimum": 1,
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "name": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+                        "type": "string"
+                      },
+                      "policy": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "policy"
+                    ],
+                    "type": "object"
                   }
                 ]
               },

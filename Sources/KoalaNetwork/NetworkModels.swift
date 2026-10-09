@@ -109,13 +109,24 @@ public struct NetworkQuotas: Codable, Equatable, Sendable {
 public struct NetworkDescriptorRoles: Codable, Equatable, Sendable {
     public let packetSocket: Int
     public let networkLifecycle: Int
+    /// B01A2: the koala-broker channel, present exactly when there are brokers.
+    public let brokerChannel: Int?
     enum CodingKeys: String, CodingKey {
         case packetSocket = "packet-socket"
         case networkLifecycle = "network-lifecycle"
+        case brokerChannel = "broker-channel"
     }
-    public init(packetSocket: Int = 3, networkLifecycle: Int = 4) {
+    public init(packetSocket: Int = 3, networkLifecycle: Int = 4, brokerChannel: Int? = nil) {
         self.packetSocket = packetSocket; self.networkLifecycle = networkLifecycle
+        self.brokerChannel = brokerChannel
     }
+}
+
+/// B01A2: a broker grant's alias, as the helper sees it.
+public struct NetworkBrokerAlias: Codable, Equatable, Sendable {
+    public let name: String
+    public let guestAddress: String
+    public init(name: String, guestAddress: String) { self.name = name; self.guestAddress = guestAddress }
 }
 
 public struct NetworkActivation: Codable, Equatable, Sendable {
@@ -141,6 +152,8 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
     public let dns: NetworkDNSBounds
     public let quotas: NetworkQuotas
     public let publish: [NetworkPublishedPort]
+    /// B01A2: omitted when there are none, so existing activations are unchanged.
+    public let brokers: [NetworkBrokerAlias]?
     public let descriptors: NetworkDescriptorRoles
 
     public init(
@@ -148,7 +161,7 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
         policyDigest: String, internet: Bool = true, guest: NetworkEndpoint, gateway: NetworkEndpoint,
         prohibitedPrefixes: [String], protectedPrefixes: [String] = [], hostPrefixes: [String] = [],
         grants: [NetworkGrant], aliases: [NetworkAlias], dns: NetworkDNSBounds = NetworkDNSBounds(),
-        quotas: NetworkQuotas, publish: [NetworkPublishedPort] = []
+        quotas: NetworkQuotas, publish: [NetworkPublishedPort] = [], brokers: [NetworkBrokerAlias] = []
     ) {
         self.schemaVersion = 2; self.policySchemaVersion = 2
         self.vmId = vmId; self.runId = runId; self.specGeneration = specGeneration
@@ -158,7 +171,8 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
         self.prohibitedPrefixes = prohibitedPrefixes; self.protectedPrefixes = protectedPrefixes
         self.hostPrefixes = hostPrefixes; self.grants = grants
         self.aliases = aliases; self.dns = dns; self.quotas = quotas; self.publish = publish
-        self.descriptors = NetworkDescriptorRoles()
+        self.brokers = brokers.isEmpty ? nil : brokers
+        self.descriptors = NetworkDescriptorRoles(brokerChannel: brokers.isEmpty ? nil : 5)
     }
 }
 

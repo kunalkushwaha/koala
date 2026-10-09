@@ -52,10 +52,18 @@ public struct VMDetailView: Sendable {
         do {
             let compiled = try NetworkPolicyCompiler.compile(network, routes: NetworkRouteSnapshot(
                 routeRevision: 1, prohibitedPrefixes: [], protectedPrefixes: [], hostPrefixes: []))
-            return ["aliases": compiled.aliasViews.map {
+            var view: [String: Any] = ["aliases": compiled.aliasViews.map {
                 ["name": $0.name, "guestAddress": $0.guestAddress, "finalAddress": $0.finalAddress,
                  "grants": $0.grants] as [String: Any]
             }]
+            // B01A2: broker grants, only when the spec has them.
+            if !compiled.brokers.isEmpty {
+                view["brokers"] = compiled.brokers.map {
+                    ["name": $0.dnsName, "grant": $0.name, "guestAddress": $0.guestAddress, "port": 80,
+                     "policy": $0.policy, "limits": $0.limits] as [String: Any]
+                }
+            }
+            return view
         } catch let error as NetworkPolicyError {
             return ["aliases": [], "policyError": ["pointer": error.pointer, "reason": error.reason]]
         } catch {

@@ -104,15 +104,19 @@ Possible network grants are:
 ```json
 [
   {"kind": "host-service", "address": "127.0.0.1", "protocol": "tcp", "ports": [5432]},
-  {"kind": "lan", "cidr": "192.168.1.20/32", "protocol": "tcp", "ports": [443]}
+  {"kind": "lan", "cidr": "192.168.1.20/32", "protocol": "tcp", "ports": [443]},
+  {"kind": "broker", "name": "anthropic", "policy": "anthropic-main", "limits": {"requestsPerMinute": 30}}
 ]
 ```
+
+A `broker` grant (B01A2) gives the guest `NAME.broker.koala.internal` on TCP port 80, plain HTTP that never leaves the host. The network helper passes each connection to `koala-broker` over a channel the manager binds to the VM and run, so no host port is involved and nothing in the request identifies the VM. The broker adds the credential named by policy `policy` on the host. `name` follows `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and is unique per VM, and a VM may have at most 8 broker grants. Optional `limits` (`requestsPerMinute`, `concurrency`, `responseMiB`, `timeoutSeconds`, `idleSeconds`) may only tighten the policy's per-VM limits. A broker grant works with `internet: false`. Other ports and UDP to a broker alias are denied.
 
 These examples are separate from the VM example above. Host-service grants map to controlled aliases rather than relying on the guest's loopback address. Peer-VM destinations are blocked and `vm-service` grants are rejected as unsupported in v0.1. Internet disablement does not erase explicit local grants. GPU grants are also rejected as unsupported, not accepted as no-ops.
 
 `GET /v1/vms/{id}` reports the VM's network in `network`:
 
 - `aliases`: the host-service aliases the guest sees, derived from the spec. A spec the compiler refuses reports `policyError` (`pointer`, `reason`) instead.
+- `brokers`: present only with broker grants. One entry per grant: `name` (`NAME.broker.koala.internal`), `grant`, `guestAddress`, `port` (80), `policy` and `limits`.
 - `attached`: true only while the live run has a network session in the running manager.
 - `published`: while `attached`, the bound listeners (`protocol`, `scope`, `hostAddress`, `hostPort`, `guestPort`). A requested port `0` is shown as the port the host actually bound. Otherwise `published` is `[]`.
 

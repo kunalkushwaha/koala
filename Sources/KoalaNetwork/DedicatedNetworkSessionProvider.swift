@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import KoalaConfiguration
 import KoalaCore
 
 private final class LiveNetworkSession: @unchecked Sendable {
@@ -564,7 +565,9 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         guard value.schemaVersion == 2, value.policySchemaVersion == 2,
               validIdentity(value.vmId), validIdentity(value.runId),
               value.specGeneration > 0, value.routeRevision > 0,
-              validDigest(value.policyDigest), value.descriptors == NetworkDescriptorRoles(),
+              validDigest(value.policyDigest),
+              value.descriptors == NetworkDescriptorRoles(brokerChannel: (value.brokers ?? []).isEmpty ? nil : 5),
+              value.brokers.map({ !$0.isEmpty && $0.count <= 8 }) ?? true,
               validIPv4(value.guest.ipv4), validIPv4(value.gateway.ipv4),
               value.guest.ipv4 != value.gateway.ipv4,
               validMAC(value.guest.mac), validMAC(value.gateway.mac),
@@ -605,6 +608,14 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                   aliases.insert(name).inserted,
                   guestAliases.insert(alias.guestAddress).inserted else {
                 throw NetworkProviderError.invalidActivation("unsupported or duplicate alias")
+            }
+        }
+        // B01A2: broker aliases share the alias pool and DNS namespace.
+        for broker in value.brokers ?? [] {
+            guard ConfigurationParser.validBrokerName(broker.name), validIPv4(broker.guestAddress),
+                  aliases.insert(broker.name.lowercased() + ".broker.koala.internal").inserted,
+                  guestAliases.insert(broker.guestAddress).inserted else {
+                throw NetworkProviderError.invalidActivation("unsupported or duplicate broker")
             }
         }
     }

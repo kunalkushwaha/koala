@@ -182,23 +182,31 @@ public struct VMNetwork: Codable, Equatable, Sendable {
 public enum VMNetworkGrant: Codable, Equatable, Sendable {
     case hostService(address: String, protocolName: String, ports: [Int])
     case lan(cidr: String, protocolName: String, ports: [Int])
+    /// B01A2: the guest reaches `NAME.broker.koala.internal:80`, relayed to
+    /// koala-broker under `policy`; `limits` may only tighten the policy's.
+    case broker(name: String, policy: String, limits: [String: Int])
 
-    private enum CodingKeys: String, CodingKey { case kind, address, cidr, `protocol`, ports }
+    private enum CodingKeys: String, CodingKey { case kind, address, cidr, `protocol`, ports, name, policy, limits }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try values.decode(String.self, forKey: .kind)
-        let protocolName = try values.decode(String.self, forKey: .protocol)
-        let ports = try values.decode([Int].self, forKey: .ports)
         switch kind {
         case "host-service":
             self = .hostService(
                 address: try values.decode(String.self, forKey: .address),
-                protocolName: protocolName, ports: ports)
+                protocolName: try values.decode(String.self, forKey: .protocol),
+                ports: try values.decode([Int].self, forKey: .ports))
         case "lan":
             self = .lan(
                 cidr: try values.decode(String.self, forKey: .cidr),
-                protocolName: protocolName, ports: ports)
+                protocolName: try values.decode(String.self, forKey: .protocol),
+                ports: try values.decode([Int].self, forKey: .ports))
+        case "broker":
+            self = .broker(
+                name: try values.decode(String.self, forKey: .name),
+                policy: try values.decode(String.self, forKey: .policy),
+                limits: try values.decodeIfPresent([String: Int].self, forKey: .limits) ?? [:])
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind, in: values, debugDescription: "unsupported grant kind")
@@ -218,6 +226,11 @@ public enum VMNetworkGrant: Codable, Equatable, Sendable {
             try values.encode(cidr, forKey: .cidr)
             try values.encode(protocolName, forKey: .protocol)
             try values.encode(ports, forKey: .ports)
+        case .broker(let name, let policy, let limits):
+            try values.encode("broker", forKey: .kind)
+            try values.encode(name, forKey: .name)
+            try values.encode(policy, forKey: .policy)
+            if !limits.isEmpty { try values.encode(limits, forKey: .limits) }
         }
     }
 }

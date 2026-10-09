@@ -48,6 +48,16 @@ type Publish struct {
 	GuestPort   uint16          `json:"guestPort"`
 }
 
+// Broker is one broker grant (B01A2): its alias name and guest address.
+type Broker struct {
+	Name         string `json:"name"`
+	GuestAddress string `json:"guestAddress"`
+}
+
+// BrokerChannelFD is the inherited datagram channel to koala-broker, present
+// exactly when the activation has brokers.
+const BrokerChannelFD = 5
+
 type Quotas struct {
 	MaxFlows        int `json:"maxFlows"`
 	MaxPendingDials int `json:"maxPendingDials"`
@@ -72,6 +82,7 @@ type Activation struct {
 	Aliases             []Alias        `json:"aliases"`
 	Quotas              Quotas         `json:"quotas"`
 	Publish             []Publish      `json:"publish,omitempty"`
+	Brokers             []Broker       `json:"brokers,omitempty"`
 	Descriptors         map[string]int `json:"descriptors"`
 }
 
@@ -93,7 +104,14 @@ func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
 		!digest.MatchString(activation.PolicyDigest) {
 		return activation, nil, errors.New("invalid activation identity")
 	}
-	if len(activation.Descriptors) != 2 || activation.Descriptors["packet-socket"] != 3 ||
+	roles := 2
+	if len(activation.Brokers) > 0 {
+		roles = 3
+		if activation.Descriptors["broker-channel"] != BrokerChannelFD {
+			return activation, nil, errors.New("activation descriptor roles do not match inherited descriptors")
+		}
+	}
+	if len(activation.Descriptors) != roles || activation.Descriptors["packet-socket"] != 3 ||
 		activation.Descriptors["network-lifecycle"] != 4 {
 		return activation, nil, errors.New("activation descriptor roles do not match inherited descriptors")
 	}
@@ -124,13 +142,17 @@ func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
 		publish = append(publish, policy.Publish{Protocol: entry.Protocol, Scope: entry.Scope,
 			HostAddress: entry.HostAddress, HostPort: entry.HostPort, GuestPort: entry.GuestPort})
 	}
+	brokers := make([]policy.Broker, 0, len(activation.Brokers))
+	for _, broker := range activation.Brokers {
+		brokers = append(brokers, policy.Broker{Name: broker.Name, GuestAddress: broker.GuestAddress})
+	}
 	compiled, err := policy.Compile(policy.Policy{
 		SchemaVersion: policy.SchemaVersion, VMID: activation.VMID, RunID: activation.RunID,
 		SpecGeneration: activation.SpecGeneration, RouteRevision: activation.RouteRevision,
 		Internet: activation.Internet, GuestAddress: activation.Guest.IPv4, GuestMAC: activation.Guest.MAC,
 		GatewayAddress: activation.Gateway.IPv4, GatewayMAC: activation.Gateway.MAC,
 		ProhibitedPrefixes: activation.ProhibitedPrefixes, ProtectedPrefixes: activation.ProtectedPrefixes,
-		HostPrefixes: activation.HostPrefixes, Grants: grants, Aliases: aliases, Publish: publish,
+		HostPrefixes: activation.HostPrefixes, Grants: grants, Aliases: aliases, Publish: publish, Brokers: brokers,
 		MaxActiveFlows:  activation.Quotas.MaxFlows,
 		MaxPendingDials: activation.Quotas.MaxPendingDials, MaxDNSAnswers: activation.DNS.MaxAnswers,
 		DNSTimeoutMillis: activation.DNS.QueryTimeoutMillis, MaxDNSLookups: activation.DNS.MaxConcurrentLookups,

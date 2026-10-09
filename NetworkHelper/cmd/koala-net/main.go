@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"syscall"
 
 	"github.com/koala-vm/koala/networkhelper/internal/contract"
 	"github.com/koala-vm/koala/networkhelper/internal/policy"
@@ -107,7 +108,52 @@ func runProduction(packetFD, lifecycleFD int) error {
 		reportStartFailure(events, err)
 		return err
 	}
+	if len(activation.Brokers) > 0 {
+		// B01A2: the koala-broker channel, inherited as FD 5.
+		channel, err := brokerChannel()
+		if err != nil {
+			networkSession.Close("start-failed")
+			reportStartFailure(events, err)
+			return err
+		}
+		networkSession.AttachBroker(channel)
+	}
 	return networkSession.Run(reader)
+}
+
+func brokerChannel() (*net.UnixConn, error) {
+	// Check the descriptor before wrapping it: if the manager did not pass
+	// FD 5, that number may belong to the Go runtime itself (its kqueue is
+	// typically the first free descriptor), and wrapping or closing it would
+	// break the process. Only an AF_UNIX datagram socket is accepted.
+	fd := contract.BrokerChannelFD
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(fd, &stat); err != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
+		return nil, fmt.Errorf("broker channel descriptor %d is not a socket", fd)
+	}
+	if kind, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE); err != nil || kind != syscall.SOCK_DGRAM {
+		return nil, fmt.Errorf("broker channel descriptor %d is not a datagram socket", fd)
+	}
+	if name, err := syscall.Getsockname(fd); err != nil {
+		return nil, fmt.Errorf("broker channel descriptor %d: %v", fd, err)
+	} else if _, unix := name.(*syscall.SockaddrUnix); !unix {
+		return nil, fmt.Errorf("broker channel descriptor %d is not an AF_UNIX socket", fd)
+	}
+	file := os.NewFile(uintptr(fd), "koala-broker-channel")
+	if file == nil {
+		return nil, fmt.Errorf("invalid broker channel descriptor")
+	}
+	conn, err := net.FileConn(file)
+	_ = file.Close()
+	if err != nil {
+		return nil, fmt.Errorf("open broker channel: %w", err)
+	}
+	unix, ok := conn.(*net.UnixConn)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("broker channel is not a Unix socket")
+	}
+	return unix, nil
 }
 
 // reportStartFailure tells the manager why the session never became ready

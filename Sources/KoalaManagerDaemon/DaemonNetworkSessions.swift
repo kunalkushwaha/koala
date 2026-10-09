@@ -45,6 +45,11 @@ actor DaemonNetworkSessions: RunNetworkSessions {
             return nil
         }
         guard spec.generation > 0 else { throw RunNetworkError.unavailable("spec generation") }
+        // B01A2a: broker grants compile and show in inspect; the manager runs
+        // koala-broker only from B01A2b. Until then the start fails, plainly.
+        if network.allow.contains(where: { if case .broker = $0 { return true } else { return false } }) {
+            throw RunNetworkError.unavailable("broker grants need koala-broker, which this manager does not run yet")
+        }
         let attachment: NetworkSessionAttachment
         do {
             attachment = try await table.open(

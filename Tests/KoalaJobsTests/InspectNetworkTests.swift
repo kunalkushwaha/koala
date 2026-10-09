@@ -69,3 +69,21 @@ private func attachedView(attached: Bool) throws -> [String: Any] {
     #expect(lost["attached"] as? Bool == false)
     #expect((lost["published"] as? [Any])?.isEmpty == true, "a closed session publishes nothing")
 }
+
+// B01A2a: broker grants appear under network.brokers, only when present.
+@Test func inspectShowsBrokerGrants() throws {
+    let object = try view("""
+    [{"kind":"host-service","address":"127.0.0.1","protocol":"tcp","ports":[8080]},
+     {"kind":"broker","name":"anthropic","policy":"anthropic-main","limits":{"concurrency":2}}]
+    """)
+    let network = try #require(object["network"] as? [String: Any])
+    let brokers = try #require(network["brokers"] as? [[String: Any]])
+    #expect(brokers.count == 1)
+    #expect(brokers.first?["name"] as? String == "anthropic.broker.koala.internal")
+    #expect(brokers.first?["guestAddress"] as? String == "198.19.0.2")
+    #expect(brokers.first?["port"] as? Int == 80)
+    #expect(brokers.first?["policy"] as? String == "anthropic-main")
+    #expect(brokers.first?["limits"] as? [String: Int] == ["concurrency": 2])
+    let plain = try #require(try view("[]")["network"] as? [String: Any])
+    #expect(plain["brokers"] == nil)
+}

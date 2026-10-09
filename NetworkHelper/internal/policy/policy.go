@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -38,6 +39,20 @@ type Alias struct {
 	FinalAddress string `json:"finalAddress"`
 }
 
+// Broker is a B01A2 broker grant: the guest reaches NAME.broker.koala.internal
+// on TCP port 80, and the helper relays the connection to koala-broker over
+// its channel instead of dialing anything.
+type Broker struct {
+	Name         string `json:"name"`
+	GuestAddress string `json:"guestAddress"`
+}
+
+// BrokerPort is the only port a broker alias answers on (plain HTTP; the
+// traffic never leaves the host).
+const BrokerPort = 80
+
+var brokerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 type Policy struct {
 	SchemaVersion      int      `json:"schemaVersion"`
 	VMID               string   `json:"vmID"`
@@ -59,6 +74,7 @@ type Policy struct {
 	Grants           []Grant   `json:"grants"`
 	Aliases          []Alias   `json:"aliases"`
 	Publish          []Publish `json:"publish,omitempty"`
+	Brokers          []Broker  `json:"brokers,omitempty"`
 	MaxActiveFlows   int       `json:"maxActiveFlows"`
 	MaxPendingDials  int       `json:"maxPendingDials,omitempty"`
 	MaxDNSAnswers    int       `json:"maxDNSAnswers"`
@@ -83,6 +99,7 @@ type Compiled struct {
 	grants     []compiledGrant
 	aliases    map[netip.Addr]netip.Addr
 	dnsAliases map[string]netip.Addr
+	brokers    map[netip.Addr]string
 	digest     string
 
 	mu            sync.RWMutex
@@ -160,6 +177,7 @@ func Compile(p Policy) (*Compiled, error) {
 		gateway:       gateway,
 		aliases:       make(map[netip.Addr]netip.Addr),
 		dnsAliases:    make(map[string]netip.Addr),
+		brokers:       make(map[netip.Addr]string),
 		routeRevision: p.RouteRevision,
 	}
 	var err2 error
@@ -204,6 +222,34 @@ func Compile(p Policy) (*Compiled, error) {
 			return nil, fmt.Errorf("duplicate alias name %s", name)
 		}
 		c.aliases[guestAddress] = finalAddress
+		c.dnsAliases[name] = guestAddress
+	}
+
+	if len(p.Brokers) > 8 {
+		return nil, errors.New("at most 8 broker grants")
+	}
+	for _, broker := range p.Brokers {
+		if !brokerName.MatchString(broker.Name) {
+			return nil, fmt.Errorf("broker name %q is invalid", broker.Name)
+		}
+		guestAddress, err := parseIPv4(broker.GuestAddress)
+		if err != nil {
+			return nil, fmt.Errorf("broker guestAddress: %w", err)
+		}
+		if guestAddress == guest || guestAddress == gateway {
+			return nil, fmt.Errorf("broker guestAddress %s collides with the guest or gateway", guestAddress)
+		}
+		name := strings.ToLower(broker.Name) + ".broker.koala.internal"
+		if _, exists := c.aliases[guestAddress]; exists {
+			return nil, fmt.Errorf("duplicate guest alias address %s", guestAddress)
+		}
+		if _, exists := c.brokers[guestAddress]; exists {
+			return nil, fmt.Errorf("duplicate guest alias address %s", guestAddress)
+		}
+		if _, exists := c.dnsAliases[name]; exists {
+			return nil, fmt.Errorf("duplicate alias name %s", name)
+		}
+		c.brokers[guestAddress] = broker.Name
 		c.dnsAliases[name] = guestAddress
 	}
 
@@ -281,6 +327,12 @@ func (c *Compiled) ResolveAlias(name string) (netip.Addr, bool) {
 	return address, ok
 }
 
+// BrokerAt reports the broker grant whose alias is this guest-side address.
+func (c *Compiled) BrokerAt(address netip.Addr) (string, bool) {
+	name, ok := c.brokers[address.Unmap()]
+	return name, ok
+}
+
 func (c *Compiled) Translate(address netip.Addr) netip.Addr {
 	address = address.Unmap()
 	if translated, ok := c.aliases[address]; ok {
@@ -350,6 +402,18 @@ func (c *Compiled) Authorize(protocol Protocol, guestAddress netip.Addr, port ui
 	}
 	if !finalAddress.IsValid() || finalAddress.Is6() {
 		decision.Reason = "unsupported-ipv6"
+		return decision
+	}
+	// A broker alias sits in the protected alias pool and is never dialed:
+	// TCP to its one port is relayed to koala-broker; anything else to it is
+	// denied here, before the generic checks.
+	if _, ok := c.brokers[finalAddress]; ok {
+		if protocol == TCP && port == BrokerPort {
+			decision.Allowed = true
+			decision.Reason = "broker"
+		} else {
+			decision.Reason = "broker-port"
+		}
 		return decision
 	}
 	if containedIn(c.protected, finalAddress) {

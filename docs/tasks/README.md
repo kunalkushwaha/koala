@@ -85,6 +85,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C09C](C09C.md) | Production launchd worker ownership and recovery | [C09B](C09B.md), [C07](C07.md), [F03](F03.md) |
 | [C09D](C09D.md) | Per-run runtime scratch cleanup (gap found in W05A2) | [C09B](C09B.md), [W03B](W03B.md), [C10C](C10C.md) |
 | [C09E](C09E.md) | Restart of a persistent VM after confirmed failure (gap found in W05B2) | [C09B](C09B.md), [C09C](C09C.md) |
+| [C09F](C09F.md) | Network-session re-adoption and worker reaping after a manager crash (gap found in S02B4) | [C09C](C09C.md), [C09E](C09E.md) |
 | [C10](C10.md) | Stopped-VM runtime updates and rollback | [C09](C09.md) |
 | [C10A](C10A.md) | Signed runtime bundle verification and compatibility | [C04](C04.md), [F10](F10.md) |
 | [C10B](C10B.md) | Runtime selection and rollback transaction | [C10A](C10A.md), [C09](C09.md), [C04](C04.md), [F10](F10.md) |

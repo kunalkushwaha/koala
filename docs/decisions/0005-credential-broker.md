@@ -2,10 +2,14 @@
 
 ## Status
 
-Proposed on 2026-10-09; awaiting the user's decision. If accepted, the work is
-post-v0.1: it does not change the v0.1 scope, where "built-in broker/provider
-plugins remain outside v0.1". The detailed design is in
-[B01](../tasks/B01.md).
+Accepted by the user on 2026-10-09. The broker is **built into Koala**.
+OpenAI-compatible and Anthropic templates come first, then GitHub. Minted
+tokens **may be refreshed while the VM runs**, and all policy and
+configuration files are **JSON**.
+
+The work is post-v0.1, so it does not change the v0.1 scope, where "built-in
+broker/provider plugins remain outside v0.1", and it does not delay S04, R03
+or R04. The detailed design is in [B01](../tasks/B01.md).
 
 ## Context
 
@@ -19,7 +23,7 @@ plugins remain outside v0.1". The detailed design is in
   header-based authentication. The number of authentication schemes is
   small, while the number of services is not.
 
-## Decision (proposed)
+## Decision
 
 1. **Ship `koala-broker`.** One process per user, supervised by the manager,
    App-Sandboxed, and the only reader of a separate Keychain service for
@@ -42,7 +46,11 @@ plugins remain outside v0.1". The detailed design is in
    refresh, GitHub App, SigV4 and mTLS, plus an SSH-agent bridge after a
    feasibility study. No external plugin code is loaded.
 5. **Minted short-lived, narrowly scoped tokens** may be delivered through
-   Tier 1, for apps that can't change their base URL.
+   Tier 1, for apps that can't change their base URL. They are refreshed in
+   the running VM before they expire, by atomically replacing the tmpfs file,
+   with no restart.
+6. **Policies, templates and broker configuration are JSON**, validated
+   strictly like VM specs.
 
 ## Alternatives considered
 
@@ -63,6 +71,9 @@ plugins remain outside v0.1". The detailed design is in
   requirements.
 - **Broker grants follow ADR 0003's stopped-VM rule.** Disabling a policy on
   the broker side is still immediate.
+- **Refreshing a minted token in a running VM** adds the first
+  host-to-guest update of a delivered secret file. This changes secret
+  *values* only, not network grants, so ADR 0003 is unaffected.
 - **Apps must allow a base URL override** (most AI SDKs and agents do).
   Others can use minted short-lived secrets, or stay on Tier 1.
 - **Abuse of allowed operations within budgets, and data sent to the

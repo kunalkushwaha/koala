@@ -1,11 +1,12 @@
 # Koala @VERSION@ (preview)
 
 **This is a preview release.** Koala runs Linux VMs for development and CI on
-Apple silicon Macs. Its security proofs are not complete:
+Apple silicon Macs. Its security work is not complete:
 
-- `koala-net`, the per-VM network policy helper, does not yet run in the App
-  Sandbox (S02).
-- The isolation and density acceptance checks (S03, S04, R03) are not done.
+- Done: testing against a VM whose root user is hostile (S02), and `koala-net`,
+  the per-VM network policy helper, runs in the App Sandbox.
+- Not done: the secret-free host broker, endurance and crash qualification,
+  and the density checks (S03, S04, R03).
 
 Use it with workloads and on machines you trust.
 @CHANGES@

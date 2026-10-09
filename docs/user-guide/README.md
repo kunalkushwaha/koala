@@ -4,7 +4,7 @@ This guide is for macOS developers who use the `koala` command line. It
 explains how to run jobs, services and development environments in Koala
 VMs.<!-- source-only --> For how Koala is built, see the [design](../design.md) instead.<!-- /source-only -->
 
-Koala is in preview: `0.1.0-preview.3` is published, and v0.1 is in
+Koala is in preview: `0.1.0-preview.4` is published, and v0.1 is in
 development. This guide describes only what works today, and marks anything
 that is planned but not built yet.
 

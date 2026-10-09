@@ -38,6 +38,8 @@ let package = Package(
         .executable(name: "koala-secrets-fixture", targets: ["KoalaSecretsFixture"]),
         // S03A example and its test fixture; never part of the release payload.
         .executable(name: "koala-broker-example", targets: ["KoalaBrokerExample"]),
+        // B01A1: the policy-driven credential broker.
+        .executable(name: "koala-broker", targets: ["KoalaBrokerDaemon"]),
         .executable(name: "koala-broker-fixture", targets: ["KoalaBrokerFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
@@ -323,6 +325,18 @@ let package = Package(
             name: "KoalaSecretsFixture",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaSecrets"],
             linkerSettings: [.linkedFramework("Security")]
+        ),
+        .target(
+            name: "KoalaBroker",
+            linkerSettings: [.linkedFramework("Security")]
+        ),
+        .executableTarget(
+            name: "KoalaBrokerDaemon",
+            dependencies: ["KoalaBroker"]
+        ),
+        .testTarget(
+            name: "KoalaBrokerTests",
+            dependencies: ["KoalaBroker"]
         ),
         .executableTarget(
             name: "KoalaBrokerExample",

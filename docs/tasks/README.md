@@ -281,7 +281,7 @@ gates are unchanged.
 
 | Task | Outcome | Depends on |
 | --- | --- | --- |
-| [B01](B01.md) | Policy-driven credential broker: one engine, policies as data, manager-bound VM identity ([ADR 0005](../decisions/0005-credential-broker.md); building: B01A1, then B01A2, then B01A3) | [S03](S03.md), [S01](S01.md), [W06](W06.md) |
+| [B01](B01.md) | Policy-driven credential broker: one engine, policies as data, manager-bound VM identity ([ADR 0005](../decisions/0005-credential-broker.md); [B01A1](B01A1.md) engine Complete 2026-10-09; next B01A2 integration, then B01A3) | [S03](S03.md), [S01](S01.md), [W06](W06.md) |
 
 ## Requirement traceability
 

@@ -1,0 +1,144 @@
+import Foundation
+@testable import KoalaBroker
+import Testing
+
+private func policyJSON(_ edit: (inout [String: Any]) -> Void = { _ in }) -> Data {
+    var root: [String: Any] = [
+        "version": 1, "name": "openai-main",
+        "upstream": ["origin": "https://api.example.com"],
+        "auth": ["scheme": "bearer", "credential": "openai-main"],
+        "rules": [["method": "POST", "path": "/v1/chat/completions"],
+                  ["method": "GET", "path": "/v1/models"],
+                  ["method": "GET", "path": "/repos/{owner}/{repo}/pulls", "params": ["owner": ["acme"]],
+                   "query": ["page"]]],
+        "requestHeaders": ["content-type", "accept"],
+        "responseHeaders": ["content-type", "x-request-id"],
+        "body": ["maxKiB": 64, "contentTypes": ["application/json"], "fieldAllow": ["model": ["model-a"]]],
+        "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
+    ]
+    edit(&root)
+    return try! JSONSerialization.data(withJSONObject: root)
+}
+
+private func refusal(_ body: () throws -> Void) -> String? {
+    do { try body(); return nil } catch let error as PolicyError { return error.description } catch let error as Refusal {
+        return error.code
+    } catch { return "\(error)" }
+}
+
+@Test func policyParsesTheReferenceShape() throws {
+    let policy = try BrokerPolicy.parse(policyJSON())
+    #expect(policy.origin.text == "https://api.example.com")
+    #expect(policy.scheme == .bearer)
+    #expect(policy.rules.count == 3)
+    #expect(policy.maxBodyBytes == 64 * 1024)
+}
+
+@Test func policyRefusesUnknownFieldsAndForbiddenHeaders() {
+    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["proxy"] = true }) }?.contains("unknown field") == true)
+    for header in ["authorization", "cookie", "host", "x-forwarded-for", "proxy-authorization", "content-length"] {
+        #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["requestHeaders"] = [header] }) } != nil, "\(header)")
+    }
+    for header in ["set-cookie", "www-authenticate", "location"] {
+        #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["responseHeaders"] = [header] }) } != nil, "\(header)")
+    }
+    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["auth"] = ["scheme": "header", "credential": "c1", "header": "authorization"] }) } != nil)
+}
+
+@Test func policyRefusesOriginsThatAreNotHTTPSOrLoopback() {
+    for origin in ["http://api.example.com", "https://api.example.com/v1", "https://user@api.example.com",
+                   "https://api.example.com?x=1", "ftp://api.example.com", "https://"] {
+        #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": origin] }) } != nil, "\(origin)")
+    }
+    // Plain http only for loopback, and then without credentials.
+    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": "http://127.0.0.1:11434"] }) } != nil)
+    #expect(throws: Never.self) {
+        _ = try BrokerPolicy.parse(policyJSON {
+            $0["upstream"] = ["origin": "http://127.0.0.1:11434"]; $0["auth"] = ["scheme": "none"]
+        })
+    }
+    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": "https://a.example", "tlsPinSHA256": "AB"] }) } != nil)
+}
+
+@Test func pathNormalizationRefusesAmbiguity() throws {
+    let policy = try BrokerPolicy.parse(policyJSON())
+    for target in ["/v1//chat/completions", "/v1/./chat/completions", "/v1/x/../chat/completions",
+                   "/v1/chat%2Fcompletions", "/v1/chat%2fcompletions", "/v1/%2e%2e/models", "/v1\\models",
+                   "v1/models", "/v1/models#x", "/v1/modèls"] {
+        #expect(throws: Refusal.self, "\(target)") { _ = try policy.match(method: "POST", target: target, headers: []) }
+    }
+    #expect(refusal { _ = try policy.match(method: "GET", target: "/v1/chat/completions", headers: []) } == "not_allowed")
+    #expect(refusal { _ = try policy.match(method: "POST", target: "/v1/admin", headers: []) } == "not_allowed")
+    #expect(try policy.match(method: "POST", target: "/v1/chat/completions", headers: []).rule.path == "/v1/chat/completions")
+}
+
+@Test func templateParametersAndQueriesAreConstrained() throws {
+    let policy = try BrokerPolicy.parse(policyJSON())
+    #expect(try policy.match(method: "GET", target: "/repos/acme/app/pulls?page=2", headers: []).query.count == 1)
+    #expect(refusal { _ = try policy.match(method: "GET", target: "/repos/other/app/pulls", headers: []) } == "not_allowed")
+    #expect(refusal { _ = try policy.match(method: "GET", target: "/repos/acme/app/pulls?state=all", headers: []) } == "query_not_allowed")
+    #expect(refusal { _ = try policy.match(method: "GET", target: "/repos/acme/app/pulls?page=<x>", headers: []) } == "bad_query")
+    #expect(refusal { _ = try policy.match(method: "GET", target: "/v1/models?x=1", headers: []) } == "query_not_allowed")
+}
+
+@Test func onlyAllowlistedHeadersAreForwardedAndReservedOnesNever() throws {
+    let policy = try BrokerPolicy.parse(policyJSON())
+    let matched = try policy.match(method: "POST", target: "/v1/chat/completions", headers: [
+        ("Content-Type", "application/json"), ("Authorization", "Bearer guest"), ("Cookie", "a=b"),
+        ("Host", "evil"), ("X-Forwarded-Host", "evil"), ("X-Koala-VM", "other"), ("Accept", "text/event-stream"),
+    ])
+    #expect(matched.headers.map(\.0) == ["content-type", "accept"])
+}
+
+@Test func fieldAllowPinsTheModelAndRefusesDuplicateKeys() throws {
+    let policy = try BrokerPolicy.parse(policyJSON())
+    #expect(throws: Never.self) { try policy.checkBody(Array(#"{"model":"model-a","messages":[]}"#.utf8), contentType: "application/json") }
+    #expect(refusal { try policy.checkBody(Array(#"{"model":"model-b"}"#.utf8), contentType: "application/json") } == "field_not_allowed")
+    #expect(refusal { try policy.checkBody(Array(#"{"model":7}"#.utf8), contentType: "application/json") } == "field_not_allowed")
+    // A parser differential: a duplicate key, including an escaped spelling.
+    #expect(refusal { try policy.checkBody(Array(#"{"model":"model-a","model":"model-b"}"#.utf8), contentType: "application/json") } == "duplicate_field")
+    #expect(refusal { try policy.checkBody(Array(#"{"model":"model-a","model":"model-b"}"#.utf8), contentType: "application/json") } == "duplicate_field")
+    #expect(refusal { try policy.checkBody(Array(#"{"model":"model-a"}"#.utf8), contentType: "text/plain") } == "content_type")
+    #expect(refusal { try policy.checkBody([UInt8](repeating: 32, count: 65 * 1024), contentType: "application/json") } == "too_large")
+}
+
+@Test func topLevelKeysSkipNestedValuesAndStrings() {
+    #expect(topLevelKeys(Array(#"{"a":{"model":1,"x":[1,{"model":2}]},"b":"}\"model","c":[]}"#.utf8)) == ["a", "b", "c"])
+    #expect(topLevelKeys(Array(#"{"a":1"#.utf8)) == nil)
+    #expect(topLevelKeys(Array("[]".utf8)) == nil)
+}
+
+@Test func grantLimitsMayOnlyTighten() throws {
+    let limits = try BrokerPolicy.parse(policyJSON()).perVM
+    #expect(try limits.tightened(by: ["concurrency": 2]).concurrency == 2)
+    #expect(refusal { _ = try limits.tightened(by: ["concurrency": 8]) }?.contains("only tighten") == true)
+    #expect(refusal { _ = try limits.tightened(by: ["burst": 1]) }?.contains("unknown field") == true)
+}
+
+@Test func echoGuardNeverReleasesAByteThatCompletesAForm() throws {
+    let secret = Array("kcSECRETvalue1234567890abcdef".utf8)
+    let credential = try BrokerCredential(secret)
+    let forms = [secret, Array(Data(secret).base64EncodedString().utf8),
+                 Array(secret.map { String(format: "%02x", $0) }.joined().utf8)]
+    for form in forms {
+        let stream = Array("data: hello ".utf8) + form + Array(" tail\n\n".utf8)
+        // Every split point, including one byte at a time.
+        for split in 1..<stream.count {
+            var guardian = EchoGuard(credential)
+            var released: [UInt8] = []
+            var tripped = false
+            for piece in [Array(stream[0..<split]), Array(stream[split...])] {
+                guard let ready = guardian.feed(piece) else { tripped = true; break }
+                released += ready
+            }
+            #expect(tripped, "split \(split)")
+            #expect(!contains(released, form), "split \(split)")
+            // Nothing past the last byte before the form's final byte can have gone out.
+            #expect(released.count < Array("data: hello ".utf8).count + form.count)
+        }
+    }
+    var clean = EchoGuard(credential)
+    var out = clean.feed(Array("data: ok\n\n".utf8))!
+    out += clean.finish()!
+    #expect(out == Array("data: ok\n\n".utf8))
+}

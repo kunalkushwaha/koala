@@ -1,5 +1,6 @@
 // koala-broker-fixture (S03A, test only):
 //   keychain-create KEYCHAIN SERVICE ACCOUNT CANARY_FILE BROKER_BINARY
+//   keychain-add KEYCHAIN SERVICE ACCOUNT CANARY_FILE BROKER_BINARY [PREFIX]   (B01A1)
 //   keychain-delete KEYCHAIN
 //   upstream SOCKET CAPTURE
 //
@@ -24,10 +25,6 @@ func now() -> Double { Date().timeIntervalSince1970 }
 // MARK: - Keychain
 
 func keychainCreate(path: String, service: String, account: String, canaryFile: String, broker: String) {
-    let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".utf8)
-    var random = [UInt8](repeating: 0, count: 38)
-    guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else { fail("random") }
-    let canary = Array("kc".utf8) + random.map { alphabet[Int($0) % alphabet.count] }
     var passwordBytes = [UInt8](repeating: 0, count: 24)
     _ = SecRandomCopyBytes(kSecRandomDefault, passwordBytes.count, &passwordBytes)
     let password = passwordBytes.map { String(format: "%02x", $0) }.joined()
@@ -38,12 +35,31 @@ func keychainCreate(path: String, service: String, account: String, canaryFile: 
     guard created == errSecSuccess, let keychain else { fail("create keychain \(created)") }
     let unlocked = password.withCString { SecKeychainUnlock(keychain, UInt32(password.utf8.count), $0, true) }
     guard unlocked == errSecSuccess else { fail("unlock \(unlocked)") }
+    addCanary(keychain, service: service, account: account, canaryFile: canaryFile, broker: broker, prefix: "")
+    print("keychain created")
+}
+
+/// B01A1: another canary item in an existing (still unlocked) file keychain.
+/// `prefix` lets a basic-auth credential look like `user:secret`.
+func keychainAdd(path: String, service: String, account: String, canaryFile: String, broker: String, prefix: String) {
+    var keychain: SecKeychain?
+    guard SecKeychainOpen(path, &keychain) == errSecSuccess, let keychain else { fail("open") }
+    addCanary(keychain, service: service, account: account, canaryFile: canaryFile, broker: broker, prefix: prefix)
+    print("item added")
+}
+
+func addCanary(_ keychain: SecKeychain, service: String, account: String, canaryFile: String, broker: String,
+               prefix: String) {
+    let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".utf8)
+    var random = [UInt8](repeating: 0, count: 38)
+    guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else { fail("random") }
+    let canary = Array(prefix.utf8) + Array("kc".utf8) + random.map { alphabet[Int($0) % alphabet.count] }
     // The item trusts only the broker binary (as `security add-generic-password
     // -T` would for a real credential), so the broker reads it without a prompt.
     var trusted: SecTrustedApplication?
     guard SecTrustedApplicationCreateFromPath(broker, &trusted) == errSecSuccess, let trusted else { fail("trusted app") }
     var access: SecAccess?
-    guard SecAccessCreate("koala-broker-example S03A canary" as CFString, [trusted] as CFArray, &access) == errSecSuccess,
+    guard SecAccessCreate("Koala broker test canary" as CFString, [trusted] as CFArray, &access) == errSecSuccess,
           let access else { fail("access") }
     let query: [CFString: Any] = [
         kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account,
@@ -55,7 +71,6 @@ func keychainCreate(path: String, service: String, account: String, canaryFile: 
     guard fd >= 0 else { fail("canary file \(errno)") }
     _ = canary.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     close(fd)
-    print("keychain created")
 }
 
 func keychainDelete(path: String) {
@@ -255,6 +270,9 @@ switch arguments.dropFirst().first {
 case "keychain-create" where arguments.count == 7:
     keychainCreate(path: arguments[2], service: arguments[3], account: arguments[4], canaryFile: arguments[5],
                    broker: arguments[6])
+case "keychain-add" where arguments.count == 7 || arguments.count == 8:
+    keychainAdd(path: arguments[2], service: arguments[3], account: arguments[4], canaryFile: arguments[5],
+                broker: arguments[6], prefix: arguments.count == 8 ? arguments[7] : "")
 case "keychain-delete" where arguments.count == 3:
     keychainDelete(path: arguments[2])
 case "upstream" where arguments.count == 4:

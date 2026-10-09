@@ -63,6 +63,13 @@ struct Runner {
             case "system-install": return await systemInstall()
             case "system-uninstall": return await systemUninstall()
             case "config-validate": return try configValidate()
+            case "policy-validate": return try policyValidate()
+            case "policy-add": return try await policyAdd()
+            case "policy-list": return try await policyList()
+            case "policy-inspect": return try await policyInspect()
+            case "policy-rm": return try await policyRemove()
+            case "policy-disable", "policy-enable": return try await policySetEnabled(command.verb == "policy-enable")
+            case "policy-status": return try await policyStatus()
             case "image-list": return try await imageList()
             case "image-pull": return try await mutate(resource: nil) { key in
                 try await client.pullImage(reference: command.arguments[0],

@@ -61,12 +61,10 @@ logging or sending a value it has received.
 ## Agents without secrets
 
 For an AI agent or other untrusted tool, you can keep credentials out of the
-VM entirely. Run a small service on your Mac (a *broker*) that holds the
-credentials and performs only the actions you allow. Grant the VM access to
-that one service with a [host-service grant](networking.md#reach-a-service-on-your-mac),
-and give it `"secrets": []`.<!-- source-only --> The [design](../design.md#agents-with-no-credentials-inside-the-vm)
-explains the pattern.<!-- /source-only --> A reference broker is planned
-([S03](../tasks/S03.md)) and is not available yet.
+VM entirely. With the [broker](broker.md), the key stays on your Mac: the VM
+gets a broker grant and `"secrets": []`, and the broker adds the key to the
+requests you allow.<!-- source-only --> The [design](../design.md#agents-with-no-credentials-inside-the-vm)
+explains the pattern.<!-- /source-only -->
 
 ## The login keychain
 

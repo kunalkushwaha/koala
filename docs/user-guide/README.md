@@ -74,14 +74,17 @@ Crash and endurance qualification, planned for release, is not finished yet
    login` and `logout`.
 5. [Secrets](secrets.md): `secret set`, file and environment delivery, the
    login keychain and its approval prompt.
-6. [Networking](networking.md): internet access, host services, the LAN and
+6. [Keys on your Mac (the broker)](broker.md): `credential`, `policy` and
+   broker grants, so an agent's API keys never enter its VM. In the next
+   release.
+7. [Networking](networking.md): internet access, host services, the LAN and
    published ports.
-7. [Shares, volumes and disks](storage.md): host directories, named
+8. [Shares, volumes and disks](storage.md): host directories, named
    volumes and disk sizes.
-8. [Profiles: lean and full](profiles.md): systemd and Docker.
-9. [Limits and behaviour](limits.md): logout, sleep, restarts, memory and
-   disk, and what is not available yet.
-10. [Troubleshooting](troubleshooting.md): error codes and what to do.
+9. [Profiles: lean and full](profiles.md): systemd and Docker.
+10. [Limits and behaviour](limits.md): logout, sleep, restarts, memory and
+    disk, and what is not available yet.
+11. [Troubleshooting](troubleshooting.md): error codes and what to do.
 
 ### Examples
 

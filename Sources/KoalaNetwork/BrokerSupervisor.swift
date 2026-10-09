@@ -18,6 +18,9 @@ public struct BrokerHostConfiguration: Sendable, Equatable {
     public let audit: String
     /// The broker's stderr.
     public let diagnostics: String
+    /// B01A2c: disabled policy names (JSON array), so a disable survives a
+    /// broker restart.
+    public var disabled: String { (policies as NSString).deletingLastPathComponent + "/disabled.json" }
 
     public init(helper: String, policies: String, audit: String, diagnostics: String) {
         self.helper = helper; self.policies = policies; self.audit = audit; self.diagnostics = diagnostics
@@ -88,11 +91,14 @@ public actor BrokerSupervisor {
         let environment: [String: String]
     }
 
-    private let configuration: BrokerHostConfiguration
+    public nonisolated let configuration: BrokerHostConfiguration
     private let verify: @Sendable (pid_t) throws -> Void
     private var pid: pid_t = 0
     private var control: Int32 = -1
     private var runs: [String: Live] = [:]
+    /// Live runs the restarted broker refused (for example, their policy was
+    /// removed meanwhile); retried on each check and after policy changes.
+    private var unattached: Set<String> = []
     private var failures = 0
     private var nextStart = Date.distantPast
     public private(set) var restarts = 0
@@ -150,6 +156,7 @@ public actor BrokerSupervisor {
 
     /// Detaches a run (idempotent) and releases the manager's channel end.
     public func detach(runID: String) {
+        unattached.remove(runID)
         guard let live = runs.removeValue(forKey: runID) else { return }
         if pid > 0 { _ = try? request(["op": "detach", "vm": live.vm, "run": live.run]) }
         close(live.brokerEnd)
@@ -168,20 +175,35 @@ public actor BrokerSupervisor {
             var status: Int32 = 0
             if waitpid(pid, &status, WNOHANG) == pid { markDead() }
         }
-        guard pid == 0, !runs.isEmpty, now >= nextStart else { return [] }
+        if pid > 0 {
+            // A running broker: retry any run it refused earlier.
+            return reattach(unattached.sorted())
+        }
+        guard !runs.isEmpty, now >= nextStart else { return [] }
         do {
             try start()
         } catch {
             return []
         }
         restarts += 1
+        return reattach(runs.keys.sorted())
+    }
+
+    /// Attaches live runs again with their existing channels; returns the
+    /// runs newly refused (all refused runs are kept for a later retry).
+    private func reattach(_ runIDs: [String]) -> [String] {
         var lost: [String] = []
-        for (runID, live) in runs {
-            let reply = try? request(["op": "attach", "vm": live.vm, "run": live.run, "grants": live.grants],
-                                     descriptor: live.brokerEnd)
-            if reply?["ok"] as? Bool != true { lost.append(runID) }
+        for runID in runIDs {
+            guard let live = runs[runID] else { unattached.remove(runID); continue }
+            let reply = try? request(["op": "attach", "vm": live.vm, "run": live.run, "grants": live.grants,
+                                      "reattach": true], descriptor: live.brokerEnd)
+            if reply?["ok"] as? Bool == true {
+                unattached.remove(runID)
+            } else if unattached.insert(runID).inserted {
+                lost.append(runID)  // reported once, then retried quietly
+            }
         }
-        return lost.sorted()
+        return lost
     }
 
     /// Re-reads the policy directory and pushes it (also after credential
@@ -190,7 +212,39 @@ public actor BrokerSupervisor {
     public func pushPolicies() throws -> [String] {
         guard pid > 0 else { return [] }
         let reply = try request(["op": "policies", "items": try policyItems()])
+        _ = reattach(unattached.sorted())  // a policy that came back serves its runs again
         return reply["errors"] as? [String] ?? []
+    }
+
+    // MARK: Policies (B01A2c)
+
+    /// The persisted disabled set.
+    public func disabledPolicies() -> [String] {
+        guard let data = FileManager.default.contents(atPath: configuration.disabled),
+              let names = try? JSONSerialization.jsonObject(with: data) as? [String] else { return [] }
+        return names.filter { validName($0) }.sorted()
+    }
+
+    /// Disables or enables a policy: persisted first, then applied to a
+    /// running broker (which cancels the policy's in-flight requests on
+    /// disable). Returns how many requests were cancelled.
+    public func setEnabled(_ name: String, _ enabled: Bool) throws -> Int {
+        var names = Set(disabledPolicies())
+        if enabled { names.remove(name) } else { names.insert(name) }
+        let data = try JSONSerialization.data(withJSONObject: names.sorted())
+        let temporary = configuration.disabled + ".tmp"
+        guard FileManager.default.createFile(atPath: temporary, contents: data, attributes: [.posixPermissions: 0o600]),
+              rename(temporary, configuration.disabled) == 0 else {
+            throw BrokerHostError.unavailable("cannot record the disabled policies")
+        }
+        guard pid > 0 else { return 0 }
+        let reply = try request(["op": enabled ? "enable" : "disable", "policy": name])
+        return reply["cancelled"] as? Int ?? 0
+    }
+
+    /// Re-applies the persisted disabled set to a (re)started broker.
+    private func applyDisabled() {
+        for name in disabledPolicies() { _ = try? request(["op": "disable", "policy": name]) }
     }
 
     /// Passes a control request through (status, disable, enable, reload).
@@ -292,6 +346,7 @@ public actor BrokerSupervisor {
             // place: it is set up before main), then confinement is checked.
             _ = try request(["op": "policies", "items": try policyItems()])
             try verify(child)
+            applyDisabled()
         } catch {
             stop()
             failures += 1

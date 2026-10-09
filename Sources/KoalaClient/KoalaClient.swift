@@ -350,6 +350,31 @@ public final class KoalaClient: Sendable {
         try await call(method: "GET", path: "/v1/broker/credentials/\(Self.segment(name))").json()
     }
 
+    // B01A2c: broker policies.
+    public func putPolicy(name: String, document: Data) async throws -> [String: Any] {
+        try await call(method: "PUT", path: "/v1/broker/policies/\(Self.segment(name))", body: document).json()
+    }
+
+    public func policies() async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/broker/policies").json()
+    }
+
+    public func policy(name: String) async throws -> Data {
+        try await call(method: "GET", path: "/v1/broker/policies/\(Self.segment(name))").body
+    }
+
+    public func deletePolicy(name: String) async throws {
+        _ = try await call(method: "DELETE", path: "/v1/broker/policies/\(Self.segment(name))")
+    }
+
+    public func setPolicy(name: String, enabled: Bool) async throws -> [String: Any] {
+        try await call(method: "POST", path: "/v1/broker/policies/\(Self.segment(name))/\(enabled ? "enable" : "disable")").json()
+    }
+
+    public func brokerStatus() async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/broker/status").json()
+    }
+
     public func deleteCredential(name: String) async throws {
         _ = try await call(method: "DELETE", path: "/v1/broker/credentials/\(Self.segment(name))")
     }

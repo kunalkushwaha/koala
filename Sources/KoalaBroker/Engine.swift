@@ -105,6 +105,9 @@ final class PolicyStore: @unchecked Sendable {
     }
 
     func entry(_ name: String) -> Entry? { lock.withLock { disabled.contains(name) ? nil : entries[name] } }
+    /// A loaded policy whether or not it is disabled (re-attaching a live run
+    /// after a broker restart: its requests are still refused while disabled).
+    func loaded(_ name: String) -> Entry? { lock.withLock { entries[name] } }
     func exists(_ name: String) -> Bool { lock.withLock { entries[name] != nil } }
     func setEnabled(_ name: String, _ enabled: Bool) {
         lock.withLock { if enabled { disabled.remove(name) } else { disabled.insert(name) } }
@@ -274,7 +277,9 @@ public final class BrokerEngine: @unchecked Sendable {
                           "errors": result.errors.count, "cancelled": cancelled])
             return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": cancelled]
         case "disable", "enable":
-            guard let name = message["policy"] as? String, store.exists(name) else { return ["ok": false, "code": "unknown_policy"] }
+            // Any valid name: a disable recorded by the manager holds even for
+            // a policy that is not loaded right now (B01A2c).
+            guard let name = message["policy"] as? String, validName(name) else { return ["ok": false, "code": "bad_message"] }
             store.setEnabled(name, op == "enable")
             let cancelled = op == "disable" ? cancel(policy: name, status: 503, code: "policy_disabled") : 0
             audit.record(["event": op, "policy": name, "cancelled": cancelled])
@@ -339,7 +344,12 @@ public final class BrokerEngine: @unchecked Sendable {
         for item in list {
             guard let name = item["name"] as? String, validName(name), grants[name] == nil,
                   let policyName = item["policy"] as? String else { return ["ok": false, "code": "bad_grant"] }
-            guard let entry = store.entry(policyName) else { return ["ok": false, "code": "unknown_policy", "policy": policyName] }
+            // A new run needs an enabled policy; a live run being re-attached
+            // after a broker restart keeps its grant while the policy is disabled.
+            let reattach = message["reattach"] as? Bool == true
+            guard let entry = reattach ? store.loaded(policyName) : store.entry(policyName) else {
+                return ["ok": false, "code": "unknown_policy", "policy": policyName]
+            }
             let limits: BrokerPolicy.Limits
             do { limits = try entry.policy.perVM.tightened(by: item["limits"]) } catch {
                 return ["ok": false, "code": "bad_limits", "reason": "\(error)"]
@@ -619,7 +629,9 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
             finalStatus = status
             _ = write(errorResponse(status, code))
         } else if eventStream {
-            _ = write(chunk(Array("event: error\ndata: {\"error\":{\"code\":\"\(code)\",\"source\":\"koala-broker\"}}\n\n".utf8)))
+            // The leading blank line ends any event cut short (the echo guard
+            // never releases held-back bytes), so the error is its own event.
+            _ = write(chunk(Array("\n\nevent: error\ndata: {\"error\":{\"code\":\"\(code)\",\"source\":\"koala-broker\"}}\n\n".utf8)))
             _ = write(lastChunk)
         } else {
             connection.cutOff()  // cut mid-body: the guest sees a truncated response

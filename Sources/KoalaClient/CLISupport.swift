@@ -439,9 +439,11 @@ public enum CLIArguments {
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
         "credential-set", "credential-inspect", "credential-rm",
+        "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
+        "policy-disable", "policy-enable", "policy-status",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
-                                       "registry", "secret", "credential"]
+                                       "registry", "secret", "credential", "policy"]
     /// C13A: Docker's names for the same commands. They are rewritten
     /// before any check, so each behaves exactly as its command.
     public static let aliases: [String: [String]] = ["ps": ["list"], "ls": ["list"], "images": ["image", "list"]]
@@ -619,6 +621,15 @@ public enum CLIArguments {
             try require((1...1024).contains(command.username?.utf8.count ?? 0), "--username takes 1 to 1024 bytes")
         case "registry-logout":
             try require(count == 1, "registry logout LOGIN_ID (the ID registry login printed)")
+        case "policy-add", "policy-validate":
+            // B01A2c: broker policies (JSON); the name comes from the file.
+            try require(count == 0 && command.file != nil, "policy \(verb.dropFirst(7)) -f FILE")
+        case "policy-list", "policy-status":
+            try require(count == 0, "policy \(verb.dropFirst(7)) [--json]")
+        case "policy-inspect", "policy-rm", "policy-disable", "policy-enable":
+            try require(count == 1, "policy \(verb.dropFirst(7)) NAME")
+            try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
+                        "a policy name is 1 to 64 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
         case "credential-set", "credential-inspect", "credential-rm":
             // B01A2b: host-side broker credentials; they never enter a VM.
             try require(count == 1, verb == "credential-set" ? "credential set NAME [--value-stdin] [--json]"

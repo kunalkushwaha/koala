@@ -272,7 +272,7 @@ let package = Package(
         .executableTarget(
             name: "KoalaManagerDaemon",
             dependencies: [
-                "KoalaAPI", "KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
+                "KoalaAPI", "KoalaBroker", "KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
                 "KoalaImage", "KoalaJobs", "KoalaLogs", "KoalaManager", "KoalaNetwork", "KoalaResources",
                 "KoalaRuntime", "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSecrets", "KoalaStorage",
                 "KoalaTransfer", "KoalaWorker",
@@ -280,7 +280,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaCLI",
-            dependencies: ["KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaInstall", "KoalaTransferHost"]
+            dependencies: ["KoalaBroker", "KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaInstall", "KoalaTransferHost"]
         ),
         .target(
             name: "KoalaRuntimeUpdate",

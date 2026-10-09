@@ -211,6 +211,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [D03](D03.md) | Developer (contributor) guide | — |
 | [D04](D04.md) | Bring the existing documents in line with the code | [D01](D01.md)–[D03](D03.md) |
 | [D05](D05.md) | Diagrams in the user guide (SVG) | [D02](D02.md), [R02F](R02F.md) |
+| [D06](D06.md) | User-guide example: the Hermes agent in a lean VM | [D02](D02.md), [R02F](R02F.md), [R02I](R02I.md) |
 
 ## 4 — Security and resilience
 

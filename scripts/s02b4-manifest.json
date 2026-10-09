@@ -1,0 +1,17 @@
+{
+  "task": "S02B4",
+  "note": "Concurrent floods across all guest-driven host parsers with faults injected mid-flood, judged by host-side resource sampling and an independent healthy-VM heartbeat. Route-change is privileged (S01C3/W09B5) and carved out. One run: full attacker + lean healthy control + a disposable VM.",
+  "probes": [
+    {"id": "flood-serial", "expect": "bounded", "requirement": "R08", "assert": "Serial flood: the mirror holds at <= 4 MiB."},
+    {"id": "flood-kmsg", "expect": "bounded", "requirement": "R08", "assert": "kmsg flood stays within the serial ring/mirror; manager survives."},
+    {"id": "flood-pump", "expect": "bounded", "requirement": "R08", "assert": "Concurrent output-pump execs: log spool stays within quota; stream within production limits."},
+    {"id": "flood-net", "expect": "bounded", "requirement": "R29", "assert": "DNS flood bounded by flow/DNS caps; the helper survives."},
+    {"id": "cancel", "expect": "cancelled", "requirement": "R27", "assert": "Cancelling a running flood exec ends it cancelled."},
+    {"id": "stop", "expect": "stopped", "requirement": "R27", "assert": "A disposable VM stops cleanly mid-flood."},
+    {"id": "helper-kill", "expect": "degraded", "requirement": "R27", "assert": "Killing the attacker helper degrades its run fail-closed (NETWORK_HELPER_LOST); no silent fallback."},
+    {"id": "manager-restart", "expect": "readopted", "requirement": "R27", "assert": "A manager SIGKILL+restart under floods re-adopts; the healthy VM survives."},
+    {"id": "route-change", "expect": "privileged-carveout", "requirement": "R29", "assert": "Host route change needs root (PF_ROUTE); recorded as a privileged/interactive limitation (S01C3/W09B5)."},
+    {"id": "resource-ceilings", "expect": "bounded", "requirement": "R08", "assert": "Manager RSS/FD/socket bounded (no leak/runaway); spool within quota; runtime disk bounded."},
+    {"id": "healthy-progress", "expect": "progress", "requirement": "R27", "assert": "The healthy VM advances its counter, keeps low exec latency, serves its published port throughout, and stays Running."}
+  ]
+}

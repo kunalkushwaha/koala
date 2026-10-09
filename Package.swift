@@ -36,6 +36,9 @@ let package = Package(
             name: "koala-runtime-bundle-fixture",
             targets: ["KoalaRuntimeBundleFixture"]),
         .executable(name: "koala-secrets-fixture", targets: ["KoalaSecretsFixture"]),
+        // S03A example and its test fixture; never part of the release payload.
+        .executable(name: "koala-broker-example", targets: ["KoalaBrokerExample"]),
+        .executable(name: "koala-broker-fixture", targets: ["KoalaBrokerFixture"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
         .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
@@ -319,6 +322,14 @@ let package = Package(
         .executableTarget(
             name: "KoalaSecretsFixture",
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaSecrets"],
+            linkerSettings: [.linkedFramework("Security")]
+        ),
+        .executableTarget(
+            name: "KoalaBrokerExample",
+            linkerSettings: [.linkedFramework("Security")]
+        ),
+        .executableTarget(
+            name: "KoalaBrokerFixture",
             linkerSettings: [.linkedFramework("Security")]
         ),
         .executableTarget(

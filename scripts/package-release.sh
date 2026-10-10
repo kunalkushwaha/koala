@@ -83,8 +83,11 @@ SHA="$(python3 "$SCRIPT_DIR/release_payload.py" archive "$STAGE" "$TOP" "$ARCHIV
 # 4. The formula and the notes.
 KEY_ID="$(python3 -c 'import json,sys;print(next(iter(json.load(open(sys.argv[1])))))' "$TRUST")"
 FINGERPRINT="$(python3 -c 'import base64,hashlib,json,sys;print(hashlib.sha256(base64.b64decode(next(iter(json.load(open(sys.argv[1])).values())))).hexdigest())' "$TRUST")"
+# The formula's homepage is the release repository's GitHub Pages site
+# (homebrew-koala publishes the user guide there). Pages hostnames are lower case.
+DOCS_URL="https://$(printf %s "${RELEASE_REPO%%/*}" | tr '[:upper:]' '[:lower:]').github.io/${RELEASE_REPO#*/}/"
 python3 "$SCRIPT_DIR/release_payload.py" render "$ROOT/packaging/homebrew/koala.rb.in" "$OUTPUT/koala.rb" \
-  "VERSION=$VERSION" "SHA256=$SHA" "RELEASE_REPO=$RELEASE_REPO"
+  "VERSION=$VERSION" "SHA256=$SHA" "RELEASE_REPO=$RELEASE_REPO" "DOCS_URL=$DOCS_URL"
 # What changed in this version, from packaging/changes/V.md when it exists.
 CHANGES=""
 [[ -f "$ROOT/packaging/changes/$VERSION.md" ]] && CHANGES=$'\n'"$(cat "$ROOT/packaging/changes/$VERSION.md")"$'\n'

@@ -70,6 +70,9 @@ struct Runner {
             case "policy-rm": return try await policyRemove()
             case "policy-disable", "policy-enable": return try await policySetEnabled(command.verb == "policy-enable")
             case "policy-status": return try await policyStatus()
+            case "policy-templates": return policyTemplates()
+            case "policy-create": return try await policyCreate()
+            case "policy-upgrade": return try await policyUpgrade()
             case "image-list": return try await imageList()
             case "image-pull": return try await mutate(resource: nil) { key in
                 try await client.pullImage(reference: command.arguments[0],

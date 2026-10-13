@@ -1,0 +1,253 @@
+import Foundation
+@testable import KoalaBroker
+import Testing
+
+// B01B1: policy templates — strict parsing, rendering, provenance and upgrade.
+
+private func templateJSON(version: Int = 1, _ edit: (inout [String: Any]) -> Void = { _ in }) -> Data {
+    var root: [String: Any] = [
+        "format": 1, "name": "svc", "version": version, "description": "A test service",
+        "groups": ["chat": [["method": "POST", "path": "/v1/chat"]],
+                   "models": [["method": "GET", "path": "/v1/models"], ["method": "GET", "path": "/v1/models/{model}"]]],
+        "defaultGroups": ["chat"],
+        "modelField": "model",
+        "policy": [
+            "version": 1, "upstream": ["origin": "https://api.example.com"], "auth": ["scheme": "bearer"],
+            "requestHeaders": ["content-type"], "responseHeaders": ["content-type"],
+            "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
+            "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
+        ] as [String: Any],
+    ]
+    edit(&root)
+    return try! JSONSerialization.data(withJSONObject: root)
+}
+
+private func editPolicy(_ edit: @escaping (inout [String: Any]) -> Void) -> (inout [String: Any]) -> Void {
+    { root in var policy = root["policy"] as! [String: Any]; edit(&policy); root["policy"] = policy }
+}
+
+private func message(_ body: () throws -> Void) -> String? {
+    do { try body(); return nil } catch let error as PolicyError { return error.description } catch { return "\(error)" }
+}
+
+private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.jsonObject(with: data) as! [String: Any] }
+
+@Test func builtInTemplatesAreCompiledInAndMatchTheirFiles() throws {
+    #expect(Set(PolicyTemplate.builtIn.keys) == ["openai", "anthropic"])
+    #expect(PolicyTemplate.builtIn.count == BuiltInTemplates.json.count, "every built-in parses")
+    let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Configuration/broker-templates")
+    let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".json") }
+    #expect(Set(files.map { String($0.dropLast(5)) }) == Set(BuiltInTemplates.json.keys))
+    for file in files {
+        let text = try String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8)
+        #expect(BuiltInTemplates.json[String(file.dropLast(5))] == text, "\(file) is embedded byte for byte")
+    }
+    for template in PolicyTemplate.builtIn.values {
+        let policy = try BrokerPolicy.parse(try template.render(.init(name: "check", models: ["m"])))
+        #expect(policy.template == .init(name: template.name, version: template.version, groups: template.defaultGroups.sorted()))
+        #expect(policy.credentialName == "check")
+    }
+}
+
+@Test func renderingFillsNameCredentialRulesModelsAndProvenance() throws {
+    let openai = try #require(PolicyTemplate.builtIn["openai"])
+    let policy = try BrokerPolicy.parse(try openai.render(.init(name: "hermes-openai", models: ["gpt-a", "gpt-a", "gpt-b"])))
+    #expect(policy.name == "hermes-openai" && policy.credentialName == "hermes-openai")
+    #expect(policy.rules.map { "\($0.method) \($0.path)" } == ["POST /v1/chat/completions", "GET /v1/models", "GET /v1/models/{model}"])
+    #expect(policy.fieldAllow == ["model": ["gpt-a", "gpt-b"]])
+    #expect(policy.template == .init(name: "openai", version: 1, groups: ["chat", "models"]))
+    #expect(policy.origin.text == "https://api.openai.com" && policy.pinSHA256 == nil)
+
+    let pin = String(repeating: "ab", count: 32)
+    let custom = try BrokerPolicy.parse(try openai.render(.init(
+        name: "groq", credential: "groq-key", origin: "https://api.groq.com:8443", tlsPin: pin,
+        groups: ["responses", "embeddings"])))
+    #expect(custom.credentialName == "groq-key" && custom.origin.text == "https://api.groq.com:8443")
+    #expect(custom.pinSHA256 == [UInt8](repeating: 0xab, count: 32))
+    #expect(custom.rules.map(\.path) == ["/v1/embeddings", "/v1/responses"], "groups in sorted order")
+    #expect(custom.fieldAllow.isEmpty && custom.template?.groups == ["embeddings", "responses"])
+
+    let anthropic = try BrokerPolicy.parse(try #require(PolicyTemplate.builtIn["anthropic"]).render(.init(name: "claude")))
+    #expect(anthropic.scheme == .header("x-api-key") && anthropic.rules.count == 3)
+}
+
+@Test func renderingIsCanonicalAndDeterministic() throws {
+    let template = try PolicyTemplate.parse(templateJSON())
+    let parameters = PolicyTemplate.Parameters(name: "p", groups: ["models", "chat"], models: ["m"])
+    let first = try template.render(parameters)
+    #expect(try template.render(parameters) == first)
+    #expect(try PolicyTemplate.canonical(first) == first)
+    #expect(first.last == 0x0a)
+    // A group named twice by different rules is listed once.
+    let overlap = try PolicyTemplate.parse(templateJSON {
+        $0["groups"] = ["a": [["method": "GET", "path": "/x"]], "b": [["method": "GET", "path": "/x"], ["method": "GET", "path": "/y"]]]
+        $0["defaultGroups"] = ["a", "b"]
+    })
+    #expect(try BrokerPolicy.parse(try overlap.render(.init(name: "p"))).rules.map(\.path) == ["/x", "/y"])
+}
+
+@Test func renderingRefusesBadInput() throws {
+    let template = try PolicyTemplate.parse(templateJSON())
+    let cases: [(PolicyTemplate.Parameters, String)] = [
+        (.init(name: "p", groups: ["nope"]), "has no group nope"),
+        (.init(name: "p", groups: []), "groups"),
+        (.init(name: "p", groups: ["chat", "chat"]), "groups"),
+        (.init(name: ".bad"), "policy name"),
+        (.init(name: "p", origin: "http://evil.example"), "upstream.origin"),
+        (.init(name: "p", origin: "https://h.example/path"), "upstream.origin"),
+        (.init(name: "p", tlsPin: "AB"), "tlsPinSHA256"),
+        (.init(name: "p", credential: "a/b"), "auth.credential"),
+        (.init(name: "p", models: [String(repeating: "m", count: 300)]), "fieldAllow"),
+    ]
+    for (parameters, expected) in cases {
+        #expect(message { _ = try template.render(parameters) }?.contains(expected) == true, "\(expected)")
+    }
+    let noModel = try PolicyTemplate.parse(templateJSON { $0.removeValue(forKey: "modelField") })
+    #expect(message { _ = try noModel.render(.init(name: "p", models: ["m"])) }?.contains("no model") == true)
+    let open = try PolicyTemplate.parse(templateJSON(editPolicy { $0["auth"] = ["scheme": "none"] }))
+    #expect(message { _ = try open.render(.init(name: "p", credential: "c")) }?.contains("uses no credential") == true)
+    #expect(try BrokerPolicy.parse(try open.render(.init(name: "p"))).credentialName == nil)
+}
+
+@Test func templateParsingIsStrict() {
+    let bad: [(Data, String)] = [
+        (templateJSON { $0["extra"] = 1 }, "unknown field extra"),
+        (templateJSON { $0["format"] = 2 }, "format"),
+        (templateJSON(version: 0), "version"),
+        (templateJSON(version: 10001), "version"),
+        (templateJSON { $0["name"] = "../x" }, "template.name"),
+        (templateJSON { $0["description"] = "" }, "description"),
+        (templateJSON { $0["description"] = "bad\u{1b}[31m" }, "description"),
+        (templateJSON { $0["groups"] = [String: Any]() }, "groups"),
+        (templateJSON { $0["groups"] = ["chat": [["method": "TRACE", "path": "/x"]]] }, "rule.method"),
+        (templateJSON { $0["groups"] = ["chat": [["method": "GET", "path": "/../etc"]]] }, "rule.path"),
+        (templateJSON { $0["groups"] = ["chat": [[String: Any]]()] }, "1-32 rules"),
+        (templateJSON { $0["defaultGroups"] = ["nope"] }, "defaultGroups"),
+        (templateJSON { $0["defaultGroups"] = ["chat", "chat"] }, "defaultGroups"),
+        (templateJSON { $0["defaultGroups"] = [String]() }, "defaultGroups"),
+        (templateJSON { $0["modelField"] = "a b" }, "modelField"),
+        (templateJSON(editPolicy { $0["name"] = "x" }), "name is filled in"),
+        (templateJSON(editPolicy { $0["rules"] = [] }), "rules is filled in"),
+        (templateJSON(editPolicy { $0["template"] = [:] }), "template is filled in"),
+        (templateJSON(editPolicy { $0["auth"] = ["scheme": "bearer", "credential": "baked-in"] }), "no credential"),
+        (templateJSON(editPolicy { $0["requestHeaders"] = ["authorization"] }), "can never be listed"),
+        (templateJSON(editPolicy { $0["proxy"] = true }), "unknown field proxy"),
+        (Data("[]".utf8), "JSON object"),
+    ]
+    for (data, expected) in bad {
+        #expect(message { _ = try PolicyTemplate.parse(data) }?.contains(expected) == true, "\(expected)")
+    }
+}
+
+@Test func provenanceIsParsedStrictlyAndIgnoredByEnforcement() throws {
+    let template = try PolicyTemplate.parse(templateJSON())
+    let rendered = object(try template.render(.init(name: "p", models: ["m"])))
+    func parse(_ edit: (inout [String: Any]) -> Void) throws -> BrokerPolicy {
+        var root = rendered; edit(&root)
+        return try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: root))
+    }
+    let with = try parse { _ in }
+    let without = try parse { $0.removeValue(forKey: "template") }
+    #expect(with.template == .init(name: "svc", version: 1, groups: ["chat"]) && without.template == nil)
+    #expect(with.rules == without.rules && with.origin == without.origin && with.scheme == without.scheme
+            && with.requestHeaders == without.requestHeaders && with.fieldAllow == without.fieldAllow
+            && with.perVM == without.perVM && with.guestEnvironment == without.guestEnvironment)
+    let bad: [([String: Any], String)] = [
+        (["name": "svc", "version": 1, "groups": ["chat"], "extra": 1], "unknown field extra"),
+        (["name": "svc", "version": 0, "groups": ["chat"]], "template.version"),
+        (["name": "svc", "version": 1, "groups": ["chat", "chat"]], "template.groups"),
+        (["name": "svc", "version": 1, "groups": [String]()], "template.groups"),
+        (["name": "../svc", "version": 1, "groups": ["chat"]], "template.name"),
+        (["name": "svc", "version": 1], "missing field groups"),
+    ]
+    for (value, expected) in bad {
+        #expect(message { _ = try parse { $0["template"] = value } }?.contains(expected) == true, "\(expected)")
+    }
+    #expect(message { _ = try parse { $0["template"] = "svc" } }?.contains("template: an object") == true)
+}
+
+@Test func upgradeKeepsTheParametersAndShowsTheChange() throws {
+    let v1 = try PolicyTemplate.parse(templateJSON(version: 1))
+    let v2 = try PolicyTemplate.parse(templateJSON(version: 2, editPolicy { $0["responseHeaders"] = ["content-type", "x-new"] }))
+    let stored = try v1.render(.init(name: "p", credential: "c", origin: "https://alt.example", tlsPin: String(repeating: "0f", count: 32),
+                                     groups: ["chat", "models"], models: ["m1", "m2"]))
+    #expect(try PolicyUpgrade.plan(stored: stored, templates: ["svc": v1]) == .upToDate(template: "svc", version: 1))
+    guard case .change(let name, let from, let to, let document, let diff) = try PolicyUpgrade.plan(stored: stored, templates: ["svc": v2])
+    else { Issue.record("expected a change"); return }
+    #expect(name == "svc" && from == 1 && to == 2)
+    let upgraded = try BrokerPolicy.parse(document)
+    #expect(upgraded.credentialName == "c" && upgraded.origin.text == "https://alt.example" && upgraded.pinSHA256 != nil)
+    #expect(upgraded.fieldAllow == ["model": ["m1", "m2"]] && upgraded.responseHeaders.contains("x-new"))
+    #expect(upgraded.template == .init(name: "svc", version: 2, groups: ["chat", "models"]))
+    #expect(diff.contains { $0.hasPrefix("+ ") && $0.contains("x-new") })
+    #expect(diff.contains { $0.hasPrefix("- ") && $0.contains("\"version\" : 1") })
+    #expect(!diff.contains { $0.contains("alt.example") }, "unchanged lines beyond the context are left out")
+    #expect(try PolicyUpgrade.plan(stored: document, templates: ["svc": v2]) == .upToDate(template: "svc", version: 2))
+    // A policy edited after it was made: the same version, and the edit shows as replaced.
+    var edited = object(stored)
+    var perVM = edited["perVM"] as! [String: Any]; perVM["requestsPerMinute"] = 7; edited["perVM"] = perVM
+    guard case .change(_, 1, 1, _, let editDiff) = try PolicyUpgrade.plan(
+        stored: try JSONSerialization.data(withJSONObject: edited), templates: ["svc": v1])
+    else { Issue.record("expected the edit to show"); return }
+    #expect(editDiff.contains("-     \"requestsPerMinute\" : 7,") && editDiff.contains("+     \"requestsPerMinute\" : 60,"))
+}
+
+@Test func upgradeRefusesWhatItCannotRenderFaithfully() throws {
+    let v1 = try PolicyTemplate.parse(templateJSON(version: 1))
+    let v2 = try PolicyTemplate.parse(templateJSON(version: 2))
+    let stored = try v1.render(.init(name: "p", groups: ["chat"]))
+    var plain = object(stored); plain.removeValue(forKey: "template")
+    let cases: [(Data, [String: PolicyTemplate], String)] = [
+        (try JSONSerialization.data(withJSONObject: plain), ["svc": v1], "was not made from a template"),
+        (stored, ["other": v1], "has no template svc"),
+        (try v2.render(.init(name: "p")), ["svc": v1], "newer than this koala's v1"),
+        (stored, ["svc": try PolicyTemplate.parse(templateJSON(version: 3) {
+            $0["groups"] = ["models": [["method": "GET", "path": "/v1/models"]]]; $0["defaultGroups"] = ["models"]
+        })], "no longer has the group chat"),
+    ]
+    for (data, templates, expected) in cases {
+        #expect(message { _ = try PolicyUpgrade.plan(stored: data, templates: templates) }?.contains(expected) == true, "\(expected)")
+    }
+}
+
+@Test func lineDiffKeepsContextAndMarksChanges() {
+    let old = (1...10).map { "line \($0)" }
+    var new = old; new[4] = "line five"; new.append("line 11")
+    let diff = PolicyUpgrade.lineDiff(old, new)
+    #expect(diff == ["  line 3", "  line 4", "- line 5", "+ line five", "  line 6", "  line 7", "  …",
+                     "  line 9", "  line 10", "+ line 11"])
+    #expect(PolicyUpgrade.lineDiff(old, old).isEmpty)
+}
+
+@Test func inspectDescribesAPolicyInWords() throws {
+    let openai = try #require(PolicyTemplate.builtIn["openai"])
+    let policy = try BrokerPolicy.parse(try openai.render(.init(name: "hermes-openai", models: ["gpt-4.1-mini"])))
+    let entries = policy.describe()
+    let text = entries.flatMap { entry in entry.lines.enumerated().map { "  \($0.offset == 0 ? entry.label : "")\t\($0.element)" } }
+    print("hermes-openai\n" + text.joined(separator: "\n"))
+    let byLabel = Dictionary(uniqueKeysWithValues: entries.map { ($0.label, $0.lines) })
+    #expect(byLabel["template"] == ["openai v1 (groups: chat, models)"])
+    #expect(byLabel["service"] == ["https://api.openai.com"])
+    #expect(byLabel["key"] == ["credential hermes-openai, sent as a bearer token"])
+    #expect(byLabel["allows"] == ["POST /v1/chat/completions", "GET  /v1/models", "GET  /v1/models/{model}"])
+    #expect(byLabel["models"] == ["gpt-4.1-mini"])
+    #expect(byLabel["per VM"]?.first == "60 requests a minute, 4 at a time")
+    #expect(byLabel["in the VM"] == ["OPENAI_API_KEY=koala-brokered", "OPENAI_BASE_URL=http://{grant}.broker.koala.internal/v1"])
+    #expect(byLabel["headers"]?.allSatisfy { $0.count <= 66 } == true)
+    // A hand-written policy with a header scheme, path parameters, a query and a pin.
+    let hand = try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
+        "version": 1, "name": "gh", "upstream": ["origin": "https://api.github.com", "tlsPinSHA256": String(repeating: "a", count: 64)],
+        "auth": ["scheme": "header", "header": "x-token", "credential": "gh"],
+        "rules": [["method": "GET", "path": "/repos/{owner}/{repo}", "params": ["owner": ["acme", "zeta"]], "query": ["page", "per_page"]]],
+        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
+        "body": ["maxKiB": 1, "contentTypes": ["application/json"], "fieldAllow": ["tier": ["free"]]],
+        "perVM": ["requestsPerMinute": 1, "concurrency": 1, "responseMiB": 1, "timeoutSeconds": 1, "idleSeconds": 1],
+    ] as [String: Any]))
+    let handLabels = Dictionary(uniqueKeysWithValues: hand.describe().map { ($0.label, $0.lines) })
+    #expect(handLabels["template"] == ["none (written by hand)"])
+    #expect(handLabels["service"] == ["https://api.github.com, only with its pinned certificate"])
+    #expect(handLabels["key"] == ["credential gh, sent in the x-token header"])
+    #expect(handLabels["allows"] == ["GET /repos/{owner}/{repo}  ({owner}: acme, zeta)  ?page&per_page"])
+    #expect(handLabels["tier only"] == ["free"] && handLabels["in the VM"] == nil)
+}

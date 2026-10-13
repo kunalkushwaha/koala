@@ -46,13 +46,165 @@ extension Runner {
         for item in reply["policies"] as? [[String: Any]] ?? [] {
             let state = (item["disabled"] as? Bool == true) ? "disabled" : "enabled"
             let problem = (item["error"] as? String).map { "  invalid: \($0)" } ?? ""
-            emit("\(TerminalText.escape("\(item["name"] ?? "-")"))  \(state)\(TerminalText.escape(problem))")
+            var origin = ""
+            if let template = item["template"] as? [String: Any], let name = template["name"] as? String,
+               let version = template["version"] as? Int {
+                origin = "  \(name) v\(version)"
+                if let current = PolicyTemplate.builtIn[name], current.version > version {
+                    origin += " (v\(current.version) available: koala policy upgrade)"
+                }
+            }
+            emit("\(TerminalText.escape("\(item["name"] ?? "-")"))  \(state)\(TerminalText.escape(origin + problem))")
         }
         return 0
     }
 
+    /// B01B1: `koala policy templates`, the templates compiled into this koala.
+    func policyTemplates() -> Int32 {
+        let templates = PolicyTemplate.builtIn.values.sorted { $0.name < $1.name }
+        if command.json {
+            emit(jsonText(["templates": templates.map { template -> [String: Any] in
+                ["name": template.name, "version": template.version, "description": template.description,
+                 "scheme": template.scheme, "origin": template.defaultOrigin, "groups": template.groups,
+                 "defaultGroups": template.defaultGroups, "modelField": template.modelField ?? NSNull()]
+            }]))
+            return 0
+        }
+        for template in templates {
+            emit("\(template.name) v\(template.version): \(template.description)")
+            emit("  origin \(template.defaultOrigin), key as \(template.scheme)"
+                 + (template.modelField.map { ", --model pins the \"\($0)\" field" } ?? ""))
+            emit("  groups: " + template.groups.map { template.defaultGroups.contains($0) ? $0 + " (default)" : $0 }
+                .joined(separator: ", "))
+        }
+        return 0
+    }
+
+    /// B01B1: `koala policy create NAME --template T …`. Renders locally (bad
+    /// input fails before anything is stored), then sets or reuses the
+    /// credential, then stores the policy.
+    func policyCreate() async throws -> Int32 {
+        let name = command.arguments[0], templateName = command.template!
+        guard let template = PolicyTemplate.builtIn[templateName] else {
+            say("koala: no template \(TerminalText.escape(templateName)); see koala policy templates")
+            return 1
+        }
+        let document: Data, policy: BrokerPolicy
+        do {
+            document = try template.render(.init(
+                name: name, credential: command.credential, origin: command.origin, tlsPin: command.tlsPin,
+                groups: command.allow.isEmpty ? nil : command.allow, models: command.models))
+            policy = try BrokerPolicy.parse(document)
+        } catch let error as PolicyError {
+            say("koala: invalid policy: \(TerminalText.escape(error.description))")
+            return 1
+        }
+        if command.printOnly {
+            FileHandle.standardOutput.write(document)
+            return 0
+        }
+        let names = (try await client.policies())["policies"] as? [[String: Any]] ?? []
+        if names.contains(where: { $0["name"] as? String == name }) && !command.replace {
+            say("koala: policy \(TerminalText.escape(name)) exists; use --replace, or koala policy upgrade")
+            return 1
+        }
+        var stored = false
+        if let credential = policy.credentialName {
+            let exists = try await credentialExists(credential)
+            if command.valueStdin || !exists {
+                guard var value = readValue(fromStdin: command.valueStdin, trimLine: false,
+                                            prompt: "Key for credential \(credential): ") else {
+                    return interrupt.raised ? 130 : 2
+                }
+                defer { SecretInput.wipe(&value) }
+                var body = Data(value)
+                defer { body.resetBytes(in: 0..<body.count) }
+                _ = try await client.setCredential(name: credential, value: body)
+                stored = true
+            }
+        }
+        var reply = try await client.putPolicy(name: name, document: document)
+        if command.json {
+            reply["credential"] = policy.credentialName ?? NSNull()
+            reply["credentialStored"] = stored
+            reply["template"] = ["name": template.name, "version": template.version, "groups": policy.template?.groups ?? []]
+            emit(jsonText(reply))
+            return 0
+        }
+        let models = template.modelField.flatMap { policy.fieldAllow[$0] }.map { "; model " + $0.sorted().joined(separator: ", ") } ?? ""
+        let credentialNote = policy.credentialName.map { stored ? "credential \($0) stored" : "using the existing credential \($0)" }
+            ?? "no credential"
+        say("policy \(TerminalText.escape(name)) created from \(template.name) v\(template.version) "
+            + "(\(TerminalText.escape((policy.template?.groups ?? []).joined(separator: ", ") + models))); "
+            + TerminalText.escape(credentialNote))
+        if let error = reply["error"] as? String { say("koala: stored, not loaded: \(TerminalText.escape(error))") }
+        return 0
+    }
+
+    /// The manager answers 404 for a credential the broker does not have.
+    private func credentialExists(_ name: String) async throws -> Bool {
+        do {
+            return (try await client.credential(name: name))["exists"] as? Bool == true
+        } catch KoalaClientError.api(let status, _, _, _, _, _) where status == 404 {
+            return false
+        }
+    }
+
+    /// B01B1: `koala policy upgrade NAME [--yes]`: re-render from this koala's
+    /// template, show the change, and apply it only with --yes.
+    func policyUpgrade() async throws -> Int32 {
+        let name = command.arguments[0]
+        let plan: PolicyUpgrade
+        do {
+            plan = try PolicyUpgrade.plan(stored: try await client.policy(name: name), templates: PolicyTemplate.builtIn)
+        } catch let error as PolicyError {
+            say("koala: cannot upgrade \(TerminalText.escape(name)): \(TerminalText.escape(error.description))")
+            return 1
+        }
+        switch plan {
+        case .upToDate(let template, let version):
+            if command.json { emit(jsonText(["name": name, "template": template, "version": version, "upToDate": true])) }
+            else { say("policy \(TerminalText.escape(name)) is up to date (\(template) v\(version))") }
+            return 0
+        case .change(let template, let from, let to, let document, let diff):
+            var applied = false
+            if command.yes { _ = try await client.putPolicy(name: name, document: document); applied = true }
+            if command.json {
+                emit(jsonText(["name": name, "template": template, "from": from, "to": to, "upToDate": false,
+                               "diff": diff, "applied": applied]))
+                return 0
+            }
+            say(from == to ? "policy \(TerminalText.escape(name)) differs from \(template) v\(to) (edited after it was made); "
+                    + "upgrading replaces those changes:"
+                : "policy \(TerminalText.escape(name)): \(template) v\(from) -> v\(to):")
+            for line in diff { emit(TerminalText.escape(line)) }
+            say(applied ? "applied" : "run koala policy upgrade \(TerminalText.escape(name)) --yes to apply")
+            return 0
+        }
+    }
+
+    /// What a policy allows, in words; `--json` prints the stored document as is.
     func policyInspect() async throws -> Int32 {
-        emit(String(decoding: try await client.policy(name: command.arguments[0]), as: UTF8.self))
+        let name = command.arguments[0]
+        let data = try await client.policy(name: name)
+        guard !command.json, let policy = try? BrokerPolicy.parse(data) else {
+            FileHandle.standardOutput.write(data)
+            if data.last != 0x0a { emit("") }
+            return 0
+        }
+        let listed = ((try await client.policies())["policies"] as? [[String: Any]] ?? [])
+            .first { $0["name"] as? String == name }
+        var state = (listed?["disabled"] as? Bool == true) ? "disabled" : "enabled"
+        if let template = policy.template, let current = PolicyTemplate.builtIn[template.name], current.version > template.version {
+            state += "; \(template.name) v\(current.version) is available: koala policy upgrade \(name)"
+        }
+        emit(TerminalText.escape(name))
+        for (label, lines) in policy.describe() + [(label: "state", lines: [state])] {
+            for (index, line) in lines.enumerated() {
+                let column = index == 0 ? label : ""
+                emit("  " + column.padding(toLength: 11, withPad: " ", startingAt: 0) + TerminalText.escape(line))
+            }
+        }
         return 0
     }
 

@@ -209,7 +209,7 @@ kcase policy-validate-bad -- policy validate -f "$RUN/bad-policy.json"
 kcase policy-validate -- policy validate -f "$RUN/policy.json" --json
 kcase policy-add -- policy add -f "$RUN/policy.json" --json
 kcase policy-list -- policy list --json
-kcase policy-inspect -- policy inspect b01a2c-test
+kcase policy-inspect -- policy inspect b01a2c-test --json
 
 python3 - "$RUN" "$REGISTRY/tools/busybox:v1" <<'PY'
 import json, sys

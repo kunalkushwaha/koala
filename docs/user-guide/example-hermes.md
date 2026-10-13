@@ -45,46 +45,22 @@ Put a volume there, so they survive when the VM is stopped or recreated.
 
 ## Store the model key on your Mac
 
-Store your provider's API key for the broker. It is read from a prompt,
-never from an argument:
+Create a broker policy for your model provider from the `openai` template.
+It asks for the provider's API key, which stays on your Mac:
 
 ```sh
-koala credential set openai
+koala policy create hermes-openai --template openai --model gpt-4.1-mini
 ```
 
-Save this policy as `hermes-openai.json`. It is the `openai-compatible.json`
-template from `share/koala/broker-templates/` in your Koala installation,
-cut down to the two requests Hermes made when tested, with the model
-pinned:
-
-```json
-{"version": 1, "name": "hermes-openai",
- "upstream": {"origin": "https://api.openai.com"},
- "auth": {"scheme": "bearer", "credential": "openai"},
- "rules": [{"method": "POST", "path": "/v1/chat/completions"},
-           {"method": "GET", "path": "/v1/models"}],
- "requestHeaders": ["content-type", "accept", "user-agent", "x-stainless-arch", "x-stainless-lang",
-                    "x-stainless-os", "x-stainless-package-version", "x-stainless-runtime",
-                    "x-stainless-runtime-version", "x-stainless-retry-count"],
- "responseHeaders": ["content-type", "x-request-id", "retry-after", "x-ratelimit-limit-requests",
-                     "x-ratelimit-remaining-requests", "x-ratelimit-reset-requests"],
- "body": {"maxKiB": 4096, "contentTypes": ["application/json"], "fieldAllow": {"model": ["gpt-4.1-mini"]}},
- "perVM": {"requestsPerMinute": 60, "concurrency": 4, "responseMiB": 64, "timeoutSeconds": 600, "idleSeconds": 120},
- "guestEnvironment": {"OPENAI_BASE_URL": "http://{grant}.broker.koala.internal/v1", "OPENAI_API_KEY": "koala-brokered"}}
-```
-
-- For another OpenAI-compatible provider, change `upstream.origin`. If its
-  API is not under `/v1`, change the paths too, and the end of Hermes's
-  `model.base_url` below to match.
-- Use your provider's model name in `fieldAllow`, and again when you set up
-  Hermes below.
-
-Add it:
-
-```sh
-koala policy validate -f hermes-openai.json
-koala policy add -f hermes-openai.json
-```
+- It allows the requests Hermes made when tested, chat completions and
+  the model list, for the model you name. Use your provider's model name,
+  here and when you set up Hermes below.
+- For another OpenAI-compatible provider, add its address, such as
+  `--origin https://api.groq.com`. A provider whose API is not under `/v1`
+  needs a policy of your own; see
+  [Write your own policy](broker.md#write-your-own-policy).
+- `koala policy inspect hermes-openai` shows what the policy allows: the
+  service, the requests, the model and the limits.
 
 ## Create the VM
 

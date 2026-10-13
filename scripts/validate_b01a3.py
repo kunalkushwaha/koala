@@ -115,16 +115,58 @@ scan_result = json.loads(read("canary-scan.json") or "{}")
 model = subs.get("model")
 
 # --- The inputs are the page's.
-check(set(subs.get("substitutions", {})) <= {"image.reference", "publish.hostPort", "policy.upstream.origin",
-                                              "policy.upstream.tlsPinSHA256", "policy.auth.credential"}
-      and len(subs.get("configSetLines", [])) == 4,
-      "the spec, policy and config lines are the page's, with only the recorded substitutions", str(subs))
+check(set(subs.get("substitutions", {})) <= {"image.reference", "publish.hostPort", "policyCreate.appended"}
+      and len(subs.get("configSetLines", [])) == 4 and subs.get("policyCreateLine", "").startswith("koala policy create "),
+      "the spec, the policy create line and the config lines are the page's, with only the recorded substitutions",
+      str(subs))
 check(spec.get("network", {}).get("internet") is False and spec.get("secrets") == []
       and "user" not in spec.get("process", {})
       and [g.get("kind") for g in spec.get("network", {}).get("allow", [])] == ["broker"],
       "the VM has internet off, no secrets, no process.user and one broker grant")
-for name in ("credential-set", "policy-validate", "policy-add", "volume-create", "config-validate", "create"):
+for name in ("policy-templates", "policy-print", "policy-create", "volume-create", "config-validate", "create"):
     check(ok(name), f"setup: {name} succeeds", case(name)[1][-300:])
+
+# --- B01B1: the policy comes from the built-in template.
+try:
+    templates = {t["name"]: t for t in json.loads(read("cases", "policy-templates.out"))["templates"]}
+except (ValueError, KeyError, TypeError):
+    templates = {}
+check(set(templates) == {"openai", "anthropic"} and templates["openai"]["defaultGroups"] == ["chat", "models"],
+      "B01B1 `policy templates` lists the built-in openai and anthropic templates", str(list(templates)))
+try:
+    created = json.loads(read("cases", "policy-create.out"))
+except ValueError:
+    created = {}
+check(created.get("credentialStored") is True and created.get("template") == {"name": "openai", "version": 1,
+                                                                             "groups": ["chat", "models"]},
+      "B01B1 `policy create` stored the key from stdin and the policy from openai v1 (chat, models)", str(created))
+stored = read("cases", "policy-inspect.out")
+check(stored and stored == read("cases", "policy-print.out"),
+      "B01B1 the stored policy is byte for byte what `--print` rendered")
+try:
+    policy_doc = json.loads(stored)
+except ValueError:
+    policy_doc = {}
+check(policy_doc.get("body", {}).get("fieldAllow") == {"model": [model]}
+      and [r["path"] for r in policy_doc.get("rules", [])] == ["/v1/chat/completions", "/v1/models", "/v1/models/{model}"]
+      and policy_doc.get("auth", {}).get("credential", "").startswith("b01a3-"),
+      "B01B1 the policy has the template's chat and model rules, the page's model pin and the run's credential",
+      stored[:300])
+human = read("cases", "policy-inspect-human.out")
+check(ok("policy-inspect-human") and all(text in human for text in (
+          "  template   openai v1 (groups: chat, models)", "  allows     POST /v1/chat/completions",
+          f"  models     {model}", "  state      enabled")),
+      "B01B1 `policy inspect` describes the policy in words", human[:400])
+check(case("policy-create-again")[0] == "1" and "exists; use --replace" in case("policy-create-again")[1],
+      "B01B1 creating it again is refused without --replace", case("policy-create-again")[1][-200:])
+check(re.search(r"^hermes-openai\s+enabled\s+openai v1$", read("cases", "policy-list.out"), re.M) is not None,
+      "B01B1 `policy list` shows the template", read("cases", "policy-list.out"))
+listed = [p for p in json.loads(read("cases", "policy-list-json.out") or '{"policies": []}')["policies"]
+          if p.get("name") == "hermes-openai"]
+check(listed and listed[0].get("template") == {"name": "openai", "version": 1, "groups": ["chat", "models"]},
+      "B01B1 the manager's list reply carries the template", str(listed))
+check(ok("policy-upgrade") and "is up to date (openai v1)" in case("policy-upgrade")[1],
+      "B01B1 `policy upgrade` reports the policy up to date", case("policy-upgrade")[1][-200:])
 
 # --- AC4: M3 on the real image.
 began, ended = read("cases", "start-1.began").strip(), read("cases", "start-1.ended").strip()

@@ -13,6 +13,11 @@
 # (internet on, GRANT_REQUIRED) and a canary scan of evidence, VM state,
 # process lists and crash reports.
 #
+# B01B1: the page's policy step is one `koala policy create` line, run with
+# --credential (the run's canary item), --value-stdin, and --origin and
+# --tls-pin for the stand-in, plus the template checks (--print equals the
+# stored policy, list, upgrade, refusal to overwrite).
+#
 #   test-b01a3.sh      KOALA_B01A3_IMAGE=REF overrides the pinned image
 set -euo pipefail
 umask 077
@@ -133,9 +138,11 @@ guide, run, evidence, image, account, pin = sys.argv[1:7]
 text = open(guide).read()
 blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", text, re.S)]
 spec = next(b for b in blocks if b.get("kind") == "VirtualMachine")
-policy = next(b for b in blocks if "upstream" in b)
+creates = [l.strip() for l in re.findall(r"^koala policy create .*$", text, re.M)]
+assert len(creates) == 1, creates
+create = creates[0].split()
+policy_name, model = create[3], create[create.index("--model") + 1]
 lines = [l.strip() for l in re.findall(r"^koala exec hermes -- hermes config set .*$", text, re.M)]
-model = policy["body"]["fieldAllow"]["model"][0]
 subs = {"image.reference": [spec["spec"]["image"]["reference"], image]}
 spec["spec"]["image"]["reference"] = image
 publish = spec["spec"]["network"]["publish"][0]
@@ -148,22 +155,21 @@ probe.close()
 if port != publish["hostPort"]:
     subs["publish.hostPort"] = [publish["hostPort"], port]
 publish["hostPort"] = port
-subs["policy.upstream.origin"] = [policy["upstream"]["origin"], "https://127.0.0.1:PORT (the stand-in)"]
-subs["policy.upstream.tlsPinSHA256"] = [None, "the stand-in's self-signed leaf"]
-subs["policy.auth.credential"] = [policy["auth"]["credential"], account]
-policy["auth"]["credential"] = account
-open(f"{run}/policy.template.json", "w").write(json.dumps(policy))
+subs["policyCreate.appended"] = [None, f"--credential {account} --value-stdin --origin https://127.0.0.1:PORT "
+                                       "--tls-pin LEAF (the stand-in)"]
+open(f"{run}/policy-create.txt", "w").write(creates[0] + "\n")
 json.dump(spec, open(f"{run}/hermes.json", "w"), indent=2)
 online = json.loads(json.dumps(spec))
 online["spec"]["network"]["internet"] = True; online["spec"]["network"]["allow"] = []
 json.dump(online, open(f"{run}/hermes-online.json", "w"), indent=2)
 open(f"{run}/config-set.txt", "w").write("\n".join(lines) + "\n")
-for name, value in (("model", model), ("host-port", str(port)), ("policy-name", policy["name"]),
+for name, value in (("model", model), ("host-port", str(port)), ("policy-name", policy_name),
                     ("grant", spec["spec"]["network"]["allow"][0]["name"])):
     open(f"{run}/{name}", "w").write(value)
-json.dump({"substitutions": subs, "configSetLines": lines, "model": model}, open(f"{evidence}/guide-substitutions.json", "w"), indent=1)
+json.dump({"substitutions": subs, "configSetLines": lines, "policyCreateLine": creates[0], "model": model},
+          open(f"{evidence}/guide-substitutions.json", "w"), indent=1)
 PY
-cp "$RUN/hermes.json" "$RUN/hermes-online.json" "$RUN/config-set.txt" "$EVIDENCE/cases/"
+cp "$RUN/hermes.json" "$RUN/hermes-online.json" "$RUN/config-set.txt" "$RUN/policy-create.txt" "$EVIDENCE/cases/"
 MODEL="$(cat "$RUN/model")"; HOSTPORT="$(cat "$RUN/host-port")"; POLICY="$(cat "$RUN/policy-name")"
 BROKER_HOST="$(cat "$RUN/grant").broker.koala.internal"
 
@@ -173,13 +179,8 @@ python3 "$SCRIPT_DIR/b01a3_model.py" "$RUN/up-cert.pem" "$RUN/up-key.pem" "$RUN/
 MODEL_PID=$!
 for _ in $(seq 50); do [[ -s "$RUN/upstream.port" ]] && break; sleep 0.1; done
 UPSTREAM_PORT="$(cat "$RUN/upstream.port")"
-python3 - "$RUN/policy.template.json" "$RUN/hermes-openai.json" "https://127.0.0.1:$UPSTREAM_PORT" "$PIN" <<'PY'
-import json, sys
-policy = json.load(open(sys.argv[1]))
-policy["upstream"] = {"origin": sys.argv[3], "tlsPinSHA256": sys.argv[4]}
-open(sys.argv[2], "w").write(json.dumps(policy, indent=1))
-PY
-cp "$RUN/hermes-openai.json" "$EVIDENCE/broker/policy.json"
+read -r -a CREATE <<<"$(sed 's/^koala //' "$RUN/policy-create.txt")"
+TEST_FLAGS=(--credential "$ACCOUNT" --origin "https://127.0.0.1:$UPSTREAM_PORT" --tls-pin "$PIN")
 
 # The canary credential: random, in a private file (never argv).
 python3 -c 'import secrets,sys; open(sys.argv[1],"w").write("b3" + secrets.token_hex(20))' "$PRIV/canary"
@@ -234,12 +235,22 @@ chat() {  # NAME CONTENT [KEYFILE]: the page's gateway request, from the Mac
   echo $? >"$EVIDENCE/cases/$1.exit"; set -e
 }
 K system start --timeout 120 >"$EVIDENCE/cases/system-start.out" 2>&1
+# The page's policy step (B01B1): one `koala policy create`, which also
+# stores the key, here the canary from a private file on stdin.
+kcase policy-templates -- policy templates --json
+kcase policy-print -- "${CREATE[@]}" "${TEST_FLAGS[@]}" --print
 CANARY_MADE=1
-set +e; K credential set "$ACCOUNT" --value-stdin --json <"$PRIV/canary" >"$EVIDENCE/cases/credential-set.out" 2>"$EVIDENCE/cases/credential-set.err"
-echo $? >"$EVIDENCE/cases/credential-set.exit"; set -e
+set +e; K "${CREATE[@]}" "${TEST_FLAGS[@]}" --value-stdin --json <"$PRIV/canary" \
+  >"$EVIDENCE/cases/policy-create.out" 2>"$EVIDENCE/cases/policy-create.err"
+echo $? >"$EVIDENCE/cases/policy-create.exit"; set -e
 security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1 && echo present >"$EVIDENCE/keychain-during.txt"
-kcase policy-validate -- policy validate -f "$RUN/hermes-openai.json"
-kcase policy-add -- policy add -f "$RUN/hermes-openai.json"
+kcase policy-create-again -- "${CREATE[@]}" "${TEST_FLAGS[@]}"
+kcase policy-inspect -- policy inspect "$POLICY" --json
+kcase policy-inspect-human -- policy inspect "$POLICY"
+cp "$EVIDENCE/cases/policy-inspect.out" "$EVIDENCE/broker/policy.json"
+kcase policy-list -- policy list
+kcase policy-list-json -- policy list --json
+kcase policy-upgrade -- policy upgrade "$POLICY"
 kcase volume-create -- volume create hermes-data --size 2GiB --wait
 kcase config-validate -- config validate -f "$RUN/hermes.json"
 kcase create -- create -f "$RUN/hermes.json" --wait --timeout 300

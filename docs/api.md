@@ -180,6 +180,15 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 | `POST /v1/secrets/{name}` | Dedicated bounded binary secret-value upload; metadata-only response |
 | `GET /v1/secrets/{name}` | Existence, version and update time only; never the value |
 | `DELETE /v1/secrets/{name}` | Remove future availability; cannot retract previously injected guest copies |
+| `POST /v1/broker/credentials/{name}` | Bounded binary key upload for `koala-broker`, which writes its own Keychain item; metadata-only response (B01A2b) |
+| `GET /v1/broker/credentials/{name}` | `name` and `exists` only; never the value |
+| `DELETE /v1/broker/credentials/{name}` | Delete the broker's Keychain item |
+| `PUT /v1/broker/policies/{name}` | A policy document (JSON, at most 64 KiB), validated by the broker's parser, stored mode 0600 and pushed; a replaced policy cancels its in-flight requests (B01A2c) |
+| `GET /v1/broker/policies` | `policies`: `name`, `disabled`, `error` for an invalid file, and `template` (`name`, `version`, `groups`) for a policy made from a template (B01B1) |
+| `GET /v1/broker/policies/{name}` | The stored policy document |
+| `DELETE /v1/broker/policies/{name}` | Remove; VMs using it lose access at once |
+| `POST /v1/broker/policies/{name}/disable`, `…/enable` | Disable (cancelling in-flight requests) or enable; persists across restarts |
+| `GET /v1/broker/status` | Per-VM, per-grant request counters; no content |
 | `GET /v1/operations/{id}` | Durable progress, result resource IDs or structured error |
 | `POST /v1/operations/{id}/cancel` | Request cancellation at a safe boundary; already committed work is reported |
 | `GET /v1/events` | SSE events; resume by cursor/Last-Event-ID |

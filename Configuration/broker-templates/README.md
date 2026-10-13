@@ -1,12 +1,44 @@
 # Broker policy templates
 
-Reviewed starting points for `koala-broker` policies ([B01](../../docs/tasks/B01.md)).
-Copy one, set `name` (it must match the file name), `upstream.origin` and
-`auth.credential`, and narrow `rules`, `body.fieldAllow` and `perVM` to what the
-VM needs. Policy files are mode 0600.
+Reviewed templates for `koala-broker` policies ([B01B1](../../docs/tasks/B01B1.md)).
+They are compiled into `koala`, by `scripts/embed-broker-templates.py`, and
+used with `koala policy create`:
 
-- `openai-compatible.json`: the OpenAI API shape. Change the origin for
-  OpenRouter, Groq, Together, DeepSeek, Mistral and others. Providers with a
-  base path (for example OpenRouter's `/api/v1`) need the rule paths and
-  `OPENAI_BASE_URL` changed to match.
+```sh
+koala policy templates
+koala policy create openai-main --template openai --model gpt-4.1-mini
+koala policy create openai-main --template openai --print   # the policy, without storing it
+```
+
+- `openai.json`: the OpenAI API. With `--origin`, the same shape at Groq,
+  Together, DeepSeek, Mistral and others. Providers with a base path (for
+  example OpenRouter's `/api/v1`) need the rule paths changed: use `--print`,
+  edit the file, then `koala policy add -f`.
 - `anthropic.json`: the Anthropic Messages API.
+
+## Format
+
+```json
+{"format": 1, "name": "NAME", "version": 1, "description": "…",
+ "groups": {"GROUP": [RULE, …], …},
+ "defaultGroups": ["GROUP", …],
+ "modelField": "model",
+ "policy": {…}}
+```
+
+- **`name`** matches the file name.
+- **`version`** goes up by one with every change that alters the rendered
+  policy. `koala policy upgrade` compares it with the policies made from
+  earlier versions, and shows the difference before applying it.
+- **`groups`** are named sets of policy rules: 1–16 groups of 1–32 rules
+  each. `--allow` picks among them. The `defaultGroups` are the least most
+  apps need.
+- **`modelField`**, if present, is the request body field that `--model`
+  pins (via `body.fieldAllow`).
+- **`policy`** is a policy without `name`, `rules` and `auth.credential`.
+  Rendering fills those in, applies `--origin` and `--tls-pin`, and adds
+  `"template": {"name", "version", "groups"}`.
+
+A template is valid only if its rendering passes the policy parser.
+`swift test` checks both, and that the compiled-in copies equal these files.
+After editing a file, run `scripts/embed-broker-templates.py`.

@@ -33,40 +33,28 @@ limits, but it can't steal the key.
 
 ## Set it up
 
-1. **Store the key for the broker.** It is read from a prompt, or from stdin,
-   and never accepted as an argument:
+1. **Create a policy from a template.** `koala policy templates` lists them:
+   `openai` (OpenAI and services with the same API) and `anthropic`.
 
    ```sh
-   koala credential set openai-main
+   koala policy create openai-main --template openai --model gpt-4.1-mini
    ```
 
-2. **Write a policy.** Start from a template in
-   `share/koala/broker-templates/` in your Koala installation
-   (`openai-compatible.json` or `anthropic.json`). Set its `name`,
-   `upstream.origin` and `auth.credential`, and keep only the requests your
-   agent needs:
+   - It asks for the API key, stored for the broker in your login keychain.
+     The key is read from the prompt, or from stdin with `--value-stdin`,
+     and never accepted as an argument.
+   - The policy allows the template's usual requests (for `openai`: chat
+     completions and the model list), and with `--model`, only the models
+     you name.
+   - `--allow chat,models,embeddings` picks other groups of requests from
+     the template.
+   - `--origin https://api.groq.com` uses another service with the same API.
+   - `--credential NAME` uses a key you already stored, by its name.
 
-   ```json
-   {"version": 1, "name": "openai-main",
-    "upstream": {"origin": "https://api.openai.com"},
-    "auth": {"scheme": "bearer", "credential": "openai-main"},
-    "rules": [{"method": "POST", "path": "/v1/chat/completions"},
-              {"method": "GET", "path": "/v1/models"}],
-    "requestHeaders": ["content-type", "accept"],
-    "responseHeaders": ["content-type", "x-request-id"],
-    "body": {"maxKiB": 4096, "contentTypes": ["application/json"]},
-    "perVM": {"requestsPerMinute": 60, "concurrency": 4, "responseMiB": 64,
-              "timeoutSeconds": 600, "idleSeconds": 120},
-    "guestEnvironment": {"OPENAI_BASE_URL": "http://{grant}.broker.koala.internal/v1",
-                         "OPENAI_API_KEY": "koala-brokered"}}
-   ```
+   `koala policy inspect openai-main` shows what the policy allows, and
+   `--json` prints the policy itself.
 
-   ```sh
-   koala policy validate -f openai-main.json
-   koala policy add -f openai-main.json
-   ```
-
-3. **Grant it to the VM**, with no secrets and, if the agent needs nothing
+2. **Grant it to the VM**, with no secrets and, if the agent needs nothing
    else, no internet:
 
    ```json
@@ -76,7 +64,7 @@ limits, but it can't steal the key.
    "secrets": []
    ```
 
-4. **Use it from the VM.** The policy's `guestEnvironment` is set for every
+3. **Use it from the VM.** The policy's `guestEnvironment` is set for every
    process in the VM, so OpenAI-compatible SDKs and agents that read
    `OPENAI_BASE_URL` work unchanged. The placeholder key is not secret:
 
@@ -86,6 +74,21 @@ limits, but it can't steal the key.
 
 Some agents also need their own settings. For a complete example, see
 [Example: run the Hermes agent](example-hermes.md).
+
+### Write your own policy
+
+For a service no template covers, or to change what a template allows,
+start from a template's policy, edit it, then add it:
+
+```sh
+koala policy create my-api --template openai --print > my-api.json
+koala policy validate -f my-api.json
+koala credential set my-api
+koala policy add -f my-api.json
+```
+
+A policy you edit this way keeps its `template` record. `koala policy
+upgrade` would replace your edits, and shows them first.
 
 ## What a policy controls
 
@@ -114,15 +117,20 @@ Some agents also need their own settings. For a complete example, see
 ## Day to day
 
 ```sh
-koala policy list                 # policies, and whether they are disabled
+koala policy list                 # policies, their templates, and whether they are disabled
 koala policy status               # per-VM request counts (no content)
 koala policy disable openai-main  # stop it at once; in-flight requests are cancelled
 koala policy enable openai-main
+koala policy upgrade openai-main  # after a Koala upgrade: show, then apply with --yes
 koala policy add -f openai-main.json   # replace; applies at once
 koala policy rm openai-main            # VMs lose access at once; their next start fails
 koala credential rm openai-main
 ```
 
+- **Templates improve with Koala releases.** When a newer version of a
+  policy's template is available, `koala policy list` says so. `koala
+  policy upgrade` shows the change, keeping your key, service, models and
+  groups, and applies it only with `--yes`.
 - **A disable holds** until you enable the policy again, including across
   manager and broker restarts.
 - **A VM whose grant names a missing or disabled policy** doesn't start, and

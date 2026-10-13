@@ -71,6 +71,14 @@ enum BrokerRoutes {
         let error: String?
         let errors: [String]?
         let cancelled: Int?
+        /// B01B1: the template the policy was made from (list only).
+        var template: TemplateView? = nil
+    }
+
+    struct TemplateView: Encodable {
+        let name: String
+        let version: Int
+        let groups: [String]
     }
 
     struct PolicyList: Encodable { let policies: [PolicyView] }
@@ -121,9 +129,13 @@ enum BrokerRoutes {
                     .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
                 let views = names.map { name -> PolicyView in
                     var problem: String?
-                    do { _ = try BrokerPolicy.load(directory: directory, name: name) } catch let failure { problem = "\(failure)" }
+                    var template: TemplateView?
+                    do {
+                        let policy = try BrokerPolicy.load(directory: directory, name: name)
+                        template = policy.template.map { TemplateView(name: $0.name, version: $0.version, groups: $0.groups) }
+                    } catch let failure { problem = "\(failure)" }
                     return PolicyView(name: name, disabled: disabled.contains(name), loaded: nil, error: problem,
-                                      errors: nil, cancelled: nil)
+                                      errors: nil, cancelled: nil, template: template)
                 }
                 return .json(status: 200, PolicyList(policies: views), headers: ["X-Request-ID": request.requestID])
             },

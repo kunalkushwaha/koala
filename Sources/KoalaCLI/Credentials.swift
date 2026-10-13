@@ -8,7 +8,7 @@ import KoalaClient
 
 extension Runner {
     /// Reads the value, or reports why it cannot (exit 2) and returns nil.
-    private func readValue(fromStdin: Bool, trimLine: Bool, prompt: String) -> [UInt8]? {
+    func readValue(fromStdin: Bool, trimLine: Bool, prompt: String) -> [UInt8]? {
         do {
             var value: [UInt8]
             if fromStdin {
@@ -24,7 +24,7 @@ extension Runner {
             case .empty: say("koala: the value is empty; nothing was sent")
             case .tooLarge: say("koala: the value exceeds 64 KiB; nothing was sent")
             case .noTerminal:
-                say("koala: no terminal for the prompt; use \(command.verb == "secret-set" ? "--value-stdin" : "--password-stdin")")
+                say("koala: no terminal for the prompt; use \(command.verb == "registry-login" ? "--password-stdin" : "--value-stdin")")
             case .interrupted: say("koala: interrupted; nothing was sent")
             case .io(let reason): say("koala: \(reason)")
             }

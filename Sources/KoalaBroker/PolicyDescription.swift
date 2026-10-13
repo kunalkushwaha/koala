@@ -1,0 +1,56 @@
+import Foundation
+
+/// B01B1: `koala policy inspect` in words. Each entry is a label and its
+/// lines; the caller escapes them for the terminal (they hold policy text).
+extension BrokerPolicy {
+    public func describe() -> [(label: String, lines: [String])] {
+        var entries: [(String, [String])] = []
+        if let template {
+            entries.append(("template", ["\(template.name) v\(template.version) (groups: \(template.groups.joined(separator: ", ")))"]))
+        } else {
+            entries.append(("template", ["none (written by hand)"]))
+        }
+        entries.append(("service", [origin.text + (pinSHA256 == nil ? "" : ", only with its pinned certificate")]))
+        let key: String
+        switch scheme {
+        case .none: key = "none"
+        case .bearer: key = "credential \(credentialName ?? "-"), sent as a bearer token"
+        case .header(let header): key = "credential \(credentialName ?? "-"), sent in the \(header) header"
+        case .basic: key = "credential \(credentialName ?? "-"), sent as basic authentication"
+        case .query(let parameter): key = "credential \(credentialName ?? "-"), sent as the \(parameter) query parameter"
+        }
+        entries.append(("key", [key]))
+        let width = rules.map(\.method.count).max() ?? 0
+        entries.append(("allows", rules.map { rule in
+            var line = rule.method.padding(toLength: width, withPad: " ", startingAt: 0) + " " + rule.path
+            let params = rule.params.keys.sorted().map { "{\($0)}: \(rule.params[$0]!.sorted().joined(separator: ", "))" }
+            if !params.isEmpty { line += "  (" + params.joined(separator: "; ") + ")" }
+            if !rule.query.isEmpty { line += "  ?" + rule.query.sorted().joined(separator: "&") }
+            return line
+        }))
+        for field in fieldAllow.keys.sorted() {
+            entries.append((field == "model" ? "models" : "\(field) only", [fieldAllow[field]!.sorted().joined(separator: ", ")]))
+        }
+        entries.append(("body", ["up to \(maxBodyBytes / 1024) KiB of " + contentTypes.sorted().joined(separator: ", ")]))
+        entries.append(("headers", wrap("sent: " + requestHeaders.sorted().joined(separator: ", "))
+                        + wrap("returned: " + responseHeaders.sorted().joined(separator: ", "))))
+        entries.append(("per VM", ["\(perVM.requestsPerMinute) requests a minute, \(perVM.concurrency) at a time",
+                                   "\(perVM.responseMiB) MiB a response, \(perVM.timeoutSeconds) s a request, "
+                                   + "\(perVM.idleSeconds) s idle"]))
+        if !guestEnvironment.isEmpty {
+            entries.append(("in the VM", guestEnvironment.keys.sorted().map { "\($0)=\(guestEnvironment[$0]!)" }))
+        }
+        return entries
+    }
+
+    /// Comma-separated text in lines of at most 64 characters, cut after commas.
+    private func wrap(_ text: String) -> [String] {
+        var lines: [String] = [], line = ""
+        for word in text.split(separator: " ", omittingEmptySubsequences: false) {
+            if !line.isEmpty, line.count + 1 + word.count > 64 { lines.append(line); line = "  " + word }
+            else { line += (line.isEmpty ? "" : " ") + word }
+        }
+        if !line.isEmpty { lines.append(line) }
+        return lines
+    }
+}

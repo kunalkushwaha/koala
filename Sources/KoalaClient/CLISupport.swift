@@ -287,6 +287,14 @@ public struct ParsedCommand: Equatable, Sendable {
     public var registryLeafSHA256: String?
     public var purge = false
     public var yes = false
+    /// `policy create` (B01B1).
+    public var template: String?
+    public var credential: String?
+    public var origin: String?
+    public var tlsPin: String?
+    public var allow: [String] = []
+    public var models: [String] = []
+    public var printOnly = false
 }
 
 /// W09A3: the server's shapes for registries and secret names, checked
@@ -440,7 +448,7 @@ public enum CLIArguments {
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
         "credential-set", "credential-inspect", "credential-rm",
         "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
-        "policy-disable", "policy-enable", "policy-status",
+        "policy-disable", "policy-enable", "policy-status", "policy-templates", "policy-create", "policy-upgrade",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
                                        "registry", "secret", "credential", "policy"]
@@ -513,6 +521,13 @@ public enum CLIArguments {
             case "--registry-leaf-sha256": command.registryLeafSHA256 = try next()
             case "--purge": command.purge = true
             case "--yes": command.yes = true
+            case "--template": command.template = try next()
+            case "--credential": command.credential = try next()
+            case "--origin": command.origin = try next()
+            case "--tls-pin": command.tlsPin = try next()
+            case "--allow": command.allow += try next().split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            case "--model": command.models.append(try next())
+            case "--print": command.printOnly = true
             case "--export": command.export = true
             case "--bundle": command.bundle = try next()
             case "--rollback": command.rollback = true
@@ -624,8 +639,23 @@ public enum CLIArguments {
         case "policy-add", "policy-validate":
             // B01A2c: broker policies (JSON); the name comes from the file.
             try require(count == 0 && command.file != nil, "policy \(verb.dropFirst(7)) -f FILE")
-        case "policy-list", "policy-status":
+        case "policy-list", "policy-status", "policy-templates":
             try require(count == 0, "policy \(verb.dropFirst(7)) [--json]")
+        case "policy-create":
+            // B01B1: a policy rendered from a built-in template.
+            try require(count == 1 && command.template != nil,
+                        "policy create NAME --template T [--model M]... [--allow G,G] [--credential C] "
+                        + "[--origin URL] [--tls-pin SHA256] [--value-stdin] [--replace] [--print] [--json]")
+            try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
+                        "a policy name is 1 to 64 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
+            try require(command.credential.map(CredentialNames.validSecret) ?? true,
+                        "a credential name is 1 to 128 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
+            try require(!command.printOnly || (!command.valueStdin && !command.replace),
+                        "--print stores nothing, so it takes no --value-stdin or --replace")
+        case "policy-upgrade":
+            try require(count == 1, "policy upgrade NAME [--yes]")
+            try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
+                        "a policy name is 1 to 64 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
         case "policy-inspect", "policy-rm", "policy-disable", "policy-enable":
             try require(count == 1, "policy \(verb.dropFirst(7)) NAME")
             try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
@@ -655,8 +685,9 @@ public enum CLIArguments {
                     "--root applies to system install and uninstall")
         try require(command.registryLeafSHA256 == nil || verb == "system-install",
                     "--registry-leaf-sha256 applies to system install")
-        try require((!command.purge && !command.yes) || verb == "system-uninstall",
-                    "--purge and --yes apply to system uninstall")
+        try require(!command.purge || verb == "system-uninstall", "--purge applies to system uninstall")
+        try require(!command.yes || verb == "system-uninstall" || verb == "policy-upgrade",
+                    "--yes applies to system uninstall and policy upgrade")
         try require(command.root.map { $0.hasPrefix("/") } ?? true, "--root takes an absolute path")
         try require(command.registryLeafSHA256.map { $0.utf8.count == 64 && $0.utf8.allSatisfy {
                         (48...57).contains($0) || (97...102).contains($0) } } ?? true,
@@ -693,12 +724,15 @@ public enum CLIArguments {
                         || (command.publish.isEmpty && command.volumes.isEmpty && command.mounts.isEmpty),
                     "authority flags apply to flag-based creation, not -f FILE")
         try require(command.vm == nil || verb == "events", "--vm applies to events")
-        try require((!command.replace && command.transferHelper == nil) || verb == "cp",
-                    "--replace and --transfer-helper apply to cp")
+        try require(command.transferHelper == nil || verb == "cp", "--transfer-helper applies to cp")
+        try require(!command.replace || verb == "cp" || verb == "policy-create", "--replace applies to cp and policy create")
+        try require((command.template == nil && command.credential == nil && command.origin == nil && command.tlsPin == nil
+                     && command.allow.isEmpty && command.models.isEmpty && !command.printOnly) || verb == "policy-create",
+                    "--template, --credential, --origin, --tls-pin, --allow, --model and --print apply to policy create")
         try require((command.username == nil && !command.passwordStdin) || verb == "registry-login",
                     "--username and --password-stdin apply to registry login")
-        try require(!command.valueStdin || verb == "secret-set" || verb == "credential-set",
-                    "--value-stdin applies to secret set and credential set")
+        try require(!command.valueStdin || ["secret-set", "credential-set", "policy-create"].contains(verb),
+                    "--value-stdin applies to secret set, credential set and policy create")
         return command
     }
 }

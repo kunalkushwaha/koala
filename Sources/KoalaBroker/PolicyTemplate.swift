@@ -1,0 +1,221 @@
+import Foundation
+
+/// B01B1: a broker policy template (`Configuration/broker-templates/NAME.json`).
+/// A template is a policy without `name`, `rules` and `auth.credential`, plus
+/// named groups of rules and an optional model field. Rendering fills those in
+/// and records the template in the policy's `template` key; the result must
+/// pass `BrokerPolicy.parse`. Parsed strictly from JSON; unknown fields fail.
+public struct PolicyTemplate: Sendable {
+    public let name: String
+    public let version: Int
+    public let description: String
+    /// Group names, sorted.
+    public let groups: [String]
+    public let defaultGroups: [String]
+    public let modelField: String?
+    public let scheme: String
+    public let defaultOrigin: String
+    let source: Data
+
+    public struct Parameters: Sendable {
+        public var name: String
+        public var credential: String?
+        public var origin: String?
+        public var tlsPin: String?
+        public var groups: [String]?
+        public var models: [String]
+
+        public init(name: String, credential: String? = nil, origin: String? = nil, tlsPin: String? = nil,
+                    groups: [String]? = nil, models: [String] = []) {
+            self.name = name; self.credential = credential; self.origin = origin; self.tlsPin = tlsPin
+            self.groups = groups; self.models = models
+        }
+    }
+
+    /// The templates compiled into this binary (`BuiltInTemplates.swift`).
+    public static let builtIn: [String: PolicyTemplate] = BuiltInTemplates.json.compactMapValues {
+        try? parse(Data($0.utf8))
+    }
+
+    public static func parse(_ data: Data) throws -> PolicyTemplate {
+        guard data.count <= 64 * 1024, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw PolicyError("template: a JSON object of at most 64 KiB")
+        }
+        try exactKeys(root, required: ["format", "name", "version", "description", "groups", "defaultGroups", "policy"],
+                      optional: ["modelField"], "template")
+        guard jsonInteger(root["format"]) == 1 else { throw PolicyError("template.format: must be 1") }
+        guard let name = root["name"] as? String, validName(name) else { throw PolicyError("template.name: 1-64 of A-Z a-z 0-9 . _ -") }
+        guard let version = jsonInteger(root["version"]), (1...10000).contains(version) else {
+            throw PolicyError("template.version: 1-10000")
+        }
+        guard let description = root["description"] as? String, (1...200).contains(description.count),
+              description.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+        else { throw PolicyError("template.description: 1-200 characters") }
+        guard let groupObject = root["groups"] as? [String: Any], (1...16).contains(groupObject.count) else {
+            throw PolicyError("template.groups: 1-16 groups")
+        }
+        for (group, value) in groupObject {
+            guard validName(group), let rules = value as? [[String: Any]], (1...32).contains(rules.count) else {
+                throw PolicyError("template.groups.\(group): 1-32 rules")
+            }
+            for rule in rules { _ = try BrokerPolicy.parseRule(rule) }
+        }
+        guard let defaults = root["defaultGroups"] as? [String], !defaults.isEmpty, Set(defaults).count == defaults.count,
+              defaults.allSatisfy({ groupObject[$0] != nil })
+        else { throw PolicyError("template.defaultGroups: distinct names from groups") }
+        var modelField: String?
+        if let raw = root["modelField"] {
+            guard let field = raw as? String, validName(field) else { throw PolicyError("template.modelField: a field name") }
+            modelField = field
+        }
+        guard let policy = root["policy"] as? [String: Any] else { throw PolicyError("template.policy: an object") }
+        for key in ["name", "rules", "template"] where policy[key] != nil {
+            throw PolicyError("template.policy: \(key) is filled in when rendering")
+        }
+        guard let auth = policy["auth"] as? [String: Any], let scheme = auth["scheme"] as? String,
+              auth["credential"] == nil
+        else { throw PolicyError("template.policy.auth: a scheme, and no credential") }
+        guard let origin = (policy["upstream"] as? [String: Any])?["origin"] as? String else {
+            throw PolicyError("template.policy.upstream: an origin")
+        }
+        let template = PolicyTemplate(name: name, version: version, description: description,
+                                      groups: groupObject.keys.sorted(), defaultGroups: defaults,
+                                      modelField: modelField, scheme: scheme, defaultOrigin: origin, source: data)
+        // Valid only if it renders to a valid policy, with every group and a model.
+        _ = try template.render(Parameters(name: name, groups: template.groups,
+                                           models: modelField == nil ? [] : ["template-check"]))
+        return template
+    }
+
+    /// The policy for `parameters`, as canonical JSON (`canonical`).
+    public func render(_ parameters: Parameters) throws -> Data {
+        guard let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
+              let groupRules = root["groups"] as? [String: [[String: Any]]],
+              var policy = root["policy"] as? [String: Any], var auth = policy["auth"] as? [String: Any],
+              var upstream = policy["upstream"] as? [String: Any], var body = policy["body"] as? [String: Any]
+        else { throw PolicyError("template: unreadable") }
+        guard validName(parameters.name) else { throw PolicyError("policy name: 1-64 of A-Z a-z 0-9 . _ -") }
+        policy["name"] = parameters.name
+        if scheme == "none" {
+            if parameters.credential != nil { throw PolicyError("template \(name) uses no credential") }
+        } else {
+            auth["credential"] = parameters.credential ?? parameters.name
+        }
+        policy["auth"] = auth
+        if let origin = parameters.origin { upstream["origin"] = origin }
+        if let pin = parameters.tlsPin { upstream["tlsPinSHA256"] = pin }
+        policy["upstream"] = upstream
+        let chosen = (parameters.groups ?? defaultGroups)
+        guard !chosen.isEmpty, Set(chosen).count == chosen.count else { throw PolicyError("groups: distinct names") }
+        if let unknown = chosen.first(where: { groupRules[$0] == nil }) {
+            throw PolicyError("template \(name) has no group \(unknown) (groups: \(groups.joined(separator: ", ")))")
+        }
+        var rules: [[String: Any]] = []
+        var seen = Set<String>()
+        for group in chosen.sorted() {
+            for rule in groupRules[group] ?? [] where seen.insert("\(rule["method"] ?? "") \(rule["path"] ?? "")").inserted {
+                rules.append(rule)
+            }
+        }
+        policy["rules"] = rules
+        if !parameters.models.isEmpty {
+            guard let modelField else { throw PolicyError("template \(name) has no model to pin") }
+            var models: [String] = []
+            for model in parameters.models where !models.contains(model) { models.append(model) }
+            var fieldAllow = body["fieldAllow"] as? [String: Any] ?? [:]
+            fieldAllow[modelField] = models
+            body["fieldAllow"] = fieldAllow
+            policy["body"] = body
+        }
+        policy["template"] = ["name": name, "version": version, "groups": chosen.sorted()] as [String: Any]
+        let data = try Self.canonical(object: policy)
+        _ = try BrokerPolicy.parse(data)
+        return data
+    }
+
+    /// Pretty-printed JSON with sorted keys and a final newline, so equal
+    /// policies are equal bytes.
+    public static func canonical(_ data: Data) throws -> Data {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else { throw PolicyError("policy: not JSON") }
+        return try canonical(object: object)
+    }
+
+    static func canonical(object: Any) throws -> Data {
+        var data = try JSONSerialization.data(withJSONObject: object,
+                                              options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        data.append(0x0a)
+        return data
+    }
+}
+
+/// B01B1: `koala policy upgrade`. The stored policy is re-rendered from the
+/// current template, keeping its name, credential, upstream, groups and models.
+public enum PolicyUpgrade: Equatable, Sendable {
+    case upToDate(template: String, version: Int)
+    /// `from == to` when the policy was edited after it was made.
+    case change(template: String, from: Int, to: Int, document: Data, diff: [String])
+
+    public static func plan(stored: Data, templates: [String: PolicyTemplate]) throws -> PolicyUpgrade {
+        let policy = try BrokerPolicy.parse(stored)
+        guard let reference = policy.template else {
+            throw PolicyError("\(policy.name) was not made from a template")
+        }
+        guard let template = templates[reference.name] else {
+            throw PolicyError("this koala has no template \(reference.name)")
+        }
+        guard reference.version <= template.version else {
+            throw PolicyError("\(policy.name) was made from \(reference.name) v\(reference.version), "
+                              + "newer than this koala's v\(template.version)")
+        }
+        if let missing = reference.groups.first(where: { !template.groups.contains($0) }) {
+            throw PolicyError("\(reference.name) v\(template.version) no longer has the group \(missing)")
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: stored) as? [String: Any],
+              let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("policy: unreadable") }
+        let fieldAllow = (root["body"] as? [String: Any])?["fieldAllow"] as? [String: Any]
+        let models = template.modelField.flatMap { fieldAllow?[$0] as? [String] } ?? []
+        let rendered = try template.render(.init(
+            name: policy.name, credential: policy.credentialName, origin: upstream["origin"] as? String,
+            tlsPin: upstream["tlsPinSHA256"] as? String, groups: reference.groups, models: models))
+        let current = try PolicyTemplate.canonical(stored)
+        if rendered == current { return .upToDate(template: template.name, version: template.version) }
+        return .change(template: template.name, from: reference.version, to: template.version, document: rendered,
+                       diff: lineDiff(lines(current), lines(rendered)))
+    }
+
+    static func lines(_ data: Data) -> [String] {
+        String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    /// A line diff ("- ", "+ ", "  "), with two lines of context around changes.
+    static func lineDiff(_ old: [String], _ new: [String]) -> [String] {
+        let n = old.count, m = new.count
+        var table = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in stride(from: m - 1, through: 0, by: -1) {
+                table[i][j] = old[i] == new[j] ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
+            }
+        }
+        var all: [String] = []
+        var i = 0, j = 0
+        while i < n || j < m {
+            if i < n, j < m, old[i] == new[j] {
+                all.append("  " + old[i]); i += 1; j += 1
+            } else if i < n, j == m || table[i + 1][j] >= table[i][j + 1] {
+                all.append("- " + old[i]); i += 1
+            } else {
+                all.append("+ " + new[j]); j += 1
+            }
+        }
+        let changed = all.indices.filter { !all[$0].hasPrefix("  ") }
+        var keep = Set<Int>()
+        for index in changed { for k in max(0, index - 2)...min(all.count - 1, index + 2) { keep.insert(k) } }
+        var out: [String] = []
+        var last = -1
+        for index in keep.sorted() {
+            if last >= 0, index > last + 1 { out.append("  …") }
+            out.append(all[index]); last = index
+        }
+        return out
+    }
+}

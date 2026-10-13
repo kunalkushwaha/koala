@@ -96,6 +96,14 @@ public struct BrokerPolicy: Equatable, Sendable {
     public let fieldAllow: [String: Set<String>]
     public let perVM: Limits
     public let guestEnvironment: [String: String]
+    /// B01B1: the template a policy was made from. Enforcement ignores it.
+    public let template: TemplateRef?
+
+    public struct TemplateRef: Equatable, Sendable {
+        public let name: String
+        public let version: Int
+        public let groups: [String]
+    }
 }
 
 public struct PolicyError: Error, Equatable, CustomStringConvertible {
@@ -109,7 +117,7 @@ func jsonInteger(_ value: Any?) -> Int? {
     return number.intValue
 }
 
-private func exactKeys(_ object: [String: Any], required: Set<String>, optional: Set<String> = [], _ what: String) throws {
+func exactKeys(_ object: [String: Any], required: Set<String>, optional: Set<String> = [], _ what: String) throws {
     if let unknown = Set(object.keys).subtracting(required).subtracting(optional).sorted().first {
         throw PolicyError("\(what): unknown field \(unknown)")
     }
@@ -171,7 +179,7 @@ extension BrokerPolicy {
             throw PolicyError("policy: not a JSON object")
         }
         try exactKeys(root, required: ["version", "name", "upstream", "auth", "rules", "requestHeaders",
-                                       "responseHeaders", "body", "perVM"], optional: ["guestEnvironment"], "policy")
+                                       "responseHeaders", "body", "perVM"], optional: ["guestEnvironment", "template"], "policy")
         guard jsonInteger(root["version"]) == 1 else { throw PolicyError("version: must be 1") }
         guard let name = root["name"] as? String, validName(name) else { throw PolicyError("name: 1-64 of A-Z a-z 0-9 . _ -") }
 
@@ -283,10 +291,26 @@ extension BrokerPolicy {
                 environment[key] = text
             }
         }
+        var template: TemplateRef?
+        if let raw = root["template"] {
+            guard let fields = raw as? [String: Any] else { throw PolicyError("template: an object") }
+            try exactKeys(fields, required: ["name", "version", "groups"], "template")
+            guard let templateName = fields["name"] as? String, validName(templateName) else {
+                throw PolicyError("template.name: a template name")
+            }
+            guard let version = jsonInteger(fields["version"]), (1...10000).contains(version) else {
+                throw PolicyError("template.version: 1-10000")
+            }
+            guard let groups = fields["groups"] as? [String], (1...16).contains(groups.count),
+                  groups.allSatisfy({ validName($0) }), Set(groups).count == groups.count
+            else { throw PolicyError("template.groups: 1-16 distinct group names") }
+            template = TemplateRef(name: templateName, version: version, groups: groups)
+        }
         return BrokerPolicy(
             name: name, origin: origin, pinSHA256: pin, scheme: scheme, credentialName: credential, rules: rules,
             requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
-            contentTypes: Set(types), fieldAllow: fieldAllow, perVM: perVM, guestEnvironment: environment)
+            contentTypes: Set(types), fieldAllow: fieldAllow, perVM: perVM, guestEnvironment: environment,
+            template: template)
     }
 
     static func parseOrigin(_ value: Any?) throws -> Origin {

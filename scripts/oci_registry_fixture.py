@@ -122,7 +122,7 @@ def tar(entries):
     return output.getvalue()
 
 
-def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_media=None):
+def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_media=None, process=None):
     compressed = [gzip.compress(layer, compresslevel=6, mtime=0) for layer in layer_tars]
     if trailing_gzip: compressed[-1] += b"koala-trailing-data"
     media = layer_media or "application/vnd.oci.image.layer.v1.tar+gzip"
@@ -131,7 +131,7 @@ def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_medi
     diffids = ["sha256:" + hashlib.sha256(layer).hexdigest() for layer in layer_tars]
     if bad_diffid: diffids[-1] = "sha256:" + "0" * 64
     config = encoded({
-        "architecture": "arm64", "os": "linux", "config": {},
+        "architecture": "arm64", "os": "linux", "config": process or {},
         "rootfs": {"type": "layers", "diff_ids": diffids},
     })
     config_desc = descriptor("application/vnd.oci.image.config.v1+json", config)
@@ -224,6 +224,26 @@ def add_busybox(path):
         {"name": "tmp", "kind": "dir", "mode": 0o1777},
     ])])
     PREPARED_IMAGES["private/busybox"] = PREPARED_IMAGES["tools/busybox"]
+    # W10A: the image's user is named. `tools/rootuser` says `User: root`
+    # (as Hermes's image does); `tools/users` adds a second layer with `app`
+    # (1000:1000, /home/app) and group `staff` (50), and says `User: app`.
+    busybox_layer = tar([
+        {"name": "bin", "kind": "dir", "mode": 0o755},
+        {"name": "bin/busybox", "body": Path(path).read_bytes(), "mode": 0o755},
+        {"name": "bin/sh", "kind": "symlink", "target": "busybox"},
+        {"name": "etc", "kind": "dir", "mode": 0o755},
+        {"name": "etc/passwd", "body": b"root:x:0:0:root:/root:/bin/sh\n"},
+        {"name": "tmp", "kind": "dir", "mode": 0o1777},
+    ])
+    PREPARED_IMAGES["tools/rootuser"] = prepared_image([busybox_layer], process={"User": "root"})
+    PREPARED_IMAGES["tools/users"] = prepared_image([busybox_layer, tar([
+        {"name": "etc", "kind": "dir", "mode": 0o755},
+        {"name": "etc/passwd", "body":
+            b"root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000:App:/home/app:/bin/sh\n"},
+        {"name": "etc/group", "body": b"root:x:0:\napp:x:1000:\nstaff:x:50:app\n"},
+        {"name": "home", "kind": "dir", "mode": 0o755},
+        {"name": "home/app", "kind": "dir", "mode": 0o755, "uid": 1000, "gid": 1000},
+    ])], process={"User": "app"})
     PREPARED_IMAGES[ANONYMOUS_REPO] = PREPARED_IMAGES["tools/busybox"]
     # W01F: files that exist only in this image (never in Koala's runtime
     # root), so a VM shows whether it booted the image.

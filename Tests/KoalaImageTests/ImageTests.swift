@@ -306,3 +306,62 @@ private func validateTar(
     try await Task.sleep(for: .milliseconds(50)); task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
 }
+
+// MARK: W10A: the image's /etc/passwd and /etc/group across layers
+
+private func userFiles(_ layers: [[TarFixtureEntry]]) throws -> ImageUserFiles? {
+    let root = try temporaryRoot("users")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var urls: [URL] = []
+    for (index, entries) in layers.enumerated() {
+        let url = root.appendingPathComponent("layer-\(index).tar")
+        try tarFixture(entries).write(to: url)
+        urls.append(url)
+    }
+    return try LayerExtractor.validateLayersForTesting(urls: urls).users
+}
+
+private let directory: UInt8 = 0x35, symlink: UInt8 = 0x32, hardlink: UInt8 = 0x31
+private let basePasswd = "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000::/home/app:/bin/sh\n"
+
+@Test func userFilesFollowLayerOrderAndWhiteouts() throws {
+    let base: [TarFixtureEntry] = [
+        TarFixtureEntry("etc/", type: directory),
+        TarFixtureEntry("etc/passwd", body: Data(basePasswd.utf8)),
+        TarFixtureEntry("etc/group", body: Data("root:x:0:\napp:x:1000:\n".utf8)),
+    ]
+    #expect(try userFiles([base]) == ImageUserFiles(passwd: basePasswd, group: "root:x:0:\napp:x:1000:\n"))
+    #expect(try userFiles([[TarFixtureEntry("bin/", type: directory)]]) == nil)
+
+    // A later layer replaces one file and keeps the other.
+    let replaced = try userFiles([base, [TarFixtureEntry("etc/passwd", body: Data("root:x:0:0::/r:/bin/sh\n".utf8))]])
+    #expect(replaced?.passwd == "root:x:0:0::/r:/bin/sh\n" && replaced?.group == "root:x:0:\napp:x:1000:\n")
+    // A whiteout removes; an opaque etc hides lower files but keeps its own.
+    #expect(try userFiles([base, [TarFixtureEntry("etc/.wh.passwd")]])?.passwd == nil)
+    #expect(try userFiles([base, [TarFixtureEntry("etc/.wh.group")]])?.group == nil)
+    let opaque = try userFiles([base, [TarFixtureEntry("etc/passwd", body: Data("n:x:5:5::/n:/s\n".utf8)),
+                                       TarFixtureEntry("etc/.wh..wh..opq")]])
+    #expect(opaque == ImageUserFiles(passwd: "n:x:5:5::/n:/s\n", group: nil))
+    #expect(try userFiles([base, [TarFixtureEntry(".wh.etc")]]) == nil)
+    // etc replaced by a non-directory removes both.
+    #expect(try userFiles([base, [TarFixtureEntry("etc", type: symlink, link: "private/etc")]]) == nil)
+    // Re-added after removal.
+    #expect(try userFiles([base, [TarFixtureEntry("etc/.wh.passwd")], [TarFixtureEntry("etc/passwd", body: Data("a:x:1:1::/a:/s\n".utf8))]])?.passwd
+            == "a:x:1:1::/a:/s\n")
+}
+
+@Test func userFilesRefuseLinksOversizeAndInvalidText() throws {
+    let base = [TarFixtureEntry("etc/passwd", body: Data(basePasswd.utf8))]
+    #expect(try userFiles([base, [TarFixtureEntry("etc/passwd", type: symlink, link: "/elsewhere")]])?.passwd == nil)
+    #expect(try userFiles([[TarFixtureEntry("etc/shadow", body: Data(basePasswd.utf8)),
+                            TarFixtureEntry("etc/passwd", type: hardlink, link: "etc/shadow")]])?.passwd == nil)
+    #expect(try userFiles([base, [TarFixtureEntry("etc/passwd/", type: directory)]])?.passwd == nil)
+    let large = Data(repeating: 0x61, count: ImageUserFiles.maximumBytes + 1)
+    #expect(try userFiles([base, [TarFixtureEntry("etc/passwd", body: large)]])?.passwd == nil)
+    let limit = String(repeating: "a", count: ImageUserFiles.maximumBytes)
+    #expect(try userFiles([[TarFixtureEntry("etc/passwd", body: Data(limit.utf8))]])?.passwd == limit)
+    #expect(try userFiles([[TarFixtureEntry("etc/passwd", body: Data([0x72, 0x00, 0x0a]))]])?.passwd == nil)
+    #expect(try userFiles([[TarFixtureEntry("etc/passwd", body: Data([0xff, 0xfe, 0x0a]))]])?.passwd == nil)
+    // A leading "./" is the same path.
+    #expect(try userFiles([[TarFixtureEntry("./etc/passwd", body: Data(basePasswd.utf8))]])?.passwd == basePasswd)
+}

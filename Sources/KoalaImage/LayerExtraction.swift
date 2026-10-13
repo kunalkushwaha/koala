@@ -78,6 +78,76 @@ public struct ExtractionReport: Codable, Equatable, Sendable {
     public let entries: Int
     public let xattrBytes: Int64
     public let layerDiffIDs: [String]
+    /// W10A: the image's `/etc/passwd` and `/etc/group`, for named users.
+    public let users: ImageUserFiles?
+}
+
+/// W10A: `/etc/passwd` and `/etc/group` after all layers. Each is nil when
+/// the image has none, a layer removed it, it is not a regular file (a
+/// symlink, hardlink or directory), it exceeds `maximumBytes`, or it is not
+/// UTF-8 without NUL. Never truncated.
+public struct ImageUserFiles: Codable, Equatable, Sendable {
+    public static let maximumBytes = 64 * 1024
+    public let passwd: String?
+    public let group: String?
+
+    public init(passwd: String?, group: String?) {
+        self.passwd = passwd; self.group = group
+    }
+}
+
+/// Applies each layer's entries to the image's passwd and group with OCI
+/// layer rules: a later file replaces, a whiteout removes, an opaque `etc`
+/// hides lower layers, and an `etc` that is not a directory removes both.
+struct UserFileTracker {
+    private var passwd: String?
+    private var group: String?
+    // This layer's changes: nil = untouched, .some(nil) = unavailable.
+    private var layerPasswd: String??
+    private var layerGroup: String??
+    private var hidesLower = false
+    private var removesPasswd = false
+    private var removesGroup = false
+
+    var files: ImageUserFiles? {
+        passwd == nil && group == nil ? nil : ImageUserFiles(passwd: passwd, group: group)
+    }
+
+    mutating func beginLayer() {
+        layerPasswd = nil; layerGroup = nil
+        hidesLower = false; removesPasswd = false; removesGroup = false
+    }
+
+    /// `content` reads the entry's data; it is called only for a regular
+    /// file at `etc/passwd` or `etc/group` within the size limit.
+    mutating func observe(
+        path: String, isDirectory: Bool, isPlainFile: Bool, size: Int64,
+        content: () -> Data?
+    ) {
+        switch path {
+        case "etc":
+            if !isDirectory { hidesLower = true; layerPasswd = .some(nil); layerGroup = .some(nil) }
+        case ".wh.etc", "etc/.wh..wh..opq": hidesLower = true
+        case "etc/.wh.passwd": removesPasswd = true
+        case "etc/.wh.group": removesGroup = true
+        case "etc/passwd", "etc/group":
+            var value: String?
+            if isPlainFile, (0...Int64(ImageUserFiles.maximumBytes)).contains(size),
+               let data = content(), data.count == size, !data.contains(0) {
+                value = String(data: data, encoding: .utf8)
+            }
+            if path == "etc/passwd" { layerPasswd = .some(value) } else { layerGroup = .some(value) }
+        default: break
+        }
+    }
+
+    mutating func endLayer() {
+        if hidesLower { passwd = nil; group = nil }
+        if removesPasswd { passwd = nil }
+        if removesGroup { group = nil }
+        if let layerPasswd { passwd = layerPasswd }
+        if let layerGroup { group = layerGroup }
+    }
 }
 
 public enum LayerExtractor {
@@ -88,6 +158,7 @@ public enum LayerExtractor {
         let deadline = ContinuousClock.now.advanced(by: .seconds(plan.limits.timeoutSeconds))
         var expanded: Int64 = 0, xattrs: Int64 = 0, entries = 0
         var diffIDs: [String] = []
+        var users = UserFileTracker()
         for layer in plan.layers {
             try check(deadline)
             let observed = try hash(descriptor: layer.inputDescriptor)
@@ -118,7 +189,7 @@ public enum LayerExtractor {
                 remainingBytes: plan.limits.maximumExpandedBytes - expanded,
                 remainingEntries: plan.limits.maximumEntries - entries,
                 remainingXattrs: plan.limits.maximumXattrBytes - xattrs,
-                deadline: deadline)
+                deadline: deadline, users: &users)
             expanded = try checkedAdd(expanded, totals.bytes)
             xattrs = try checkedAdd(xattrs, totals.xattrs)
             entries += totals.entries
@@ -127,7 +198,7 @@ public enum LayerExtractor {
 
         return ExtractionReport(
             expandedBytes: expanded, entries: entries,
-            xattrBytes: xattrs, layerDiffIDs: diffIDs)
+            xattrBytes: xattrs, layerDiffIDs: diffIDs, users: users.files)
     }
 
     public static func build(_ plan: ExtractionPlan) async throws -> ExtractionReport {
@@ -145,24 +216,37 @@ public enum LayerExtractor {
     public static func validateArchiveForTesting(
         url: URL, limits: ExtractionLimits = ExtractionLimits()
     ) throws -> ExtractionReport {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
-        guard descriptor >= 0 else { throw ImageError.filesystem("open test archive") }
-        defer { close(descriptor) }
+        try validateLayersForTesting(urls: [url], limits: limits)
+    }
+
+    /// Uncompressed layer archives, in order, as `inspect` validates them.
+    public static func validateLayersForTesting(
+        urls: [URL], limits: ExtractionLimits = ExtractionLimits()
+    ) throws -> ExtractionReport {
         let deadline = ContinuousClock.now.advanced(by: .seconds(limits.timeoutSeconds))
-        let totals = try validateArchive(
-            descriptor: descriptor, limits: limits,
-            remainingBytes: limits.maximumExpandedBytes,
-            remainingEntries: limits.maximumEntries,
-            remainingXattrs: limits.maximumXattrBytes, deadline: deadline)
+        var bytes: Int64 = 0, entries = 0, xattrs: Int64 = 0
+        var users = UserFileTracker()
+        for url in urls {
+            let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
+            guard descriptor >= 0 else { throw ImageError.filesystem("open test archive") }
+            defer { close(descriptor) }
+            let totals = try validateArchive(
+                descriptor: descriptor, limits: limits,
+                remainingBytes: limits.maximumExpandedBytes - bytes,
+                remainingEntries: limits.maximumEntries - entries,
+                remainingXattrs: limits.maximumXattrBytes - xattrs, deadline: deadline,
+                users: &users)
+            bytes += totals.bytes; entries += totals.entries; xattrs += totals.xattrs
+        }
         return ExtractionReport(
-            expandedBytes: totals.bytes, entries: totals.entries,
-            xattrBytes: totals.xattrs, layerDiffIDs: [])
+            expandedBytes: bytes, entries: entries,
+            xattrBytes: xattrs, layerDiffIDs: [], users: users.files)
     }
 
     private static func validateArchive(
         descriptor: Int32, limits: ExtractionLimits, remainingBytes: Int64,
         remainingEntries: Int, remainingXattrs: Int64,
-        deadline: ContinuousClock.Instant
+        deadline: ContinuousClock.Instant, users: inout UserFileTracker
     ) throws -> (bytes: Int64, entries: Int, xattrs: Int64) {
         guard lseek(descriptor, 0, SEEK_SET) >= 0 else {
             throw ImageError.filesystem("rewind layer")
@@ -172,7 +256,8 @@ public enum LayerExtractor {
         let handle = FileHandle(fileDescriptor: duplicate, closeOnDealloc: true)
         let reader = try ArchiveReader(format: .paxRestricted, filter: .none, fileHandle: handle)
         var seen = Set<String>(), bytes: Int64 = 0, xattrs: Int64 = 0, entries = 0
-        for (entry, _) in reader.makeStreamingIterator() {
+        users.beginLayer()
+        for (entry, stream) in reader.makeStreamingIterator() {
             try check(deadline)
             guard let raw = entry.path else { throw ImageError.extractionRejected("entry path missing") }
             let candidate = entry.fileType == .directory && raw.hasSuffix("/")
@@ -226,9 +311,27 @@ public enum LayerExtractor {
             }
             xattrs = try checkedAdd(xattrs, Int64(entryXattrs))
             guard xattrs <= remainingXattrs else { throw ImageError.expansionLimit }
+            let plain = entry.fileType == .regular && entry.hardlink == nil && entry.symlinkTarget == nil
+            users.observe(
+                path: path, isDirectory: entry.fileType == .directory, isPlainFile: plain,
+                size: entry.size ?? -1, content: { Self.readEntry(stream, size: Int(entry.size ?? 0)) })
         }
         try reader.throwIfStreamFailed()
+        users.endLayer()
         return (bytes, entries, xattrs)
+    }
+
+    /// Reads exactly `size` bytes of the current entry, or nil.
+    private static func readEntry(_ stream: ArchiveEntryReader, size: Int) -> Data? {
+        var data = Data(capacity: size), buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while data.count < size {
+            let amount = buffer.withUnsafeMutableBufferPointer {
+                stream.read($0.baseAddress!, maxLength: min($0.count, size - data.count))
+            }
+            guard amount > 0 else { return nil }
+            data.append(contentsOf: buffer[0..<amount])
+        }
+        return data
     }
 
     private static func buildEXT4(

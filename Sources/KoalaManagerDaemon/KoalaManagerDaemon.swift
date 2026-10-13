@@ -88,7 +88,7 @@ struct Manager {
         let admission = try ResourceAdmissionController(
             store: state, root: url(c.storageRoot), sampler: DarwinResourceSampler(),
             responder: responder, budget: .production)
-        let metadata = ContentStoreImageProcessMetadataProvider(content: content)
+        let metadata = ContentStoreImageProcessMetadataProvider(content: content, preparer: preparation)
         let cleanup = JobCleanupCoordinator(store: state, storage: storage)
         let named = NamedSecretService(store: KeychainNamedSecretStore())
         // S01B2A: dedicated per-run network sessions, owned by the manager.

@@ -8,6 +8,12 @@ public protocol ImagePreparer: Sendable {
     func prepare(image: ResolvedImage, operationID: String?) async throws -> PreparedImageInfo
     func validatePrepared(_ info: PreparedImageInfo) async throws
     func retainPrepared(_ info: PreparedImageInfo, operationID: String) async throws
+    /// W10A: the prepared image's `/etc/passwd` and `/etc/group`, if any.
+    func users(for image: ResolvedImage) async -> ImageUserFiles?
+}
+
+extension ImagePreparer {
+    public func users(for image: ResolvedImage) async -> ImageUserFiles? { nil }
 }
 
 public struct PruneResult: Codable, Equatable, Sendable {
@@ -16,7 +22,8 @@ public struct PruneResult: Codable, Equatable, Sendable {
 }
 
 public actor ImagePreparationService: ImagePreparer {
-    public static let builderVersion = "containerization-0.47.0+koala-c04.1"
+    /// W10A: `+koala-w10a.1` records the image's users with each prepared image.
+    public static let builderVersion = "containerization-0.47.0+koala-w10a.1"
     public static let formatVersion = "ext4-v1"
 
     private struct RootfsConfig: Decodable {
@@ -31,6 +38,7 @@ public actor ImagePreparationService: ImagePreparer {
         let allocatedBytes: Int64
         let builderVersion: String
         let formatVersion: String
+        let users: ImageUserFiles?
     }
 
     private let imageRoot: URL
@@ -131,7 +139,7 @@ public actor ImagePreparationService: ImagePreparer {
                 cacheKey: key, manifestDigest: image.manifestDigest,
                 artifactDigest: info.artifactDigest, logicalBytes: info.logicalBytes,
                 allocatedBytes: info.allocatedBytes, builderVersion: info.builderVersion,
-                formatVersion: info.formatVersion))
+                formatVersion: info.formatVersion, users: report.users))
             return info
         }
         inflight[key] = task
@@ -181,6 +189,15 @@ public actor ImagePreparationService: ImagePreparer {
             removed += 1; reclaimed += observed.allocatedBytes
         }
         return PruneResult(artifactsRemoved: removed, allocatedBytesReclaimed: reclaimed)
+    }
+
+    public func users(for image: ResolvedImage) async -> ImageUserFiles? {
+        let key = Self.cacheKey(manifestDigest: image.manifestDigest, platform: image.platform)
+        guard let data = try? Data(contentsOf: keyURL(key)),
+              let record = try? JSONDecoder().decode(KeyRecord.self, from: data),
+              record.cacheKey == key, record.manifestDigest == image.manifestDigest,
+              record.builderVersion == Self.builderVersion else { return nil }
+        return record.users
     }
 
     private func ready(key: String) async throws -> PreparedImageInfo {

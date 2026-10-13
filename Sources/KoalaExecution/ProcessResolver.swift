@@ -20,35 +20,66 @@ public struct OCIProcessConfiguration: Equatable, Sendable {
     }
 }
 
+/// An image's `/etc/passwd` (W10A). Lines that don't parse are skipped, as
+/// the C library does; the first entry for a name wins.
 public struct GuestPasswdDatabase: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public let name: String
         public let uid: UInt32
         public let gid: UInt32
+        public let home: String
     }
+    public static let maximumEntries = 10_000
     private let entries: [String: Entry]
+    private let byUID: [UInt32: Entry]
 
     public init(data: Data) throws {
         guard data.count <= 1_048_576, let text = String(data: data, encoding: .utf8),
               !text.contains("\0") else { throw ProcessResolutionError.invalidUser }
-        var parsed: [String: Entry] = [:]
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.isEmpty || line.first == "#" { continue }
+        var parsed: [String: Entry] = [:], byUID: [UInt32: Entry] = [:]
+        for line in text.split(separator: "\n").prefix(Self.maximumEntries) {
             let fields = line.split(separator: ":", omittingEmptySubsequences: false)
-            guard fields.count == 7, !fields[0].isEmpty,
+            guard fields.count == 7, !fields[0].isEmpty, fields[0].first != "#",
                   let uid = UInt32(fields[2]), let gid = UInt32(fields[3]),
-                  parsed[String(fields[0])] == nil else {
-                throw ProcessResolutionError.invalidUser
-            }
-            let name = String(fields[0])
-            parsed[name] = Entry(name: name, uid: uid, gid: gid)
+                  parsed[String(fields[0])] == nil else { continue }
+            let entry = Entry(name: String(fields[0]), uid: uid, gid: gid, home: String(fields[5]))
+            parsed[entry.name] = entry
+            if byUID[uid] == nil { byUID[uid] = entry }
         }
-        entries = parsed
+        entries = parsed; self.byUID = byUID
     }
 
     public func resolve(_ name: String) -> String? {
         entries[name].map { "\($0.uid):\($0.gid)" }
     }
+
+    func entry(named name: String) -> Entry? { entries[name] }
+
+    /// The first entry's home directory for `uid`, if it is absolute.
+    func home(uid: UInt32) -> String? {
+        guard let home = byUID[uid]?.home, home.first == "/" else { return nil }
+        return home
+    }
+}
+
+/// An image's `/etc/group` (W10A), parsed like `GuestPasswdDatabase`.
+public struct GuestGroupDatabase: Equatable, Sendable {
+    private let groups: [String: UInt32]
+
+    public init(data: Data) throws {
+        guard data.count <= 1_048_576, let text = String(data: data, encoding: .utf8),
+              !text.contains("\0") else { throw ProcessResolutionError.invalidUser }
+        var parsed: [String: UInt32] = [:]
+        for line in text.split(separator: "\n").prefix(GuestPasswdDatabase.maximumEntries) {
+            let fields = line.split(separator: ":", omittingEmptySubsequences: false)
+            guard fields.count == 4, !fields[0].isEmpty, fields[0].first != "#",
+                  let gid = UInt32(fields[2]), parsed[String(fields[0])] == nil else { continue }
+            parsed[String(fields[0])] = gid
+        }
+        groups = parsed
+    }
+
+    func gid(named name: String) -> UInt32? { groups[name] }
 }
 
 public enum ProcessResolutionError: Error, Equatable, Sendable {
@@ -96,7 +127,8 @@ public enum ProcessResolver {
     /// environment-mode secrets are applied by the worker above all of these.
     public static func primary(
         image: OCIProcessConfiguration, overrides: VMProcess,
-        users: GuestPasswdDatabase? = nil, broker: [String: String] = [:]
+        users: GuestPasswdDatabase? = nil, groups: GuestGroupDatabase? = nil,
+        broker: [String: String] = [:]
     ) throws -> WorkerExecutionSpec {
         let entrypoint = overrides.entrypoint ?? image.entrypoint ?? []
         let arguments = overrides.arguments ?? image.arguments ?? []
@@ -109,14 +141,15 @@ public enum ProcessResolver {
             argv: argv, environment: environment,
             cwd: overrides.workingDirectory ?? nonempty(image.workingDirectory) ?? "/",
             user: overrides.user ?? nonempty(image.user),
-            terminal: overrides.terminal ?? false, users: users,
+            terminal: overrides.terminal ?? false, users: users, groups: groups,
             maximumArguments: maximumArguments)
     }
 
     /// Precedence for `exec`, lowest first: image, broker, the request's own.
     public static func additional(
         image: OCIProcessConfiguration, request: AdditionalExecutionInput,
-        users: GuestPasswdDatabase? = nil, broker: [String: String] = [:]
+        users: GuestPasswdDatabase? = nil, groups: GuestGroupDatabase? = nil,
+        broker: [String: String] = [:]
     ) throws -> WorkerExecutionSpec {
         var environment = try imageEnvironment(image.environment)
         for (key, value) in broker { environment[key] = value }
@@ -125,13 +158,13 @@ public enum ProcessResolver {
             argv: request.arguments, environment: environment,
             cwd: request.workingDirectory ?? nonempty(image.workingDirectory) ?? "/",
             user: request.user ?? nonempty(image.user), terminal: request.terminal,
-            users: users, maximumArguments: maximumArguments)
+            users: users, groups: groups, maximumArguments: maximumArguments)
     }
 
     private static func resolved(
         argv: [String], environment: [String: String], cwd: String,
         user: String?, terminal: Bool, users: GuestPasswdDatabase?,
-        maximumArguments: Int
+        groups: GuestGroupDatabase?, maximumArguments: Int
     ) throws -> WorkerExecutionSpec {
         guard !argv.isEmpty else { throw ProcessResolutionError.emptyCommand }
         guard argv.count <= maximumArguments else {
@@ -157,9 +190,23 @@ public enum ProcessResolver {
         guard cwd.first == "/", !cwd.contains("\0"), cwd.utf8.count <= 4096 else {
             throw ProcessResolutionError.invalidWorkingDirectory
         }
+        let identity = try resolveUser(user, users: users, groups: groups)
+        var environment = environment
+        // W10A: as Docker does, HOME comes from the user's passwd entry when
+        // nothing sets it; /root for uid 0, else /. Only within the limits, so
+        // a request that was valid stays valid.
+        if environment["HOME"] == nil, environment.count < maximumEnvironmentEntries {
+            let uid = identity.flatMap { UInt32($0.split(separator: ":")[0]) } ?? 0
+            let home = users?.home(uid: uid) ?? (uid == 0 ? "/root" : "/")
+            let total = environment.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count }
+            if home.utf8.count <= maximumEnvironmentValueBytes, !home.contains("\0"),
+               total + 4 + home.utf8.count <= maximumEnvironmentTotalBytes {
+                environment["HOME"] = home
+            }
+        }
         return WorkerExecutionSpec(
             argv: argv, environment: environment, cwd: cwd,
-            user: try resolveUser(user, users: users), terminal: terminal)
+            user: identity, terminal: terminal)
     }
 
     private static func imageEnvironment(_ entries: [String]) throws -> [String: String] {
@@ -181,23 +228,47 @@ public enum ProcessResolver {
         return result
     }
 
+    /// Docker's forms: `uid`, `uid:gid`, `name`, `name:group`, `uid:group`
+    /// and `name:gid` (W10A). A name's primary gid comes from passwd; a group
+    /// part replaces it. `root` is 0 (and group `root` is 0) when the image's
+    /// files don't list it.
     private static func resolveUser(
-        _ selector: String?, users: GuestPasswdDatabase?
+        _ selector: String?, users: GuestPasswdDatabase?, groups: GuestGroupDatabase?
     ) throws -> String? {
         guard let selector = nonempty(selector) else { return nil }
         guard !selector.contains("\0"), selector.utf8.count <= 256 else {
             throw ProcessResolutionError.invalidUser
         }
-        let fields = selector.split(separator: ":", omittingEmptySubsequences: false)
-        if fields.count <= 2, fields.allSatisfy({ !$0.isEmpty && UInt32($0) != nil }) {
-            return fields.map(String.init).joined(separator: ":")
-        }
-        guard fields.count == 1 else { throw ProcessResolutionError.invalidUser }
-        guard let users else { throw ProcessResolutionError.namedUserUnavailable }
-        guard let resolved = users.resolve(selector) else {
+        let fields = selector.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (1...2).contains(fields.count), fields.allSatisfy({ !$0.isEmpty }) else {
             throw ProcessResolutionError.invalidUser
         }
-        return resolved
+        let uid: UInt32, primaryGID: UInt32
+        if let number = UInt32(fields[0]) {
+            uid = number; primaryGID = 0
+        } else if let entry = users?.entry(named: fields[0]) {
+            uid = entry.uid; primaryGID = entry.gid
+        } else if fields[0] == "root" {
+            uid = 0; primaryGID = 0
+        } else {
+            throw users == nil ? ProcessResolutionError.namedUserUnavailable
+                               : ProcessResolutionError.invalidUser
+        }
+        guard fields.count == 2 else {
+            return UInt32(fields[0]) != nil ? fields[0] : "\(uid):\(primaryGID)"
+        }
+        let gid: UInt32
+        if let number = UInt32(fields[1]) {
+            gid = number
+        } else if let named = groups?.gid(named: fields[1]) {
+            gid = named
+        } else if fields[1] == "root" {
+            gid = 0
+        } else {
+            throw groups == nil ? ProcessResolutionError.namedUserUnavailable
+                                : ProcessResolutionError.invalidUser
+        }
+        return "\(uid):\(gid)"
     }
 
     private static func nonempty(_ value: String?) -> String? {

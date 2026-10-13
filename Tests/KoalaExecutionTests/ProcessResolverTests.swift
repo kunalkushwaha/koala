@@ -4,6 +4,7 @@ import KoalaConfiguration
 import KoalaCore
 @testable import KoalaExecution
 import KoalaImage
+import KoalaWorker
 import Testing
 
 private func process(_ json: String) throws -> VMProcess {
@@ -23,7 +24,7 @@ private func process(_ json: String) throws -> VMProcess {
         {"environment":{"A":"override","EMPTY":""},"terminal":true}
         """), users: users)
     #expect(resolved.argv == ["/bin/tool", "serve"])
-    #expect(resolved.environment == ["A": "override", "B": "last", "EMPTY": ""])
+    #expect(resolved.environment == ["A": "override", "B": "last", "EMPTY": "", "HOME": "/work"])
     #expect(resolved.cwd == "/image")
     #expect(resolved.user == "1001:1002")
     #expect(resolved.terminal)
@@ -47,7 +48,7 @@ private func process(_ json: String) throws -> VMProcess {
             runID: "run", arguments: ["/bin/printf", hostile],
             environment: ["VALUE": "request"]))
     #expect(resolved.argv == ["/bin/printf", hostile])
-    #expect(resolved.environment == ["PATH": "/bin", "VALUE": "request"])
+    #expect(resolved.environment == ["PATH": "/bin", "VALUE": "request", "HOME": "/"])
     #expect(resolved.cwd == "/src")
     #expect(resolved.user == "42:43")
 }
@@ -146,4 +147,73 @@ private func process(_ json: String) throws -> VMProcess {
     #expect(metadata.process.environment == ["A=1"])
     #expect(metadata.process.workingDirectory == "/srv")
     #expect(metadata.process.user == "1000:1000")
+}
+
+// MARK: W10A: named users, groups and HOME
+
+private let passwd = try! GuestPasswdDatabase(data: Data("""
+# comment
+root:x:0:0:root:/root:/bin/sh
+not a valid line
+node:x:1000:1000::/home/node:/bin/sh
+app:x:1001:1002:App:/srv/app:/sbin/nologin
+app:x:9:9::/dup:/bin/sh
+relative:x:1003:1003::home:/bin/sh
+
+""".utf8))
+private let group = try! GuestGroupDatabase(data: Data("root:x:0:\nnode:x:1000:\nstaff:x:50:node\nbad\n".utf8))
+
+private func resolveAs(_ user: String?, env: [String: String] = [:], users: GuestPasswdDatabase? = passwd,
+                 groups: GuestGroupDatabase? = group) throws -> WorkerExecutionSpec {
+    try ProcessResolver.additional(
+        image: OCIProcessConfiguration(user: user),
+        request: AdditionalExecutionInput(runID: "run", arguments: ["true"], environment: env),
+        users: users, groups: groups)
+}
+
+@Test func selectorFormsResolveLikeDocker() throws {
+    #expect(try resolveAs("node").user == "1000:1000")
+    #expect(try resolveAs("app").user == "1001:1002")          // the first entry wins
+    #expect(try resolveAs("node:staff").user == "1000:50")
+    #expect(try resolveAs("node:7").user == "1000:7")
+    #expect(try resolveAs("1000:staff").user == "1000:50")
+    #expect(try resolveAs("42").user == "42")                  // numeric, unchanged
+    #expect(try resolveAs("42:43").user == "42:43")
+    #expect(try resolveAs("root").user == "0:0")
+    #expect(try resolveAs(nil).user == nil)
+    // root needs no passwd at all; other names do.
+    #expect(try resolveAs("root", users: nil, groups: nil).user == "0:0")
+    #expect(try resolveAs("root:root", users: nil, groups: nil).user == "0:0")
+    #expect(throws: ProcessResolutionError.namedUserUnavailable) { try resolveAs("node", users: nil) }
+    #expect(throws: ProcessResolutionError.namedUserUnavailable) { try resolveAs("node:staff", groups: nil) }
+    #expect(throws: ProcessResolutionError.invalidUser) { try resolveAs("ghost") }
+    #expect(throws: ProcessResolutionError.invalidUser) { try resolveAs("node:ghost") }
+    for bad in ["a:b:c", ":1", "1:", "node\0"] {
+        #expect(throws: ProcessResolutionError.invalidUser) { try resolveAs(bad) }
+    }
+}
+
+@Test func homeComesFromPasswdUnlessSet() throws {
+    #expect(try resolveAs("node").environment["HOME"] == "/home/node")
+    #expect(try resolveAs("1000").environment["HOME"] == "/home/node")   // by uid
+    #expect(try resolveAs("app").environment["HOME"] == "/srv/app")
+    #expect(try resolveAs(nil).environment["HOME"] == "/root")
+    #expect(try resolveAs("root", users: nil).environment["HOME"] == "/root")
+    #expect(try resolveAs("4242").environment["HOME"] == "/")
+    #expect(try resolveAs("relative").environment["HOME"] == "/")        // not absolute
+    #expect(try resolveAs("node", env: ["HOME": "/x"]).environment["HOME"] == "/x")
+    let image = try ProcessResolver.additional(
+        image: OCIProcessConfiguration(environment: ["HOME=/from-image"], user: "node"),
+        request: AdditionalExecutionInput(runID: "run", arguments: ["true"]), users: passwd)
+    #expect(image.environment["HOME"] == "/from-image")
+    let broker = try ProcessResolver.additional(
+        image: OCIProcessConfiguration(user: "node"),
+        request: AdditionalExecutionInput(runID: "run", arguments: ["true"]),
+        users: passwd, broker: ["HOME": "/brokered"])
+    #expect(broker.environment["HOME"] == "/brokered")
+    // A request at the entry limit stays valid, without HOME.
+    var full: [String: String] = [:]
+    for index in 0..<ProcessResolver.maximumEnvironmentEntries { full["V\(index)"] = "x" }
+    let atLimit = try resolveAs("node", env: full)
+    #expect(atLimit.environment.count == ProcessResolver.maximumEnvironmentEntries && atLimit.environment["HOME"] == nil)
 }

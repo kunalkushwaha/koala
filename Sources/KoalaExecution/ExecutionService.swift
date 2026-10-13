@@ -118,7 +118,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
                 let resolved: WorkerExecutionSpec
                 do {
                     resolved = try ProcessResolver.additional(
-                        image: image.process, request: input, users: image.users,
+                        image: image.process, request: input, users: image.users, groups: image.groups,
                         broker: await brokerEnvironment?(run.id) ?? [:])
                 } catch { throw ExecutionServiceError.invalidArgument }
                 let canonical = try resolved.canonicalData()
@@ -332,7 +332,7 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
                 Data(spec.normalizedJSON.utf8)).spec
             let image = try await metadata.metadata(for: parsed)
             resolved = try ProcessResolver.primary(
-                image: image.process, overrides: parsed.process, users: image.users,
+                image: image.process, overrides: parsed.process, users: image.users, groups: image.groups,
                 broker: await brokerEnvironment?(run.id) ?? [:])
             switch parsed.process.timeout {
             case .omitted, .unlimited:

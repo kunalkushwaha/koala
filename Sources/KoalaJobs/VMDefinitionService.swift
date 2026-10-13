@@ -42,6 +42,8 @@ public struct VMDetailView: Sendable {
     /// W09B2: the live run's primary execution (service and job modes), so a
     /// client can read its logs or attach to it.
     public var primaryExecutionId: String?
+    /// W10B: for a Failed VM, its newest failed operation and why.
+    public var lastFailure: OperationFailureSnapshot?
 
     /// S01A2: the host-service aliases the guest will see, derived from the
     /// spec alone; a policy the compiler refuses is reported instead.
@@ -81,6 +83,12 @@ public struct VMDetailView: Sendable {
         ]
         object["currentRunId"] = currentRunId ?? NSNull()
         object["primaryExecutionId"] = primaryExecutionId ?? NSNull()
+        if let lastFailure {
+            var failure: [String: Any] = ["code": lastFailure.code, "operationId": lastFailure.operationID]
+            if let reason = lastFailure.reason { failure["reason"] = reason }
+            if let at = lastFailure.completedAt { failure["at"] = at }
+            object["lastFailure"] = failure
+        }
         var network = network(specObject)
         network["attached"] = attached
         network["published"] = attached
@@ -273,6 +281,7 @@ public actor VMDefinitionService {
             spec: Data(spec.normalizedJSON.utf8),
             etag: VMGenerationETag.value(vmID: vm.id, generation: spec.generation))
         if let run { detail.primaryExecutionId = try? await state.primaryExecution(runID: run)?.id }
+        if vm.observedState == .failed { detail.lastFailure = try? await state.latestFailure(vmID: vm.id) }
         // Presence is the manager's live session, never inferred from state.
         if let run, let networkPresence, await networkPresence(run),
            let record = try await state.runNetwork(runID: run) {

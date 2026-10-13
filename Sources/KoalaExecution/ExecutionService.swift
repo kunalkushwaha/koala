@@ -8,6 +8,8 @@ import KoalaWorker
 
 public enum ExecutionServiceError: Error, Equatable, Sendable {
     case invalidArgument
+    /// W10B: an invalid process, with the reason (`INVALID_ARGUMENT`).
+    case invalidRequest(String)
     case invalidState
     case conflict
     case guestUnavailable
@@ -120,6 +122,9 @@ public actor ExecutionService: LocalWebSocketAttaching {
                     resolved = try ProcessResolver.additional(
                         image: image.process, request: input, users: image.users, groups: image.groups,
                         broker: await brokerEnvironment?(run.id) ?? [:])
+                } catch let error as ProcessResolutionError {
+                    throw ExecutionServiceError.invalidRequest(
+                        ProcessResolver.explain(error, user: input.user ?? image.process.user))
                 } catch { throw ExecutionServiceError.invalidArgument }
                 let canonical = try resolved.canonicalData()
                 let digest = try resolved.digest()
@@ -316,6 +321,16 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         self.brokerEnvironment = brokerEnvironment
     }
 
+    /// W10B: why a run's primary did not start, kept until the manager exits.
+    private var startFailureReasons: [String: String] = [:]
+
+    public func startFailureReason(runID: String) async -> String? { startFailureReasons[runID] }
+
+    private func note(_ status: WorkerExecutionStatus, runID: String) {
+        guard status.state == .failed, status.reason == .startFailed else { return }
+        startFailureReasons[runID] = GuestStartFailure.explain(errno: status.startErrno)
+    }
+
     public func startPrimary(
         vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
         handle: ManagedWorkerHandle
@@ -327,10 +342,12 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         }
         let resolved: WorkerExecutionSpec
         let deadlineAt: String?
+        var selector: String?
         do {
             let parsed = try ConfigurationParser.validateVMSpec(
                 Data(spec.normalizedJSON.utf8)).spec
             let image = try await metadata.metadata(for: parsed)
+            selector = parsed.process.user ?? image.process.user
             resolved = try ProcessResolver.primary(
                 image: image.process, overrides: parsed.process, users: image.users, groups: image.groups,
                 broker: await brokerEnvironment?(run.id) ?? [:])
@@ -341,7 +358,11 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
                 deadlineAt = ExecutionService.timestamp(
                     Date().addingTimeInterval(TimeInterval(seconds)))
             }
+        } catch let error as ProcessResolutionError {
+            startFailureReasons[run.id] = ProcessResolver.explain(error, user: selector)
+            return .definitelyNotStarted
         } catch {
+            startFailureReasons[run.id] = "the VM's process could not be resolved from its image and spec"
             return .definitelyNotStarted
         }
         let digest = try resolved.digest()
@@ -361,6 +382,7 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
                     handle, executionID: identity.executionID,
                     kind: .primary, spec: resolved)
         } catch { return .uncertain }
+        note(status, runID: run.id)
         _ = try await ExecutionService.persist(
             status, store: store, now: Date(), keyed: false)
         return Self.outcome(status)
@@ -376,7 +398,21 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         try Self.require(execution, matches: identity)
         if execution.state == .completed { return .terminal }
         if execution.state == .failed {
-            return execution.reason == .startFailed ? .definitelyNotStarted : .terminal
+            guard execution.reason == .startFailed else { return .terminal }
+            // W10B: the worker's journal can record the failure before a
+            // poll sees it; the errno is only on the worker's live status.
+            if startFailureReasons[run.id] == nil {
+                if let intent = try? await store.executionIntent(id: execution.id),
+                   let status = try? await worker.query(
+                    handle, executionID: execution.id, kind: .primary,
+                    requestDigest: intent.requestDigest) {
+                    note(status, runID: run.id)
+                }
+                if startFailureReasons[run.id] == nil {
+                    startFailureReasons[run.id] = GuestStartFailure.explain(errno: nil)
+                }
+            }
+            return .definitelyNotStarted
         }
         let intent = try await store.executionIntent(id: execution.id)
         let status: WorkerExecutionStatus
@@ -385,6 +421,7 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
                 handle, executionID: execution.id, kind: .primary,
                 requestDigest: intent.requestDigest)
         } catch { return .uncertain }
+        note(status, runID: run.id)
         _ = try await ExecutionService.persist(
             status, store: store, now: Date(), keyed: false)
         return Self.outcome(status)

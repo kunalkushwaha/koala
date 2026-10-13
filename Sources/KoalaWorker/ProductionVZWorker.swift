@@ -802,7 +802,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         case "signal" where (1...64).contains(code):
             return .signaled(signal: code, observedAt: observedAt)
         case "start_failed" where code > 0:
-            return .startFailed(observedAt: observedAt)
+            return .startFailed(observedAt: observedAt, errno: code)
         default:
             throw WorkerError.backend("invalid guest execution result")
         }

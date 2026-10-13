@@ -217,6 +217,13 @@ public protocol PrimaryExecutionLaunching: Sendable {
     func queryPrimary(
         vm: VMSnapshot, run: RunSnapshot, handle: ManagedWorkerHandle
     ) async throws -> PrimaryExecutionOutcome
+
+    /// W10B: why the run's primary did not start, if known.
+    func startFailureReason(runID: String) async -> String?
+}
+
+extension PrimaryExecutionLaunching {
+    public func startFailureReason(runID: String) async -> String? { nil }
 }
 
 public protocol JobCleanupScheduling: Sendable {

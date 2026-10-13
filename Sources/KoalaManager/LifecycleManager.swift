@@ -588,7 +588,8 @@ public actor LifecycleManager {
             return try await confirm(
                 run: run, operationID: operationID,
                 evidence: Self.evidence(source: "primary-start", response: response),
-                disposition: .failed, failureCode: "EXEC_START_FAILED")
+                disposition: .failed, failureCode: "EXEC_START_FAILED",
+                failureReason: await primary?.startFailureReason(runID: run.id))
         } catch {
             return try await makeUnknown(
                 run: run, operationID: operationID,
@@ -688,7 +689,8 @@ public actor LifecycleManager {
             return try await confirm(
                 run: run, operationID: operationID,
                 evidence: Self.evidence(source: "primary-monitor", response: response),
-                disposition: .failed, failureCode: "EXEC_START_FAILED")
+                disposition: .failed, failureCode: "EXEC_START_FAILED",
+                failureReason: await primary?.startFailureReason(runID: run.id))
         } catch {
             return try await makeUnknown(
                 run: run, operationID: operationID,
@@ -752,7 +754,7 @@ public actor LifecycleManager {
     private func confirm(
         run: RunSnapshot, operationID: String, evidence: Data,
         disposition: TerminationDisposition, failureCode: String?,
-        markNonterminalExecutionsLost: Bool = false
+        markNonterminalExecutionsLost: Bool = false, failureReason: String? = nil
     ) async throws -> VMSnapshot {
         let confirmedLoss = disposition == .failed
             && failureCode.map {
@@ -763,7 +765,8 @@ public actor LifecycleManager {
             at: Self.timestamp(), evidence: evidence, operationID: operationID,
             disposition: disposition, failureCode: failureCode,
             markNonterminalExecutionsLost:
-                confirmedLoss || markNonterminalExecutionsLost)
+                confirmedLoss || markNonterminalExecutionsLost,
+            failureReason: failureReason)
         // Termination is durably confirmed; the run's scratch clones and its
         // network session (and so every published listener) are unused.
         await runtime.releaseRunScratch(runID: run.id)

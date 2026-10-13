@@ -107,8 +107,8 @@
     },
     {
       "path": "schemas/worker-execution.schema.json",
-      "sha256": "39b303a9f7e7c422ad01e9ec449378cf3a7f5c01f5f06306b81e24cc3ca97cd2",
-      "sizeBytes": 5612
+      "sha256": "779d6b05fef99d6c22199d4e7032585bf63549baec8f5ec2eabe1182f4fffca9",
+      "sizeBytes": 5820
     },
     {
       "path": "schemas/worker-ipc.schema.json",

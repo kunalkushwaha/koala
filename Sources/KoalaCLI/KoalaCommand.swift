@@ -757,6 +757,11 @@ struct Runner {
                 else {
                     var line = "\(state) \(TerminalText.escape(operationID))"
                     if let code = operation["errorCode"] as? String { line += " \(TerminalText.escape(code))" }
+                    // W10B: a failed operation can say why.
+                    if state == "failed", let result = operation["result"] as? [String: Any],
+                       let reason = result["reason"] as? String {
+                        line += ": \(TerminalText.escape(reason))"
+                    }
                     emit(line)
                 }
                 return state == "succeeded" ? 0 : 1

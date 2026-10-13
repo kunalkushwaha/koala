@@ -90,22 +90,26 @@ public struct WorkerExecutionStatus: Codable, Equatable, Sendable {
     public let signal: Int32?
     public let observedAt: String?
     public let lastJournalSequence: UInt64
+    /// W10B: the guest's errno for a `start_failed` result, when this worker
+    /// saw it (not journaled: a recovered result has none). Absent from the
+    /// encoding when nil, so other responses are byte-identical.
+    public let startErrno: Int32?
 
     public init(
         executionId: String, requestDigest: String, kind: WorkerExecutionKind,
         state: WorkerExecutionState, reason: WorkerExecutionReason?,
         exitCode: Int32?, signal: Int32?, observedAt: String?,
-        lastJournalSequence: UInt64
+        lastJournalSequence: UInt64, startErrno: Int32? = nil
     ) {
         self.executionId = executionId; self.requestDigest = requestDigest
         self.kind = kind; self.state = state; self.reason = reason
         self.exitCode = exitCode; self.signal = signal; self.observedAt = observedAt
-        self.lastJournalSequence = lastJournalSequence
+        self.lastJournalSequence = lastJournalSequence; self.startErrno = startErrno
     }
 
     enum CodingKeys: String, CodingKey {
         case executionId, requestDigest, kind, state, reason, exitCode, signal
-        case observedAt, lastJournalSequence
+        case observedAt, lastJournalSequence, startErrno
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -119,6 +123,7 @@ public struct WorkerExecutionStatus: Codable, Equatable, Sendable {
         try values.encode(signal, forKey: .signal)
         try values.encode(observedAt, forKey: .observedAt)
         try values.encode(lastJournalSequence, forKey: .lastJournalSequence)
+        try values.encodeIfPresent(startErrno, forKey: .startErrno)
     }
 }
 
@@ -154,7 +159,8 @@ public enum GuestExecutionObservation: Equatable, Sendable {
     case running(observedAt: String)
     case exited(code: Int32, observedAt: String)
     case signaled(signal: Int32, observedAt: String)
-    case startFailed(observedAt: String)
+    /// W10B: `errno` is the guest's `v1 start_failed <errno>`.
+    case startFailed(observedAt: String, errno: Int32? = nil)
 }
 
 public enum GuestExecutionDispatchError: Error, Equatable, Sendable {
@@ -211,6 +217,7 @@ public actor WorkerExecutionEngine {
         var exitCode: Int32?
         var signal: Int32?
         var observedAt: String?
+        var startErrno: Int32? = nil
     }
 
     private let journal: WorkerJournal
@@ -395,16 +402,16 @@ public actor WorkerExecutionEngine {
             return try await recordResult(
                 entry, state: .completed, reason: .signaled,
                 exitCode: nil, signal: signal, observedAt: observedAt)
-        case .startFailed(let observedAt):
+        case .startFailed(let observedAt, let errno):
             return try await recordResult(
                 entry, state: .failed, reason: .startFailed,
-                exitCode: nil, signal: nil, observedAt: observedAt)
+                exitCode: nil, signal: nil, observedAt: observedAt, startErrno: errno)
         }
     }
 
     private func recordResult(
         _ entry: Entry, state: WorkerExecutionState, reason: WorkerExecutionReason,
-        exitCode: Int32?, signal: Int32?, observedAt: String
+        exitCode: Int32?, signal: Int32?, observedAt: String, startErrno: Int32? = nil
     ) async throws -> WorkerExecutionStatus {
         guard let current = entries[entry.id], current.digest == entry.digest,
               current.kind == entry.kind else {
@@ -422,6 +429,7 @@ public actor WorkerExecutionEngine {
             ], durable: true)
         var updated = current; updated.state = state; updated.reason = reason
         updated.exitCode = exitCode; updated.signal = signal; updated.observedAt = observedAt
+        updated.startErrno = startErrno
         entries[entry.id] = updated
         let result = status(updated)
         if let streamHub, !finishedStreams.contains(entry.id) {
@@ -440,7 +448,7 @@ public actor WorkerExecutionEngine {
             executionId: entry.id, requestDigest: entry.digest, kind: entry.kind,
             state: entry.state, reason: entry.reason, exitCode: entry.exitCode,
             signal: entry.signal, observedAt: entry.observedAt,
-            lastJournalSequence: journal.highWater)
+            lastJournalSequence: journal.highWater, startErrno: entry.startErrno)
     }
 
     private static func recover(

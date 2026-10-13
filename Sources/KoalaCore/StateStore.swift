@@ -2892,11 +2892,20 @@ public actor StateStore {
         evidence: Data, operationID: String,
         disposition: TerminationDisposition,
         failureCode: String? = nil, idempotencyExpiresAt: String? = nil,
-        markNonterminalExecutionsLost: Bool = false
+        markNonterminalExecutionsLost: Bool = false, failureReason: String? = nil
     ) throws -> VMSnapshot {
         try requireNonempty([runID, ownerInstanceID, timestamp, operationID])
         if disposition == .failed, failureCode?.isEmpty != false {
             throw StateStoreError.invalidInput("failed termination requires error code")
+        }
+        // W10B: why it failed, as the operation's result `{"reason": ...}`.
+        var failureResult: String?
+        if let failureReason, disposition == .failed {
+            guard !failureReason.isEmpty, failureReason.utf8.count <= 1024, !failureReason.contains("\0") else {
+                throw StateStoreError.invalidInput("failure reason")
+            }
+            failureResult = try CanonicalJSON.objectString(
+                JSONSerialization.data(withJSONObject: ["reason": failureReason]))
         }
         if disposition == .stopped, failureCode != nil {
             throw StateStoreError.invalidInput("stopped termination cannot have error code")
@@ -2980,10 +2989,29 @@ public actor StateStore {
                 id: operationID,
                 state: disposition == .failed ? .failed : .succeeded,
                 checkpoint: "termination-confirmed", errorCode: failureCode,
-                completedAt: timestamp, idempotencyExpiresAt: idempotencyExpiresAt)
+                completedAt: timestamp, idempotencyExpiresAt: idempotencyExpiresAt,
+                resultJSON: failureResult)
             return identity.vmID
         }
         return try vmSnapshot(id: vmID)
+    }
+
+    /// W10B: the VM's newest failed operation that has an error code, with
+    /// the reason a failed lifecycle operation recorded, if any. Timestamps
+    /// are compared to the second (writers differ in fractional seconds);
+    /// within one, the user's `vm.*` operation wins over the inner one.
+    public func latestFailure(vmID: String) throws -> OperationFailureSnapshot? {
+        guard let row = try database.rows(
+            """
+            SELECT id,error_code,result_json,completed_at FROM operations
+            WHERE vm_id=? AND state='failed' AND error_code IS NOT NULL
+            ORDER BY substr(completed_at,1,19) DESC, (kind LIKE 'vm.%') DESC, created_at DESC LIMIT 1;
+            """, [.text(vmID)]).first,
+              let id = row.text("id"), let code = row.text("error_code") else { return nil }
+        let reason = row.text("result_json")
+            .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }?["reason"] as? String
+        return OperationFailureSnapshot(
+            operationID: id, code: code, reason: reason, completedAt: row.text("completed_at"))
     }
 
     public func beginVMDeletion(
@@ -3702,7 +3730,7 @@ public actor StateStore {
     private func finishOperation(
         id: String, state: OperationState, checkpoint: String,
         errorCode: String? = nil, completedAt: String,
-        idempotencyExpiresAt: String? = nil
+        idempotencyExpiresAt: String? = nil, resultJSON: String? = nil
     ) throws {
         guard [.succeeded, .failed, .cancelled].contains(state) else {
             throw StateStoreError.invalidInput("lifecycle operation result must be terminal")
@@ -3715,10 +3743,11 @@ public actor StateStore {
         }
         guard try database.execute(
             """
-            UPDATE operations SET state=?,checkpoint=?,error_code=?,completed_at=?
+            UPDATE operations SET state=?,checkpoint=?,error_code=?,completed_at=?,
+                result_json=COALESCE(?,result_json)
             WHERE id=? AND state IN ('pending','running');
             """, [.text(state.rawValue), .text(checkpoint), optional(errorCode),
-                   .text(completedAt), .text(id)]) == 1 else {
+                   .text(completedAt), optional(resultJSON), .text(id)]) == 1 else {
             throw StateStoreError.invalidInput("operation is already terminal")
         }
         if let idempotencyExpiresAt {

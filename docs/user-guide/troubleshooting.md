@@ -120,8 +120,8 @@ Stop and start it. See [networking](networking.md#after-a-manager-restart).
 
 | Code | Meaning and what to do |
 | --- | --- |
-| `EXEC_START_FAILED` | The command could not be started in the VM, for example the program does not exist. This is not the program's exit code. |
-| `RETENTION_EXPIRED` | The output you asked for is no longer kept. |
+| `EXEC_START_FAILED` | The command could not be started in the VM, for example the program does not exist, or the image's user is unknown. This is not the program's exit code. `koala start --wait` prints the reason after the code, and `koala inspect VM --json` shows it as `lastFailure`. (Koala 0.1.0-preview.5 and earlier print only the code.) |
+| `RETENTION_EXPIRED` | The output you asked for is no longer kept, or was never captured: a VM that fails within a second or two of starting can end before its serial console is read. Use `koala inspect VM --json` (`lastFailure`) for why it failed. |
 | `TRANSFER_EXISTS` | The `cp` destination already exists. Choose another name or add `--replace`. |
 | `TRANSFER_INVALID_PATH` | A path in the copy is not usable, for example the copied entry is itself a symlink. |
 | `TRANSFER_INVALID_ENTRY` | The tree contains something `cp` refuses: a hard link, a device file, a FIFO or a symlink that leads outside the tree. |

@@ -264,7 +264,9 @@ public final class LogsService: @unchecked Sendable {
         case .invalidCursor: (400, "INVALID_CURSOR", "The cursor is invalid for this request.")
         case .notFound: (404, "NOT_FOUND", "The VM or execution was not found.")
         case .staleRun: (409, "STALE_RUN", "The run is not a run of this VM.")
-        case .expired: (410, "RETENTION_EXPIRED", "The requested output is no longer retained.")
+        // W10B: a run that ended before its output was read has nothing to
+        // retain; the code stays for compatibility (W10E drains it instead).
+        case .expired: (410, "RETENTION_EXPIRED", "The requested output was not captured or is no longer retained.")
         case .quota: (429, "RESOURCE_EXHAUSTED", "Too many log followers for this user.")
         }
         return .failure(status: status, code: code, message: message, retryable: status == 429,

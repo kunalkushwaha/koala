@@ -341,7 +341,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         .signaled(signal: 9, observedAt: observed))
     #expect(try ContainerizationVZBackend.parseGuestResult(
         Data("v1 start_failed 2\n".utf8), observedAt: observed) ==
-        .startFailed(observedAt: observed))
+        .startFailed(observedAt: observed, errno: 2))
     #expect(throws: WorkerError.self) {
         try ContainerizationVZBackend.parseGuestResult(
             Data("v1 signal 137\n".utf8), observedAt: observed)

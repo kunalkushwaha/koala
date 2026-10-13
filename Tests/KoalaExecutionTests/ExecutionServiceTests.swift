@@ -1003,3 +1003,133 @@ private actor GatedQueryExecutions: WorkerExecutionCommunicating {
         #expect(state == expected, "query \(query) -> \(state)")
     }
 }
+
+// MARK: W10B: a failed start says why
+
+/// A primary the guest refuses with errno 2.
+private actor ErrnoStartExecutions: WorkerExecutionCommunicating {
+    func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus {
+        WorkerExecutionStatus(
+            executionId: executionID, requestDigest: try spec.digest(), kind: kind, state: .failed,
+            reason: .startFailed, exitCode: nil, signal: nil, observedAt: observed,
+            lastJournalSequence: 2, startErrno: 2)
+    }
+    func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        WorkerExecutionStatus(
+            executionId: executionID, requestDigest: requestDigest, kind: kind, state: .failed,
+            reason: .startFailed, exitCode: nil, signal: nil, observedAt: observed, lastJournalSequence: 2)
+    }
+    func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus { try await query(handle, executionID: executionID, kind: kind, requestDigest: requestDigest) }
+}
+
+private func failureReason(_ fixture: ExecutionFixture) async throws -> (String?, OperationFailureSnapshot?) {
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let operation = try await fixture.store.operation(id: run.id.replacingOccurrences(of: "run-", with: "start-"))
+    #expect(operation.errorCode == "EXEC_START_FAILED")
+    let reason = operation.resultJSON.flatMap {
+        try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }?["reason"] as? String
+    return (reason, try await fixture.store.latestFailure(vmID: run.vmID))
+}
+
+@Test func failedStartsSayWhy() async throws {
+    // The image's user is a name, and the image has no passwd.
+    let unresolved = try await ExecutionFixture.make(
+        mode: .service, executions: TestExecutions(initial: .running, reason: nil, exit: nil),
+        installPrimary: true, imageUser: "missing")
+    defer { try? FileManager.default.removeItem(at: unresolved.root) }
+    let (reason, failure) = try await failureReason(unresolved)
+    let expected = ProcessResolver.explain(.namedUserUnavailable, user: "missing")
+    #expect(reason == expected && expected.contains("\"missing\""))
+    #expect(failure?.code == "EXEC_START_FAILED" && failure?.reason == expected)
+
+    // The guest refuses the process with errno 2.
+    let refused = try await ExecutionFixture.make(
+        mode: .service, executions: ErrnoStartExecutions(), installPrimary: true)
+    defer { try? FileManager.default.removeItem(at: refused.root) }
+    let (guestReason, _) = try await failureReason(refused)
+    #expect(guestReason == GuestStartFailure.explain(errno: 2))
+    #expect(guestReason?.contains("no such file or directory (errno 2)") == true)
+
+    // Without a reason (no coordinator), the operation result stays empty.
+    #expect(GuestStartFailure.explain(errno: nil) == "the guest could not start the process")
+    #expect(GuestStartFailure.explain(errno: 99).hasSuffix("error (errno 99)"))
+}
+
+@Test func execNamesAnUnresolvedUser() async throws {
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: TestExecutions())
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let users = try GuestPasswdDatabase(data: Data("root:x:0:0::/root:/bin/sh\n".utf8))
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration(), users: users)),
+        worker: TestExecutions())
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    await #expect(throws: ExecutionServiceError.invalidRequest(ProcessResolver.explain(.invalidUser, user: "ghost"))) {
+        try await service.create(
+            vmID: vmID, input: AdditionalExecutionInput(
+                runID: fixture.handle.runID, arguments: ["/bin/true"], user: "ghost"),
+            idempotencyKey: nil)
+    }
+}
+
+/// The worker's journal recorded the start failure before any poll: the
+/// coordinator still asks the worker once for the errno.
+private actor JournaledErrnoExecutions: WorkerExecutionCommunicating {
+    func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus {
+        WorkerExecutionStatus(
+            executionId: executionID, requestDigest: try spec.digest(), kind: kind, state: .running,
+            reason: nil, exitCode: nil, signal: nil, observedAt: observed, lastJournalSequence: 1)
+    }
+    func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        WorkerExecutionStatus(
+            executionId: executionID, requestDigest: requestDigest, kind: kind, state: .failed,
+            reason: .startFailed, exitCode: nil, signal: nil, observedAt: observed,
+            lastJournalSequence: 2, startErrno: 13)
+    }
+    func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus { try await query(handle, executionID: executionID, kind: kind, requestDigest: requestDigest) }
+}
+
+@Test func aJournaledStartFailureStillGetsTheErrno() async throws {
+    let worker = JournaledErrnoExecutions()
+    // No manager monitor: this coordinator is driven directly.
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let vm = try await fixture.store.vm(id: run.vmID)
+    let coordinator = PrimaryExecutionCoordinator(
+        store: fixture.store,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(
+            process: OCIProcessConfiguration(entrypoint: ["/bin/app"]))),
+        worker: worker)
+    #expect(try await coordinator.startPrimary(
+        vm: vm, run: run, spec: try await fixture.store.currentSpec(vmID: vm.id), handle: fixture.handle) == .running)
+    // The journal's result reaches the store first (no errno in it).
+    let execution = try #require(try await fixture.store.primaryExecution(runID: run.id))
+    let digest = try await fixture.store.executionIntent(id: execution.id).requestDigest
+    _ = try await ExecutionService.persist(
+        WorkerExecutionStatus(
+            executionId: execution.id, requestDigest: digest, kind: .primary, state: .failed,
+            reason: .startFailed, exitCode: nil, signal: nil, observedAt: observed, lastJournalSequence: 2),
+        store: fixture.store, now: Date(), keyed: false)
+    #expect(try await coordinator.queryPrimary(vm: vm, run: run, handle: fixture.handle) == .definitelyNotStarted)
+    #expect(await coordinator.startFailureReason(runID: run.id) == GuestStartFailure.explain(errno: 13))
+}

@@ -230,6 +230,11 @@
             "null"
           ]
         },
+        "startErrno": {
+          "description": "W10B: the guest's errno for a start_failed result, when the worker saw it; absent otherwise.",
+          "minimum": 1,
+          "type": "integer"
+        },
         "state": {
           "enum": [
             "pending",

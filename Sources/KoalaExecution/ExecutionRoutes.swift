@@ -103,6 +103,9 @@ public enum ExecutionRoutes {
         case .invalidArgument:
             (status, code, message, retryable) = (
                 400, "INVALID_ARGUMENT", "The execution request is invalid.", false)
+        case .invalidRequest(let reason):
+            (status, code, message, retryable) = (
+                400, "INVALID_ARGUMENT", "The execution request is invalid: \(reason).", false)
         case .notFound:
             (status, code, message, retryable) = (
                 404, "NOT_FOUND", "The requested execution was not found.", false)

@@ -103,8 +103,10 @@ public actor VMLifecycleService {
                     resultJSON: try Self.result(["vmId": vm.id, "runId": runID, "state": "Running"]))
             } else {
                 let inner = try? await state.operation(id: innerID)
+                // W10B: the lifecycle's reason (`{"reason": ...}`) goes to the user's operation.
                 try await operations.complete(
                     id: operationID, state: .failed, checkpoint: "vm-start-failed",
+                    resultJSON: inner?.resultJSON.map { Data($0.utf8) },
                     errorCode: inner?.errorCode ?? "VM_START_FAILED")
             }
         } catch {

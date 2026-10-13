@@ -203,7 +203,8 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
             "\(status.state.rawValue)\n\(status.reason?.rawValue ?? "null")\n" +
             "\(status.exitCode.map(String.init) ?? "null")\n" +
             "\(status.signal.map(String.init) ?? "null")\n" +
-            "\(status.observedAt ?? "null")\n\(status.lastJournalSequence)"
+            "\(status.observedAt ?? "null")\n\(status.lastJournalSequence)" +
+            (status.startErrno.map { "\nstart-errno \($0)" } ?? "")
     }
 
     private static func streamAttachValue(

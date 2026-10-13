@@ -782,3 +782,16 @@ public enum StateStoreError: Error, Equatable, Sendable, CustomStringConvertible
         self.emergencyReserveBytes = emergencyReserveBytes
     }
 }
+
+/// W10B: why a VM last failed (`koala inspect`'s `lastFailure`).
+public struct OperationFailureSnapshot: Codable, Equatable, Sendable {
+    public let operationID: String
+    public let code: String
+    public let reason: String?
+    public let completedAt: String?
+
+    public init(operationID: String, code: String, reason: String?, completedAt: String?) {
+        self.operationID = operationID; self.code = code; self.reason = reason
+        self.completedAt = completedAt
+    }
+}

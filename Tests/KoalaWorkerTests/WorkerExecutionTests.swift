@@ -475,3 +475,44 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
     let attributes = try FileManager.default.attributesOfItem(atPath: socket.path)
     #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 }
+
+// MARK: W10B: the guest's start errno
+
+@Test func startErrnoIsReportedAuthenticatedAndNotJournaled() async throws {
+    let observed = "2027-01-01T00:00:01.000Z"
+    let (root, journal) = try executionJournal("start-errno")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let engine = try WorkerExecutionEngine(
+        journal: journal, backend: ExecutionBackendProbe(start: .startFailed(observedAt: observed, errno: 2)))
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/missing"])
+    let result = try await engine.start(executionID: id, kind: .exec, requestDigest: try spec.digest(), spec: spec)
+    #expect(result.state == .failed && result.reason == .startFailed && result.startErrno == 2)
+
+    // The response MAC covers the errno: changing it fails verification.
+    let authenticator = try ReconnectAuthenticator(secret: Data(repeating: 0x4b, count: 32), runID: "run-errno")
+    let nonce = ReconnectAuthenticator.makeNonce()
+    let proof = authenticator.executionResponseProof(nonce: nonce, workerInstanceID: "w", status: result)
+    #expect(authenticator.verifyExecutionResponse(
+        WorkerExecutionResponse(runId: "run-errno", workerInstanceId: "w", nonce: nonce, proof: proof, status: result),
+        nonce: nonce))
+    let tampered = WorkerExecutionStatus(
+        executionId: result.executionId, requestDigest: result.requestDigest, kind: result.kind,
+        state: result.state, reason: result.reason, exitCode: nil, signal: nil,
+        observedAt: result.observedAt, lastJournalSequence: result.lastJournalSequence, startErrno: 13)
+    #expect(!authenticator.verifyExecutionResponse(
+        WorkerExecutionResponse(runId: "run-errno", workerInstanceId: "w", nonce: nonce, proof: proof, status: tampered),
+        nonce: nonce))
+
+    // Absent from the encoding when nil, so other responses are unchanged.
+    let plain = WorkerExecutionStatus(
+        executionId: id, requestDigest: result.requestDigest, kind: .exec, state: .running,
+        reason: nil, exitCode: nil, signal: nil, observedAt: observed, lastJournalSequence: 1)
+    #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("startErrno"))
+    #expect(String(decoding: try JSONEncoder().encode(result), as: UTF8.self).contains("\"startErrno\":2"))
+
+    // The journal is unchanged: a recovered engine keeps the result, without the errno.
+    let recovered = try WorkerExecutionEngine(journal: journal, backend: ExecutionBackendProbe())
+    let replay = try await recovered.start(executionID: id, kind: .exec, requestDigest: try spec.digest(), spec: spec)
+    #expect(replay.state == .failed && replay.reason == .startFailed && replay.startErrno == nil)
+}

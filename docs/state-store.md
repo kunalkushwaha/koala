@@ -50,7 +50,7 @@ Schema migrations run with exclusive manager ownership and a verified backup, an
 `KoalaCore.StateStore` implements this contract as an actor that owns the only
 SQLite connection. It exposes typed lifecycle mutations and read snapshots; the
 SQLite handle and unrestricted SQL remain internal. The version-1 migration is
-bundled as `state-v1.sql`, and tests require it to remain byte-identical to the
+`state-v1.sql`, compiled into the binary (R02K), and tests require it to remain byte-identical to the
 frozen contract in this directory. Additive `state-v2.sql` stores durable
 execution intents. Additive `state-v3.sql` separates guest-observed terminal
 evidence from a winning host cancellation/timeout reason and stores enforcement

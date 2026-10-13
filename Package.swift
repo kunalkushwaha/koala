@@ -121,19 +121,9 @@ let package = Package(
     targets: [
         .target(
             name: "KoalaCore",
-            resources: [
-                .copy("Resources/state-v1.sql"),
-                .copy("Resources/state-v2.sql"),
-                .copy("Resources/state-v3.sql"),
-                .copy("Resources/state-v4.sql"),
-                .copy("Resources/state-v5.sql"),
-                .copy("Resources/state-v6.sql"),
-                .copy("Resources/state-v7.sql"),
-                .copy("Resources/state-v8.sql"),
-                .copy("Resources/state-v9.sql"),
-                .copy("Resources/state-v10.sql"),
-                .copy("Resources/state-v11.sql"),
-            ]
+            // R02K: the migrations are compiled in (StateMigrations.swift,
+            // generated from these files), so no binary needs a resource bundle.
+            exclude: ["Resources"]
         ),
         .target(
             name: "KoalaLogs",

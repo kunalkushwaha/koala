@@ -180,7 +180,7 @@ the process where its main code runs.
 
 | Target | Kind | Runs in | Purpose and main types |
 | --- | --- | --- | --- |
-| `KoalaCore` | library | M (types everywhere) | `StateStore` actor (the only SQLite connection), `SQLiteConnection`, `ManagerLock`, state models, share grants, log state, canonical JSON. Bundles `Resources/state-v1.sql` … `state-v11.sql` |
+| `KoalaCore` | library | M (types everywhere) | `StateStore` actor (the only SQLite connection), `SQLiteConnection`, `ManagerLock`, state models, share grants, log state, canonical JSON. Compiles in `Resources/state-v1.sql` … `state-v11.sql` (`StateMigrations.swift`; no resource bundle) |
 | `KoalaAPI` | library | M | `LocalAPIServer` (NIO HTTP/1.1 and WebSocket on the Unix socket), `APIRouter`/`APIRoute`, `ControlAPI` (system and operation routes), `OperationService`, `StrictJSON`, `CursorCodec`, `BoundedCall` |
 | `KoalaClient` | library | C | `KoalaClient` (socket client), CLI parsing (`CLISupport`), `ExecutionAttachClient`, `TransferStreamClient`, `KoalaServiceController`, `TransferHelperTrust`, `SecretInput` |
 | `KoalaConfiguration` | library | C, M | VM file parser and loader for [configuration.md](configuration.md); `PortableVMExport` |
@@ -399,6 +399,12 @@ The worker chooses the helper path by profile (`ProductionVZWorker.swift`):
   `Sources/KoalaCore/Resources/state-vN.sql`, and each must stay
   byte-identical to its frozen copy in `docs/contracts/` (`state.sql` is
   v1). Contract and rules: [state-store.md](state-store.md).
+- **Adding a migration:** after adding `state-vN.sql`, run
+  `scripts/embed-state-migrations.py`. It regenerates
+  `Sources/KoalaCore/StateMigrations.swift`, which compiles the SQL into the
+  binaries. Don't declare SwiftPM `resources:`: a resource bundle exists only
+  on the build Mac, and the release gate (`release_payload.py
+  self-contained`) refuses any binary that names one (R02K).
 - **Worker journals:** each worker appends events to its run's
   `events.jsonl`. The manager reads them (`WorkerJournalReader`) and ingests
   them idempotently into `worker_events` by `(run_id, sequence)`.

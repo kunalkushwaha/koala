@@ -6,19 +6,17 @@ public actor StateStore {
     public static let supportedSchemaVersion = 11
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
-        guard let url = Bundle.module.url(forResource: "state-v1", withExtension: "sql") else {
+        guard let sql = StateMigrations.sql[1] else {
             throw StateStoreError.migrationFailed("bundled state-v1.sql missing")
         }
-        return try Data(contentsOf: url)
+        return Data(sql.utf8)
     }
 
     @_spi(Testing) public static func bundledMigrationData(version: Int) throws -> Data {
-        guard (2...supportedSchemaVersion).contains(version),
-              let url = Bundle.module.url(
-                forResource: "state-v\(version)", withExtension: "sql") else {
+        guard (2...supportedSchemaVersion).contains(version), let sql = StateMigrations.sql[version] else {
             throw StateStoreError.migrationFailed("bundled migration missing")
         }
-        return try Data(contentsOf: url)
+        return Data(sql.utf8)
     }
 
     public let root: URL
@@ -3940,12 +3938,10 @@ public actor StateStore {
                         "unversioned database contains unknown tables")
                 }
             }
-            guard let migrationURL = Bundle.module.url(
-                forResource: "state-v\(next)", withExtension: "sql") else {
+            guard let source = StateMigrations.sql[next] else {
                 throw StateStoreError.migrationFailed(
                     "bundled state-v\(next).sql missing")
             }
-            let source = try String(contentsOf: migrationURL, encoding: .utf8)
             let migration = source.split(separator: "\n", omittingEmptySubsequences: false)
                 .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("PRAGMA ") }
                 .joined(separator: "\n")

@@ -35,6 +35,22 @@ private func request(
     #expect(try StateStore.bundledSchemaData() == contract)
 }
 
+/// R02K: the compiled-in migrations are exactly Resources/state-v1…N.sql.
+@Test func embeddedMigrationsMatchTheirSQLFiles() throws {
+    let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources/KoalaCore/Resources")
+    let files = try FileManager.default.contentsOfDirectory(atPath: resources.path).filter { $0.hasSuffix(".sql") }
+    #expect(Set(files) == Set((1...StateStore.supportedSchemaVersion).map { "state-v\($0).sql" }))
+    #expect(Set(StateMigrations.sql.keys) == Set(1...StateStore.supportedSchemaVersion))
+    for version in 1...StateStore.supportedSchemaVersion {
+        let file = try Data(contentsOf: resources.appendingPathComponent("state-v\(version).sql"))
+        let embedded = version == 1 ? try StateStore.bundledSchemaData()
+                                    : try StateStore.bundledMigrationData(version: version)
+        #expect(embedded == file, "state-v\(version).sql differs: run scripts/embed-state-migrations.py")
+    }
+    #expect(throws: StateStoreError.self) { try StateStore.bundledMigrationData(version: StateStore.supportedSchemaVersion + 1) }
+}
+
 @Test func newStoreUsesDurablePragmasAndSchema() async throws {
     let root = try temporaryRoot("pragmas")
     defer { try? FileManager.default.removeItem(at: root) }

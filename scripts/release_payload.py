@@ -5,6 +5,7 @@
   notice ROOT CHECKOUTS GOMODCACHE OUT          third-party licences of the shipped binaries
   archive STAGE TOPLEVEL OUT                    a deterministic .tar.gz of STAGE/TOPLEVEL
   render TEMPLATE OUT KEY=VALUE...              replace @KEY@ placeholders
+  self-contained PREFIX                         refuse a Mach-O that names a .bundle (R02K)
 """
 import gzip
 import hashlib
@@ -135,6 +136,30 @@ def archive(stage, toplevel, out):
     print(digest)
 
 
+MACH_O = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+BUNDLE_NAME = re.compile(rb"[\x20-\x7e]*\.bundle(?![\x20-\x7e])")
+
+
+def self_contained(prefix):
+    """R02K: a SwiftPM resource accessor names its bundle, and on another Mac
+    neither the bundle nor the build path it falls back to exists (a
+    fatalError). Shipped binaries must name no bundle at all."""
+    found, scanned = [], 0
+    for path in sorted(Path(prefix).rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with open(path, "rb") as handle:
+            if handle.read(4) not in MACH_O:
+                continue
+            handle.seek(0)
+            data = handle.read()
+        scanned += 1
+        found += [f"{path.relative_to(prefix)}: {m.decode()}" for m in sorted(set(BUNDLE_NAME.findall(data)))]
+    if found:
+        raise SystemExit("binaries that load a resource bundle cannot run on another Mac:\n  " + "\n  ".join(found))
+    print(f"{scanned} Mach-O files name no resource bundle")
+
+
 def render(template, out, pairs):
     text = Path(template).read_text()
     for pair in pairs:
@@ -152,6 +177,7 @@ def main():
     elif command == "notice": notice(*arguments)
     elif command == "archive": archive(*arguments)
     elif command == "render": render(arguments[0], arguments[1], arguments[2:])
+    elif command == "self-contained": self_contained(*arguments)
     else: raise SystemExit(__doc__)
 
 

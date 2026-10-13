@@ -82,6 +82,8 @@ sign dev.koala.network-helper "$PREFIX/libexec/koala/KoalaNet.app" "$ROOT/Config
 sign dev.koala.image-extractor "$APP" "$ROOT/Configuration/koala-image-extractor.entitlements"
 sign dev.koala.broker "$PREFIX/libexec/koala/KoalaBroker.app" "$ROOT/Configuration/koala-broker.entitlements"
 chmod -R u+rwX,go+rX,go-w "$PREFIX"
+# R02K: nothing may load a resource bundle; it would exist only on this Mac.
+python3 "$SCRIPT_DIR/release_payload.py" self-contained "$PREFIX"
 
 # 3. install.json, then the archive and its checksum.
 python3 "$SCRIPT_DIR/release_payload.py" install-json "$PREFIX" "$VERSION" "$REFERENCE" "$TRUST"

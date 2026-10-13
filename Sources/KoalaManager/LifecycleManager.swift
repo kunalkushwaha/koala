@@ -26,6 +26,8 @@ public actor LifecycleManager {
     private var readers: [String: Int] = [:]
     private var outputDrainer: (any TerminalOutputDraining)?
     private var runFinalizer: (@Sendable (String) async -> Void)?
+    /// C09F1: runs whose network this manager has tried to rebuild.
+    private var rebuildAttempted: Set<String> = []
     private var monitoredPrimaryRuns: Set<String> = []
     /// Recovered runs still booting or stopping, resumed after `recover()`.
     private var interrupted: [RecoveryRunSnapshot] = []
@@ -179,14 +181,22 @@ public actor LifecycleManager {
         var degraded: [(vmID: String, runID: String)] = []
         for item in inventory where item.vm.observedState == .running && !busyVMs.contains(item.vm.id) {
             let lost: Bool
+            var record: RunNetworkRecord?
             if failed.contains(item.run.id) {
                 lost = true
-            } else if (try? await store.runNetwork(runID: item.run.id)) != nil {
+            } else if let existing = try? await store.runNetwork(runID: item.run.id) {
+                record = existing
                 lost = await !network.hasSession(runID: item.run.id)
             } else {
                 lost = false
             }
             guard lost else { continue }
+            // C09F1: a session lost with a previous manager (no session in
+            // this one, the helper did not fail under it) is rebuilt once.
+            if let record, rebuildAttempted.insert(item.run.id).inserted,
+               await rebuildNetwork(item, record: record, network: network) {
+                continue
+            }
             do {
                 try enter(item.vm.id)
                 defer { leave(item.vm.id) }
@@ -198,6 +208,41 @@ public actor LifecycleManager {
             }
         }
         return degraded
+    }
+
+    /// C09F1: a new session (new helper, same policy, the recorded host
+    /// ports when free, broker grants on a new channel), its packet endpoint
+    /// handed to the running worker, which swaps its NIC. The VM keeps
+    /// running. Any failure closes the new session and returns false.
+    private func rebuildNetwork(
+        _ item: RecoveryRunSnapshot, record: RunNetworkRecord, network: any RunNetworkSessions
+    ) async -> Bool {
+        guard (try? enter(item.vm.id)) != nil else { return false }
+        defer { leave(item.vm.id) }
+        guard case .found(let handle) = await runtime.locate(item),
+              (try? validate(handle: handle, run: item.run, requireProcessMatch: true)) != nil,
+              let spec = try? await store.currentSpec(vmID: item.vm.id) else { return false }
+        let attachment: RunNetworkAttachment
+        do {
+            guard let opened = try await network.reopen(
+                vm: item.vm, run: item.run, spec: spec, publishedJSON: record.publishedJSON) else { return false }
+            attachment = opened
+        } catch {
+            await network.close(runID: item.run.id)
+            return false
+        }
+        defer { try? attachment.packet.close() }
+        do {
+            _ = try await control.reattachNetwork(handle, packet: attachment.packet.fileDescriptor)
+            try await store.replaceRunNetwork(RunNetworkRecord(
+                runID: item.run.id, policyDigest: attachment.policyDigest,
+                publishedJSON: attachment.publishedJSON, attachedAt: Self.timestamp()))
+            FileHandle.standardError.write(Data("[koala-manager] network rebuilt for run \(item.run.id)\n".utf8))
+            return true
+        } catch {
+            await network.close(runID: item.run.id)
+            return false
+        }
     }
 
     /// Notices workers that died while their VM was idle (W08C). A run whose

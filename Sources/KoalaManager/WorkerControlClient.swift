@@ -16,6 +16,11 @@ public struct UnixWorkerControlClient: WorkerControlCommunicating, Sendable {
             receiveTimeoutSeconds: Self.stopReceiveTimeoutSeconds)
     }
 
+    /// C09F1: the packet endpoint travels with the request (SCM_RIGHTS).
+    public func reattachNetwork(_ handle: ManagedWorkerHandle, packet: Int32) async throws -> WorkerControlResponse {
+        try await request(operation: "network-reattach", handle: handle, receiveTimeoutSeconds: 15, passing: packet)
+    }
+
     /// A worker answers `stop` only once the guest is down: the full
     /// profile's poweroff request (up to 10 s), the graceful wait (15 s), then
     /// a forced stop, plus margin. A shorter wait reported a slow but healthy
@@ -23,7 +28,8 @@ public struct UnixWorkerControlClient: WorkerControlCommunicating, Sendable {
     public static let stopReceiveTimeoutSeconds = 60
 
     private func request(
-        operation: String, handle: ManagedWorkerHandle, receiveTimeoutSeconds: Int = 5
+        operation: String, handle: ManagedWorkerHandle, receiveTimeoutSeconds: Int = 5,
+        passing: Int32? = nil
     ) async throws -> WorkerControlResponse {
         let authenticator = try ReconnectAuthenticator(
             secret: handle.reconnectSecret, runID: handle.runID)
@@ -41,8 +47,9 @@ public struct UnixWorkerControlClient: WorkerControlCommunicating, Sendable {
                     let descriptor = try WorkerControlServer.connect(
                         to: socket, receiveTimeoutSeconds: receiveTimeoutSeconds)
                     defer { Darwin.close(descriptor) }
-                    continuation.resume(
-                        returning: try WorkerControlServer.exchange(payload, on: descriptor))
+                    continuation.resume(returning: try passing.map {
+                        try WorkerControlServer.exchange(payload, on: descriptor, passing: $0)
+                    } ?? WorkerControlServer.exchange(payload, on: descriptor))
                 } catch { continuation.resume(throwing: error) }
             }
         }

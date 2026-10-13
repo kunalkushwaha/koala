@@ -65,7 +65,7 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
             throw WorkerError.authenticationFailed
         }
         guard request.schemaVersion == 1, request.type == "control-request",
-              request.runId == runID, ["status", "stop"].contains(request.operation),
+              request.runId == runID, ["status", "stop", "network-reattach"].contains(request.operation),
               (32...128).contains(request.nonce.utf8.count),
               request.nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               HMAC<SHA256>.isValidAuthenticationCode(

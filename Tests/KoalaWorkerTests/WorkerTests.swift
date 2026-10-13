@@ -556,3 +556,49 @@ private final class TestClock: @unchecked Sendable {
     }
     #expect(ReconnectAuthenticator.makeNonce() != ReconnectAuthenticator.makeNonce())
 }
+
+// MARK: C09F1: only an authenticated network-reattach may carry a descriptor
+
+@Test func controlEndpointAcceptsADescriptorOnlyForAuthenticatedNetworkReattach() async throws {
+    let secret = Data(repeating: 4, count: 32)
+    let client = try ReconnectAuthenticator(secret: secret, runID: "run-1")
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("reattach.jsonl"),
+        backend: FakeBackend())
+    _ = try await worker.start()
+    let endpoint = WorkerControlEndpoint(
+        worker: worker, authenticator: try ReconnectAuthenticator(secret: secret, runID: "run-1"))
+    func request(_ operation: String, proof: String? = nil) throws -> Data {
+        let nonce = ReconnectAuthenticator.makeNonce()
+        return try JSONEncoder().encode(WorkerControlRequest(
+            operation: operation, runId: "run-1", nonce: nonce,
+            proof: proof ?? client.proof(operation: operation, nonce: nonce)))
+    }
+    var datagram: [Int32] = [0, 0], stream: [Int32] = [0, 0]
+    #expect(socketpair(AF_UNIX, SOCK_DGRAM, 0, &datagram) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, &stream) == 0)
+    defer { (datagram + stream).forEach { close($0) } }
+    // Any other operation with a descriptor is refused.
+    await #expect(throws: WorkerError.authenticationFailed) {
+        try await endpoint.handle(try request("status"), descriptors: [datagram[0]])
+    }
+    // network-reattach needs exactly one datagram Unix socket.
+    await #expect(throws: WorkerError.authenticationFailed) {
+        try await endpoint.handle(try request("network-reattach"), descriptors: [])
+    }
+    await #expect(throws: WorkerError.authenticationFailed) {
+        try await endpoint.handle(try request("network-reattach"), descriptors: [stream[0]])
+    }
+    await #expect(throws: WorkerError.authenticationFailed) {
+        try await endpoint.handle(try request("network-reattach"), descriptors: [datagram[0], datagram[1]])
+    }
+    // Without a valid proof nothing reaches the worker.
+    await #expect(throws: WorkerError.authenticationFailed) {
+        try await endpoint.handle(
+            try request("network-reattach", proof: String(repeating: "0", count: 64)), descriptors: [datagram[0]])
+    }
+    // Authenticated, but this VM has no network to rebuild: refused by the worker.
+    await #expect(throws: WorkerError.self) {
+        try await endpoint.handle(try request("network-reattach"), descriptors: [datagram[0]])
+    }
+    _ = await worker.stop(force: true)
+}

@@ -105,10 +105,17 @@ public protocol RunNetworkSessions: Sendable {
     func hasSession(runID: String) async -> Bool
     /// B01A2b: guest environment from the run's broker grants (non-secret).
     func brokerEnvironment(runID: String) async -> [String: String]
+    /// C09F1: a new session for a live run whose session was lost with a
+    /// previous manager. Publications keep their recorded host ports when
+    /// those are free. nil: not supported, or the run has no network.
+    func reopen(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+                publishedJSON: String) async throws -> RunNetworkAttachment?
 }
 
 extension RunNetworkSessions {
     public func brokerEnvironment(runID: String) async -> [String: String] { [:] }
+    public func reopen(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+                       publishedJSON: String) async throws -> RunNetworkAttachment? { nil }
 }
 
 public struct WorkerLaunchRequest: Sendable, Equatable {
@@ -169,6 +176,14 @@ extension WorkerRuntimeManaging {
 public protocol WorkerControlCommunicating: Sendable {
     func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse
     func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse
+    /// C09F1: hands the running worker a new packet endpoint for its NIC.
+    func reattachNetwork(_ handle: ManagedWorkerHandle, packet: Int32) async throws -> WorkerControlResponse
+}
+
+extension WorkerControlCommunicating {
+    public func reattachNetwork(_ handle: ManagedWorkerHandle, packet: Int32) async throws -> WorkerControlResponse {
+        throw ManagerError.control("network reattach is not supported")
+    }
 }
 
 public protocol WorkerExecutionCommunicating: Sendable {

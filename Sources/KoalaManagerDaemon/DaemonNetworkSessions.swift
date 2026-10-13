@@ -36,9 +36,36 @@ actor DaemonNetworkSessions: RunNetworkSessions {
 
     func open(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot) async throws
         -> RunNetworkAttachment? {
+        try await openSession(vm: vm, run: run, spec: spec) { $0 }
+    }
+
+    /// C09F1: a new session for a live run whose session was lost with a
+    /// previous manager. Each publication that asked for any port (0) asks
+    /// for the port it had; if one is taken, all are bound as at a start.
+    func reopen(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+                publishedJSON: String) async throws -> RunNetworkAttachment? {
+        let recorded = (try? JSONDecoder().decode([NetworkPublishedPort].self, from: Data(publishedJSON.utf8))) ?? []
+        do {
+            return try await openSession(vm: vm, run: run, spec: spec) { network in
+                VMNetwork(internet: network.internet, allow: network.allow, publish: network.publish.map { port in
+                    guard port.hostPort == 0, let match = recorded.first(where: {
+                        $0.protocolName.rawValue == port.protocol && Int($0.guestPort) == port.guestPort
+                            && $0.scope.rawValue == port.scope && $0.hostAddress == port.hostAddress
+                    }) else { return port }
+                    return VMPublishedPort(protocol: port.protocol, hostAddress: port.hostAddress, scope: port.scope,
+                                           hostPort: Int(match.hostPort), guestPort: port.guestPort)
+                })
+            }
+        } catch RunNetworkError.unavailable {
+            return try await openSession(vm: vm, run: run, spec: spec) { $0 }
+        }
+    }
+
+    private func openSession(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+                             adjust: (VMNetwork) -> VMNetwork) async throws -> RunNetworkAttachment? {
         let network: VMNetwork
         do {
-            network = try ConfigurationParser.validateVMSpec(Data(spec.normalizedJSON.utf8)).spec.network
+            network = adjust(try ConfigurationParser.validateVMSpec(Data(spec.normalizedJSON.utf8)).spec.network)
         } catch {
             throw RunNetworkError.policyInvalid(pointer: "/network", reason: "the stored spec does not validate")
         }

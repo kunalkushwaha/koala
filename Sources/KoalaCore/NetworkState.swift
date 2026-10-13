@@ -38,6 +38,23 @@ extension StateStore {
         }
     }
 
+    /// C09F1: a live run's rebuilt session replaces its record.
+    public func replaceRunNetwork(_ record: RunNetworkRecord) throws {
+        try requireNonempty([record.runID, record.policyDigest, record.attachedAt])
+        guard record.policyDigest.hasPrefix("sha256:") else {
+            throw StateStoreError.invalidInput("policy digest")
+        }
+        guard try database.execute(
+            """
+            UPDATE run_networks SET policy_digest=?, published_json=?, attached_at=?
+            WHERE run_id=? AND run_id IN (SELECT id FROM runs WHERE termination_confirmed_at IS NULL);
+            """,
+            [.text(record.policyDigest), .text(record.publishedJSON), .text(record.attachedAt),
+             .text(record.runID)]) == 1 else {
+            throw StateStoreError.invalidInput("run is not live, or has no network")
+        }
+    }
+
     public func runNetwork(runID: String) throws -> RunNetworkRecord? {
         try database.rows(
             "SELECT run_id, policy_digest, published_json, attached_at FROM run_networks WHERE run_id=?;",

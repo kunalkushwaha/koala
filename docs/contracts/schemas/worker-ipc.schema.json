@@ -98,9 +98,11 @@
           "type": "string"
         },
         "operation": {
+          "description": "C09F1: network-reattach carries one AF_UNIX SOCK_DGRAM descriptor (SCM_RIGHTS) with the frame header; no other operation may carry a descriptor.",
           "enum": [
             "status",
-            "stop"
+            "stop",
+            "network-reattach"
           ]
         },
         "proof": {

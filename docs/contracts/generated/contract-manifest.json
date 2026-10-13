@@ -112,8 +112,8 @@
     },
     {
       "path": "schemas/worker-ipc.schema.json",
-      "sha256": "f24df5107b36e70f1cd82531c1f2561c0e8e0045947cefe91f5699a4c0107264",
-      "sizeBytes": 5723
+      "sha256": "4b6e0496b2a8266adc4bf40677bbc5e93a0528e6db9563e883da6f6c4266aeec",
+      "sizeBytes": 5928
     },
     {
       "path": "fixtures/api/invalid/execution-missing-run.json",

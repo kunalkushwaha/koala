@@ -10,7 +10,9 @@ public actor WorkerControlEndpoint {
         self.worker = worker; self.authenticator = authenticator
     }
 
-    public func handle(_ data: Data) async throws -> Data {
+    /// `descriptors` arrived with the request (SCM_RIGHTS); the caller closes
+    /// them. Only an authenticated `network-reattach` may carry one (C09F1).
+    public func handle(_ data: Data, descriptors: [Int32] = []) async throws -> Data {
         guard data.count <= 1 << 20 else { throw WorkerError.authenticationFailed }
         let canonical: Data
         do {
@@ -23,6 +25,16 @@ public actor WorkerControlEndpoint {
         do { request = try JSONDecoder().decode(WorkerControlRequest.self, from: canonical) }
         catch { throw WorkerError.authenticationFailed }
         try authenticator.authenticate(request)
+        if request.operation == "network-reattach" {
+            guard descriptors.count == 1, Self.isDatagramUnixSocket(descriptors[0]) else {
+                throw WorkerError.authenticationFailed
+            }
+            let kept = fcntl(descriptors[0], F_DUPFD_CLOEXEC, 3)
+            guard kept >= 0 else { throw WorkerError.backend("network reattach: dup") }
+            try await worker.reattachNetwork(descriptor: kept)
+        } else if !descriptors.isEmpty {
+            throw WorkerError.authenticationFailed
+        }
         if request.operation == "stop" { _ = await worker.stop(force: false) }
         let observation = await worker.observation()
         let phase: WorkerControlPhase = switch observation.phase {
@@ -45,6 +57,19 @@ public actor WorkerControlEndpoint {
             helperStatus: observation.helperStatus)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(response)
+    }
+
+    static func isDatagramUnixSocket(_ descriptor: Int32) -> Bool {
+        var status = stat()
+        var type: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        var address = sockaddr_storage()
+        var addressLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        return fstat(descriptor, &status) == 0 && status.st_mode & S_IFMT == S_IFSOCK
+            && getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM
+            && withUnsafeMutablePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(descriptor, $0, &addressLength) }
+            } == 0 && Int32(address.ss_family) == AF_UNIX
     }
 }
 
@@ -72,8 +97,9 @@ public final class WorkerControlServer: @unchecked Sendable {
         let connection = try await Self.acceptOwner(
             listener: listener, expectedUID: expectedUID)
         defer { close(connection) }
-        let body = try Self.readFrame(connection)
-        let response = try await endpoint.handle(body)
+        let (body, descriptors) = try Self.readFrameAndDescriptors(connection)
+        defer { descriptors.forEach { close($0) } }
+        let response = try await endpoint.handle(body, descriptors: descriptors)
         try Self.writeFrame(response, to: connection)
     }
 
@@ -151,6 +177,105 @@ public final class WorkerControlServer: @unchecked Sendable {
     public static func exchange(_ request: Data, on descriptor: Int32) throws -> Data {
         try writeFrame(request, to: descriptor); return try readFrame(descriptor)
     }
+
+    /// C09F1: the request's header carries `passing` (SCM_RIGHTS).
+    public static func exchange(_ request: Data, on descriptor: Int32, passing: Int32) throws -> Data {
+        guard !request.isEmpty, request.count <= 1 << 20 else { throw WorkerError.authenticationFailed }
+        let count = UInt32(request.count)
+        var header: [UInt8] = [UInt8(truncatingIfNeeded: count >> 24), UInt8(truncatingIfNeeded: count >> 16),
+                               UInt8(truncatingIfNeeded: count >> 8), UInt8(truncatingIfNeeded: count)]
+        let space = cmsgSpace(MemoryLayout<Int32>.size)
+        let control = UnsafeMutableRawPointer.allocate(byteCount: space, alignment: 8)
+        defer { control.deallocate() }
+        memset(control, 0, space)
+        let sent = header.withUnsafeMutableBytes { raw -> Int in
+            var vector = iovec(iov_base: raw.baseAddress, iov_len: raw.count)
+            var message = msghdr()
+            message.msg_iov = withUnsafeMutablePointer(to: &vector) { $0 }
+            message.msg_iovlen = 1
+            message.msg_control = control
+            message.msg_controllen = socklen_t(space)
+            let cmsg = control.assumingMemoryBound(to: cmsghdr.self)
+            cmsg.pointee.cmsg_len = socklen_t(cmsgLength(MemoryLayout<Int32>.size))
+            cmsg.pointee.cmsg_level = SOL_SOCKET
+            cmsg.pointee.cmsg_type = SCM_RIGHTS
+            control.advanced(by: cmsgLength(0)).storeBytes(of: passing, as: Int32.self)
+            return withUnsafePointer(to: &message) { sendmsg(descriptor, $0, 0) }
+        }
+        guard sent == header.count else { throw posix("send control frame descriptor") }
+        try writeAll(request, to: descriptor)
+        return try readFrame(descriptor)
+    }
+
+    /// Reads a frame and any descriptors passed with its header. Only the
+    /// `msg_controllen` bytes the kernel wrote are parsed (as B01A2's broker
+    /// wire does); every descriptor received is returned for the caller to close.
+    static func readFrameAndDescriptors(_ descriptor: Int32) throws -> (Data, [Int32]) {
+        var header = [UInt8](repeating: 0, count: 4)
+        let space = cmsgSpace(MemoryLayout<Int32>.size * 4)
+        let control = UnsafeMutableRawPointer.allocate(byteCount: space, alignment: 8)
+        defer { control.deallocate() }
+        memset(control, 0, space)
+        var controlLength = 0
+        var flags: Int32 = 0
+        var received = 0
+        repeat {
+            received = header.withUnsafeMutableBytes { raw -> Int in
+                var vector = iovec(iov_base: raw.baseAddress, iov_len: raw.count)
+                var message = msghdr()
+                message.msg_iov = withUnsafeMutablePointer(to: &vector) { $0 }
+                message.msg_iovlen = 1
+                message.msg_control = control
+                message.msg_controllen = socklen_t(space)
+                let count = recvmsg(descriptor, &message, 0)
+                controlLength = count >= 0 ? Int(message.msg_controllen) : 0
+                flags = message.msg_flags
+                return count
+            }
+        } while received < 0 && errno == EINTR
+        var descriptors: [Int32] = []
+        var offset = 0
+        while offset + cmsgLength(0) <= controlLength {
+            let cmsg = control.advanced(by: offset).assumingMemoryBound(to: cmsghdr.self)
+            let length = Int(cmsg.pointee.cmsg_len)
+            guard length >= cmsgLength(0), offset + length <= controlLength else { break }
+            if cmsg.pointee.cmsg_level == SOL_SOCKET && cmsg.pointee.cmsg_type == SCM_RIGHTS {
+                for index in 0..<((length - cmsgLength(0)) / MemoryLayout<Int32>.size) {
+                    descriptors.append(control.advanced(by: offset + cmsgLength(0) + index * 4).load(as: Int32.self))
+                }
+            }
+            offset += cmsgSpace(length - cmsgLength(0))
+        }
+        do {
+            guard received > 0, flags & MSG_CTRUNC == 0 else { throw WorkerError.authenticationFailed }
+            var bytes = Data(header[0..<received])
+            if received < 4 { bytes.append(try readExactly(4 - received, from: descriptor)) }
+            let count = bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard count > 0, count <= 1 << 20 else { throw WorkerError.authenticationFailed }
+            return (try readExactly(Int(count), from: descriptor), descriptors)
+        } catch {
+            descriptors.forEach { close($0) }
+            throw error
+        }
+    }
+
+    private static func writeAll(_ data: Data, to descriptor: Int32) throws {
+        try data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw posix("write control frame")
+                }
+                offset += written
+            }
+        }
+    }
+
+    private static func cmsgAlign(_ length: Int) -> Int { (length + 3) & ~3 }
+    private static func cmsgLength(_ length: Int) -> Int { cmsgAlign(MemoryLayout<cmsghdr>.size) + length }
+    private static func cmsgSpace(_ length: Int) -> Int { cmsgAlign(MemoryLayout<cmsghdr>.size) + cmsgAlign(length) }
 
     static func acceptOwner(listener: Int32, expectedUID: uid_t) async throws -> Int32 {
         try await withCheckedThrowingContinuation { continuation in

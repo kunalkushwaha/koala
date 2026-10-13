@@ -32,6 +32,12 @@ public struct WorkerNetworkAttachment: @unchecked Sendable {
     }
 }
 
+/// C09F1: a backend whose running VM can take a new packet endpoint for its
+/// network device (`VZNetworkDevice.attachment` is settable while running).
+public protocol NetworkReattaching: Sendable {
+    func reattachNetwork(fileHandle: FileHandle) async throws
+}
+
 public protocol VirtualMachineBackend: Sendable {
     func boot(
         plan: WorkerLaunchPlan, serialOutput: FileHandle,
@@ -114,7 +120,7 @@ private final class WorkerInterface: Interface, VZInterface, @unchecked Sendable
 
 public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBackend,
     GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend,
-    GuestSecretDelivering {
+    GuestSecretDelivering, NetworkReattaching {
     private struct GuestProcessRecord: Sendable {
         var process: LinuxProcess?
         let input: GuestExecutionInput
@@ -611,6 +617,27 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         try await container.stop()
     }
 
+    /// C09F1: the VM's network device gets the new packet endpoint, with
+    /// the boot MTU, on the VM's queue. The old endpoint's peer is gone.
+    public func reattachNetwork(fileHandle: FileHandle) async throws {
+        guard let instance = virtualMachine as? VZVirtualMachineInstance else {
+            throw WorkerError.backend("network reattach: no running VM")
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            instance.vmQueue.async {
+                guard instance.vzVirtualMachine.state == .running,
+                      let device = instance.vzVirtualMachine.networkDevices.first else {
+                    continuation.resume(throwing: WorkerError.backend("network reattach: no network device"))
+                    return
+                }
+                let attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: fileHandle)
+                attachment.maximumTransmissionUnit = 1500
+                device.attachment = attachment
+                continuation.resume()
+            }
+        }
+    }
+
     public func observedState() async throws -> String {
         guard let virtualMachine else { return "absent" }
         return switch virtualMachine.state {
@@ -1100,6 +1127,24 @@ public actor ProductionVZWorker {
         let waiters = stopWaiters
         stopWaiters.removeAll(keepingCapacity: false)
         for waiter in waiters { waiter.resume(returning: evidence) }
+    }
+
+    /// C09F1: a restarted manager rebuilt this run's network; the VM keeps
+    /// running and its NIC moves to the new helper's packet endpoint. The
+    /// worker owns `descriptor` from here on.
+    public func reattachNetwork(descriptor: Int32) async throws {
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        guard phase == .ready || phase == .degraded, let old = networkAttachment,
+              let backend = backend as? any NetworkReattaching else {
+            try? handle.close()
+            throw WorkerError.backend("network reattach: the VM has no network to rebuild")
+        }
+        do { try await backend.reattachNetwork(fileHandle: handle) }
+        catch { try? handle.close(); throw error }
+        networkAttachment = WorkerNetworkAttachment(fileHandle: handle, activated: true)
+        helperStatus = .ready
+        _ = try? await old.revoke()
+        _ = try? journal.append(kind: "network-reattached", payload: [:], durable: true)
     }
 
     public func observation() -> WorkerObservation {

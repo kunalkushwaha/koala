@@ -110,6 +110,16 @@ private actor FakeControl: WorkerControlCommunicating {
     func setStatus(_ response: WorkerControlResponse) { statusResponse = response }
     func setStop(_ response: WorkerControlResponse) { stopResponse = response }
     func setStatusDelay(_ value: UInt64) { statusDelayNanoseconds = value }
+
+    /// C09F1: packet endpoints handed over; refused unless enabled.
+    private(set) var reattached = 0
+    var reattachSucceeds = false
+    func setReattachSucceeds(_ value: Bool) { reattachSucceeds = value }
+    func reattachNetwork(_ handle: ManagedWorkerHandle, packet: Int32) async throws -> WorkerControlResponse {
+        guard reattachSucceeds, fcntl(packet, F_GETFD) >= 0 else { throw ManagerError.control("refused") }
+        reattached += 1
+        return statusResponse
+    }
 }
 
 private actor MultiRuntime: WorkerRuntimeManaging {
@@ -1185,6 +1195,61 @@ private actor FakeNetwork: RunNetworkSessions {
     }
     func failedRuns() async -> [String] { Array(failed) }
     func hasSession(runID: String) async -> Bool { sessions.contains(runID) && !failed.contains(runID) }
+
+    /// C09F1: when enabled, a rebuilt session with a new digest.
+    var reopens = false
+    func setReopens(_ value: Bool) { reopens = value }
+    func reopen(vm: VMSnapshot, run: RunSnapshot, spec: VMCurrentSpecSnapshot,
+                publishedJSON: String) async throws -> RunNetworkAttachment? {
+        log.append("reopen \(run.id) \(publishedJSON)")
+        guard reopens else { return nil }
+        sessions.insert(run.id)
+        return RunNetworkAttachment(packet: Pipe().fileHandleForReading,
+                                    policyDigest: "sha256:" + String(repeating: "b", count: 64),
+                                    publishedJSON: "[]")
+    }
+}
+
+// C09F1: a restarted manager rebuilds a lost network once; a refusal degrades.
+@Test func aRestartedManagerRebuildsTheLostNetworkOnce() async throws {
+    for refused in [false, true] {
+        let id = refused ? "net-rebuild-refused" : "net-rebuild"
+        let value = try await context(id, network: FakeNetwork())
+        defer { try? FileManager.default.removeItem(at: value.root) }
+        _ = try await value.manager.start(ManagerStartRequest(run: runRequest(id), expectedFilesystemDevice: 7))
+        let restarted = FakeNetwork()
+        await restarted.setReopens(true)
+        await value.control.setReattachSucceeds(!refused)
+        let admission = try ResourceAdmissionController(
+            store: value.store, root: value.root, sampler: FixedSampler(), budget: testBudget())
+        let second = LifecycleManager(
+            store: value.store, admission: admission, runtime: value.runtime, control: value.control,
+            journal: FakeJournal(records: records(["starting", "ready"])),
+            configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
+            network: restarted)
+        let degraded = await second.checkNetwork().map(\.runID)
+        let record = try await value.store.runNetwork(runID: "run-\(id)")
+        if refused {
+            #expect(degraded == ["run-\(id)"])
+            #expect(try await value.store.vm(id: id).observedState == .degraded)
+            let log = await restarted.log
+            #expect(log.first == "reopen run-\(id) []" && log.dropFirst().allSatisfy { $0 == "close run-\(id)" }
+                    && log.count >= 2, "the new session is closed (close is idempotent)")
+            #expect(record?.policyDigest == "sha256:" + String(repeating: "a", count: 64), "the record is unchanged")
+        } else {
+            #expect(degraded.isEmpty)
+            #expect(try await value.store.vm(id: id).observedState == .running)
+            #expect(await value.control.reattached == 1)
+            #expect(record?.policyDigest == "sha256:" + String(repeating: "b", count: 64), "the record is replaced")
+            #expect(await second.checkNetwork().isEmpty, "the rebuilt session is healthy")
+        }
+        // Once per manager: a later loss of the same run is not rebuilt again.
+        await restarted.fail("run-\(id)")
+        if !refused {
+            #expect(await second.checkNetwork().map(\.runID) == ["run-\(id)"])
+            #expect(await restarted.log.filter { $0.hasPrefix("reopen") }.count == 1)
+        }
+    }
 }
 
 @Test func networkSessionIsActivatedBeforeLaunchAndClosedAtTermination() async throws {

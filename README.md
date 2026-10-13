@@ -22,7 +22,7 @@ development environments in ARM64 Linux VMs on Apple silicon, using Apple's
 Virtualization framework. Each VM has its own kernel, disk and network, and
 gets only the access you grant it.
 
-> **Preview:** `0.1.0-preview.4` is published, and v0.1 is in development. The
+> **Preview:** `0.1.0-preview.5` is published, and v0.1 is in development. The
 > [user guide](docs/user-guide/README.md) describes only what works today.
 
 ## What you can do

@@ -2,6 +2,7 @@
 """R02K validator: validate_r02k.py EVIDENCE fixed|control (see test-r02k.sh)."""
 import json
 import os
+import re
 import sys
 
 E, MODE = sys.argv[1], sys.argv[2]
@@ -43,8 +44,11 @@ if MODE == "control":
           "the installed koala-manager dies with the same error, SIGTRAP (the issue's workaround is not enough)",
           f"exit={read('manager.exit').strip()} {manager_log[-300:]}")
 else:
-    check(code("gate.exit") == 0 and "6 Mach-O files name no resource bundle" in read("gate.out"),
-          "AC3 the gate passes: 6 Mach-O files name no resource bundle", read("gate.out")[:300])
+    scanned = re.search(r"(\d+) Mach-O files name no resource bundle", read("gate.out"))
+    # 5 in a payload without the broker (preview.5), 6 with it.
+    check(code("gate.exit") == 0 and scanned and int(scanned.group(1)) >= 5,
+          f"AC3 the gate passes: {scanned.group(1) if scanned else '?'} Mach-O files name no resource bundle",
+          read("gate.out")[:300])
     check("Fatal error" not in install and CRASH not in install and code("install.exit") == 1,
           "AC2 `koala system install` does not crash", f"exit={read('install.exit').strip()} {install[-300:]}")
     check("pulling the runtime" in install and "LaunchAgents" in install,

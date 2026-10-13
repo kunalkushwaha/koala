@@ -1,5 +1,5 @@
 #!/bin/bash
-# R02J: upgrade a temporary root from preview.3 to preview.4 over a RUNNING
+# R02J: upgrade a temporary root from one preview to the next over a RUNNING
 # networked VM, and check that C06A's helper packaging change carries over.
 #   test-r02j.sh OLD_ARCHIVE NEW_ARCHIVE
 # Under OLD: install, a volume, and a service VM (busybox httpd published on
@@ -36,6 +36,10 @@ tar -xzf "$OLD_ARCHIVE" -C "$T/old"
 tar -xzf "$NEW_ARCHIVE" -C "$T/new"
 OLD="$(ls -d "$T"/old/koala-*/bin/koala)"
 NEW="$(ls -d "$T"/new/koala-*/bin/koala)"
+# R02L: the versions come from the archives (preview.3 -> 4 for R02J, 4 -> 5 for R02L).
+version_of() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$(dirname "$(dirname "$1")")/share/koala/install.json"; }
+OLD_VERSION="$(version_of "$OLD")"; NEW_VERSION="$(version_of "$NEW")"
+echo "$OLD_VERSION -> $NEW_VERSION" >"$E/versions.txt"
 
 step() {  # NAME KOALA ARGS...
   local name="$1" koala="$2"; shift 2
@@ -108,4 +112,4 @@ step uninstall "$NEW" --json system uninstall --root "$T/root" --purge --yes --s
 KOALA=""
 pgrep -u "$(id -u)" -f 'koala-manager' >"$E/managers-final.txt" || true
 pgrep -u "$(id -u)" -f 'koala-net' >"$E/helpers-final.txt" || true
-python3 scripts/validate_r02j.py "$E" | tee "$E/validator.txt"
+python3 scripts/validate_r02j.py "$E" "$OLD_VERSION" "$NEW_VERSION" | tee "$E/validator.txt"

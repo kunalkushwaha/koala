@@ -221,16 +221,7 @@ struct Runner {
         let id = try await resolve(command.arguments[0])
         let view = try await client.stats(vmID: id)
         if command.json { emit(jsonText(view)); return 0 }
-        for key in ["vmId", "name", "observedState", "currentRunId", "provenance", "sampledAt"] {
-            emit("\(key): \(TerminalText.escape("\(view[key] ?? "-")"))")
-        }
-        if let host = view["host"] as? [String: Any] {
-            for key in ["mode", "startedAt", "guestMemoryBytes", "hostOverheadBytes", "diskGrowthBytes"] {
-                emit("host.\(key): \(TerminalText.escape("\(host[key] ?? "-")"))")
-            }
-        } else { emit("host: none (no live run)") }
-        let guest = view["guest"] as? [String: Any] ?? [:]
-        emit("guest: \(guest["available"] as? Bool == true ? "available" : "unavailable") (\(TerminalText.escape("\(guest["reason"] ?? "-")")))")
+        InspectRenderer.stats(view).forEach(emit)
         return 0
     }
 
@@ -362,10 +353,7 @@ struct Runner {
     func executionInspect() async throws -> Int32 {
         let view = try await client.execution(id: command.arguments[0])
         if command.json { emit(jsonText(view)); return 0 }
-        for key in ["executionId", "vmId", "runId", "kind", "state", "reason", "exitCode", "signal",
-                    "startedAt", "finishedAt", "deadlineAt", "logsTruncated"] {
-            emit("\(key): \(TerminalText.escape("\(view[key] ?? "-")"))")
-        }
+        InspectRenderer.execution(view).forEach(emit)
         return 0
     }
 
@@ -486,10 +474,7 @@ struct Runner {
             return 0
         }
         if command.json { emit(jsonText(vm)); return 0 }
-        for key in ["id", "name", "mode", "observedState", "specGeneration", "currentRunId", "cleanupPolicy"] {
-            emit("\(key): \(TerminalText.escape("\(vm[key] ?? "-")"))")
-        }
-        for line in InspectRenderer.networkLines(vm["network"]) { emit(line) }
+        InspectRenderer.vm(vm).forEach(emit)
         return 0
     }
 
@@ -588,12 +573,7 @@ struct Runner {
         }
         report["manager"] = await reachable() ?? NSNull()
         if command.json { emit(jsonText(report)); return 0 }
-        let installation = report["installation"] as? [String: Any] ?? [:]
-        emit("installation: " + (installation["verified"] as? Bool == true
-            ? "verified \(TerminalText.escape("\(installation["executable"] ?? "")"))"
-            : "unverified (\(TerminalText.escape("\(installation["reason"] ?? "")")))"))
-        emit("manager: " + ((report["manager"] as? [String: Any]).map {
-            "running \(TerminalText.escape("\($0["serverBuild"] ?? "")"))" } ?? "not reachable"))
+        InspectRenderer.systemInfo(report).forEach(emit)
         return 0
     }
 

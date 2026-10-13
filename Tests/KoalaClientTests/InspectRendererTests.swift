@@ -1,0 +1,184 @@
+import Foundation
+import Testing
+@testable import KoalaClient
+
+// W12: the human views. Inputs are the API's shapes, taken from real
+// evidence (B01A3's `inspect --json` of the Hermes VM, W09A2A's stats).
+
+private let utc = TimeZone(identifier: "UTC")!
+
+private func failedHermes() -> [String: Any] { [
+    "id": "8f6d5663-ce25-473e-be8f-3f568c385aa2", "name": "hermes", "mode": "service", "observedState": "Failed",
+    "specGeneration": 3, "cleanupPolicy": "retain", "currentRunId": NSNull(), "primaryExecutionId": NSNull(),
+    "lastFailure": ["at": "2026-10-13T08:26:15.986Z", "code": "GRANT_REQUIRED",
+                    "operationId": "5c502276-7670-443d-81cd-6a69b2972e87"],
+    "network": ["aliases": [], "attached": false, "published": [],
+                "brokers": [["grant": "openai", "guestAddress": "198.19.0.1", "name": "openai.broker.koala.internal",
+                             "policy": "hermes-openai", "port": 80, "limits": [:]]]] as [String: Any],
+    "spec": [
+        "name": "hermes", "mode": "service", "profile": "lean", "labels": [:],
+        "image": ["kind": "oci", "platform": "linux/arm64", "reference": "docker.io/nousresearch/hermes-agent:latest",
+                  "digest": "sha256:1697e5df232a46c52650a612e9637bb3b0fffc70650af9c33eb593c45f70688f"],
+        "network": ["internet": false, "allow": [["kind": "broker", "name": "openai", "policy": "hermes-openai"]],
+                    "publish": [["guestPort": 8642, "hostAddress": "127.0.0.1", "hostPort": 8642, "protocol": "tcp",
+                                 "scope": "loopback"]]],
+        "process": ["arguments": ["gateway", "run"],
+                    "environment": ["API_SERVER_ENABLED": "true", "API_SERVER_HOST": "0.0.0.0"]],
+        "resources": ["diskMiB": 6144, "memoryMiB": 2048, "vcpus": 2],
+        "runtime": ["bundleDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888"],
+        "secrets": [], "shares": [],
+        "volumes": [["destination": "/opt/data", "name": "hermes-data", "readOnly": false]],
+    ] as [String: Any],
+] }
+
+@Test func inspectDescribesAFailedVMCompletely() {
+    let lines = InspectRenderer.vm(failedHermes(), zone: utc)
+    print(lines.joined(separator: "\n"))
+    #expect(lines == [
+        "hermes (8f6d5663-ce25-473e-be8f-3f568c385aa2)",
+        "  state      Failed: GRANT_REQUIRED at 2026-10-13 08:26:15 GMT",
+        "  mode       service, lean profile",
+        "  image      docker.io/nousresearch/hermes-agent:latest",
+        "             arm64 digest sha256:1697e5df232a…",
+        "  resources  2 vCPUs, 2 GiB memory, 6 GiB disk",
+        "  command    the image's entrypoint, with: gateway run",
+        "  user       the image's",
+        "  env        API_SERVER_ENABLED=true",
+        "             API_SERVER_HOST=0.0.0.0",
+        "  internet   off",
+        "  grants     broker openai -> policy hermes-openai (openai.broker.koala.internal)",
+        "  published  127.0.0.1:8642 -> 8642/tcp (loopback), not listening",
+        "  volumes    hermes-data at /opt/data, read-write",
+        "  shares     none",
+        "  secrets    none",
+        "  run        none",
+        "  spec       generation 3; cleanup: retain",
+    ])
+}
+
+@Test func inspectShowsALiveRunWithItsListenersGrantsSharesAndSecrets() {
+    var vm = failedHermes()
+    vm["observedState"] = "Running"; vm["currentRunId"] = "run-1"; vm["primaryExecutionId"] = "exec-1"
+    vm["lastFailure"] = ["code": "OLD", "operationId": "o"]  // shown only while Failed
+    vm["network"] = ["attached": true,
+                     "aliases": [["name": "host-1.koala.internal", "guestAddress": "198.18.0.1", "finalAddress": "127.0.0.1"]],
+                     "published": [["protocol": "tcp", "scope": "loopback", "hostAddress": "127.0.0.1", "hostPort": 54321, "guestPort": 8080],
+                                   ["protocol": "udp", "scope": "loopback", "hostAddress": "::1", "hostPort": 5353, "guestPort": 53],
+                                   ["protocol": "tcp", "scope": "lan", "hostAddress": "0.0.0.0", "hostPort": 80, "guestPort": 80]]] as [String: Any]
+    var spec = vm["spec"] as! [String: Any]
+    spec["process"] = ["entrypoint": ["/bin/sh", "-c"], "arguments": ["echo 'hi there'"], "user": "app:app",
+                       "workingDirectory": "/work", "timeoutSeconds": 30]
+    spec["network"] = ["internet": true, "publish": [],
+                       "allow": [["kind": "host-service", "address": "127.0.0.1", "protocol": "tcp", "ports": [5432, 6379]],
+                                 ["kind": "lan", "cidr": "192.168.1.20/32", "protocol": "udp", "ports": [53]],
+                                 ["kind": "broker", "name": "claude", "policy": "anthropic-main", "limits": ["requestsPerMinute": 30]]]]
+    spec["shares"] = [["source": "/Users/me/project", "destination": "/workspace", "readOnly": true]]
+    spec["secrets"] = [["name": "gh-token", "variable": "GH_TOKEN"], ["name": "tls", "destination": "/etc/tls.pem", "mode": "0400"]]
+    spec["resources"] = ["vcpus": 1, "memoryMiB": 1536, "diskMiB": 1024]
+    vm["spec"] = spec
+    let lines = InspectRenderer.vm(vm, zone: utc)
+    #expect(lines[1] == "  state      Running, run run-1")
+    #expect(lines.contains("  resources  1 vCPU, 1536 MiB memory, 1 GiB disk"))
+    #expect(lines.contains("  command    /bin/sh -c 'echo '\\''hi there'\\'''"))
+    #expect(lines.contains("  user       app:app") && lines.contains("  workdir    /work") && lines.contains("  timeout    30 s"))
+    #expect(lines.contains("  internet   on"))
+    #expect(lines.contains("  grants     host-service 127.0.0.1:5432,6379/tcp"))
+    #expect(lines.contains("             lan 192.168.1.20/32:53/udp"))
+    #expect(lines.contains("             broker claude -> policy anthropic-main (claude.broker.koala.internal), limits: requestsPerMinute 30"))
+    #expect(lines.contains("  names      host-1.koala.internal -> 127.0.0.1"))
+    // The live listeners, as S01B2B's validator expects them.
+    #expect(lines.contains("  published  127.0.0.1:54321 -> 8080/tcp (loopback)"))
+    #expect(lines.contains("             [::1]:5353 -> 53/udp (loopback)"))
+    #expect(lines.contains("             0.0.0.0:80 -> 80/tcp (lan)"))
+    #expect(lines.contains("  shares     /Users/me/project at /workspace, read-only"))
+    #expect(lines.contains("  secrets    gh-token as $GH_TOKEN"))
+    #expect(lines.contains("             tls as the file /etc/tls.pem, mode 0400"))
+    #expect(lines.contains("  run        run-1") && lines.contains("             primary execution exec-1"))
+    #expect(!lines.contains { $0.contains("OLD") })
+    // Attached with nothing published: an empty list, not the spec's entries.
+    vm["network"] = ["attached": true, "published": []] as [String: Any]
+    #expect(InspectRenderer.vm(vm, zone: utc).contains("  published  none"))
+}
+
+@Test func untrustedValuesCannotDriveTheTerminal() {
+    var vm = failedHermes()
+    vm["name"] = "evil\u{1b}[2J"
+    var spec = vm["spec"] as! [String: Any]
+    spec["process"] = ["environment": ["X": "\u{1b}]0;title\u{07}"], "arguments": ["\u{1b}[31mred"]]
+    spec["volumes"] = [["name": "v\u{9b}2J", "destination": "/d", "readOnly": true]]
+    vm["spec"] = spec
+    let text = InspectRenderer.vm(vm, zone: utc).joined(separator: "\n")
+        + InspectRenderer.secret(["name": "s\u{1b}[H", "version": 1, "byteCount": 2], zone: utc).joined()
+        + InspectRenderer.labeled(title: "t", [("l", ["\u{1b}c"])]).joined()
+    #expect(!text.unicodeScalars.contains { $0 == "\u{1b}" || $0 == "\u{9b}" || $0 == "\u{07}" })
+}
+
+@Test func statsReadsAsReservationsWithUnits() {
+    let running: [String: Any] = [
+        "vmId": "0907eb99-5fe4-433d-a6f9-807ac00ab4f3", "name": "web", "observedState": "Running",
+        "currentRunId": "aadb31a0-b612-4b14-bc63-77feac4ef62d", "provenance": "manager-reservations",
+        "sampledAt": "2026-10-07T06:44:11.302Z",
+        "host": ["mode": "environment", "startedAt": "2026-10-07T06:44:09.405Z", "guestMemoryBytes": 536870912,
+                 "hostOverheadBytes": 201326592, "diskGrowthBytes": 1073741824],
+        "guest": ["available": false, "reason": "no guest metrics channel in v0.1"],
+    ]
+    let lines = InspectRenderer.stats(running, zone: utc)
+    #expect(lines == [
+        "web (0907eb99-5fe4-433d-a6f9-807ac00ab4f3)",
+        "  state      Running, run aadb31a0-b612-4b14-bc63-77feac4ef62d",
+        "  started    2026-10-07 06:44:09 GMT",
+        "  memory     512 MiB for the guest, plus 192 MiB host overhead, reserved by the manager",
+        "  disk       1 GiB for growth, reserved by the manager",
+        "  guest      no figures from inside the guest (no guest metrics channel in v0.1)",
+        "  sampled    2026-10-07 06:44:11 GMT",
+    ])
+    var stopped = running; stopped["host"] = NSNull(); stopped["currentRunId"] = NSNull(); stopped["observedState"] = "Stopped"
+    #expect(InspectRenderer.stats(stopped, zone: utc).contains("  memory     none (no live run)"))
+}
+
+@Test func executionStatesReadAsSentences() {
+    let base: [String: Any] = ["executionId": "e1", "vmId": "vm", "runId": "r", "kind": "exec", "state": "Exited",
+                               "startedAt": "2026-10-13T08:00:00Z", "finishedAt": "2026-10-13T08:00:01.500Z",
+                               "logsTruncated": false]
+    var exited = base; exited["exitCode"] = 0
+    #expect(InspectRenderer.execution(exited, zone: utc) == [
+        "execution e1", "  state      exited with code 0", "  vm         vm, run r", "  kind       exec",
+        "  started    2026-10-13 08:00:00 GMT", "  finished   2026-10-13 08:00:01 GMT (after 1.5 s)", "  logs       complete",
+    ])
+    var killed = base; killed["signal"] = 9; killed["logsTruncated"] = true
+    #expect(InspectRenderer.execution(killed, zone: utc).contains("  state      killed by signal 9"))
+    #expect(InspectRenderer.execution(killed, zone: utc).contains("  logs       truncated"))
+    var failed = base; failed["state"] = "Failed"; failed["reason"] = "EXEC_START_FAILED"
+    #expect(InspectRenderer.execution(failed, zone: utc).contains("  state      failed: EXEC_START_FAILED"))
+    var running = base; running["state"] = "Running"; running["finishedAt"] = NSNull(); running["deadlineAt"] = "2026-10-13T09:00:00Z"
+    let lines = InspectRenderer.execution(running, zone: utc)
+    #expect(lines.contains("  state      running") && lines.contains("  deadline   2026-10-13 09:00:00 GMT"))
+    #expect(!lines.contains { $0.contains("finished") })
+}
+
+@Test func secretsCredentialsAndSystemInfoRead() {
+    // As W09A3's validator expects the secret view.
+    #expect(InspectRenderer.secret(["name": "build-token", "version": 2, "byteCount": 51, "updatedAt": "2026-10-06T01:02:03Z"], zone: utc) == [
+        "build-token", "  value      51 bytes, never shown", "  version    2", "  updated    2026-10-06 01:02:03 GMT",
+    ])
+    #expect(InspectRenderer.credential(["name": "openai-main", "exists": true]) == [
+        "openai-main", "  stored     yes, in your login keychain for the broker; never shown",
+    ])
+    #expect(InspectRenderer.systemInfo(["installation": ["verified": true, "executable": "/x/koala-manager"],
+                                        "manager": ["serverBuild": "0.1.0"]]) == [
+        "koala", "  install    verified, /x/koala-manager", "  manager    running, build 0.1.0",
+    ])
+    #expect(InspectRenderer.systemInfo(["installation": ["verified": false, "reason": "no plist"], "manager": NSNull()]) == [
+        "koala", "  install    unverified (no plist)", "  manager    not reachable",
+    ])
+}
+
+@Test func unitsAndTimesAreReadable() {
+    #expect(InspectRenderer.bytes(1) == "1 byte" && InspectRenderer.bytes(51) == "51 bytes")
+    #expect(InspectRenderer.bytes(1536) == "1.5 KiB" && InspectRenderer.bytes(201326592) == "192 MiB")
+    #expect(InspectRenderer.bytes(3 << 29) == "1.5 GiB" && InspectRenderer.bytes(1 << 30) == "1 GiB")
+    #expect(InspectRenderer.size(miB: 512) == "512 MiB" && InspectRenderer.size(miB: 6144) == "6 GiB")
+    #expect(InspectRenderer.time("not a time", zone: utc) == "not a time")
+    #expect(InspectRenderer.time("2026-10-13T08:26:15Z", zone: TimeZone(identifier: "Asia/Tokyo")!) == "2026-10-13 17:26:15 JST")
+    #expect(InspectRenderer.labeled(title: "t", [("empty", [])]) == ["t", "  empty      none"])
+}

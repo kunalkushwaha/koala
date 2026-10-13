@@ -60,8 +60,9 @@ def main():
     require(("tcp", "::1", "loopback") in by and ("tcp", "0.0.0.0", "lan") in by
             and ("udp", "127.0.0.1", "loopback") in by, f"every requested exposure is present: {sorted(by)}")
     human = text(cli / "inspect-running-1-human.out")
-    require("attached: true" in human and f"published: tcp 127.0.0.1:{fixed} -> 8080 (loopback)" in human
-            and "published: tcp [::1]:" in human and "(lan)" in human and "published: udp 127.0.0.1:" in human,
+    # W12: the human view's listener lines, as InspectRendererTests pins them.
+    require("not listening" not in human and f"127.0.0.1:{fixed} -> 8080/tcp (loopback)" in human
+            and "[::1]:" in human and "/tcp (lan)" in human and "/udp (loopback)" in human,
             "the human inspect view lists every listener")
 
     # AC1: reachability of real guest services.
@@ -129,7 +130,7 @@ def main():
     degraded = inspect("inspect-after-helper")
     require(degraded["observedState"] == "Degraded" and degraded["network"]["attached"] is False
             and degraded["network"]["published"] == [], f"helper loss: Degraded, nothing published: {degraded['network']}")
-    require("attached: false" in text(cli / "inspect-after-helper-human.out"), "the human view shows the detachment")
+    require(", not listening" in text(cli / "inspect-after-helper-human.out"), "the human view shows the detachment")
     require(pids("helpers-after-manager-kill.txt") == [], "manager SIGKILL ends the helper (lifecycle EOF)")
     recovered = inspect("inspect-after-manager")
     require(recovered["observedState"] == "Degraded" and recovered["network"]["attached"] is False

@@ -283,6 +283,16 @@ gx config-owner 'stat -c "%U %G %a" /opt/data/config.yaml'
 kcase stop-1 -- stop hermes --wait --timeout 300
 kcase start-2 -- start hermes --wait --timeout 600
 health health-2
+# W12: the readable views, from the real manager.
+kcase inspect-human-running -- inspect hermes
+kcase stats-human -- stats hermes
+kcase credential-inspect-human -- credential inspect "$ACCOUNT"
+kcase system-info -- system info
+kcase exec-result -- exec --result-file "$EVIDENCE/cases/exec-result.json" hermes -- /bin/true
+EXECUTION="$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("executionId", ""))
+except (OSError, ValueError): print("")' "$EVIDENCE/cases/exec-result.json")"
+kcase execution-inspect-human -- execution inspect "${EXECUTION:-missing}"
 
 # --- Internet off: no direct way out (AC3).
 gx internet-off "ns=\$(sed -n 's/^nameserver //p' /etc/resolv.conf | head -1); echo nameserver=\$ns; \
@@ -330,6 +340,7 @@ kcase stop-online -- stop hermes --wait --timeout 300
 kcase update-back -- update hermes -f "$RUN/hermes.json" --wait
 kcase policy-disable -- policy disable "$POLICY"
 kcase start-disabled -- start hermes --wait --timeout 300
+kcase inspect-human-failed -- inspect hermes
 kcase policy-enable -- policy enable "$POLICY"
 kcase stop-final -- stop hermes --wait --timeout 300
 kcase inspect-final -- inspect hermes --json

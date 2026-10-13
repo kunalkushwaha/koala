@@ -116,9 +116,7 @@ extension Runner {
     func secretInspect() async throws -> Int32 {
         let metadata = try await client.secret(name: command.arguments[0])
         if command.json { emit(jsonText(metadata)); return 0 }
-        for key in ["name", "version", "byteCount", "updatedAt"] {
-            emit("\(key): \(TerminalText.escape("\(metadata[key] ?? "-")"))")
-        }
+        InspectRenderer.secret(metadata).forEach(emit)
         return 0
     }
 
@@ -150,8 +148,7 @@ extension Runner {
     func credentialInspect() async throws -> Int32 {
         let reply = try await client.credential(name: command.arguments[0])
         if command.json { emit(jsonText(reply)); return 0 }
-        emit("name: \(TerminalText.escape("\(reply["name"] ?? "-")"))")
-        emit("exists: \(reply["exists"] ?? "-")")
+        InspectRenderer.credential(reply).forEach(emit)
         return 0
     }
 

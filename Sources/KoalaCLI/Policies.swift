@@ -198,13 +198,7 @@ extension Runner {
         if let template = policy.template, let current = PolicyTemplate.builtIn[template.name], current.version > template.version {
             state += "; \(template.name) v\(current.version) is available: koala policy upgrade \(name)"
         }
-        emit(TerminalText.escape(name))
-        for (label, lines) in policy.describe() + [(label: "state", lines: [state])] {
-            for (index, line) in lines.enumerated() {
-                let column = index == 0 ? label : ""
-                emit("  " + column.padding(toLength: 11, withPad: " ", startingAt: 0) + TerminalText.escape(line))
-            }
-        }
+        InspectRenderer.labeled(title: name, policy.describe() + [(label: "state", lines: [state])]).forEach(emit)
         return 0
     }
 

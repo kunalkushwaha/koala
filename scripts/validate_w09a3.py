@@ -61,7 +61,9 @@ def main():
     first = json.loads(text("inspect-1.out") or "{}")
     require(code("inspect-1") == "0" and set(first) == {"name", "version", "updatedAt", "byteCount"},
             f"inspect shows metadata only: {first}")
-    require("version: " in text("inspect-human.out") and "byteCount: 51" in text("inspect-human.out"), "the human inspect view")
+    # W12: the readable secret view, as InspectRendererTests pins it.
+    require("  version    " in text("inspect-human.out") and "51 bytes, never shown" in text("inspect-human.out"),
+            "the human inspect view")
     typed = driven("set-prompt")
     require(typed.get("typed") and typed.get("exit") == 0 and "secret build-token version" in typed.get("terminal", ""),
             f"secret set through the no-echo prompt: {typed.get('terminal', '')[-200:]}")

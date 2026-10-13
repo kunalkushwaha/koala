@@ -164,19 +164,3 @@ private func client(_ socket: URL, timeout: Int64 = 2_000) -> KoalaClient {
     #expect(KoalaPaths.defaultSocket.path.hasSuffix("/koala/manager.sock"))
 }
 
-@Test func inspectRendersPublishedListenersSafely() {
-    let lines = InspectRenderer.networkLines([
-        "attached": true,
-        "published": [
-            ["protocol": "tcp", "scope": "loopback", "hostAddress": "127.0.0.1", "hostPort": 54321, "guestPort": 8080],
-            ["protocol": "udp", "scope": "loopback", "hostAddress": "::1", "hostPort": 5353, "guestPort": 53],
-            ["protocol": "tcp\u{1b}[2J", "scope": "lan", "hostAddress": "0.0.0.0", "hostPort": 80, "guestPort": 80],
-        ],
-    ] as [String: Any])
-    #expect(lines[0] == "attached: true")
-    #expect(lines[1] == "published: tcp 127.0.0.1:54321 -> 8080 (loopback)")
-    #expect(lines[2] == "published: udp [::1]:5353 -> 53 (loopback)")
-    #expect(!lines[3].contains("\u{1b}"), "untrusted text cannot drive the terminal")
-    #expect(InspectRenderer.networkLines(["attached": false, "published": []] as [String: Any]) == ["attached: false"])
-    #expect(InspectRenderer.networkLines(nil).isEmpty)
-}

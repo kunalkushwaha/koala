@@ -88,21 +88,6 @@ public enum EventRenderer {
     }
 }
 
-/// S01B2B: the human `koala inspect` network lines. Every value is escaped;
-/// a listener is shown only while the VM's session is attached.
-public enum InspectRenderer {
-    public static func networkLines(_ value: Any?) -> [String] {
-        guard let network = value as? [String: Any] else { return [] }
-        var lines = ["attached: \((network["attached"] as? Bool) == true)"]
-        for case let entry as [String: Any] in network["published"] as? [Any] ?? [] {
-            func text(_ key: String) -> String { TerminalText.escape("\(entry[key] ?? "-")") }
-            let host = text("hostAddress").contains(":") ? "[\(text("hostAddress"))]" : text("hostAddress")
-            lines.append("published: \(text("protocol")) \(host):\(text("hostPort")) -> \(text("guestPort")) (\(text("scope")))")
-        }
-        return lines
-    }
-}
-
 public enum FlagSpec {
     /// The VM spec described by `create` flags (validated by the caller).
     public static func make(_ command: ParsedCommand) throws -> [String: Any] {

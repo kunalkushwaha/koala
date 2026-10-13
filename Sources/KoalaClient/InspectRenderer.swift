@@ -1,0 +1,254 @@
+import Foundation
+
+/// W12: the human views of `inspect`, `stats`, `execution inspect`, `secret
+/// inspect`, `credential inspect`, `system info` and `policy inspect`: a
+/// title, then aligned labels and values. Every value is escaped; `--json`
+/// is the machine form.
+public enum InspectRenderer {
+    public typealias Entry = (label: String, lines: [String])
+
+    /// Labels are at most 10 characters; an empty entry reads "none".
+    public static func labeled(title: String, _ entries: [Entry]) -> [String] {
+        var out = [TerminalText.escape(title)]
+        for entry in entries {
+            for (index, line) in (entry.lines.isEmpty ? ["none"] : entry.lines).enumerated() {
+                out.append("  " + (index == 0 ? entry.label : "").padding(toLength: 11, withPad: " ", startingAt: 0)
+                           + TerminalText.escape(line))
+            }
+        }
+        return out
+    }
+
+    // MARK: koala inspect VM
+
+    public static func vm(_ vm: [String: Any], zone: TimeZone = .current) -> [String] {
+        let spec = vm["spec"] as? [String: Any] ?? [:]
+        var entries: [Entry] = []
+        var state = text(vm["observedState"]) ?? "-"
+        if state == "Failed", let failure = vm["lastFailure"] as? [String: Any] {
+            state += ": " + (text(failure["code"]) ?? "unknown")
+            if let reason = text(failure["reason"]) { state += " (\(reason))" }
+            if let at = time(failure["at"], zone: zone) { state += " at \(at)" }
+        }
+        if let run = text(vm["currentRunId"]) { state += ", run \(run)" }
+        entries.append(("state", [state]))
+        entries.append(("mode", ["\(text(spec["mode"]) ?? text(vm["mode"]) ?? "-"), \(text(spec["profile"]) ?? "default") profile"]))
+        if let image = spec["image"] as? [String: Any] {
+            var lines = [(text(image["kind"]) == "catalog" ? "catalog " : "") + (text(image["reference"]) ?? "-")]
+            if let digest = text(image["digest"]) {
+                let platform = (text(image["platform"]) ?? "").split(separator: "/").last.map(String.init) ?? ""
+                lines.append("\(platform.isEmpty ? "" : platform + " ")digest \(short(digest))")
+            }
+            entries.append(("image", lines))
+        }
+        if let resources = spec["resources"] as? [String: Any] {
+            let cpus = int(resources["vcpus"]) ?? 0
+            entries.append(("resources", ["\(cpus) vCPU\(cpus == 1 ? "" : "s"), "
+                                          + "\(size(miB: int(resources["memoryMiB"]) ?? 0)) memory, "
+                                          + "\(size(miB: int(resources["diskMiB"]) ?? 0)) disk"]))
+        }
+        let process = spec["process"] as? [String: Any] ?? [:]
+        let entrypoint = process["entrypoint"] as? [String], arguments = process["arguments"] as? [String]
+        switch (entrypoint, arguments) {
+        case (nil, nil): entries.append(("command", ["the image's"]))
+        case (nil, let arguments?): entries.append(("command", ["the image's entrypoint, with: " + quote(arguments)]))
+        case (let entrypoint?, let arguments): entries.append(("command", [quote(entrypoint + (arguments ?? []))]))
+        }
+        entries.append(("user", [text(process["user"]) ?? "the image's"]))
+        if let directory = text(process["workingDirectory"]) { entries.append(("workdir", [directory])) }
+        if let seconds = int(process["timeoutSeconds"]) { entries.append(("timeout", ["\(seconds) s"])) }
+        if let environment = process["environment"] as? [String: Any], !environment.isEmpty {
+            entries.append(("env", environment.keys.sorted().map { "\($0)=\(text(environment[$0]) ?? "")" }))
+        }
+        let network = spec["network"] as? [String: Any] ?? [:]
+        entries.append(("internet", [(network["internet"] as? Bool) == false ? "off" : "on"]))
+        entries.append(("grants", (network["allow"] as? [[String: Any]] ?? []).map(grant)))
+        let live = vm["network"] as? [String: Any] ?? [:]
+        if let error = live["policyError"] as? [String: Any] {
+            entries.append(("network", ["refused: \(text(error["pointer"]) ?? "-"): \(text(error["reason"]) ?? "-")"]))
+        }
+        let aliases = (live["aliases"] as? [[String: Any]] ?? []).map {
+            "\(text($0["name"]) ?? "-") -> \(text($0["finalAddress"]) ?? "-")"
+        }
+        if !aliases.isEmpty { entries.append(("names", aliases)) }
+        if live["attached"] as? Bool == true {
+            entries.append(("published", (live["published"] as? [[String: Any]] ?? []).map { listener($0) }))
+        } else {
+            entries.append(("published", (network["publish"] as? [[String: Any]] ?? []).map { listener($0) + ", not listening" }))
+        }
+        entries.append(("volumes", (spec["volumes"] as? [[String: Any]] ?? []).map {
+            "\(text($0["name"]) ?? "-") at \(text($0["destination"]) ?? "-"), \(access($0["readOnly"]))"
+        }))
+        entries.append(("shares", (spec["shares"] as? [[String: Any]] ?? []).map {
+            "\(text($0["source"]) ?? "-") at \(text($0["destination"]) ?? "-"), \(access($0["readOnly"]))"
+        }))
+        entries.append(("secrets", (spec["secrets"] as? [[String: Any]] ?? []).map { secret in
+            let name = text(secret["name"]) ?? "-"
+            if let variable = text(secret["variable"]) { return "\(name) as $\(variable)" }
+            return "\(name) as the file \(text(secret["destination"]) ?? "-")" + (text(secret["mode"]).map { ", mode \($0)" } ?? "")
+        }))
+        var run: [String] = []
+        if let id = text(vm["currentRunId"]) { run.append(id) }
+        if let execution = text(vm["primaryExecutionId"]) { run.append("primary execution \(execution)") }
+        entries.append(("run", run))
+        entries.append(("spec", ["generation \(text(vm["specGeneration"]) ?? "-"); cleanup: \(text(vm["cleanupPolicy"]) ?? "-")"]))
+        return labeled(title: "\(text(vm["name"]) ?? "-") (\(text(vm["id"]) ?? "-"))", entries)
+    }
+
+    static func grant(_ grant: [String: Any]) -> String {
+        let kind = text(grant["kind"]) ?? "-"
+        let ports = (grant["ports"] as? [Any] ?? []).compactMap(text).joined(separator: ",")
+        let protocolName = text(grant["protocol"]) ?? "tcp"
+        switch kind {
+        case "broker":
+            let name = text(grant["name"]) ?? "-"
+            let limitObject = grant["limits"] as? [String: Any] ?? [:]
+            let limits = limitObject.keys.sorted().map { "\($0) \(text(limitObject[$0]) ?? "-")" }
+            return "broker \(name) -> policy \(text(grant["policy"]) ?? "-") (\(name).broker.koala.internal)"
+                + (limits.isEmpty ? "" : ", limits: " + limits.joined(separator: ", "))
+        case "host-service": return "host-service \(text(grant["address"]) ?? "-"):\(ports)/\(protocolName)"
+        case "lan": return "lan \(text(grant["cidr"]) ?? "-"):\(ports)/\(protocolName)"
+        default: return kind
+        }
+    }
+
+    static func listener(_ entry: [String: Any]) -> String {
+        let address = text(entry["hostAddress"]) ?? "127.0.0.1"
+        let host = address.contains(":") ? "[\(address)]" : address
+        return "\(host):\(text(entry["hostPort"]) ?? "-") -> \(text(entry["guestPort"]) ?? "-")/\(text(entry["protocol"]) ?? "tcp")"
+            + " (\(text(entry["scope"]) ?? "loopback"))"
+    }
+
+    // MARK: koala stats VM
+
+    public static func stats(_ view: [String: Any], zone: TimeZone = .current) -> [String] {
+        var entries: [Entry] = []
+        var state = text(view["observedState"]) ?? "-"
+        if let run = text(view["currentRunId"]) { state += ", run \(run)" }
+        entries.append(("state", [state]))
+        let source = text(view["provenance"]) == "manager-reservations" ? "reserved by the manager"
+            : "source: \(text(view["provenance"]) ?? "-")"
+        if let host = view["host"] as? [String: Any] {
+            if let started = time(host["startedAt"], zone: zone) { entries.append(("started", [started])) }
+            entries.append(("memory", ["\(bytes(int64(host["guestMemoryBytes"]))) for the guest, plus "
+                                       + "\(bytes(int64(host["hostOverheadBytes"]))) host overhead, \(source)"]))
+            entries.append(("disk", ["\(bytes(int64(host["diskGrowthBytes"]))) for growth, \(source)"]))
+        } else {
+            entries.append(("memory", ["none (no live run)"]))
+        }
+        let guest = view["guest"] as? [String: Any] ?? [:]
+        entries.append(("guest", [guest["available"] as? Bool == true ? "available"
+                                  : "no figures from inside the guest (\(text(guest["reason"]) ?? "-"))"]))
+        if let sampled = time(view["sampledAt"], zone: zone) { entries.append(("sampled", [sampled])) }
+        return labeled(title: "\(text(view["name"]) ?? "-") (\(text(view["vmId"]) ?? "-"))", entries)
+    }
+
+    // MARK: koala execution inspect
+
+    public static func execution(_ view: [String: Any], zone: TimeZone = .current) -> [String] {
+        var entries: [Entry] = []
+        let state = text(view["state"]) ?? "-"
+        var described = state
+        if let code = int(view["exitCode"]) { described = "exited with code \(code)" }
+        else if let signal = int(view["signal"]) { described = "killed by signal \(signal)" }
+        else if let reason = text(view["reason"]) { described = "\(state.lowercased()): \(reason)" }
+        else { described = state.lowercased() }
+        entries.append(("state", [described]))
+        entries.append(("vm", ["\(text(view["vmId"]) ?? "-"), run \(text(view["runId"]) ?? "-")"]))
+        entries.append(("kind", [text(view["kind"]) ?? "-"]))
+        if let started = time(view["startedAt"], zone: zone) { entries.append(("started", [started])) }
+        if let finished = time(view["finishedAt"], zone: zone) {
+            let seconds = date(view["finishedAt"]).flatMap { end in date(view["startedAt"]).map { end.timeIntervalSince($0) } }
+            entries.append(("finished", [finished + (seconds.map { String(format: " (after %.1f s)", $0) } ?? "")]))
+        }
+        if let deadline = time(view["deadlineAt"], zone: zone) { entries.append(("deadline", [deadline])) }
+        entries.append(("logs", [view["logsTruncated"] as? Bool == true ? "truncated" : "complete"]))
+        return labeled(title: "execution \(text(view["executionId"]) ?? "-")", entries)
+    }
+
+    // MARK: secrets, credentials, system info
+
+    public static func secret(_ metadata: [String: Any], zone: TimeZone = .current) -> [String] {
+        var entries: [Entry] = [("value", ["\(bytes(int64(metadata["byteCount"]))), never shown"]),
+                                ("version", [text(metadata["version"]) ?? "-"])]
+        if let updated = time(metadata["updatedAt"], zone: zone) { entries.append(("updated", [updated])) }
+        return labeled(title: text(metadata["name"]) ?? "-", entries)
+    }
+
+    public static func credential(_ reply: [String: Any]) -> [String] {
+        labeled(title: text(reply["name"]) ?? "-", [("stored", [reply["exists"] as? Bool == true
+            ? "yes, in your login keychain for the broker; never shown" : "no"])])
+    }
+
+    public static func systemInfo(_ report: [String: Any]) -> [String] {
+        let installation = report["installation"] as? [String: Any] ?? [:]
+        let manager = report["manager"] as? [String: Any]
+        return labeled(title: "koala", [
+            ("install", [installation["verified"] as? Bool == true
+                ? "verified, \(text(installation["executable"]) ?? "-")"
+                : "unverified (\(text(installation["reason"]) ?? "-"))"]),
+            ("manager", [manager.map { "running, build \(text($0["serverBuild"]) ?? "-")" } ?? "not reachable"]),
+        ])
+    }
+
+    // MARK: Formatting
+
+    static func text(_ value: Any?) -> String? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
+        return "\(value)"
+    }
+
+    static func int(_ value: Any?) -> Int? { (value as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue } }
+    static func int64(_ value: Any?) -> Int64 { (value as? NSNumber)?.int64Value ?? 0 }
+
+    static func access(_ readOnly: Any?) -> String { (readOnly as? Bool) == false ? "read-write" : "read-only" }
+
+    /// `sha256:` and the first 12 hex digits.
+    static func short(_ digest: String) -> String {
+        guard digest.hasPrefix("sha256:"), digest.count > 19 else { return digest }
+        return String(digest.prefix(19)) + "…"
+    }
+
+    public static func size(miB: Int) -> String { miB > 0 && miB % 1024 == 0 ? "\(miB / 1024) GiB" : "\(miB) MiB" }
+
+    public static func bytes(_ count: Int64) -> String {
+        let kib: Int64 = 1024, mib = kib * 1024, gib = mib * 1024
+        switch count {
+        case ..<kib: return count == 1 ? "1 byte" : "\(count) bytes"
+        case ..<mib: return count % kib == 0 ? "\(count / kib) KiB" : String(format: "%.1f KiB", Double(count) / Double(kib))
+        case ..<gib: return count % mib == 0 ? "\(count / mib) MiB" : String(format: "%.1f MiB", Double(count) / Double(mib))
+        default: return count % gib == 0 ? "\(count / gib) GiB" : String(format: "%.1f GiB", Double(count) / Double(gib))
+        }
+    }
+
+    static func date(_ value: Any?) -> Date? {
+        guard let string = text(value) else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: string) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: string)
+    }
+
+    /// Local time with the zone's abbreviation; an unparseable value as is.
+    static func time(_ value: Any?, zone: TimeZone) -> String? {
+        guard let string = text(value) else { return nil }
+        guard let date = date(value) else { return string }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date) + " " + (zone.abbreviation(for: date) ?? zone.identifier)
+    }
+
+    /// Shell-style quoting, so arguments with spaces stay distinguishable.
+    static func quote(_ words: [String]) -> String {
+        words.map { word in
+            let plain = !word.isEmpty && word.unicodeScalars.allSatisfy {
+                CharacterSet.alphanumerics.contains($0) || "._/:=@%+,-".unicodeScalars.contains($0)
+            }
+            return plain ? word : "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }.joined(separator: " ")
+    }
+}

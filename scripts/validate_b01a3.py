@@ -254,6 +254,30 @@ check(all(re.fullmatch(r"http=4\d\d", v) for v in refused.values()),
 check(not any(r.get("model") == "other-model" or r.get("path") != "/v1/chat/completions" and r.get("method") == "POST"
               for r in upstream), "AC3 no refused request reached the upstream")
 
+# --- W12: the readable views, from the real manager.
+hostport = str((spec.get("network", {}).get("publish") or [{}])[0].get("hostPort", ""))
+running = read("cases", "inspect-human-running.out")
+check(ok("inspect-human-running") and all(text in running for text in (
+          "  state      Running, run ", "  mode       service, lean profile", "  resources  2 vCPUs, 2 GiB memory, 6 GiB disk",
+          "  command    the image's entrypoint, with: gateway run", "  env        API_SERVER_ENABLED=true",
+          "  internet   off", "  grants     broker openai -> policy hermes-openai (openai.broker.koala.internal)",
+          f"  published  127.0.0.1:{hostport} -> 8642/tcp (loopback)", "  volumes    hermes-data at /opt/data, read-write",
+          "  shares     none", "  secrets    none")) and "not listening" not in running,
+      "W12 `inspect` of the running VM shows every section, with its live listener", running[:900])
+failed_view = read("cases", "inspect-human-failed.out")
+check(ok("inspect-human-failed") and "  state      Failed: GRANT_REQUIRED at " in failed_view and ", not listening" in failed_view,
+      "W12 `inspect` of the Failed VM names the failure and its time", failed_view[:400])
+stats_view = read("cases", "stats-human.out")
+check(ok("stats-human") and "  state      Running, run " in stats_view and "2 GiB for the guest, plus " in stats_view
+      and "reserved by the manager" in stats_view, "W12 `stats` reads as reservations with units", stats_view)
+execution_view = read("cases", "execution-inspect-human.out")
+check(ok("execution-inspect-human") and "  state      exited with code 0" in execution_view
+      and "  logs       complete" in execution_view, "W12 `execution inspect` reads as a sentence", execution_view)
+check("  stored     yes, in your login keychain for the broker; never shown" in read("cases", "credential-inspect-human.out"),
+      "W12 `credential inspect` says where the key is", read("cases", "credential-inspect-human.out"))
+check(ok("system-info") and "  manager    running, build " in read("cases", "system-info.out"),
+      "W12 `system info` uses the layout", read("cases", "system-info.out"))
+
 # --- AC5: the page's other paths and commands.
 check(ok("policy-status") and ok("logs"), "the page's `koala policy status` and `koala logs hermes` work")
 logs = case("logs")[1]

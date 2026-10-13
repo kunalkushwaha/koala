@@ -84,7 +84,8 @@ def main():
     require(live["host"]["guestMemoryBytes"] == 512 << 20 and live["host"]["mode"] == "environment"
             and live["currentRunId"] and live["sampledAt"], f"stats during the run report the admitted reservations: {live}")
     human = text("stats-human.out")
-    require("host.guestMemoryBytes: 536870912" in human and "guest: unavailable" in human, f"the human stats view: {human}")
+    # W12: the readable stats view, as InspectRendererTests pins it.
+    require("512 MiB for the guest" in human and "no figures from inside the guest" in human, f"the human stats view: {human}")
     require(js("stats-after")["host"] is None, "stats after stop: no host data")
     require(code("httpd") in ("130",), f"the attached httpd exec was cancelled by Ctrl-C: {code('httpd')}")
     require(text("workers-final.txt").split() == [], "no worker remains")

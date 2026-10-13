@@ -147,12 +147,35 @@ What these numbers mean for your Mac is explained in
 
 ```sh
 koala list                    # all VMs: ID, name, mode, state, spec generation
-koala inspect VM              # summary, network state and published ports
-koala inspect --json VM       # everything, including the resolved spec
+koala inspect VM              # the VM in words: state, image, command, network, storage
+koala inspect --json VM       # everything, as JSON
 koala start VM --wait
 koala stop VM --wait          # returns once the VM has really stopped
 koala rm VM --wait            # removes a stopped VM; named volumes are kept
 koala stats VM                # the memory and disk the manager reserved for it
+```
+
+For example, a service VM that failed to start:
+
+```text
+hermes (8f6d5663-ce25-473e-be8f-3f568c385aa2)
+  state      Failed: GRANT_REQUIRED at 2026-10-13 17:26:15 JST
+  mode       service, lean profile
+  image      docker.io/nousresearch/hermes-agent:latest
+             arm64 digest sha256:1697e5df232a…
+  resources  2 vCPUs, 2 GiB memory, 6 GiB disk
+  command    the image's entrypoint, with: gateway run
+  user       the image's
+  env        API_SERVER_ENABLED=true
+             API_SERVER_HOST=0.0.0.0
+  internet   off
+  grants     broker openai -> policy hermes-openai (openai.broker.koala.internal)
+  published  127.0.0.1:8642 -> 8642/tcp (loopback), not listening
+  volumes    hermes-data at /opt/data, read-write
+  shares     none
+  secrets    none
+  run        none
+  spec       generation 3; cleanup: retain
 ```
 
 ![VM states, from Creating to Deleted, and the commands that move a VM between them](images/vm-states.svg)

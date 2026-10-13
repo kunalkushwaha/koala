@@ -247,3 +247,34 @@ private extension FileHandle {
     #expect(try StateStore.bundledMigrationData(version: 11) == Data(
         contentsOf: repository.appendingPathComponent("docs/contracts/state-v11.sql")))
 }
+
+// W10E: a drain reads what ticks had not committed, once, and fails closed.
+@Test func serialDrainReadsTheRestOnceAndFailsClosed() async throws {
+    let w = try World(); defer { w.remove() }
+    try await w.live("vm-a", "run-a")
+    let spool = try await w.open()
+    let serial = w.root.appendingPathComponent("serial.log")
+    final class Box: @unchecked Sendable { var url: URL; init(_ url: URL) { self.url = url } }
+    let box = Box(serial)
+    let ingestor = SerialLogIngestor(store: w.store, spool: spool, maximumBytesPerTick: 1_000) { _ in box.url }
+    let boot = Data((0..<5_500).map { UInt8($0 % 251) })
+    FileManager.default.createFile(atPath: serial.path, contents: boot.prefix(1_500))
+    #expect(try await ingestor.tick() == 1_000)
+    try FileHandle(forWritingTo: serial).seekToEndAndWrite(boot.suffix(4_000))
+    #expect(try await ingestor.drain(runID: "run-a") == 4_500)   // the rest, in tick-sized reads
+    #expect(try await ingestor.drain(runID: "run-a") == 0)       // nothing twice
+    await spool.flush()
+    let stream = try #require(try await w.store.logStreams(runID: "run-a").first)
+    let bytes = try await content(spool, stream.id).compactMap {
+        if case .record(_, _, let data) = $0 { data } else { nil }
+    }.reduce(Data(), +)
+    #expect(bytes == boot)
+    // A symlink is never followed by a drain either.
+    let target = w.root.appendingPathComponent("elsewhere.log")
+    FileManager.default.createFile(atPath: target.path, contents: Data(repeating: 7, count: 9_000))
+    let link = w.root.appendingPathComponent("link.log")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+    box.url = link
+    #expect(try await ingestor.drain(runID: "run-a") == 0)
+    #expect(await ingestor.anomalies == 1)
+}

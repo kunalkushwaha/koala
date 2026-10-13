@@ -255,9 +255,12 @@ struct Manager {
             store: state, spool: spool, opener: LifecycleExecutionStreamOpener(lifecycle: lifecycle))
         await lifecycle.installOutputDrainer(executionLogs)
         let runtimeRoot = url(c.runtimeRoot)
-        let serialLogs = SerialLogIngestor(store: state, spool: spool) { item in
-            (try? RuntimeLayout(root: runtimeRoot, runID: item.run.id))?.serial
+        let serialLogs = SerialLogIngestor(store: state, spool: spool) { runID in
+            (try? RuntimeLayout(root: runtimeRoot, runID: runID))?.serial
         }
+        // W10E: a terminated run's console is read to the end, so a run that
+        // never reached Running still has its serial log.
+        await lifecycle.installRunFinalizer { runID in _ = try? await serialLogs.drain(runID: runID) }
         let projector = AuditProjector(store: state, retention: spool.policy.auditRetention)
         Task.detached {
             var ticks = 0

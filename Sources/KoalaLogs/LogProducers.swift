@@ -13,20 +13,23 @@ func liveRuns(_ store: StateStore) async throws -> [RecoveryRunSnapshot] {
     }
 }
 
-/// Tails each live run's `serial.log` into its `serial` stream, using the
-/// file offset as the source cursor.
+/// Tails each unterminated run's `serial.log` into its `serial` stream, using
+/// the file offset as the source cursor. W10E: from `Starting` to
+/// `Stopping`, and `drain(runID:)` reads the rest when a run terminates.
 public actor SerialLogIngestor {
     private let store: StateStore
     private let spool: LogSpool
-    private let serialPath: @Sendable (RecoveryRunSnapshot) -> URL?
+    private let serialPath: @Sendable (String) -> URL?
     private let maximumBytesPerTick: Int
     /// The highest offset offered by this process, per stream.
     private var offered: [String: Int64] = [:]
     public private(set) var anomalies = 0
+    public static let maximumDrainBytes = 16 << 20
 
+    /// `serialPath` maps a run ID to its `serial.log`.
     public init(store: StateStore, spool: LogSpool,
                 maximumBytesPerTick: Int = 256 << 10,
-                serialPath: @escaping @Sendable (RecoveryRunSnapshot) -> URL?) {
+                serialPath: @escaping @Sendable (String) -> URL?) {
         self.store = store; self.spool = spool; self.serialPath = serialPath
         self.maximumBytesPerTick = max(1, maximumBytesPerTick)
     }
@@ -35,32 +38,50 @@ public actor SerialLogIngestor {
     @discardableResult
     public func tick() async throws -> Int {
         var total = 0
-        for item in try await liveRuns(store) {
-            guard let url = serialPath(item) else { continue }
-            let stream = try await spool.createStream(
-                vmID: item.vm.id, runID: item.run.id, executionID: nil, channel: .serial)
-            let offset = max(stream.sourceCursor, offered[stream.id] ?? 0)
-            guard let (bytes, size) = read(url, from: offset, limit: maximumBytesPerTick) else {
-                continue
-            }
-            // The worker's mirror only grows. A shorter file is not this
-            // run's console: stop rather than guess.
-            guard size >= offset else { anomalies += 1; continue }
-            guard !bytes.isEmpty else { continue }
-            // One record per cursor: a piece commits together with the
-            // offset it reaches, so a crash cannot leave bytes committed
-            // behind an older cursor.
-            var position = offset
-            for start in stride(from: 0, to: bytes.count, by: LogRecordCodec.maximumPayloadBytes) {
-                let piece = bytes.subdata(in: (bytes.startIndex + start)..<(bytes.startIndex + min(
-                    bytes.count, start + LogRecordCodec.maximumPayloadBytes)))
-                position += Int64(piece.count)
-                spool.offer(streamID: stream.id, bytes: piece, sourceCursor: position)
-            }
-            offered[stream.id] = position
-            total += bytes.count
+        for item in try await store.recoveryInventory()
+        where [.starting, .running, .degraded, .stopping].contains(item.vm.observedState) {
+            total += try await ingest(vmID: item.vm.id, runID: item.run.id)
         }
         return total
+    }
+
+    /// W10E: everything the run's `serial.log` holds beyond what is
+    /// committed, for a run that has just terminated (whatever its state).
+    @discardableResult
+    public func drain(runID: String) async throws -> Int {
+        let vmID = try await store.run(id: runID).vmID
+        var total = 0
+        while total < Self.maximumDrainBytes {
+            let read = try await ingest(vmID: vmID, runID: runID)
+            if read == 0 { break }
+            total += read
+        }
+        return total
+    }
+
+    /// One read of up to `maximumBytesPerTick` from the stream's cursor.
+    private func ingest(vmID: String, runID: String) async throws -> Int {
+        guard let url = serialPath(runID) else { return 0 }
+        let stream = try await spool.createStream(
+            vmID: vmID, runID: runID, executionID: nil, channel: .serial)
+        let offset = max(stream.sourceCursor, offered[stream.id] ?? 0)
+        guard let (bytes, size) = read(url, from: offset, limit: maximumBytesPerTick) else { return 0 }
+        // The worker's mirror only grows. A shorter file is not this
+        // run's console: stop rather than guess.
+        guard size >= offset else { anomalies += 1; return 0 }
+        guard !bytes.isEmpty else { return 0 }
+        // One record per cursor: a piece commits together with the
+        // offset it reaches, so a crash cannot leave bytes committed
+        // behind an older cursor.
+        var position = offset
+        for start in stride(from: 0, to: bytes.count, by: LogRecordCodec.maximumPayloadBytes) {
+            let piece = bytes.subdata(in: (bytes.startIndex + start)..<(bytes.startIndex + min(
+                bytes.count, start + LogRecordCodec.maximumPayloadBytes)))
+            position += Int64(piece.count)
+            spool.offer(streamID: stream.id, bytes: piece, sourceCursor: position)
+        }
+        offered[stream.id] = position
+        return bytes.count
     }
 
     private func read(_ url: URL, from offset: Int64, limit: Int) -> (Data, Int64)? {

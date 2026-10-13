@@ -1307,3 +1307,24 @@ private func terminationEvidence(root: URL, runID: String) -> String {
             runID: "run-net-record", policyDigest: "md5:x", publishedJSON: "[]", attachedAt: fixedTime))
     }
 }
+
+// W10E: each confirmed termination runs the finalizer once; an unknown one does not.
+@Test func confirmedTerminationsRunTheFinalizerOnce() async throws {
+    let value = try await context("finalizer", status: .degraded)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    final class Calls: @unchecked Sendable {
+        private let lock = NSLock(); private var ids: [String] = []
+        func add(_ id: String) { lock.withLock { ids.append(id) } }
+        var all: [String] { lock.withLock { ids } }
+    }
+    let calls = Calls()
+    await value.manager.installRunFinalizer { calls.add($0) }
+    let uncertain = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("finalizer"), expectedFilesystemDevice: 7))
+    #expect(uncertain.observedState == .terminationUnknown)
+    #expect(calls.all.isEmpty)
+    let stopped = try await value.manager.stop(ManagerStopRequest(
+        vmID: "finalizer", runID: "run-finalizer", operationID: "stop-finalizer"))
+    #expect(stopped.observedState == .stopped)
+    #expect(calls.all == ["run-finalizer"])
+}

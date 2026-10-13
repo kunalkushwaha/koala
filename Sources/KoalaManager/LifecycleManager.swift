@@ -25,6 +25,7 @@ public actor LifecycleManager {
     /// blocks new ones and waits briefly for current ones (W08A3).
     private var readers: [String: Int] = [:]
     private var outputDrainer: (any TerminalOutputDraining)?
+    private var runFinalizer: (@Sendable (String) async -> Void)?
     private var monitoredPrimaryRuns: Set<String> = []
     /// Recovered runs still booting or stopping, resumed after `recover()`.
     private var interrupted: [RecoveryRunSnapshot] = []
@@ -223,6 +224,11 @@ public actor LifecycleManager {
 
     public func installOutputDrainer(_ drainer: any TerminalOutputDraining) {
         outputDrainer = drainer
+    }
+
+    /// W10E: called with the run ID after each confirmed termination.
+    public func installRunFinalizer(_ finalizer: @escaping @Sendable (String) async -> Void) {
+        runFinalizer = finalizer
     }
 
     public func withReadyWorker<T: Sendable>(
@@ -767,6 +773,7 @@ public actor LifecycleManager {
             markNonterminalExecutionsLost:
                 confirmedLoss || markNonterminalExecutionsLost,
             failureReason: failureReason)
+        await runFinalizer?(run.id)
         // Termination is durably confirmed; the run's scratch clones and its
         // network session (and so every published listener) are unused.
         await runtime.releaseRunScratch(runID: run.id)

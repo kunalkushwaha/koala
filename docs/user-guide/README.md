@@ -89,7 +89,8 @@ Crash and endurance qualification, planned for release, is not finished yet
 ### Examples
 
 - [Run the Hermes agent](example-hermes.md): an AI agent's gateway from its
-  official image, as a service VM with its data on a volume.
+  official image, as a service VM with internet off, its model key on your
+  Mac, and its data on a volume.
 
 <!-- source-only -->
 Worked end-to-end examples, each run by a test harness against the real

@@ -84,6 +84,9 @@ limits, but it can't steal the key.
    koala exec agent -- sh -c 'echo $OPENAI_BASE_URL'
    ```
 
+Some agents also need their own settings. For a complete example, see
+[Example: run the Hermes agent](example-hermes.md).
+
 ## What a policy controls
 
 - **One service,** in `upstream.origin`. HTTPS only, except `http://` to a

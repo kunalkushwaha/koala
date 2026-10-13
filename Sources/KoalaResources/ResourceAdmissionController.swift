@@ -81,7 +81,8 @@ public actor ResourceAdmissionController {
             let before = try await store.resourceReservations()
             let levels = try pressureLevels(sample: sample, reservations: before)
             guard levels.overall == .normal else {
-                throw ResourceAdmissionError.pressure(levels.overall)
+                throw ResourceAdmissionError.pressure(
+                    levels.overall, cause: Self.cause(sample: sample, levels: levels))
             }
             let capacity = try admissionCapacity(sample)
             _ = try await store.beginAdmittedRun(request, capacity: capacity)
@@ -110,7 +111,8 @@ public actor ResourceAdmissionController {
             let before = try await store.resourceReservations()
             let levels = try pressureLevels(sample: sample, reservations: before)
             guard levels.overall == .normal else {
-                throw ResourceAdmissionError.pressure(levels.overall)
+                throw ResourceAdmissionError.pressure(
+                    levels.overall, cause: Self.cause(sample: sample, levels: levels))
             }
             let capacity = try admissionCapacity(sample)
             let after = try await store.reservePreparation(PreparationReservationRequest(
@@ -217,6 +219,17 @@ public actor ResourceAdmissionController {
             filesystemAvailableBytes: sample.filesystemAvailableBytes,
             diskReserveBytes: try budget.diskReserve(
                 capacityBytes: sample.filesystemCapacityBytes))
+    }
+
+    /// W10C: which resource refused, in words the user can act on.
+    static func cause(
+        sample: HostResourceSample,
+        levels: (memory: PressureLevel, disk: PressureLevel, overall: PressureLevel)
+    ) -> String {
+        if levels.memory != .normal { return "macOS memory pressure is \(sample.memoryPressure.rawValue)" }
+        return levels.disk == .critical
+            ? "free disk space is at or below Koala's reserve"
+            : "free disk space is too low for the space already promised to running VMs and preparations"
     }
 
     private func pressureLevels(

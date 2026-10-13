@@ -212,7 +212,7 @@ private func run(
     await controller.noteMemoryPressure(.warning)
     let low = try await controller.inspectPressure(expectedFilesystemDevice: 7)
     #expect(low.overall == .low && low.actions.isEmpty)
-    await #expect(throws: ResourceAdmissionError.pressure(.low)) {
+    await #expect(throws: ResourceAdmissionError.pressure(.low, cause: "macOS memory pressure is warning")) {
         _ = try await controller.admitRun(run("03"), expectedFilesystemDevice: 7)
     }
     await controller.noteMemoryPressure(.critical)
@@ -297,4 +297,80 @@ private func run(
     #expect(elapsed < .seconds(10))
     #expect(report.actions.first?.result == .terminationUncertain)
     #expect(try await store.resourceReservations().runs.count == 1)
+}
+
+// MARK: W10C: the live pressure level, not the last dispatch event
+
+@Test func liveLevelReplacesTheLastDispatchEvent() throws {
+    let map = DarwinResourceSampler.memoryPressure(level:fallback:)
+    #expect(map(1, .warning) == .normal)      // the missed "back to normal"
+    #expect(map(1, .critical) == .normal)
+    #expect(map(2, .normal) == .warning)
+    #expect(map(4, .normal) == .critical)
+    #expect(map(nil, .warning) == .warning)   // unavailable: the dispatch signal, as before
+    #expect(map(3, .critical) == .critical)
+    #expect(map(0, .normal) == .normal)
+}
+
+@Test func admissionFollowsTheLiveLevelAfterAStuckWarning() async throws {
+    let directory = try root("w10c")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var status = stat()
+    #expect(stat(directory.path, &status) == 0)
+    let device = UInt64(status.st_dev)
+    let store = try StateStore(root: directory)
+    try await createVM(store, id: "01")
+    try await createVM(store, id: "02")
+    final class Level: @unchecked Sendable { var value: Int32? = 1 }
+    let level = Level()
+    let controller = try ResourceAdmissionController(
+        store: store, root: directory,
+        sampler: DarwinResourceSampler(pressureLevel: { level.value }),
+        // No reserves: this Mac's own memory and disk must not decide this test.
+        budget: ResourceBudget(
+            minimumHostMemoryReserveBytes: 0, hostMemoryReservePercent: 0,
+            minimumDiskReserveBytes: 0, diskReservePercent: 0,
+            leanOverheadBytes: 100, fullOverheadBytes: 200,
+            jobGrowthBytes: 100, persistentGrowthBytes: 200,
+            maximumConcurrentStarts: 4, maximumConcurrentPreparations: 2,
+            sampleMaximumAgeSeconds: 5, pressureStopConcurrency: 2,
+            pressureStopDeadlineSeconds: 1))
+    // The last dispatch event was a warning, and "normal" never arrived.
+    await controller.noteMemoryPressure(.warning)
+    _ = try await controller.admitRun(run("01"), expectedFilesystemDevice: device)
+    // While macOS really reports a warning, admission refuses and says why.
+    level.value = 2
+    await #expect(throws: ResourceAdmissionError.pressure(.low, cause: "macOS memory pressure is warning")) {
+        _ = try await controller.admitRun(run("02"), expectedFilesystemDevice: device)
+    }
+    // Back to normal: admitted again, without a new dispatch event.
+    level.value = 1
+    _ = try await controller.admitRun(run("02"), expectedFilesystemDevice: device)
+    // The kernel level unavailable: the dispatch signal decides, as before.
+    level.value = nil
+    #expect(try DarwinResourceSampler(pressureLevel: { nil }).sample(root: directory, pressure: .warning)
+            .memoryPressure == .warning)
+}
+
+@Test func productionSamplerReportsTheKernelLevel() throws {
+    let directory = try root("w10c-host")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let before = DarwinResourceSampler.kernelPressureLevel()
+    #expect(before != nil, "kern.memorystatus_vm_pressure_level is readable")
+    // A deliberately stale signal; the sampler must report the kernel's level.
+    let sampled = try DarwinResourceSampler().sample(root: directory, pressure: .critical).memoryPressure
+    let after = DarwinResourceSampler.kernelPressureLevel()
+    let expected = Set([before, after].map { DarwinResourceSampler.memoryPressure(level: $0, fallback: .unavailable) })
+    #expect(expected.contains(sampled), "sampled \(sampled), kernel \(String(describing: before))/\(String(describing: after))")
+    print("W10C host: kern.memorystatus_vm_pressure_level=\(before.map(String.init) ?? "nil") sampled=\(sampled)")
+}
+
+@Test func diskPressureNamesDiskSpace() {
+    let levels: (memory: PressureLevel, disk: PressureLevel, overall: PressureLevel) = (.normal, .critical, .critical)
+    #expect(ResourceAdmissionController.cause(sample: sample(), levels: levels)
+            == "free disk space is at or below Koala's reserve")
+    #expect(ResourceAdmissionController.cause(sample: sample(), levels: (.normal, .low, .low))
+            .hasPrefix("free disk space is too low"))
+    #expect(ResourceAdmissionController.cause(sample: sample(pressure: .critical), levels: (.critical, .low, .critical))
+            == "macOS memory pressure is critical")
 }

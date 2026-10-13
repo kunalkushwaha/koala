@@ -2,7 +2,33 @@ import Darwin
 import Foundation
 
 public struct DarwinResourceSampler: HostResourceSampling {
-    public init() {}
+    private let pressureLevel: @Sendable () -> Int32?
+
+    /// `pressureLevel` reads the kernel's current level; tests inject one.
+    public init(pressureLevel: @escaping @Sendable () -> Int32? = DarwinResourceSampler.kernelPressureLevel) {
+        self.pressureLevel = pressureLevel
+    }
+
+    /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
+    public static func kernelPressureLevel() -> Int32? {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &value, &size, nil, 0) == 0,
+              size == MemoryLayout<Int32>.size else { return nil }
+        return value
+    }
+
+    /// W10C: the level as it is now. The last dispatch event (`fallback`) is
+    /// used only when the kernel's level is unavailable, so a missed "back to
+    /// normal" event can no longer hold admission at warning.
+    public static func memoryPressure(level: Int32?, fallback: MemoryPressureSignal) -> MemoryPressureSignal {
+        switch level {
+        case 1: .normal
+        case 2: .warning
+        case 4: .critical
+        default: fallback
+        }
+    }
 
     public func sample(
         root: URL, pressure: MemoryPressureSignal = .normal
@@ -13,7 +39,8 @@ public struct DarwinResourceSampler: HostResourceSampling {
         let filesystem = try filesystemMetrics(root)
         return HostResourceSample(
             sampledAt: now, physicalMemoryBytes: physical,
-            availableMemoryBytes: available, memoryPressure: pressure,
+            availableMemoryBytes: available,
+            memoryPressure: Self.memoryPressure(level: pressureLevel(), fallback: pressure),
             filesystemCapacityBytes: filesystem.capacity,
             filesystemAvailableBytes: filesystem.available,
             filesystemDevice: filesystem.device)

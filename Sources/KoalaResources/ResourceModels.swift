@@ -273,7 +273,8 @@ public enum ResourceAdmissionError: Error, Equatable, Sendable, CustomStringConv
     case invalidBudget
     case invalidSample(String)
     case staleSample
-    case pressure(PressureLevel)
+    /// W10C: `cause` says which resource: memory pressure or disk space.
+    case pressure(PressureLevel, cause: String)
     case filesystemMismatch(expected: UInt64, actual: UInt64)
     case arithmeticOverflow
     case cancelled
@@ -283,7 +284,7 @@ public enum ResourceAdmissionError: Error, Equatable, Sendable, CustomStringConv
         case .invalidBudget: "invalid resource budget"
         case .invalidSample(let reason): "invalid host sample: \(reason)"
         case .staleSample: "host sample is stale"
-        case .pressure(let level): "resource pressure is \(level.rawValue)"
+        case .pressure(let level, let cause): "resource pressure is \(level.rawValue): \(cause)"
         case .filesystemMismatch(let expected, let actual):
             "filesystem mismatch: expected \(expected), actual \(actual)"
         case .arithmeticOverflow: "resource accounting overflow"

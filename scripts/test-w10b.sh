@@ -1,9 +1,11 @@
 #!/bin/bash
-# W10B: the primary monitor's poll no longer refuses exec or stop. On the
-# launchd production manager, one lean service VM (its primary sleeps, so the
-# monitor polls every 250 ms) takes 200 sequential execs, 100 more from four
-# concurrent loops, and 10 stop/start cycles, none retried. Any CONFLICT or
-# 409 fails the run. (The control, on the unfixed manager: W10B's runs 1-2.)
+# W10B: a failed start says why. On the launchd production manager, lean
+# service VMs from the local registry: `ghostuser` (process.user "ghost",
+# absent from the image's /etc/passwd), `nocommand` (a program that does not
+# exist: the guest's errno 2) and `ok` (the control). `koala start --wait`
+# must print the reason after EXEC_START_FAILED, `koala inspect` must show
+# lastFailure, and `exec --user ghost` must name the user. The serial log of
+# a failed run is recorded (W10E's validate_w10e.py checks it).
 #
 #   test-w10b.sh          KOALA_W10B_FAST=1 skips the trailing swift test
 set -euo pipefail

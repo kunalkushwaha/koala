@@ -1,11 +1,13 @@
 #!/bin/bash
-# C09F1: the primary monitor's poll no longer refuses exec or stop. On the
-# launchd production manager, one lean service VM (its primary sleeps, so the
-# monitor polls every 250 ms) takes 200 sequential execs, 100 more from four
-# concurrent loops, and 10 stop/start cycles, none retried. Any CONFLICT or
-# 409 fails the run. (The control, on the unfixed manager: C09F1's runs 1-2.)
+# C09F1: a manager SIGKILL no longer takes a running VM's network down. On the
+# launchd production manager: `svc` (internet on, a published port, a broker
+# grant to a loopback upstream with auth none) and `fixed` (a fixed host
+# port). Checks before; then SIGKILL the manager, hold `fixed`'s host port
+# with another process, and `system start`. After: `svc` is Running (not
+# Degraded) within seconds, on the same host port, with internet, broker and
+# exec working; `fixed` could not rebind and is Degraded (the failure path).
 #
-#   test-c09f1.sh          KOALA_C09F1_FAST=1 skips the trailing swift test
+#   test-c09f1.sh         KOALA_C09F1_FAST=1 skips the trailing swift test
 set -euo pipefail
 umask 077
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

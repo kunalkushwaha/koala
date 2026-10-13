@@ -123,23 +123,13 @@ kcase() {  # NAME -- ARGS...
   echo $? >"$EVIDENCE/cases/$name.exit"; set -e
 }
 ID='echo uid=$(busybox id -u) gid=$(busybox id -g) HOME=${HOME:-unset}'
-gx() {  # NAME VM [EXEC OPTIONS...] (runs $ID; retries a W10D 409)
+gx() {  # NAME VM [EXEC OPTIONS...] (runs $ID; no retry since W10D)
   local name="$1" vm="$2"; shift 2
-  for _ in $(seq 20); do
-    set +e; K exec "$@" "$vm" -- /bin/sh -c "$ID" </dev/null >"$EVIDENCE/guest/$name.out" 2>"$EVIDENCE/guest/$name.err"
-    echo $? >"$EVIDENCE/guest/$name.exit"; set -e
-    grep -q "409 CONFLICT" "$EVIDENCE/guest/$name.err" || break
-    echo conflict >>"$EVIDENCE/guest/$name.conflicts"; sleep 0.5
-  done
+  set +e; K exec "$@" "$vm" -- /bin/sh -c "$ID" </dev/null >"$EVIDENCE/guest/$name.out" 2>"$EVIDENCE/guest/$name.err"
+  echo $? >"$EVIDENCE/guest/$name.exit"; set -e
 }
-# W10D: a stop can collide with the primary monitor's 250 ms poll and fail
-# with CONFLICT at once. Until W10D, retry it (each attempt is recorded).
-kstop() {  # NAME VM
-  for attempt in $(seq 10); do
-    kcase "$1" -- stop "$2" --wait --timeout 300
-    grep -q CONFLICT "$EVIDENCE/cases/$1.out" "$EVIDENCE/cases/$1.err" 2>/dev/null || break
-    echo "attempt $attempt: CONFLICT" >>"$EVIDENCE/cases/$1.conflicts"; sleep 0.5
-  done
+kstop() {  # NAME VM (no retry: W10D fixed the CONFLICT race)
+  kcase "$1" -- stop "$2" --wait --timeout 300
 }
 K system start --timeout 120 >"$EVIDENCE/cases/system-start.out" 2>&1
 
@@ -162,13 +152,9 @@ for vm in rootvm usersvm plainvm; do
   kcase "create-$vm" -- create -f "$RUN/$vm.json" --wait --timeout 120
   kcase "start-$vm" -- start "$vm" --wait --timeout 300
 done
-primary() {  # NAME VM: read the primary's record as root (retries a W10D 409)
-  for _ in $(seq 20); do
-    set +e; K exec --user 0 "$2" -- /bin/sh -c 'cat /tmp/primary' </dev/null >"$EVIDENCE/guest/$1.out" 2>"$EVIDENCE/guest/$1.err"
-    echo $? >"$EVIDENCE/guest/$1.exit"; set -e
-    grep -q "409 CONFLICT" "$EVIDENCE/guest/$1.err" || break
-    echo conflict >>"$EVIDENCE/guest/$1.conflicts"; sleep 0.5
-  done
+primary() {  # NAME VM: read the primary's record as root (no retry since W10D)
+  set +e; K exec --user 0 "$2" -- /bin/sh -c 'cat /tmp/primary' </dev/null >"$EVIDENCE/guest/$1.out" 2>"$EVIDENCE/guest/$1.err"
+  echo $? >"$EVIDENCE/guest/$1.exit"; set -e
 }
 sleep 2
 primary primary-rootvm rootvm

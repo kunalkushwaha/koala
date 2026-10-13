@@ -94,6 +94,9 @@ check(case_ok("stop-usersvm") and case_ok("start-usersvm-2") and run_id("inspect
       f"{run_id('inspect-usersvm-1')} -> {run_id('inspect-usersvm-2')}: {guest('primary-usersvm-2')}")
 for vm in ("rootvm", "usersvm", "plainvm"):
     check(case_ok(f"rm-{vm}"), f"{vm} is removed")
+conflicts = [n for d in ("cases", "guest") for n in sorted(os.listdir(os.path.join(E, d)))
+             if "CONFLICT" in read(d, n)]
+check(not conflicts, "no CONFLICT or 409 anywhere (W10D; nothing is retried)", str(conflicts)[:300])
 check(read("workers-final.txt").strip() == "", "no worker remains")
 check(read("crash-reports.txt").strip() == "", "no crash reports", read("crash-reports.txt")[:200])
 

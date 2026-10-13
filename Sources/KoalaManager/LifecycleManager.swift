@@ -231,10 +231,7 @@ public actor LifecycleManager {
     ) async throws -> T {
         guard !busyVMs.contains(vmID) else { throw ManagerError.operationInProgress(vmID) }
         readers[vmID, default: 0] += 1
-        defer {
-            readers[vmID, default: 1] -= 1
-            if readers[vmID] == 0 { readers[vmID] = nil }
-        }
+        defer { releaseReader(vmID) }
         guard let item = try await store.recoveryInventory().first(where: {
             $0.vm.id == vmID && $0.run.id == runID
         }), [.running, .degraded].contains(item.vm.observedState) else {
@@ -599,37 +596,55 @@ public actor LifecycleManager {
         }
     }
 
+    /// W10D: each poll is a reader, as an exec is, so it never refuses an
+    /// exec or a stop (a stop waits at most for the poll, within the reader
+    /// drain). It takes the exclusive hold only to act on a primary that
+    /// ended or never started, and re-checks the run under it.
     private func monitorPrimary(vmID: String, runID: String) async {
         defer { monitoredPrimaryRuns.remove(runID) }
         guard let primary else { return }
+        let current = { [store] () async throws -> RecoveryRunSnapshot? in
+            try await store.recoveryInventory().first(where: {
+                $0.vm.id == vmID && $0.run.id == runID
+                    && [.running, .degraded].contains($0.vm.observedState)
+            })
+        }
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: configuration.primaryPollNanoseconds)
+            guard !busyVMs.contains(vmID) else { continue }  // a mutation is under way
+            readers[vmID, default: 0] += 1
+            let outcome: PrimaryExecutionOutcome
             do {
-                try enter(vmID)
-                defer { leave(vmID) }
-                guard let item = try await store.recoveryInventory().first(where: {
-                    $0.vm.id == vmID && $0.run.id == runID
-                }), [.running, .degraded].contains(item.vm.observedState) else { return }
+                defer { releaseReader(vmID) }
+                guard let item = try await current() else { return }
                 guard case .found(let handle) = await runtime.locate(item) else { return }
                 try validate(handle: handle, run: item.run, requireProcessMatch: true)
-                let outcome = try await primary.queryPrimary(
-                    vm: item.vm, run: item.run, handle: handle)
-                if outcome == .terminal {
-                    _ = try await stopForPrimaryTerminal(
-                        vmID: vmID, runID: runID, knownHandle: handle)
-                    return
-                }
-                if outcome == .definitelyNotStarted {
-                    _ = try await stopForPrimaryFailure(
-                        vmID: vmID, runID: runID, knownHandle: handle)
-                    return
-                }
-            } catch ManagerError.operationInProgress {
-                continue
+                outcome = try await primary.queryPrimary(vm: item.vm, run: item.run, handle: handle)
             } catch {
                 continue
             }
+            guard outcome == .terminal || outcome == .definitelyNotStarted else { continue }
+            do {
+                try enter(vmID)
+                defer { leave(vmID) }
+                guard let item = try await current() else { return }
+                guard case .found(let handle) = await runtime.locate(item) else { return }
+                try validate(handle: handle, run: item.run, requireProcessMatch: true)
+                if outcome == .terminal {
+                    _ = try await stopForPrimaryTerminal(vmID: vmID, runID: runID, knownHandle: handle)
+                } else {
+                    _ = try await stopForPrimaryFailure(vmID: vmID, runID: runID, knownHandle: handle)
+                }
+                return
+            } catch {
+                continue  // the hold is taken (or the act failed): try again next tick
+            }
         }
+    }
+
+    private func releaseReader(_ vmID: String) {
+        readers[vmID, default: 1] -= 1
+        if readers[vmID] == 0 { readers[vmID] = nil }
     }
 
     private func schedulePrimaryMonitor(vmID: String, runID: String) {

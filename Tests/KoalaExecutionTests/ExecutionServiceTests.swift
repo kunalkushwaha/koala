@@ -154,7 +154,7 @@ private struct ExecutionFixture {
     let primary: PrimaryExecutionCoordinator?
 
     static func make(
-        mode: VMMode, executions: TestExecutions,
+        mode: VMMode, executions: any WorkerExecutionCommunicating,
         installPrimary: Bool = false, imageUser: String? = "1000",
         primaryTimeoutSeconds: Int? = nil,
         jobIdentity: JobIdentity? = nil,
@@ -926,4 +926,80 @@ private final class RecordingDrainer: TerminalOutputDraining, @unchecked Sendabl
     }
     #expect(try await fixture.store.vm(id: vmID).observedState == .stopped)
     #expect(recorder.states == [.running], "drained once, while the VM still ran")
+}
+
+// MARK: W10D: a primary-monitor poll must not refuse exec or stop
+
+/// A primary that keeps running; `close()` holds every later query open
+/// (a poll in progress) until `open()`.
+private actor GatedQueryExecutions: WorkerExecutionCommunicating {
+    private var closed = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func close() { closed = true }
+    func open() { closed = false; for waiter in waiting { waiter.resume() }; waiting.removeAll() }
+    func inFlight() -> Int { waiting.count }
+
+    func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus {
+        status(executionID, kind: kind, digest: try spec.digest(), state: .running, reason: nil, exit: nil)
+    }
+
+    func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        if closed { await withCheckedContinuation { waiting.append($0) } }
+        return status(executionID, kind: kind, digest: requestDigest, state: .running, reason: nil, exit: nil)
+    }
+
+    func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        status(executionID, kind: kind, digest: requestDigest, state: .completed,
+               reason: .signaled, exit: nil, signal: 15)
+    }
+}
+
+@Test func primaryMonitorPollAdmitsExecAndStop() async throws {
+    let worker = GatedQueryExecutions()
+    let fixture = try await ExecutionFixture.make(mode: .service, executions: worker, installPrimary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    #expect(try await fixture.store.vm(id: run.vmID).observedState == .running)
+
+    // Hold the monitor's next poll open.
+    await worker.close()
+    let deadline = Date().addingTimeInterval(5)
+    while await worker.inFlight() == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(await worker.inFlight() == 1)
+
+    // An exec-style reader is admitted while the poll runs.
+    let admitted = try await fixture.manager.withReadyWorker(vmID: run.vmID, runID: run.id) { _, _, _ in "admitted" }
+    #expect(admitted == "admitted")
+    // A stop waits for the poll (bounded by the reader drain) and proceeds.
+    let stopped = try await fixture.manager.stop(ManagerStopRequest(
+        vmID: run.vmID, runID: run.id, operationID: "stop-w10d-\(run.id)"))
+    #expect(stopped.observedState == .stopped)
+    await worker.open()
+}
+
+@Test func primaryMonitorStillActsWhenThePrimaryEndsLater() async throws {
+    for (query, expected) in [(WorkerExecutionState.completed, VMObservedState.stopped),
+                              (WorkerExecutionState.failed, VMObservedState.failed)] {
+        let worker = TestExecutions(initial: .running, reason: nil, exit: nil, query: query)
+        let fixture = try await ExecutionFixture.make(mode: .service, executions: worker, installPrimary: true)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+        let deadline = Date().addingTimeInterval(5)
+        var state = try await fixture.store.vm(id: vmID).observedState
+        while state == .running || state == .stopping, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            state = try await fixture.store.vm(id: vmID).observedState
+        }
+        #expect(state == expected, "query \(query) -> \(state)")
+    }
 }

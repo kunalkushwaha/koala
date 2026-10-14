@@ -98,6 +98,12 @@ echo "chromium: sandbox $(cat "$PROFILE/d07-sandbox.txt"), ready"
 # if that fails, SIGTERM. Then wait until no Chromium process is left.
 stopping() {
   echo "stop: SIGTERM $(date -u +%FT%TZ)"
+  # D07b: the agent first, so it never acts on a closing browser (up to 4 s).
+  if [ -n "${AGENT_PID:-}" ] && kill -0 "$AGENT_PID" 2>/dev/null; then
+    kill -TERM "$AGENT_PID"
+    for _ in $(seq 40); do kill -0 "$AGENT_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$AGENT_PID" 2>/dev/null && echo "stop: agent killed" || echo "stop: agent stopped"
+  fi
   if timeout 6 python3 -c 'from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
@@ -116,10 +122,31 @@ with sync_playwright() as p:
 }
 trap stopping TERM INT
 
-# Supervise Chromium: start it again if it exits.
+# D07b: the agent runs when /profile/xagent/config.json exists and there is
+# no STOP file beside it: as the user browser, in its own session, with the
+# broker's variables. It attaches to this Chromium over DevTools.
+AGENT="${XAGENT:-/d07/xagent.py}"
+AGENT_PID=""
+start_agent() {
+  [ -f "$PROFILE/xagent/config.json" ] && [ ! -e "$PROFILE/xagent/STOP" ] && [ -f "$AGENT" ] || return 0
+  chown -R browser:browser "$PROFILE/xagent"
+  setsid runuser -u browser -- env HOME=/home/browser PYTHONUNBUFFERED=1 OPENAI_BASE_URL="${OPENAI_BASE_URL:-}" \
+    OPENAI_API_KEY="${OPENAI_API_KEY:-}" python3 "$AGENT" "$PROFILE/xagent/config.json" \
+    >>"$PROFILE/xagent/agent.stderr" 2>&1 &
+  AGENT_PID=$!
+  echo "agent: started $(date -u +%FT%TZ)"
+}
+
+# Supervise, every 5 s: Chromium is started again if it exits; the agent is
+# started (again) whenever it is configured and not running.
 while true; do
-  wait "$CHROME_PID"
-  echo "chromium: exited ($?) $(date -u +%FT%TZ); starting again"
-  sleep 2
-  if [ "$(cat "$PROFILE/d07-sandbox.txt")" = "disabled" ]; then launch --no-sandbox; else launch; fi
+  sleep 5 & wait $!
+  if ! kill -0 "$CHROME_PID" 2>/dev/null; then
+    echo "chromium: exited $(date -u +%FT%TZ); starting again"
+    if [ "$(cat "$PROFILE/d07-sandbox.txt")" = "disabled" ]; then launch --no-sandbox; else launch; fi
+  fi
+  if [ -z "$AGENT_PID" ] || ! kill -0 "$AGENT_PID" 2>/dev/null; then
+    [ -n "$AGENT_PID" ] && { echo "agent: exited $(date -u +%FT%TZ)"; AGENT_PID=""; }
+    start_agent
+  fi
 done

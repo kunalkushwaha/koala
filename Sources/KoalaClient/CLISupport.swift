@@ -364,6 +364,10 @@ public struct ParsedCommand: Equatable, Sendable {
     public var allow: [String] = []
     public var models: [String] = []
     public var printOnly = false
+    /// `policy create --template github` (B01C1).
+    public var appId: String?
+    public var installationId: Int?
+    public var repos: [String] = []
     /// `create` process, network and secret flags (W11).
     public var entrypoint: String?
     public var noInternet = false
@@ -381,6 +385,15 @@ public enum CredentialNames {
     public static func validRegistry(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 255 && !value.contains("://")
             && !value.contains(where: { "/?#@ \t\n\\".contains($0) })
+    }
+
+    /// B01C1: `--repo OWNER/NAME`, as GitHub names them.
+    public static func validRepository(_ text: String) -> Bool {
+        let parts = text.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, (1...39).contains(parts[0].utf8.count), (1...100).contains(parts[1].utf8.count),
+              parts[1] != ".", parts[1] != ".." else { return false }
+        return parts[0].utf8.allSatisfy { isAlphanumeric($0) || $0 == UInt8(ascii: "-") }
+            && parts[1].utf8.allSatisfy { isAlphanumeric($0) || [UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_")].contains($0) }
     }
 
     public static func validSecret(_ name: String) -> Bool {
@@ -605,6 +618,13 @@ public enum CLIArguments {
             case "--tls-pin": command.tlsPin = try next()
             case "--allow": command.allow += try next().split(separator: ",", omittingEmptySubsequences: false).map(String.init)
             case "--model": command.models.append(try next())
+            case "--app-id": command.appId = try next()
+            case "--installation-id":
+                guard let number = Int(try next()), number > 0 else {
+                    throw CLIUsageError.invalid("--installation-id takes the installation's number")
+                }
+                command.installationId = number
+            case "--repo": command.repos.append(try next())
             case "--print": command.printOnly = true
             case "--entrypoint": command.entrypoint = try next()
             case "--no-internet": command.noInternet = true
@@ -748,6 +768,10 @@ public enum CLIArguments {
                         "a credential name is 1 to 128 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
             try require(!command.printOnly || (!command.valueStdin && !command.replace),
                         "--print stores nothing, so it takes no --value-stdin or --replace")
+            try require(command.appId.map { (1...64).contains($0.utf8.count) && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } } ?? true,
+                        "--app-id takes the GitHub App's ID or client ID")
+            try require(command.repos.allSatisfy(CredentialNames.validRepository),
+                        "--repo takes OWNER/NAME, such as acme/app")
         case "policy-upgrade":
             try require(count == 1, "policy upgrade NAME [--yes]")
             try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
@@ -826,8 +850,10 @@ public enum CLIArguments {
         try require(command.transferHelper == nil || verb == "cp", "--transfer-helper applies to cp")
         try require(!command.replace || verb == "cp" || verb == "policy-create", "--replace applies to cp and policy create")
         try require((command.template == nil && command.credential == nil && command.origin == nil && command.tlsPin == nil
-                     && command.allow.isEmpty && command.models.isEmpty && !command.printOnly) || verb == "policy-create",
-                    "--template, --credential, --origin, --tls-pin, --allow, --model and --print apply to policy create")
+                     && command.allow.isEmpty && command.models.isEmpty && !command.printOnly && command.appId == nil
+                     && command.installationId == nil && command.repos.isEmpty) || verb == "policy-create",
+                    "--template, --credential, --origin, --tls-pin, --allow, --model, --print, --app-id, "
+                    + "--installation-id and --repo apply to policy create")
         try require((command.username == nil && !command.passwordStdin) || verb == "registry-login",
                     "--username and --password-stdin apply to registry login")
         try require(!command.valueStdin || ["secret-set", "credential-set", "policy-create"].contains(verb),

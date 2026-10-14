@@ -182,3 +182,10 @@ private func failedHermes() -> [String: Any] { [
     #expect(InspectRenderer.time("2026-10-13T08:26:15Z", zone: TimeZone(identifier: "Asia/Tokyo")!) == "2026-10-13 17:26:15 JST")
     #expect(InspectRenderer.labeled(title: "t", [("empty", [])]) == ["t", "  empty      none"])
 }
+
+@Test func aLabelLongerThanTheColumnIsNeverCut() {
+    let lines = InspectRenderer.labeled(title: "t", [(label: "template", lines: ["github v1"]),
+                                                     (label: "repositories", lines: ["app"])])
+    #expect(lines[1] == "  template   github v1")
+    #expect(lines[2] == "  repositories app")
+}

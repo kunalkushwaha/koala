@@ -21,6 +21,10 @@ koala policy create openai-main --template openai --print   # the policy, withou
   is for a second policy, which holds the app-level token.
 - `discord.json`: the Discord REST API, with `Authorization: Bot`. The
   Gateway (a WebSocket) is not brokered.
+- `github.json`: the GitHub REST API, with tokens minted from a GitHub App's
+  key ([B01C1](../../docs/tasks/B01C1.md)). It needs `--app-id` and
+  `--installation-id`. `--repo OWNER/NAME` limits both the token and the
+  rules' `{owner}` and `{repo}`.
 
 ## Format
 
@@ -41,6 +45,10 @@ koala policy create openai-main --template openai --print   # the policy, withou
   apps need.
 - **`modelField`**, if present, is the request body field that `--model`
   pins (via `body.fieldAllow`).
+- **`groupPermissions`**, only for `github-app` templates, gives each
+  group's token permissions, such as `{"read": {"contents": "read"}}`. The
+  chosen groups' permissions are merged, the higher level winning, into
+  `auth.permissions`.
 - **`policy`** is a policy without `name`, `rules` and `auth.credential`.
   Rendering fills those in, applies `--origin` and `--tls-pin`, and adds
   `"template": {"name", "version", "groups"}`.

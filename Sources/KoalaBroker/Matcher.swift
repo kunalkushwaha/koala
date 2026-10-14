@@ -24,7 +24,7 @@ extension MatchedRequest {
         }
         guard let key, !key.isEmpty, case .credential(let prefix) = rule.segments[slot] else { return nil }
         var parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == rule.segments.count else { return nil }
+        guard slot < parts.count else { return nil }
         parts[slot] = prefix + String(decoding: percentEncoded(key, keeping: pathKeySafe), as: UTF8.self)
         return "/" + parts.joined(separator: "/")
     }
@@ -52,6 +52,10 @@ extension BrokerPolicy {
         }
         let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { throw Refusal(400, "bad_target") }
+        // B01C1: a GitHub App's own endpoints, whatever the rules say.
+        if case .githubApp = scheme, let first = segments.first, githubAppOwnPaths.contains(first.lowercased()) {
+            throw Refusal(403, "not_allowed")
+        }
         guard let rule = rules.first(where: { $0.method == method && Self.matches($0, segments) }) else {
             throw Refusal(403, "not_allowed")
         }
@@ -83,9 +87,17 @@ extension BrokerPolicy {
     }
 
     static func matches(_ rule: Rule, _ segments: [String]) -> Bool {
-        guard rule.segments.count == segments.count else { return false }
-        for (template, actual) in zip(rule.segments, segments) {
+        if case .tail = rule.segments.last {
+            guard segments.count >= rule.segments.count else { return false }
+        } else {
+            guard rule.segments.count == segments.count else { return false }
+        }
+        for (index, template) in rule.segments.enumerated() {
+            let actual = segments[index]
             switch template {
+            case .tail:
+                // B01C1: the rest of the path, each segment as a parameter's value.
+                return segments[index...].allSatisfy(validSegment)
             case .literal(let text):
                 if text != actual { return false }
             case .parameter(let name):

@@ -15,6 +15,19 @@ public struct BrokerPolicy: Equatable, Sendable {
         case path
         /// B01B2: `Authorization: TYPE KEY`, for types other than Bearer and Basic (Discord's `Bot`).
         case authorization(String)
+        /// B01C1: the credential is a GitHub App's private key; requests carry
+        /// `Authorization: Bearer` and an installation token minted from it.
+        case githubApp(GitHubApp)
+    }
+
+    /// B01C1: the App and installation a `github-app` policy mints tokens for.
+    public struct GitHubApp: Equatable, Sendable {
+        public let appId: String
+        public let installationId: Int
+        /// Nil: every repository of the installation.
+        public let repositories: [String]?
+        /// Nil: the installation's permissions.
+        public let permissions: [String: String]?
     }
 
     public struct Origin: Equatable, Sendable {
@@ -37,6 +50,8 @@ public struct BrokerPolicy: Equatable, Sendable {
         case parameter(String)
         /// B01B2: `PREFIX{credential}`, where a `path` policy puts the key.
         case credential(prefix: String)
+        /// B01C1: `{name*}`, the last segment: one or more segments.
+        case tail(String)
     }
 
     public struct Limits: Equatable, Sendable {
@@ -234,8 +249,12 @@ extension BrokerPolicy {
                 throw PolicyError("auth.type: use the \(type.lowercased()) scheme for \(type)")
             }
             scheme = .authorization(type)
+        case "github-app":
+            try exactKeys(auth, required: ["scheme", "credential", "appId", "installationId"],
+                          optional: ["repositories", "permissions"], "auth")
+            scheme = .githubApp(try parseGitHubApp(auth))
         default:
-            throw PolicyError("auth.scheme: none, bearer, header, basic, query, path or authorization")
+            throw PolicyError("auth.scheme: none, bearer, header, basic, query, path, authorization or github-app")
         }
         var credential: String?
         if scheme != .none {
@@ -261,6 +280,10 @@ extension BrokerPolicy {
             }
             if scheme != .path, slots != 0 {
                 throw PolicyError("rules: {credential} in \(rule.path) needs the path auth scheme")
+            }
+            if case .githubApp = scheme, case .literal(let first) = rule.segments.first,
+               githubAppOwnPaths.contains(first.lowercased()) {
+                throw PolicyError("rules: \(rule.path) is the GitHub App's own endpoint, never a VM's")
             }
             guard !rules.contains(where: { $0.method == rule.method && $0.path == rule.path }) else {
                 throw PolicyError("rules: duplicate \(rule.method) \(rule.path)")
@@ -367,7 +390,15 @@ extension BrokerPolicy {
         var names = Set<String>()
         for part in path.dropFirst().split(separator: "/", omittingEmptySubsequences: false) {
             let text = String(part)
-            if text.hasSuffix(credentialSlot) {
+            if case .tail = segments.last { throw PolicyError("rule.path: {name*} must be the last segment") }
+            if text.hasPrefix("{") && text.hasSuffix("*}") {
+                // B01C1: the rest of the path, one or more segments.
+                let name = String(text.dropFirst().dropLast(2))
+                guard validName(name), name != "credential", names.insert(name).inserted else {
+                    throw PolicyError("rule.path: bad parameter {\(name)*}")
+                }
+                segments.append(.tail(name))
+            } else if text.hasSuffix(credentialSlot) {
                 // B01B2: where a path policy puts the key; one per rule.
                 let prefix = String(text.dropLast(credentialSlot.count))
                 guard prefix.utf8.count <= 64, prefix.utf8.allSatisfy({ isAlnum($0) || [0x2d, 0x2e, 0x5f, 0x7e].contains($0) }),
@@ -389,6 +420,7 @@ extension BrokerPolicy {
             for (name, values) in fields {
                 guard name != "credential" else { throw PolicyError("rule.params: {credential} is the key's place, not a parameter") }
                 guard names.contains(name) else { throw PolicyError("rule.params: \(name) is not in the path") }
+                guard !segments.contains(.tail(name)) else { throw PolicyError("rule.params: {\(name)*} can't be limited") }
                 guard let list = values as? [String], (1...256).contains(list.count), list.allSatisfy(validSegment) else {
                     throw PolicyError("rule.params.\(name): 1-256 segment values")
                 }
@@ -429,6 +461,43 @@ func validLiteral(_ text: String) -> Bool {
 
 /// B01B2: the rule segment suffix that marks the key's place in a path policy.
 let credentialSlot = "{credential}"
+
+/// B01C1: a GitHub App's own endpoints (minting and revoking tokens), never a VM's.
+let githubAppOwnPaths: Set<String> = ["app", "installation"]
+
+extension BrokerPolicy {
+    static func parseGitHubApp(_ auth: [String: Any]) throws -> GitHubApp {
+        guard let appId = auth["appId"] as? String, (1...64).contains(appId.utf8.count), appId.utf8.allSatisfy(isAlnum) else {
+            throw PolicyError("auth.appId: the App's ID or client ID, 1-64 letters and digits")
+        }
+        guard let installation = jsonInteger(auth["installationId"]), (1...(1 << 53)).contains(installation) else {
+            throw PolicyError("auth.installationId: a positive integer")
+        }
+        var repositories: [String]?
+        if let raw = auth["repositories"] {
+            guard let list = raw as? [String], (1...500).contains(list.count), Set(list).count == list.count,
+                  list.allSatisfy({ (1...100).contains($0.utf8.count) && $0 != "." && $0 != ".."
+                      && $0.utf8.allSatisfy { isAlnum($0) || $0 == 0x2d || $0 == 0x2e || $0 == 0x5f } })
+            else { throw PolicyError("auth.repositories: 1-500 distinct repository names") }
+            repositories = list
+        }
+        var permissions: [String: String]?
+        if let raw = auth["permissions"] {
+            guard let fields = raw as? [String: Any], (1...32).contains(fields.count) else {
+                throw PolicyError("auth.permissions: 1-32 permissions")
+            }
+            var parsed: [String: String] = [:]
+            for (name, level) in fields {
+                guard (1...64).contains(name.utf8.count), name.utf8.allSatisfy({ (0x61...0x7a).contains($0) || $0 == 0x5f }),
+                      let text = level as? String, ["read", "write", "admin"].contains(text)
+                else { throw PolicyError("auth.permissions.\(name): read, write or admin") }
+                parsed[name] = text
+            }
+            permissions = parsed
+        }
+        return GitHubApp(appId: appId, installationId: installation, repositories: repositories, permissions: permissions)
+    }
+}
 
 func hexBytes(_ text: String) -> [UInt8]? {
     guard text.count % 2 == 0, text == text.lowercased() else { return nil }

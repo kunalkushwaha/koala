@@ -24,11 +24,19 @@ public struct PolicyTemplate: Sendable {
         public var tlsPin: String?
         public var groups: [String]?
         public var models: [String]
+        /// B01C1, `github-app` templates: the App, its installation, and
+        /// `--repo OWNER/NAME` split into owners and names.
+        public var appId: String?
+        public var installationId: Int?
+        public var owners: [String]
+        public var repositories: [String]
 
         public init(name: String, credential: String? = nil, origin: String? = nil, tlsPin: String? = nil,
-                    groups: [String]? = nil, models: [String] = []) {
+                    groups: [String]? = nil, models: [String] = [], appId: String? = nil, installationId: Int? = nil,
+                    owners: [String] = [], repositories: [String] = []) {
             self.name = name; self.credential = credential; self.origin = origin; self.tlsPin = tlsPin
             self.groups = groups; self.models = models
+            self.appId = appId; self.installationId = installationId; self.owners = owners; self.repositories = repositories
         }
     }
 
@@ -42,7 +50,7 @@ public struct PolicyTemplate: Sendable {
             throw PolicyError("template: a JSON object of at most 64 KiB")
         }
         try exactKeys(root, required: ["format", "name", "version", "description", "groups", "defaultGroups", "policy"],
-                      optional: ["modelField"], "template")
+                      optional: ["modelField", "groupPermissions"], "template")
         guard jsonInteger(root["format"]) == 1 else { throw PolicyError("template.format: must be 1") }
         guard let name = root["name"] as? String, validName(name) else { throw PolicyError("template.name: 1-64 of A-Z a-z 0-9 . _ -") }
         guard let version = jsonInteger(root["version"]), (1...10000).contains(version) else {
@@ -78,12 +86,26 @@ public struct PolicyTemplate: Sendable {
         guard let origin = (policy["upstream"] as? [String: Any])?["origin"] as? String else {
             throw PolicyError("template.policy.upstream: an origin")
         }
+        if let raw = root["groupPermissions"] {
+            // B01C1: the token permissions each group needs (github-app templates).
+            guard scheme == "github-app", let fields = raw as? [String: Any] else {
+                throw PolicyError("template.groupPermissions: an object, for github-app templates only")
+            }
+            for (group, value) in fields {
+                guard groupObject[group] != nil, let permissions = value as? [String: String], !permissions.isEmpty,
+                      permissions.values.allSatisfy({ permissionRank[$0] != nil })
+                else { throw PolicyError("template.groupPermissions.\(group): a group's permissions, read, write or admin") }
+            }
+        }
         let template = PolicyTemplate(name: name, version: version, description: description,
                                       groups: groupObject.keys.sorted(), defaultGroups: defaults,
                                       modelField: modelField, scheme: scheme, defaultOrigin: origin, source: data)
         // Valid only if it renders to a valid policy, with every group and a model.
+        let app = scheme == "github-app"
         _ = try template.render(Parameters(name: name, groups: template.groups,
-                                           models: modelField == nil ? [] : ["template-check"]))
+                                           models: modelField == nil ? [] : ["template-check"],
+                                           appId: app ? "1" : nil, installationId: app ? 1 : nil,
+                                           owners: app ? ["template-check"] : [], repositories: app ? ["template-check"] : []))
         return template
     }
 
@@ -117,6 +139,43 @@ public struct PolicyTemplate: Sendable {
                 rules.append(rule)
             }
         }
+        if scheme == "github-app" {
+            guard let appId = parameters.appId, let installationId = parameters.installationId else {
+                throw PolicyError("template \(name) needs --app-id and --installation-id")
+            }
+            auth["appId"] = appId
+            auth["installationId"] = installationId
+            // The chosen groups' permissions; the higher level wins.
+            var permissions = auth["permissions"] as? [String: String] ?? [:]
+            let byGroup = root["groupPermissions"] as? [String: [String: String]] ?? [:]
+            for group in chosen.sorted() {
+                for (permission, level) in byGroup[group] ?? [:]
+                where permissionRank[level] ?? 0 > permissionRank[permissions[permission] ?? ""] ?? 0 {
+                    permissions[permission] = level
+                }
+            }
+            if !permissions.isEmpty { auth["permissions"] = permissions }
+            if !parameters.repositories.isEmpty {
+                guard !parameters.owners.isEmpty else { throw PolicyError("--repo takes OWNER/NAME") }
+                var names: [String] = [], owners: [String] = []
+                for item in parameters.repositories where !names.contains(item) { names.append(item) }
+                for item in parameters.owners where !owners.contains(item) { owners.append(item) }
+                auth["repositories"] = names
+                // Two layers: the token's repositories, and the rules' {owner} and {repo}.
+                rules = rules.map { rule in
+                    guard let path = rule["path"] as? String, path.contains("/{owner}/"), path.contains("/{repo}") else { return rule }
+                    var limited = rule
+                    var params = rule["params"] as? [String: Any] ?? [:]
+                    params["owner"] = owners
+                    params["repo"] = names
+                    limited["params"] = params
+                    return limited
+                }
+            }
+            policy["auth"] = auth
+        } else if parameters.appId != nil || parameters.installationId != nil || !parameters.repositories.isEmpty {
+            throw PolicyError("template \(name) is not a GitHub App template: --app-id, --installation-id and --repo don't apply")
+        }
         policy["rules"] = rules
         if !parameters.models.isEmpty {
             guard let modelField else { throw PolicyError("template \(name) has no model to pin") }
@@ -148,6 +207,9 @@ public struct PolicyTemplate: Sendable {
     }
 }
 
+/// B01C1: GitHub's permission levels, in order.
+let permissionRank: [String: Int] = ["read": 1, "write": 2, "admin": 3]
+
 /// B01B1: `koala policy upgrade`. The stored policy is re-rendered from the
 /// current template, keeping its name, credential, upstream, groups and models.
 public enum PolicyUpgrade: Equatable, Sendable {
@@ -174,9 +236,17 @@ public enum PolicyUpgrade: Equatable, Sendable {
               let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("policy: unreadable") }
         let fieldAllow = (root["body"] as? [String: Any])?["fieldAllow"] as? [String: Any]
         let models = template.modelField.flatMap { fieldAllow?[$0] as? [String] } ?? []
+        // B01C1: a GitHub App policy keeps its App, installation and --repo limits.
+        var app: BrokerPolicy.GitHubApp?
+        if case .githubApp(let stored) = policy.scheme { app = stored }
+        // In the stored order, so an unchanged policy renders byte-equal.
+        let owners = (root["rules"] as? [[String: Any]] ?? []).lazy
+            .compactMap { ($0["params"] as? [String: Any])?["owner"] as? [String] }.first ?? []
         let rendered = try template.render(.init(
             name: policy.name, credential: policy.credentialName, origin: upstream["origin"] as? String,
-            tlsPin: upstream["tlsPinSHA256"] as? String, groups: reference.groups, models: models))
+            tlsPin: upstream["tlsPinSHA256"] as? String, groups: reference.groups, models: models,
+            appId: app?.appId, installationId: app?.installationId,
+            owners: app?.repositories == nil ? [] : owners, repositories: app?.repositories ?? []))
         let current = try PolicyTemplate.canonical(stored)
         if rendered == current { return .upToDate(template: template.name, version: template.version) }
         return .change(template: template.name, from: reference.version, to: template.version, document: rendered,

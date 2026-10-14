@@ -31,8 +31,9 @@ limits, but it can't steal the key.
 ## Set it up
 
 1. **Create a policy from a template.** `koala policy templates` lists them:
-   `openai` (OpenAI and services with the same API), `anthropic`, and for
-   bots `telegram`, `slack` and `discord` (see [Chat platforms](#chat-platforms)).
+   `openai` (OpenAI and services with the same API), `anthropic`, for bots
+   `telegram`, `slack` and `discord` (see [Chat platforms](#chat-platforms)),
+   and `github` (see [GitHub](#github)).
 
    ```sh
    koala policy create openai-main --template openai --model gpt-4.1-mini
@@ -171,6 +172,68 @@ Good to know:
   later grant's values win. Give the app the other grant's address
   yourself, as in the Socket Mode case.
 
+## GitHub
+
+Instead of a personal access token, the broker can hold a **GitHub App's**
+private key. For each request, it uses a token that the App mints:
+- valid for one hour;
+- limited to the repositories and permissions you choose.
+
+The VM never sees the key or the tokens.
+
+1. **Create a GitHub App,** in GitHub's settings under Developer settings.
+   - Give it the permissions your agent needs.
+   - Install it on the repositories it should reach.
+   - Download its private key (a `.pem` file).
+   - Note the App ID, and the installation ID: the number at the end of the
+     installation's settings address.
+2. **Create the policy.** The key is read from stdin and converted for the
+   keychain:
+
+   ```sh
+   koala policy create gh --template github --app-id 123456 \
+     --installation-id 7890123 --repo acme/app --value-stdin < app.private-key.pem
+   koala create agent --image docker.io/library/python:3.12-alpine --no-internet \
+     --broker gh=gh --wait
+   ```
+
+3. **In the VM,** point the GitHub client at `$GITHUB_API_URL`
+   (`http://GRANT.broker.koala.internal`). Give it any placeholder token,
+   which the broker replaces:
+
+   ```sh
+   curl -H "Authorization: Bearer koala-brokered" "$GITHUB_API_URL/repos/acme/app"
+   ```
+
+**What the template allows:**
+- **`read`** (the default): the repository, its files, commits, branches,
+  pull requests and issues, and their comments.
+- **`issues-write`:** open and edit issues, and comment on them.
+- **`pulls-write`:** open, edit and review pull requests, and comment on
+  them.
+
+**The token's permissions follow the groups:**
+- `read` asks for metadata, contents, issues and pull requests, read-only;
+- `issues-write` adds write access to issues;
+- `pulls-write` adds write access to pull requests.
+
+With `--repo`, the token covers only those repositories, and the broker
+refuses others before GitHub sees them.
+
+**Good to know:**
+- **Tokens are minted on the first request,** reused, and minted again
+  shortly before they expire. If GitHub refuses one (for example, revoked),
+  the next request gets a new one.
+- **The App's own endpoints,** minting and revoking tokens, can never be
+  reached from a VM.
+- **A response that contains the token is refused:** as is, or in base64,
+  for example inside a file's content.
+- **`git` and `gh` aren't covered yet.** They talk to `github.com` themselves
+  and need a token in the VM. For now, use a [secret](secrets.md) for them.
+- **Page with `?page=`.** GitHub's `Link` header names `api.github.com`,
+  which a client following it can't reach through the broker.
+- **GitHub Enterprise Server** isn't supported yet.
+
 ## What a policy controls
 
 - **One service,** in `upstream.origin`. HTTPS only, except `http://` to a
@@ -187,10 +250,14 @@ Good to know:
     Telegram's `/bot{credential}/sendMessage`. Every rule then has one
     such segment. The VM's own text in that place is replaced, never sent.
     `{credential}` is reserved for this: no other policy may use it.
+  - `github-app`, with an `appId` and `installationId`, and optionally
+    `repositories` and `permissions`. The credential is the App's key, and
+    requests carry a one-hour token minted from it.
 - **Requests:**
   - `rules` lists the allowed method and path pairs. A `{name}` segment can
     be limited to listed values with `params`, and `query` lists the allowed
-    query parameters. Everything else is refused.
+    query parameters. A last segment `{name*}` matches the rest of the path,
+    such as a file's path. Everything else is refused.
   - `requestHeaders` lists the headers passed through. `Authorization`,
     cookies and forwarding headers never pass.
   - `body` limits the size and content types. `fieldAllow` can pin

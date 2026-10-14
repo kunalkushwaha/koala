@@ -20,8 +20,16 @@ extension BrokerPolicy {
         case .query(let parameter): key = "credential \(credentialName ?? "-"), sent as the \(parameter) query parameter"
         case .path: key = "credential \(credentialName ?? "-"), sent in the URL path, at {credential}"
         case .authorization(let type): key = "credential \(credentialName ?? "-"), sent as Authorization: \(type) …"
+        case .githubApp(let app):
+            key = "credential \(credentialName ?? "-"), a GitHub App key: requests carry a 1-hour token minted for "
+                + "app \(app.appId), installation \(app.installationId)"
         }
         entries.append(("key", [key]))
+        if case .githubApp(let app) = scheme {
+            entries.append(("repos", [app.repositories?.joined(separator: ", ") ?? "all of the installation's"]))
+            entries.append(("token can", [app.permissions.map { $0.keys.sorted().map { "\($0): \(app.permissions![$0]!)" }
+                .joined(separator: ", ") } ?? "all the installation's permissions"]))
+        }
         let width = rules.map(\.method.count).max() ?? 0
         entries.append(("allows", rules.map { rule in
             var line = rule.method.padding(toLength: width, withPad: " ", startingAt: 0) + " " + rule.path

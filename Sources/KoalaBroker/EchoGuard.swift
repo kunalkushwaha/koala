@@ -23,6 +23,26 @@ public final class BrokerCredential: @unchecked Sendable {
         where !forms.contains(encoded) {
             forms.append(encoded)
         }
+        // B01C1: inside larger base64 (a file from GitHub's contents API), the
+        // key may start at any byte offset: its base64 at each alignment.
+        for encoded in Self.base64Cores(bytes) where !forms.contains(encoded) { forms.append(encoded) }
+    }
+
+    /// The characters of base64(PAD + key + MORE) that the key alone fixes,
+    /// for PAD of 0, 1 and 2 bytes, in the standard and URL-safe alphabets:
+    /// whole 4-character groups, without a first group that mixes in PAD.
+    /// Cores shorter than 16 characters are left out.
+    static func base64Cores(_ key: [UInt8]) -> [[UInt8]] {
+        var cores: [[UInt8]] = []
+        for pad in 0...2 {
+            let encoded = Array(Data(Array(repeating: 0, count: pad) + key).base64EncodedString().utf8)
+            let start = pad == 0 ? 0 : 4, end = 4 * ((pad + key.count) / 3)
+            guard end - start >= 16 else { continue }
+            let core = Array(encoded[start..<end])
+            let urlSafe = core.map { $0 == 0x2b ? 0x2d : $0 == 0x2f ? 0x5f : $0 }
+            for form in [core, urlSafe] where !cores.contains(form) { cores.append(form) }
+        }
+        return cores
     }
 
     /// Reads `dev.koala.broker-credential.v1` / NAME from the login keychain,

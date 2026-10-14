@@ -74,7 +74,8 @@ extension Runner {
             emit("\(template.name) v\(template.version): \(template.description)")
             let key = ["none": "no key", "bearer": "key as a bearer token", "header": "key in a header",
                        "basic": "key as basic authentication", "query": "key in the query",
-                       "path": "key in the URL path", "authorization": "key in the Authorization header"]
+                       "path": "key in the URL path", "authorization": "key in the Authorization header",
+                       "github-app": "a GitHub App key, sent as 1-hour tokens it mints"]
             emit("  origin \(template.defaultOrigin), \(key[template.scheme] ?? "key as \(template.scheme)")"
                  + (template.modelField.map { ", --model pins the \"\($0)\" field" } ?? ""))
             emit("  groups: " + template.groups.map { template.defaultGroups.contains($0) ? $0 + " (default)" : $0 }
@@ -94,9 +95,12 @@ extension Runner {
         }
         let document: Data, policy: BrokerPolicy
         do {
+            let repos = command.repos.map { $0.split(separator: "/").map(String.init) }
             document = try template.render(.init(
                 name: name, credential: command.credential, origin: command.origin, tlsPin: command.tlsPin,
-                groups: command.allow.isEmpty ? nil : command.allow, models: command.models))
+                groups: command.allow.isEmpty ? nil : command.allow, models: command.models,
+                appId: command.appId, installationId: command.installationId,
+                owners: repos.map { $0[0] }, repositories: repos.map { $0[1] }))
             policy = try BrokerPolicy.parse(document)
         } catch let error as PolicyError {
             say("koala: invalid policy: \(TerminalText.escape(error.description))")
@@ -120,6 +124,13 @@ extension Runner {
                     return interrupt.raised ? 130 : 2
                 }
                 defer { SecretInput.wipe(&value) }
+                if case .githubApp = policy.scheme {
+                    // B01C1: the App's PEM key, stored in the broker's form.
+                    do { let stored = try GitHubAppKey.normalize(value); SecretInput.wipe(&value); value = stored } catch let error as PolicyError {
+                        say("koala: \(TerminalText.escape(error.description)); nothing was stored")
+                        return 1
+                    }
+                }
                 var body = Data(value)
                 defer { body.resetBytes(in: 0..<body.count) }
                 _ = try await client.setCredential(name: credential, value: body)

@@ -33,7 +33,7 @@ private func message(_ body: () throws -> Void) -> String? {
 private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.jsonObject(with: data) as! [String: Any] }
 
 @Test func builtInTemplatesAreCompiledInAndMatchTheirFiles() throws {
-    #expect(Set(PolicyTemplate.builtIn.keys) == ["openai", "anthropic", "telegram", "slack", "discord"])
+    #expect(Set(PolicyTemplate.builtIn.keys) == ["openai", "anthropic", "telegram", "slack", "discord", "github"])
     #expect(PolicyTemplate.builtIn.count == BuiltInTemplates.json.count, "every built-in parses")
     let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Configuration/broker-templates")
@@ -44,7 +44,9 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
         #expect(BuiltInTemplates.json[String(file.dropLast(5))] == text, "\(file) is embedded byte for byte")
     }
     for template in PolicyTemplate.builtIn.values {
-        let policy = try BrokerPolicy.parse(try template.render(.init(name: "check", models: template.modelField == nil ? [] : ["m"])))
+        let app = template.scheme == "github-app"
+        let policy = try BrokerPolicy.parse(try template.render(.init(
+            name: "check", models: template.modelField == nil ? [] : ["m"], appId: app ? "1" : nil, installationId: app ? 1 : nil)))
         #expect(policy.template == .init(name: template.name, version: template.version, groups: template.defaultGroups.sorted()))
         #expect(policy.credentialName == "check")
     }

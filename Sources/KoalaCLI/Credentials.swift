@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import KoalaBroker
 import KoalaClient
 
 // W09A3: `registry login|logout` and `secret set|inspect|rm`. Values come
@@ -136,6 +137,13 @@ extension Runner {
             return interrupt.raised ? 130 : 2
         }
         defer { SecretInput.wipe(&value) }
+        // B01C1: a GitHub App's PEM key is stored in the broker's form.
+        if value.drop(while: { $0 == 0x20 || $0 == 0x0a || $0 == 0x0d || $0 == 0x09 }).starts(with: Array("-----BEGIN ".utf8)) {
+            do { let stored = try GitHubAppKey.normalize(value); SecretInput.wipe(&value); value = stored } catch let error as PolicyError {
+                say("koala: \(TerminalText.escape(error.description)); nothing was stored")
+                return 1
+            }
+        }
         var body = Data(value)
         defer { body.resetBytes(in: 0..<body.count) }
         let reply = try await client.setCredential(name: name, value: body)

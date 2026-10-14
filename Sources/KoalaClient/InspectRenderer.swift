@@ -7,12 +7,14 @@ import Foundation
 public enum InspectRenderer {
     public typealias Entry = (label: String, lines: [String])
 
-    /// Labels are at most 10 characters; an empty entry reads "none".
+    /// Labels are at most 10 characters (a longer one keeps a space after it,
+    /// out of line, rather than being cut); an empty entry reads "none".
     public static func labeled(title: String, _ entries: [Entry]) -> [String] {
         var out = [TerminalText.escape(title)]
         for entry in entries {
             for (index, line) in (entry.lines.isEmpty ? ["none"] : entry.lines).enumerated() {
-                out.append("  " + (index == 0 ? entry.label : "").padding(toLength: 11, withPad: " ", startingAt: 0)
+                let label = index == 0 ? entry.label : ""
+                out.append("  " + label.padding(toLength: max(11, label.count + 1), withPad: " ", startingAt: 0)
                            + TerminalText.escape(line))
             }
         }

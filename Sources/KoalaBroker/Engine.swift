@@ -48,6 +48,8 @@ final class PolicyStore: @unchecked Sendable {
     /// policies over control (the App-Sandboxed production broker, B01A2b).
     let directory: String?
     let keychain: String?
+    /// B01C1: `github-app` policies' minted tokens.
+    let tokens = TokenCache()
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
     private var disabled = Set<String>()
@@ -100,6 +102,7 @@ final class PolicyStore: @unchecked Sendable {
                 return new.policy != old.policy || new.credential?.raw != old.credential?.raw
             }
             entries = next
+            for name in changed { tokens.discard(name) }
             return (changed.sorted(), next.keys.sorted(), errors)
         }
     }
@@ -111,6 +114,7 @@ final class PolicyStore: @unchecked Sendable {
     func exists(_ name: String) -> Bool { lock.withLock { entries[name] != nil } }
     func setEnabled(_ name: String, _ enabled: Bool) {
         lock.withLock { if enabled { disabled.remove(name) } else { disabled.insert(name) } }
+        if !enabled { tokens.discard(name) }
     }
 }
 
@@ -508,9 +512,34 @@ public final class BrokerEngine: @unchecked Sendable {
         if let admission { return refuse(admission, method: request.method, rule: matched.rule.path, bytes: requestBytes) }
         defer { attached.lock.withLock { state.active -= 1 } }
 
-        let relay = UpstreamRelay(connection: connection, policy: policy, credential: entry.credential,
+        // B01C1: a GitHub App policy sends a minted installation token, never its key.
+        var credential = entry.credential
+        if case .githubApp(let app) = policy.scheme {
+            guard let key = entry.credential else {
+                return refuse(Refusal(503, "credential_unavailable"), method: request.method, rule: matched.rule.path,
+                              bytes: requestBytes)
+            }
+            do {
+                let (token, minted) = try store.tokens.token(policy: state.policy, now: now) {
+                    try GitHubAppMinter.mint(policy: policy, app: app, key: key, now: now())
+                }
+                if minted {
+                    audit.record(["event": "mint", "policy": state.policy, "status": 201, "outcome": "ok",
+                                  "lifetimeSeconds": Int(token.expiresAt - token.mintedAt),
+                                  "repositories": app.repositories.map { $0.count as Any } ?? NSNull()])
+                }
+                credential = token.credential
+            } catch {
+                let failure = error as? MintFailure ?? MintFailure(status: 0, reason: "upstream_error")
+                audit.record(["event": "mint", "policy": state.policy, "status": failure.status, "outcome": failure.reason])
+                return refuse(Refusal(502, "mint_failed"), method: request.method, rule: matched.rule.path, bytes: requestBytes)
+            }
+        }
+        let relay = UpstreamRelay(connection: connection, policy: policy, credential: credential,
                                   limits: state.limits, matched: matched, request: request)
         let result = relay.run()
+        // A token GitHub no longer accepts is not used again.
+        if case .githubApp = policy.scheme, result.status == 401 { store.tokens.discard(state.policy) }
         record(attached, state, method: request.method, rule: matched.rule.path, status: result.status, outcome: result.outcome,
                requestBytes: requestBytes, responseBytes: result.bytes, upstreamMs: result.upstreamMs, started: started)
     }
@@ -585,6 +614,7 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
             case .header(let name): upstream.setValue(secret, forHTTPHeaderField: name)
             case .basic: upstream.setValue("Basic " + Data(credential.raw).base64EncodedString(), forHTTPHeaderField: "Authorization")
             case .authorization(let type): upstream.setValue(type + " " + secret, forHTTPHeaderField: "Authorization")
+            case .githubApp: upstream.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
             case .none, .query, .path: break
             }
         }

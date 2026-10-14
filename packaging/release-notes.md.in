@@ -3,17 +3,22 @@
 **This is a preview release.** Koala runs Linux VMs for development and CI on
 Apple silicon Macs. Its security work is not complete:
 
-- Done: testing against a VM whose root user is hostile (S02), and `koala-net`,
-  the per-VM network policy helper, runs in the App Sandbox.
-- Not done: the secret-free host broker, endurance and crash qualification,
-  and the density checks (S03, S04, R03).
+- Done:
+  - testing against a VM whose root user is hostile (S02);
+  - the secret-free host broker: API keys stay on your Mac, and a VM gets
+    only the requests a policy allows (S03);
+  - `koala-net`, the per-VM network policy helper, and `koala-broker` run
+    in the App Sandbox.
+- Not done: endurance and crash qualification, and the density checks (S04,
+  R03).
 
 Use it with workloads and on machines you trust.
 @CHANGES@
 ## What's included
 
-- The `koala` CLI, the per-user manager, the network helper and the image
-  extractor, for Apple silicon Macs with macOS 26 or later.
+- The `koala` CLI, the per-user manager, the network helper, the image
+  extractor and the credential broker, for Apple silicon Macs with macOS 26
+  or later.
 - The **lean** runtime, which `koala system install` downloads from
   `@RUNTIME_REFERENCE@` and verifies against the release key below.
 - The **full** profile (systemd and Docker inside the VM) is **not** included

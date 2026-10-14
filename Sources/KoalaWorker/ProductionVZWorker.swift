@@ -609,6 +609,22 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             }
             return
         }
+        // W13 (design.md, stop): SIGTERM first. Every running execution,
+        // the service's own command included, gets it through its wrapper,
+        // which passes it to the workload's process group (as execution
+        // cancel does). Up to 10 s for them to finish, within the stop's own
+        // budget; then the container stop below kills whatever remains.
+        let running = guestProcesses.values.compactMap { record in
+            Self.isTerminal(record.observation) ? nil : record.process
+        }
+        for process in running { try? await process.kill(.term) }
+        if !running.isEmpty {
+            let tenths = min(10, max(0, timeoutSeconds - 5)) * 10
+            for _ in 0..<tenths {
+                if guestProcesses.values.allSatisfy({ $0.process == nil || Self.isTerminal($0.observation) }) { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
         try await container.stop()
     }
 

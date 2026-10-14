@@ -108,8 +108,8 @@ journeys = load(read("guest", "journeys.out"), {})
 
 # --- AC4: the templates, as the real koala lists and renders them.
 templates = {t.get("name"): t for t in load(read("cases", "policy-templates-json.out"), {}).get("templates", [])}
-check(set(templates) == {"openai", "anthropic", "telegram", "slack", "discord"}, "policy templates lists five templates",
-      str(sorted(templates)))
+check({"openai", "anthropic", "telegram", "slack", "discord"} <= set(templates),
+      "policy templates lists the model and chat templates (later tasks add more)", str(sorted(templates)))
 check({n: templates.get(n, {}).get("scheme") for n in ("telegram", "slack", "discord")}
       == {"telegram": "path", "slack": "bearer", "discord": "authorization"}, "the chat templates' schemes")
 listing = read("cases", "policy-templates.out")

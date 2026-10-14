@@ -2,9 +2,6 @@
 
 [User guide](README.md) > Example: run the Hermes agent
 
-> **Not in `0.1.0-preview.5`.** This page uses the [broker](broker.md) and
-> image user names, which arrive in a later preview release.
-
 [Hermes](https://github.com/NousResearch/hermes-agent) is an AI agent from
 Nous Research. It has a CLI and a gateway for chat apps such as Telegram and
 Slack. This example runs its gateway as a Koala service VM, from the
@@ -16,8 +13,8 @@ key, and reaches your model provider only through the
 [broker](broker.md). To use chat platforms, give the VM internet access and
 its keys instead; see [Keys in the VM](#keys-in-the-vm-instead).
 
-Tested on 2026-10-13 with a development build of Koala (after
-0.1.0-preview.5) and `docker.io/nousresearch/hermes-agent:latest` at digest
+Tested on 2026-10-14 with the code of Koala 0.1.0-preview.6 and
+`docker.io/nousresearch/hermes-agent:latest` at digest
 `sha256:444b42594e7f…` (Hermes 0.21.7). The model was a stand-in
 OpenAI-compatible server on the Mac, not a real provider.
 

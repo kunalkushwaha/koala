@@ -46,6 +46,10 @@ not public yet.
   in the current preview.
 - **Grant access explicitly:** share a host folder, publish a port, allow a
   service on your Mac, or give a secret to one VM.
+- **Keep API keys on your Mac:** give a VM a broker grant instead of a key.
+  The key stays in your login keychain, and the broker adds it only to the
+  requests a policy allows, even with the VM's internet off. This suits AI
+  agents ([example](docs/example-hermes.md)).
 - **No `sudo`:** a background manager that runs as you keeps track of your VMs.
 
 ## Requirements

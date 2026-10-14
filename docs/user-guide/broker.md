@@ -2,9 +2,6 @@
 
 [User guide](README.md) > Keys on your Mac (the broker)
 
-> **Not in `0.1.0-preview.5`.** The broker is built and tested, and arrives in
-> a later preview release.
-
 An AI agent usually needs an API key: for a model provider, GitHub or a cloud
 service. A [secret](secrets.md) puts that key inside the VM, where anything
 running there can read it and send it anywhere. With the **broker**, the key

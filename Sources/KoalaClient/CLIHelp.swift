@@ -57,7 +57,7 @@ public enum CLIHelp {
 
     public static let sections: [(title: String, names: [String])] = [
         ("Common commands", ["run", "create", "start", "stop", "exec", "list", "logs", "cp"]),
-        ("More VM commands", ["inspect", "rm", "update", "attach", "console", "stats", "events"]),
+        ("More VM commands", ["inspect", "rm", "edit", "update", "attach", "console", "stats", "events"]),
         ("Management commands", ["volume", "image", "registry", "secret", "credential", "policy", "execution", "system",
                                  "config", "runtime"]),
     ]
@@ -103,9 +103,10 @@ public enum CLIHelp {
             ]),
         Command(
             name: "create", summary: "Create a VM",
-            usage: ["create NAME (--image REF | --catalog NAME) [OPTIONS]", "create -f FILE [--wait]"],
-            about: "Creates a VM from an image or catalog entry, or from a VM definition file. "
-                + "It prints the access the VM is given (ports, volumes and mounts) first.",
+            usage: ["create NAME (--image REF | --catalog NAME) [OPTIONS] [-- ARG...]", "create -f FILE [--wait]"],
+            about: "Creates a VM from an image or catalog entry, or from a VM definition file. It prints "
+                + "the access the VM is given (internet, grants, ports, volumes, mounts, secrets) first. "
+                + "Arguments after -- replace the image's command.",
             options: [
                 Option("-f, --file FILE", "Create from a VM definition file"),
                 Option("--image REF", "An OCI image (lean profile)"),
@@ -118,11 +119,24 @@ public enum CLIHelp {
                 Option("--volume SPEC", "Attach a volume: NAME:/path[:ro]. Repeatable."),
                 Option("--mount SPEC", "Share a Mac directory, read-only unless :rw: "
                        + "/host:/guest[:rw]. Repeatable."),
+                Option("--env KEY=VALUE", "Set a variable for the VM's process. Repeatable."),
+                Option("--user U", "Run the process as this guest user"),
+                Option("--workdir DIR", "Start the process in this guest directory"),
+                Option("--entrypoint PATH", "Replace the image's entrypoint"),
+                Option("--no-internet", "No internet access; grants still apply"),
+                Option("--broker GRANT=POLICY", "Reach a broker policy at GRANT.broker.koala.internal. "
+                       + "Repeatable."),
+                Option("--host-service SPEC", "Reach a service on your Mac: ADDR:PORT[,PORT][/udp]. "
+                       + "Repeatable."),
+                Option("--secret-env NAME=VAR", "Give a secret as a variable. Repeatable."),
+                Option("--secret-file NAME=/PATH", "Give a secret as a file. Repeatable."),
                 wait, timeout,
             ],
             examples: [
                 "koala create dev --image docker.io/library/alpine:3 --wait",
                 "koala create dev --image docker.io/library/alpine:3 --volume data:/data --wait",
+                "koala create bot --image alpine --no-internet --broker ai=openai-main",
+                "koala create svc --image alpine --mode service --wait -- sleep 3600",
                 "koala create -f web.json --wait",
             ]),
         Command(name: "start", summary: "Start a VM", usage: ["start VM [--wait]"], about: nil,
@@ -181,6 +195,11 @@ public enum CLIHelp {
                 about: nil,
                 options: [Option("-f, --file FILE", "The new VM definition"), wait, timeout],
                 examples: ["koala update web -f web.json --wait"]),
+        Command(name: "edit", summary: "Change a stopped VM's definition in your editor", usage: ["edit VM [--wait]"],
+                about: "Opens the VM's definition in $VISUAL or $EDITOR (default vi), then checks and applies it. "
+                    + "If it cannot be applied, the file is kept for koala update.",
+                options: [wait, timeout],
+                examples: ["koala edit web --wait"]),
         Command(
             name: "attach", summary: "Reattach to a running command", usage: ["attach [OPTIONS] EXECUTION"],
             about: nil,

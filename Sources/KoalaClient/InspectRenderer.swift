@@ -85,7 +85,7 @@ public enum InspectRenderer {
         entries.append(("secrets", (spec["secrets"] as? [[String: Any]] ?? []).map { secret in
             let name = text(secret["name"]) ?? "-"
             if let variable = text(secret["variable"]) { return "\(name) as $\(variable)" }
-            return "\(name) as the file \(text(secret["destination"]) ?? "-")" + (text(secret["mode"]).map { ", mode \($0)" } ?? "")
+            return "\(name) as the file \(text(secret["destination"]) ?? "-")"
         }))
         var run: [String] = []
         if let id = text(vm["currentRunId"]) { run.append(id) }

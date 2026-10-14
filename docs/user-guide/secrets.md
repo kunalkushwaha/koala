@@ -27,8 +27,16 @@ koala secret rm agent-token
 
 ## Give a secret to a VM
 
-Grant it in the VM's spec file, as a file, as an environment variable, or
+Grant it when you create the VM, as a file, as an environment variable, or
 both:
+
+```sh
+koala create agent --image docker.io/library/alpine:3 \
+  --secret-file agent-token=/run/secrets/agent-token \
+  --secret-env agent-token=AGENT_TOKEN --wait
+```
+
+In a spec file, the same grants are:
 
 ```json
 "secrets": [

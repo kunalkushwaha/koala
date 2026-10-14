@@ -503,7 +503,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaClientTests",
-            dependencies: ["KoalaClient", "KoalaAPI"]
+            dependencies: ["KoalaClient", "KoalaAPI", "KoalaConfiguration"]
         ),
         .testTarget(
             name: "KoalaAPITests",

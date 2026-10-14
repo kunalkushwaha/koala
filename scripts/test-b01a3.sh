@@ -21,6 +21,7 @@
 #   test-b01a3.sh      KOALA_B01A3_IMAGE=REF overrides the pinned image
 set -euo pipefail
 umask 077
+unset VISUAL  # W11: `koala edit` prefers $VISUAL; the scripted $EDITOR must win
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 F02="${KOALA_F02_ARTIFACTS:-$ROOT/.artifacts/f02/runtime}"
@@ -41,6 +42,11 @@ export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/b01a3/clang-module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/b01a3/swiftpm-module-cache"
 PLIST="$HOME/Library/LaunchAgents/dev.koala.manager.plist"
 JOB="gui/$(id -u)/dev.koala.manager"
+# A closed lid sleeps the Mac (DarkWake) despite caffeinate, and the manager
+# then suspends network sessions as designed: the run would prove nothing.
+if ioreg -r -k AppleClamshellState -d 1 2>/dev/null | grep -q '"AppleClamshellState" = Yes'; then
+  echo "refusing: the lid is closed (clamshell sleep would suspend the VM's network)" >&2; exit 1
+fi
 if [[ -e "$PLIST" || -L "$PLIST" ]] || launchctl print "$JOB" >/dev/null 2>&1; then
   echo "refusing: an existing dev.koala.manager installation is present" >&2; exit 1
 fi
@@ -136,40 +142,58 @@ python3 - "$GUIDE" "$RUN" "$EVIDENCE" "$IMAGE" "$ACCOUNT" "$PIN" <<'PY'
 import json, re, socket, sys
 guide, run, evidence, image, account, pin = sys.argv[1:7]
 text = open(guide).read()
-blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", text, re.S)]
-spec = next(b for b in blocks if b.get("kind") == "VirtualMachine")
+# W11: the VM is one `koala create hermes ...` command, with line continuations.
+vm_creates = [m.replace("\\\n", " ") for m in re.findall(r"^koala create hermes (?:.*\\\n)*.*$", text, re.M)]
+assert len(vm_creates) == 1, vm_creates
+vm_create = vm_creates[0].split()
+assert not re.findall(r"```json", text), "the page has no JSON"
 creates = [l.strip() for l in re.findall(r"^koala policy create .*$", text, re.M)]
 assert len(creates) == 1, creates
 create = creates[0].split()
 policy_name, model = create[3], create[create.index("--model") + 1]
 lines = [l.strip() for l in re.findall(r"^koala exec hermes -- hermes config set .*$", text, re.M)]
-subs = {"image.reference": [spec["spec"]["image"]["reference"], image]}
-spec["spec"]["image"]["reference"] = image
-publish = spec["spec"]["network"]["publish"][0]
+at = vm_create.index("--image") + 1
+subs = {"image.reference": [vm_create[at], image]}
+vm_create[at] = image
+at = vm_create.index("--publish") + 1
+host_port, guest_port = (int(x) for x in vm_create[at].split(":"))
 probe = socket.socket()
 try:
-    probe.bind(("127.0.0.1", publish["hostPort"])); port = publish["hostPort"]
+    probe.bind(("127.0.0.1", host_port)); port = host_port
 except OSError:
     probe.bind(("127.0.0.1", 0)); port = probe.getsockname()[1]
 probe.close()
-if port != publish["hostPort"]:
-    subs["publish.hostPort"] = [publish["hostPort"], port]
-publish["hostPort"] = port
+if port != host_port:
+    subs["publish.hostPort"] = [host_port, port]
+vm_create[at] = f"{port}:{guest_port}"
+grant = vm_create[vm_create.index("--broker") + 1].split("=")[0]
 subs["policyCreate.appended"] = [None, f"--credential {account} --value-stdin --origin https://127.0.0.1:PORT "
                                        "--tls-pin LEAF (the stand-in)"]
 open(f"{run}/policy-create.txt", "w").write(creates[0] + "\n")
-json.dump(spec, open(f"{run}/hermes.json", "w"), indent=2)
-online = json.loads(json.dumps(spec))
-online["spec"]["network"]["internet"] = True; online["spec"]["network"]["allow"] = []
-json.dump(online, open(f"{run}/hermes-online.json", "w"), indent=2)
+open(f"{run}/vm-create.txt", "w").write(" ".join(vm_create[1:]) + "\n")
 open(f"{run}/config-set.txt", "w").write("\n".join(lines) + "\n")
 for name, value in (("model", model), ("host-port", str(port)), ("policy-name", policy_name),
-                    ("grant", spec["spec"]["network"]["allow"][0]["name"])):
+                    ("grant", grant)):
     open(f"{run}/{name}", "w").write(value)
-json.dump({"substitutions": subs, "configSetLines": lines, "policyCreateLine": creates[0], "model": model},
+json.dump({"substitutions": subs, "configSetLines": lines, "policyCreateLine": creates[0], "model": model,
+           "vmCreateLine": vm_creates[0]},
           open(f"{evidence}/guide-substitutions.json", "w"), indent=1)
 PY
-cp "$RUN/hermes.json" "$RUN/hermes-online.json" "$RUN/config-set.txt" "$RUN/policy-create.txt" "$EVIDENCE/cases/"
+cp "$RUN/vm-create.txt" "$RUN/config-set.txt" "$RUN/policy-create.txt" "$EVIDENCE/cases/"
+# W11: scripted editors for `koala edit` (the page's keys-in-the-VM path, and back).
+cat >"$RUN/editor.py" <<'EDITOR'
+import json, sys
+action, path = sys.argv[1], sys.argv[2]
+document = json.load(open(path))
+network = document["spec"]["network"]
+if action == "online":
+    network["internet"] = True; network["allow"] = []
+elif action == "back":
+    network["internet"] = False; network["allow"] = [{"kind": "broker", "name": "openai", "policy": "hermes-openai"}]
+elif action == "invalid":
+    document["spec"]["surprise"] = True
+json.dump(document, open(path, "w"), indent=2)
+EDITOR
 MODEL="$(cat "$RUN/model")"; HOSTPORT="$(cat "$RUN/host-port")"; POLICY="$(cat "$RUN/policy-name")"
 BROKER_HOST="$(cat "$RUN/grant").broker.koala.internal"
 
@@ -252,8 +276,9 @@ kcase policy-list -- policy list
 kcase policy-list-json -- policy list --json
 kcase policy-upgrade -- policy upgrade "$POLICY"
 kcase volume-create -- volume create hermes-data --size 2GiB --wait
-kcase config-validate -- config validate -f "$RUN/hermes.json"
-kcase create -- create -f "$RUN/hermes.json" --wait --timeout 300
+read -r -a VM_CREATE <<<"$(cat "$RUN/vm-create.txt")"
+kcase create -- "${VM_CREATE[@]}"
+kcase inspect-created -- inspect hermes --json
 date +%s >"$EVIDENCE/cases/start-1.began"
 kcase start-1 -- start hermes --wait --timeout 1800
 date +%s >"$EVIDENCE/cases/start-1.ended"
@@ -331,13 +356,19 @@ kcase cp-capture -- cp hermes:/tmp/koala-capture.pcap "$EVIDENCE/guest/hermes-et
 kcase logs -- logs hermes
 
 # --- The page's other paths: keys in the VM (internet on), then GRANT_REQUIRED.
+kcase edit-running -- edit hermes
 kcase stop-2 -- stop hermes --wait --timeout 300
-kcase update-online -- update hermes -f "$RUN/hermes-online.json" --wait
+EDITOR=true kcase edit-unchanged -- edit hermes --wait
+EDITOR="python3 $RUN/editor.py invalid" kcase edit-invalid -- edit hermes --wait
+KEPT="$(sed -n 's/^the edit is kept in \(.*\); to apply it later.*/\1/p' "$EVIDENCE/cases/edit-invalid.err")"
+{ [[ -n "$KEPT" && -f "$KEPT" ]] && stat -f '%Lp' "$KEPT" "$(dirname "$KEPT")" && rm -rf "$(dirname "$KEPT")"; } \
+  >"$EVIDENCE/cases/edit-invalid-kept.txt" 2>&1 || true
+EDITOR="python3 $RUN/editor.py online" kcase edit-online -- edit hermes --wait
 kcase start-online -- start hermes --wait --timeout 600
 health health-online
 gx internet-on 'curl -sS -m 15 -o /dev/null -w "http=%{http_code}" https://example.com'
 kcase stop-online -- stop hermes --wait --timeout 300
-kcase update-back -- update hermes -f "$RUN/hermes.json" --wait
+EDITOR="python3 $RUN/editor.py back" kcase edit-back -- edit hermes --wait
 kcase policy-disable -- policy disable "$POLICY"
 kcase start-disabled -- start hermes --wait --timeout 300
 kcase inspect-human-failed -- inspect hermes

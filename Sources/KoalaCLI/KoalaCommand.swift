@@ -57,6 +57,7 @@ struct Runner {
             case "create": return try await create()
             case "start", "stop": return try await lifecycle(command.verb)
             case "rm": return try await remove()
+            case "edit": return try await edit()
             case "system-info": return await systemInfo()
             case "system-start": return try await systemStart()
             case "system-stop": return try await systemStop()
@@ -547,6 +548,71 @@ struct Runner {
         return try await mutate(resource: id) { key in
             try await client.replaceSpec(id: id, spec: body, ifMatch: etag, idempotencyKey: key)
         }
+    }
+
+    /// W11: `koala edit VM [--wait]`. The exported spec opens in the user's
+    /// editor; a valid change is applied with the ETag read before editing,
+    /// and the file is kept whenever the change is not applied.
+    func edit() async throws -> Int32 {
+        let reference = command.arguments[0]
+        let id = try await resolve(reference)
+        let (vm, etag) = try await client.inspectVM(id: id)
+        let state = vm["observedState"] as? String ?? "-"
+        guard state == "Stopped" else {
+            say("koala: \(TerminalText.escape(reference)) is \(TerminalText.escape(state)); stop it first: "
+                + "koala stop \(TerminalText.escape(reference)) --wait")
+            return 1
+        }
+        guard let spec = vm["spec"] else { throw CLIUsageError.invalid("the VM has no spec") }
+        let original = try SpecEditor.document(spec: spec)
+        let path = try SpecEditor.write(original, name: vm["name"] as? String ?? "vm")
+        let words = SpecEditor.editorCommand(environment: ProcessInfo.processInfo.environment)
+        let editor = Process()
+        editor.executableURL = URL(fileURLWithPath: words[0])
+        editor.arguments = Array(words.dropFirst()) + [path]
+        try editor.run()
+        editor.waitUntilExit()
+        let kept = "the edit is kept in \(TerminalText.escape(path)); to apply it later: "
+            + "koala update \(TerminalText.escape(reference)) -f \(TerminalText.escape(path)) --wait"
+        guard editor.terminationStatus == 0 else {
+            say("koala: the editor exited \(editor.terminationStatus); nothing changed")
+            say(kept)
+            return 1
+        }
+        switch SpecEditor.evaluate(original: original, path: path, canonicalSpec: Self.canonicalSpec) {
+        case .unchanged:
+            SpecEditor.remove(path)
+            say("no change")
+            return 0
+        case .invalid(let reason):
+            say("koala: invalid: \(TerminalText.escape(reason))")
+            say(kept)
+            return 1
+        case .changed(let canonical):
+            if let object = try? JSONSerialization.jsonObject(with: canonical) as? [String: Any] {
+                for line in FlagSpec.authorityLines(object) { say(line) }
+            }
+            do {
+                let code = try await mutate(resource: id) { key in
+                    try await client.replaceSpec(id: id, spec: canonical, ifMatch: etag, idempotencyKey: key)
+                }
+                if code == 0 { SpecEditor.remove(path) } else { say(kept) }
+                return code
+            } catch {
+                say(kept)
+                throw error
+            }
+        }
+    }
+
+    /// A whole VM document validated, and its spec in canonical form.
+    static func canonicalSpec(_ document: Data) throws -> Data {
+        _ = try ConfigurationParser.validate(document)
+        guard let object = try JSONSerialization.jsonObject(with: document) as? [String: Any], let spec = object["spec"] else {
+            throw CLIUsageError.invalid("the file has no VM spec")
+        }
+        return try ConfigurationParser.validateVMSpec(
+            JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys])).canonicalData
     }
 
     func remove() async throws -> Int32 {

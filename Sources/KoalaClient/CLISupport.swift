@@ -105,10 +105,78 @@ public enum FlagSpec {
             spec["resources"] = ["vcpus": command.cpus ?? 1, "memoryMiB": command.memoryMiB ?? 512,
                                  "diskMiB": command.diskMiB ?? 1024]
         }
-        if !command.publish.isEmpty { spec["network"] = ["publish": try command.publish.map(publish)] }
+        var process: [String: Any] = [:]
+        if let trailing = command.trailing, !trailing.isEmpty { process["arguments"] = trailing }
+        if let entrypoint = command.entrypoint { process["entrypoint"] = [entrypoint] }
+        if !command.environment.isEmpty { process["environment"] = command.environment }
+        if let user = command.user { process["user"] = user }
+        if let workdir = command.workdir { process["workingDirectory"] = workdir }
+        if !process.isEmpty { spec["process"] = process }
+        let allow = try command.brokers.map(broker) + command.hostServices.map(hostService)
+        if !command.publish.isEmpty || command.noInternet || !allow.isEmpty {
+            spec["network"] = ["internet": !command.noInternet, "allow": allow,
+                               "publish": try command.publish.map(publish)] as [String: Any]
+        }
         if !command.volumes.isEmpty { spec["volumes"] = try command.volumes.map(volume) }
         if !command.mounts.isEmpty { spec["shares"] = try command.mounts.map(mount) }
+        let secrets = try command.secretEnv.map(secretEnvironment) + command.secretFile.map(secretFile)
+        if !secrets.isEmpty { spec["secrets"] = secrets }
         return spec
+    }
+
+    // MARK: Process, network and secret flags (W11)
+
+    /// `GRANT=POLICY`: the guest reaches GRANT.broker.koala.internal.
+    public static func broker(_ text: String) throws -> [String: Any] {
+        let parts = text.split(separator: "=", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, isName(parts[0], max: 64), isName(parts[1], max: 64) else {
+            throw CLIUsageError.invalid("--broker takes GRANT=POLICY, two names")
+        }
+        return ["kind": "broker", "name": parts[0], "policy": parts[1]]
+    }
+
+    /// `ADDR:PORT[,PORT…][/tcp|/udp]`, for a service on this Mac.
+    public static func hostService(_ text: String) throws -> [String: Any] {
+        var body = text, proto = "tcp"
+        if let slash = body.lastIndex(of: "/") {
+            proto = String(body[body.index(after: slash)...]); body = String(body[..<slash])
+        }
+        guard ["tcp", "udp"].contains(proto), let colon = body.lastIndex(of: ":") else {
+            throw CLIUsageError.invalid("--host-service takes ADDR:PORT[,PORT...][/tcp|/udp]")
+        }
+        var address = String(body[..<colon])
+        if address.hasPrefix("["), address.hasSuffix("]") { address = String(address.dropFirst().dropLast()) }
+        let ports = body[body.index(after: colon)...].split(separator: ",", omittingEmptySubsequences: false).map { Int($0) }
+        guard !address.isEmpty, !ports.isEmpty, ports.allSatisfy({ ($0 ?? 0) >= 1 && ($0 ?? 0) <= 65_535 }) else {
+            throw CLIUsageError.invalid("--host-service takes ADDR:PORT[,PORT...][/tcp|/udp], ports 1-65535")
+        }
+        return ["kind": "host-service", "address": address, "protocol": proto, "ports": ports.map { $0! }]
+    }
+
+    /// `NAME=VAR`: the secret NAME as the guest environment variable VAR.
+    public static func secretEnvironment(_ text: String) throws -> [String: Any] {
+        guard let equals = text.firstIndex(of: "="), CredentialNames.validSecret(String(text[..<equals])) else {
+            throw CLIUsageError.invalid("--secret-env takes NAME=VARIABLE, NAME a stored secret's name")
+        }
+        let variable = String(text[text.index(after: equals)...])
+        guard variable.first.map({ $0 == "_" || ($0.isASCII && $0.isLetter) }) == true,
+              variable.allSatisfy({ $0 == "_" || ($0.isASCII && ($0.isLetter || $0.isNumber)) })
+        else { throw CLIUsageError.invalid("--secret-env takes NAME=VARIABLE, VARIABLE a variable name") }
+        return ["name": String(text[..<equals]), "mode": "environment", "variable": variable]
+    }
+
+    /// `NAME=/PATH`: the secret NAME as a file in the guest.
+    public static func secretFile(_ text: String) throws -> [String: Any] {
+        guard let equals = text.firstIndex(of: "="), CredentialNames.validSecret(String(text[..<equals])),
+              text[text.index(after: equals)...].hasPrefix("/")
+        else { throw CLIUsageError.invalid("--secret-file takes NAME=/guest/path") }
+        return ["name": String(text[..<equals]), "mode": "file", "destination": String(text[text.index(after: equals)...])]
+    }
+
+    /// A grant or policy name: letters, digits, `.`, `_`, `-`, starting alphanumeric.
+    private static func isName(_ text: String, max: Int) -> Bool {
+        (1...max).contains(text.utf8.count) && text.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
+            && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
     }
 
     // MARK: Authority flags (W09A2A)
@@ -184,6 +252,22 @@ public enum FlagSpec {
         }
         for case let entry as [String: Any] in spec["shares"] as? [Any] ?? [] {
             lines.append("mount \(text(entry["source"])) -> \(text(entry["destination"])) (\(entry["readOnly"] as? Bool == true ? "ro" : "rw"))")
+        }
+        // W11: the rest of the VM's reach.
+        let network = spec["network"] as? [String: Any]
+        lines.append("internet \((network?["internet"] as? Bool) == false ? "off" : "on")")
+        for case let entry as [String: Any] in network?["allow"] as? [Any] ?? [] {
+            let ports = (entry["ports"] as? [Any] ?? []).map { text($0) }.joined(separator: ",")
+            switch entry["kind"] as? String {
+            case "broker": lines.append("broker \(text(entry["name"])) -> policy \(text(entry["policy"]))")
+            case "host-service": lines.append("host-service \(text(entry["address"])):\(ports)/\(text(entry["protocol"] ?? "tcp"))")
+            case "lan": lines.append("lan \(text(entry["cidr"])):\(ports)/\(text(entry["protocol"] ?? "tcp"))")
+            default: lines.append("grant \(text(entry["kind"]))")
+            }
+        }
+        for case let entry as [String: Any] in spec["secrets"] as? [Any] ?? [] {
+            lines.append(entry["variable"] != nil ? "secret \(text(entry["name"])) -> $\(text(entry["variable"]))"
+                         : "secret \(text(entry["name"])) -> file \(text(entry["destination"]))")
         }
         return lines
     }
@@ -280,6 +364,15 @@ public struct ParsedCommand: Equatable, Sendable {
     public var allow: [String] = []
     public var models: [String] = []
     public var printOnly = false
+    /// `create` process, network and secret flags (W11).
+    public var entrypoint: String?
+    public var noInternet = false
+    public var brokers: [String] = []
+    public var hostServices: [String] = []
+    public var secretEnv: [String] = []
+    public var secretFile: [String] = []
+    /// The words after `--`, also in `arguments` (W11: `create NAME -- ARG…`).
+    public var trailing: [String]?
 }
 
 /// W09A3: the server's shapes for registries and secret names, checked
@@ -425,7 +518,7 @@ public enum CLIUsageError: Error, Equatable {
 
 public enum CLIArguments {
     public static let verbs: Set<String> = [
-        "create", "list", "inspect", "start", "stop", "rm",
+        "create", "list", "inspect", "start", "stop", "rm", "edit",
         "system-info", "system-start", "system-stop", "system-install", "system-uninstall", "config-validate",
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
@@ -513,6 +606,12 @@ public enum CLIArguments {
             case "--allow": command.allow += try next().split(separator: ",", omittingEmptySubsequences: false).map(String.init)
             case "--model": command.models.append(try next())
             case "--print": command.printOnly = true
+            case "--entrypoint": command.entrypoint = try next()
+            case "--no-internet": command.noInternet = true
+            case "--broker": command.brokers.append(try next())
+            case "--host-service": command.hostServices.append(try next())
+            case "--secret-env": command.secretEnv.append(try next())
+            case "--secret-file": command.secretFile.append(try next())
             case "--export": command.export = true
             case "--bundle": command.bundle = try next()
             case "--rollback": command.rollback = true
@@ -536,6 +635,7 @@ public enum CLIArguments {
                 default: command.diskMiB = number
                 }
             case "--":
+                command.trailing = Array(arguments[(index + 1)...])
                 positional += arguments[(index + 1)...]; index = arguments.count; continue
             default:
                 // Only the option name is echoed: `--password=…` must not print a value.
@@ -565,14 +665,25 @@ public enum CLIArguments {
         switch verb {
         case "create":
             let flags = command.image != nil || command.catalog != nil
-            try require((count == 0 && command.file != nil && !flags)
-                         || (count == 1 && command.file == nil && (command.image != nil) != (command.catalog != nil)),
-                         "create -f FILE | create NAME (--image REF | --catalog NAME) [--profile P] " +
-                         "[--mode M] [--cpus N] [--memory MiB] [--disk MiB]")
+            let trailing = command.trailing?.count ?? 0
+            try require(command.trailing.map { !$0.isEmpty } ?? true, "-- needs the process arguments after it")
+            try require((count == 0 && command.file != nil && !flags && command.trailing == nil)
+                         || (count == 1 + trailing && command.file == nil && (command.image != nil) != (command.catalog != nil)),
+                         "create -f FILE | create NAME (--image REF | --catalog NAME) [OPTIONS] [-- ARG...]")
             // Authority flags are validated here so a usage error is immediate.
             _ = try command.publish.map(FlagSpec.publish)
             _ = try command.volumes.map(FlagSpec.volume)
             _ = try command.mounts.map(FlagSpec.mount)
+            _ = try command.brokers.map(FlagSpec.broker)
+            _ = try command.hostServices.map(FlagSpec.hostService)
+            _ = try command.secretEnv.map(FlagSpec.secretEnvironment)
+            _ = try command.secretFile.map(FlagSpec.secretFile)
+            try require(command.file == nil || (command.user == nil && command.workdir == nil && command.environment.isEmpty
+                         && command.entrypoint == nil && !command.noInternet && command.brokers.isEmpty
+                         && command.hostServices.isEmpty && command.secretEnv.isEmpty && command.secretFile.isEmpty),
+                        "process, network and secret flags apply to flag-based creation, not -f FILE")
+        case "edit":
+            try require(count == 1, "edit VM")
         case "config-validate":
             try require(count == 0 && command.file != nil, "config validate -f FILE")
         case "list", "system-info", "system-start", "system-stop", "system-install", "system-uninstall",
@@ -686,8 +797,11 @@ public enum CLIArguments {
         try require(command.mode == nil || verb == "create", "--mode applies to create")
         try require(!(command.interactive || command.terminal) || ["exec", "run"].contains(verb),
                     "-i and -t apply to exec and run")
-        try require((command.user == nil && command.workdir == nil && command.environment.isEmpty) || verb == "exec",
-                    "--user, --workdir and --env apply to exec")
+        try require((command.user == nil && command.workdir == nil && command.environment.isEmpty) || verb == "exec" || verb == "create",
+                    "--user, --workdir and --env apply to exec and create")
+        try require((command.entrypoint == nil && !command.noInternet && command.brokers.isEmpty && command.hostServices.isEmpty
+                      && command.secretEnv.isEmpty && command.secretFile.isEmpty) || verb == "create",
+                    "--entrypoint, --no-internet, --broker, --host-service, --secret-env and --secret-file apply to create")
         try require(command.resultFile == nil || ["exec", "run", "attach"].contains(verb),
                     "--result-file applies to exec, run and attach")
         try require(!command.detach || verb == "run", "--detach applies to run")

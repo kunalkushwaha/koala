@@ -64,6 +64,7 @@ private func parse(_ line: String) throws -> ParsedCommand {
         "volume logs -> /var/log (ro)",
         "mount /Users/me/src -> /workspace (ro)",
         "mount /tmp/out -> /out (rw)",
+        "internet on",
     ])
     for bad in ["8080", "a:b", "8080:0", "70000:80", "8080:80/sctp", "[::1]8080:80"] {
         #expect(throws: CLIUsageError.self, Comment(rawValue: bad)) { _ = try FlagSpec.publish(bad) }
@@ -74,7 +75,7 @@ private func parse(_ line: String) throws -> ParsedCommand {
     for bad in ["relative:/x", "/h:relative", "/h:/g:ro:extra"] {
         #expect(throws: CLIUsageError.self, Comment(rawValue: bad)) { _ = try FlagSpec.mount(bad) }
     }
-    #expect(FlagSpec.authorityLines(try FlagSpec.make(try parse("create x --image a"))).isEmpty)
+    #expect(FlagSpec.authorityLines(try FlagSpec.make(try parse("create x --image a"))) == ["internet on"])
 }
 
 // W09A2A: a serial ring's CR LF line ends render as lines, not as escapes.
@@ -87,5 +88,5 @@ private func parse(_ line: String) throws -> ParsedCommand {
 @Test func anOmittedPublicationScopeIsShownAsLoopback() {
     let spec: [String: Any] = ["network": ["publish": [["protocol": "tcp", "hostAddress": "127.0.0.1", "hostPort": 0,
                                                         "guestPort": 80]]]]
-    #expect(FlagSpec.authorityLines(spec) == ["publish tcp 127.0.0.1:0 -> 80 (loopback)"])
+    #expect(FlagSpec.authorityLines(spec) == ["publish tcp 127.0.0.1:0 -> 80 (loopback)", "internet on"])
 }

@@ -109,21 +109,25 @@ def reply(name):
 
 mark_cli, mark_api, tool_token = (read("markers.txt").split() + ["?", "?", "?"])[:3]
 subs = json.loads(read("guide-substitutions.json") or "{}")
-spec = json.loads(read("cases", "hermes.json") or "{}").get("spec", {})
+try:
+    spec = json.loads(read("cases", "inspect-created.out") or "{}").get("spec", {})  # W11: what the flags made
+except ValueError:
+    spec = {}
 upstream = [json.loads(l) for l in read("broker", "upstream-capture.jsonl").splitlines() if l.strip()]
 scan_result = json.loads(read("canary-scan.json") or "{}")
 model = subs.get("model")
 
 # --- The inputs are the page's.
 check(set(subs.get("substitutions", {})) <= {"image.reference", "publish.hostPort", "policyCreate.appended"}
-      and len(subs.get("configSetLines", [])) == 4 and subs.get("policyCreateLine", "").startswith("koala policy create "),
-      "the spec, the policy create line and the config lines are the page's, with only the recorded substitutions",
+      and len(subs.get("configSetLines", [])) == 4 and subs.get("policyCreateLine", "").startswith("koala policy create ")
+      and subs.get("vmCreateLine", "").startswith("koala create hermes "),
+      "the VM create command, the policy create line and the config lines are the page's, with only the recorded substitutions",
       str(subs))
 check(spec.get("network", {}).get("internet") is False and spec.get("secrets") == []
       and "user" not in spec.get("process", {})
       and [g.get("kind") for g in spec.get("network", {}).get("allow", [])] == ["broker"],
       "the VM has internet off, no secrets, no process.user and one broker grant")
-for name in ("policy-templates", "policy-print", "policy-create", "volume-create", "config-validate", "create"):
+for name in ("policy-templates", "policy-print", "policy-create", "volume-create", "create", "inspect-created"):
     check(ok(name), f"setup: {name} succeeds", case(name)[1][-300:])
 
 # --- B01B1: the policy comes from the built-in template.
@@ -254,6 +258,35 @@ check(all(re.fullmatch(r"http=4\d\d", v) for v in refused.values()),
 check(not any(r.get("model") == "other-model" or r.get("path") != "/v1/chat/completions" and r.get("method") == "POST"
               for r in upstream), "AC3 no refused request reached the upstream")
 
+# --- W11: the VM from the page's flags, and `koala edit`.
+process = spec.get("process", {})
+network = spec.get("network", {})
+publish = (network.get("publish") or [{}])[0]
+check(spec.get("mode") == "service" and spec.get("profile") == "lean"
+      and spec.get("resources") == {"vcpus": 2, "memoryMiB": 2048, "diskMiB": 6144}
+      and process.get("arguments") == ["gateway", "run"]
+      and process.get("environment") == {"API_SERVER_ENABLED": "true", "API_SERVER_HOST": "0.0.0.0"}
+      and network.get("internet") is False and network.get("allow") == [{"kind": "broker", "name": "openai", "policy": "hermes-openai"}]
+      and publish.get("guestPort") == 8642 and publish.get("hostAddress") == "127.0.0.1"
+      and spec.get("volumes") == [{"name": "hermes-data", "destination": "/opt/data", "readOnly": False}],
+      "W11 the page's `koala create hermes` flags made the spec the page's JSON used to give", json.dumps(spec)[:600])
+created = case("create")[1]
+check(all(line in created for line in ("internet off", "broker openai -> policy hermes-openai", "volume hermes-data -> /opt/data (rw)",
+                                       f"publish tcp 127.0.0.1:{publish.get('hostPort')} -> 8642 (loopback)")),
+      "W11 `create` printed the VM's whole reach first", created[-400:])
+check(case("edit-running")[0] == "1" and "is Running; stop it first" in case("edit-running")[1],
+      "W11 `edit` refuses a running VM before opening an editor", case("edit-running")[1][-200:])
+check(ok("edit-unchanged") and "no change" in case("edit-unchanged")[1], "W11 `edit` with no change says so",
+      case("edit-unchanged")[1][-200:])
+kept = read("cases", "edit-invalid-kept.txt").split()
+check(case("edit-invalid")[0] == "1" and "koala: invalid:" in case("edit-invalid")[1] and kept == ["600", "700"],
+      "W11 an invalid edit is refused and kept, in a private file", case("edit-invalid")[1][-300:] + str(kept))
+online, back = case("edit-online")[1], case("edit-back")[1]
+check(ok("edit-online") and "internet on" in online and "broker openai" not in online,
+      "W11 the page's keys-in-the-VM edit turns internet on and drops the grant", online[-300:])
+check(ok("edit-back") and "internet off" in back and "broker openai -> policy hermes-openai" in back,
+      "W11 an edit back restores the grant", back[-300:])
+
 # --- W12: the readable views, from the real manager.
 hostport = str((spec.get("network", {}).get("publish") or [{}])[0].get("hostPort", ""))
 running = read("cases", "inspect-human-running.out")
@@ -283,11 +316,11 @@ check(ok("policy-status") and ok("logs"), "the page's `koala policy status` and 
 logs = case("logs")[1]
 check("not PID 1" in logs and "Hermes Gateway Starting" in logs,
       "the gateway's output shows the not-PID-1 warning the page describes, and the gateway starting")
-check(ok("update-online") and ok("start-online") and '"status": "ok"' in read("cases", "health-online.out")
+check(ok("edit-online") and ok("start-online") and '"status": "ok"' in read("cases", "health-online.out")
       and read("guest", "internet-on.out").strip() == "http=200",
       "AC5 keys in the VM: the page's stop, update (internet on) and start work, and the VM reaches the internet",
-      read("guest", "internet-on.out") + case("update-online")[1][-200:])
-check(ok("update-back") and case("start-disabled")[0] != "0" and "GRANT_REQUIRED" in case("start-disabled")[1],
+      read("guest", "internet-on.out") + case("edit-online")[1][-200:])
+check(ok("edit-back") and case("start-disabled")[0] != "0" and "GRANT_REQUIRED" in case("start-disabled")[1],
       "AC5 troubleshooting: a disabled policy fails the start with GRANT_REQUIRED", case("start-disabled")[1][-200:])
 for name in ("policy-enable", "credential-rm", "rm", "volume-rm", "policy-rm"):
     check(ok(name), f"teardown: {name} succeeds", case(name)[1][-200:])

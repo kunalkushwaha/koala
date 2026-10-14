@@ -70,40 +70,29 @@ Create a volume for Hermes's data:
 koala volume create hermes-data --size 2GiB --wait
 ```
 
-Save this definition as `hermes.json`:
+Create the VM, then start it:
 
-```json
-{"apiVersion": "koala.dev/v1alpha1", "kind": "VirtualMachine", "spec": {
-  "name": "hermes", "mode": "service", "profile": "lean",
-  "image": {"kind": "oci", "reference": "docker.io/nousresearch/hermes-agent:latest", "platform": "linux/arm64"},
-  "resources": {"vcpus": 2, "memoryMiB": 2048, "diskMiB": 6144},
-  "process": {"arguments": ["gateway", "run"],
-              "environment": {"API_SERVER_ENABLED": "true", "API_SERVER_HOST": "0.0.0.0"}},
-  "network": {"internet": false,
-              "allow": [{"kind": "broker", "name": "openai", "policy": "hermes-openai"}],
-              "publish": [{"protocol": "tcp", "hostAddress": "127.0.0.1", "hostPort": 8642, "guestPort": 8642}]},
-  "shares": [],
-  "volumes": [{"name": "hermes-data", "destination": "/opt/data", "readOnly": false}],
-  "secrets": []}}
+```sh
+koala create hermes --image docker.io/nousresearch/hermes-agent:latest --mode service \
+  --cpus 2 --memory 2048 --disk 6144 \
+  --env API_SERVER_ENABLED=true --env API_SERVER_HOST=0.0.0.0 \
+  --no-internet --broker openai=hermes-openai \
+  --publish 8642:8642 --volume hermes-data:/opt/data \
+  --wait -- gateway run
+koala start hermes --wait
 ```
 
-- `"arguments": ["gateway", "run"]` starts the gateway instead of the CLI.
-  The image's start-up runs as root, sets up `/opt/data`, then runs the
-  gateway as `hermes`.
+- `-- gateway run` starts the gateway instead of the CLI. The image's
+  start-up runs as root, sets up `/opt/data`, then runs the gateway as
+  `hermes`.
 - The two `API_SERVER_` variables turn on the gateway's OpenAI-compatible
   API and make it listen on the VM's network, so the published port can
   reach it. It is published on your Mac's `127.0.0.1` only.
-- `"internet": false` with one broker grant: the VM can reach your model
+- `--no-internet` with one broker grant: the VM can reach your model
   provider through the broker, at `http://openai.broker.koala.internal/`,
   and nothing else. The grant's policy adds the key on your Mac.
-
-Create and start it:
-
-```sh
-koala config validate -f hermes.json
-koala create -f hermes.json --wait
-koala start hermes --wait
-```
+- Before creating the VM, `koala create` prints what it will be able to
+  reach, and `koala inspect hermes` shows the whole VM.
 
 The first start takes longer, because Koala fetches and prepares the
 image.
@@ -170,13 +159,18 @@ Hermes's chat platforms, such as Telegram and Slack, need internet access
 and their own keys, which the broker does not handle yet. For them, give
 the VM internet access and set Hermes up inside it:
 
-1. In `hermes.json`, set `"network"` to `{"internet": true, "allow": [],
-   "publish": [...]}`, keeping the `publish` list.
-2. Apply it:
+1. Stop the VM and edit its definition:
 
    ```sh
    koala stop hermes --wait
-   koala update hermes -f hermes.json --wait
+   koala edit hermes --wait
+   ```
+
+   In the editor, set `"internet"` to `true` and `"allow"` to `[]`, then
+   save and quit. `koala edit` applies the change.
+2. Start it again:
+
+   ```sh
    koala start hermes --wait
    ```
 
@@ -217,6 +211,6 @@ asks for are written to `/opt/data/.env`, on the `hermes-data` volume.
 | --- | --- |
 | `koala start` fails with `GRANT_REQUIRED` | The policy the grant names is missing or disabled. Check `koala policy list`. |
 | Hermes answers that the API rejected your key, and the provider said `HTTP 403` with `"source":"koala-broker"` | The broker refused the request. With `not_allowed`, Hermes is not set up for the broker yet: run the four `hermes config set` commands, then restart the VM. With `field_not_allowed`, Hermes asked for a model that is not in the policy's `fieldAllow`. |
-| `koala logs hermes` shows the chat screen, and port 8642 does not answer | The VM runs the CLI. Add `"arguments": ["gateway", "run"]`, then `koala stop hermes --wait`, `koala update hermes -f hermes.json --wait` and start it. |
+| `koala logs hermes` shows the chat screen, and port 8642 does not answer | The VM runs the CLI: it was created without `-- gateway run`. Run `koala stop hermes --wait` and `koala edit hermes --wait`, set `"arguments"` to `["gateway", "run"]` under `"process"`, then start it. |
 | `curl` gets `401` with your key | The key in `/opt/data/.env` is the one in use. Read it as shown above. |
 | `RESOURCE_ADMISSION_FAILED` | Your Mac is short of memory or disk. See [troubleshooting](troubleshooting.md#resources-and-storage). |

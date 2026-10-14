@@ -73,7 +73,7 @@ private func failedHermes() -> [String: Any] { [
                                  ["kind": "lan", "cidr": "192.168.1.20/32", "protocol": "udp", "ports": [53]],
                                  ["kind": "broker", "name": "claude", "policy": "anthropic-main", "limits": ["requestsPerMinute": 30]]]]
     spec["shares"] = [["source": "/Users/me/project", "destination": "/workspace", "readOnly": true]]
-    spec["secrets"] = [["name": "gh-token", "variable": "GH_TOKEN"], ["name": "tls", "destination": "/etc/tls.pem", "mode": "0400"]]
+    spec["secrets"] = [["name": "gh-token", "mode": "environment", "variable": "GH_TOKEN"], ["name": "tls", "mode": "file", "destination": "/etc/tls.pem"]]
     spec["resources"] = ["vcpus": 1, "memoryMiB": 1536, "diskMiB": 1024]
     vm["spec"] = spec
     let lines = InspectRenderer.vm(vm, zone: utc)
@@ -92,7 +92,7 @@ private func failedHermes() -> [String: Any] { [
     #expect(lines.contains("             0.0.0.0:80 -> 80/tcp (lan)"))
     #expect(lines.contains("  shares     /Users/me/project at /workspace, read-only"))
     #expect(lines.contains("  secrets    gh-token as $GH_TOKEN"))
-    #expect(lines.contains("             tls as the file /etc/tls.pem, mode 0400"))
+    #expect(lines.contains("             tls as the file /etc/tls.pem"))
     #expect(lines.contains("  run        run-1") && lines.contains("             primary execution exec-1"))
     #expect(!lines.contains { $0.contains("OLD") })
     // Attached with nothing published: an empty list, not the spec's entries.

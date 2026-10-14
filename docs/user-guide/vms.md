@@ -72,15 +72,31 @@ koala start box --wait
 | `--publish [ADDR:]HOSTPORT:GUESTPORT[/tcp\|/udp]` | Publish a port ([networking](networking.md#publish-a-port)). Repeatable. |
 | `--volume NAME:/guest/path[:ro\|:rw]` | Attach a named volume, read-write by default ([storage](storage.md#named-volumes)). Repeatable. |
 | `--mount /host/dir:/guest/path[:ro\|:rw]` | Share a host directory, read-only by default ([storage](storage.md#share-a-host-directory)). Repeatable. |
+| `-- ARG...` | After everything else: the process's arguments, replacing the image's command. |
+| `--entrypoint PATH` | Replace the image's entrypoint. |
+| `--env KEY=VALUE` | An environment variable for the process. Repeatable. |
+| `--user U`, `--workdir DIR` | The process's user (a name or `UID[:GID]`) and starting directory. Default: the image's. |
+| `--no-internet` | No internet access. Grants and published ports still work. |
+| `--broker GRANT=POLICY` | Reach a [broker](broker.md) policy at `GRANT.broker.koala.internal`. Repeatable. |
+| `--host-service ADDR:PORT[,PORT...][/tcp\|/udp]` | Reach a service on your Mac ([networking](networking.md)). Repeatable. |
+| `--secret-env NAME=VARIABLE`, `--secret-file NAME=/guest/path` | Give a stored [secret](secrets.md) as a variable or a file. Repeatable. |
 
-Before submitting, `create` prints on stderr every port, volume and share
-the VM will get, so you can see what you are granting.
+Before submitting, `create` prints on stderr everything the VM will be
+able to reach: internet on or off, each grant, port, volume, share and
+secret. So you can see what you are granting.
 
 VM names start with a lower-case letter, then use lower-case letters,
 digits and `-` (at most 63 characters).
 
-Flags cannot set a service's command, environment variables, network
-grants or secrets. Use a spec file for those.
+For example, a service that runs `sleep 3600`, with no internet and one
+broker grant:
+
+```sh
+koala create svc --image docker.io/library/alpine:3 --mode service \
+  --no-internet --broker ai=openai-main --wait -- sleep 3600
+```
+
+LAN grants, labels, a terminal and a process timeout need a spec file.
 
 ## Persistent VMs from a spec file: `koala create -f`
 
@@ -195,17 +211,30 @@ Usage figures from inside the guest are not available yet.
 ## Change a VM: `koala update`
 
 You change a persistent VM by replacing its spec while it is stopped. The
-change applies at the next start.
+change applies at the next start. The simplest way is `koala edit`:
+
+```sh
+koala stop web --wait
+koala edit web --wait      # opens the spec in your editor; prints the new grants, then applies them
+koala start web --wait
+```
+
+- `koala edit` opens the VM's current spec in `$VISUAL` or `$EDITOR` (`vi`
+  if neither is set). When you save and quit, it checks the file and
+  applies it. It says "no change" if nothing changed.
+- If the edit is not valid, or cannot be applied, `koala edit` keeps your
+  file and tells you where it is, so you can fix it and apply it with
+  `koala update`.
+
+To work on the file yourself:
 
 ```sh
 koala inspect --export web > web.json    # the VM's current, fully resolved spec
 # edit web.json
-koala stop web --wait
 koala update web -f web.json --wait      # prints the new grants, then applies them
-koala start web --wait
 ```
 
-- `update` on a running VM is refused (`INVALID_STATE`).
+- `edit` and `update` on a running VM are refused.
 - `update` replaces the whole spec with the file's content, so start from a
   fresh `inspect --export`.
 - The base image and the profile cannot be changed. Create a new VM instead.

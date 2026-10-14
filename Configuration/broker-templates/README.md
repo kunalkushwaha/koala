@@ -15,6 +15,12 @@ koala policy create openai-main --template openai --print   # the policy, withou
   example OpenRouter's `/api/v1`) need the rule paths changed: use `--print`,
   edit the file, then `koala policy add -f`.
 - `anthropic.json`: the Anthropic Messages API.
+- `telegram.json`: the Telegram Bot API. The bot token goes in the URL path:
+  its rules write `/bot{credential}/METHOD` ([B01B2](../../docs/tasks/B01B2.md)).
+- `slack.json`: the Slack Web API, with a bot token. The `socket-mode` group
+  is for a second policy, which holds the app-level token.
+- `discord.json`: the Discord REST API, with `Authorization: Bot`. The
+  Gateway (a WebSocket) is not brokered.
 
 ## Format
 

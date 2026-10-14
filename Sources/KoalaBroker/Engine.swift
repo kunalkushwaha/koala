@@ -559,11 +559,15 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         guard var components = URLComponents(string: policy.origin.text) else {
             return Result(status: 502, outcome: "upstream_error", bytes: write(errorResponse(502, "upstream_error")), upstreamMs: nil)
         }
-        components.percentEncodedPath = matched.path
+        // B01B2: a path policy's key goes in the path; never the guest's placeholder.
+        guard let path = matched.upstreamPath(key: credential?.raw) else {
+            return Result(status: 503, outcome: "credential_unavailable",
+                          bytes: write(errorResponse(503, "credential_unavailable")), upstreamMs: nil)
+        }
+        components.percentEncodedPath = path
         var items = matched.query.map { "\($0.0)=\($0.1)" }
         if case .query(let name) = policy.scheme, let credential {
-            items.append("\(name)=" + (String(bytes: credential.raw, encoding: .ascii)?
-                .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+            items.append("\(name)=" + String(decoding: percentEncoded(credential.raw, keeping: isAlnum), as: UTF8.self))
         }
         if !items.isEmpty { components.percentEncodedQuery = items.joined(separator: "&") }
         guard let url = components.url else {
@@ -580,7 +584,8 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
             case .bearer: upstream.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
             case .header(let name): upstream.setValue(secret, forHTTPHeaderField: name)
             case .basic: upstream.setValue("Basic " + Data(credential.raw).base64EncodedString(), forHTTPHeaderField: "Authorization")
-            case .none, .query: break
+            case .authorization(let type): upstream.setValue(type + " " + secret, forHTTPHeaderField: "Authorization")
+            case .none, .query, .path: break
             }
         }
         if !request.body.isEmpty || ["POST", "PUT", "PATCH"].contains(request.method) { upstream.httpBody = Data(request.body) }

@@ -72,7 +72,10 @@ extension Runner {
         }
         for template in templates {
             emit("\(template.name) v\(template.version): \(template.description)")
-            emit("  origin \(template.defaultOrigin), key as \(template.scheme)"
+            let key = ["none": "no key", "bearer": "key as a bearer token", "header": "key in a header",
+                       "basic": "key as basic authentication", "query": "key in the query",
+                       "path": "key in the URL path", "authorization": "key in the Authorization header"]
+            emit("  origin \(template.defaultOrigin), \(key[template.scheme] ?? "key as \(template.scheme)")"
                  + (template.modelField.map { ", --model pins the \"\($0)\" field" } ?? ""))
             emit("  groups: " + template.groups.map { template.defaultGroups.contains($0) ? $0 + " (default)" : $0 }
                 .joined(separator: ", "))

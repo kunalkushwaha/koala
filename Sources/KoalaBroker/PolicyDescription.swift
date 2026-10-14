@@ -18,6 +18,8 @@ extension BrokerPolicy {
         case .header(let header): key = "credential \(credentialName ?? "-"), sent in the \(header) header"
         case .basic: key = "credential \(credentialName ?? "-"), sent as basic authentication"
         case .query(let parameter): key = "credential \(credentialName ?? "-"), sent as the \(parameter) query parameter"
+        case .path: key = "credential \(credentialName ?? "-"), sent in the URL path, at {credential}"
+        case .authorization(let type): key = "credential \(credentialName ?? "-"), sent as Authorization: \(type) …"
         }
         entries.append(("key", [key]))
         let width = rules.map(\.method.count).max() ?? 0

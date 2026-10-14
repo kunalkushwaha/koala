@@ -31,7 +31,8 @@ limits, but it can't steal the key.
 ## Set it up
 
 1. **Create a policy from a template.** `koala policy templates` lists them:
-   `openai` (OpenAI and services with the same API) and `anthropic`.
+   `openai` (OpenAI and services with the same API), `anthropic`, and for
+   bots `telegram`, `slack` and `discord` (see [Chat platforms](#chat-platforms)).
 
    ```sh
    koala policy create openai-main --template openai --model gpt-4.1-mini
@@ -87,13 +88,105 @@ koala policy add -f my-api.json
 A policy you edit this way keeps its `template` record. `koala policy
 upgrade` would replace your edits, and shows them first.
 
+## Chat platforms
+
+A bot's token can stay on your Mac too. Three templates cover the requests
+bots usually make:
+
+```sh
+koala policy create telegram-bot --template telegram   # asks for the bot token
+koala policy create slack-bot --template slack         # the bot token, xoxb-…
+koala policy create discord-bot --template discord     # the bot token
+koala create bot --image docker.io/library/python:3.12-alpine --no-internet \
+  --broker tg=telegram-bot --wait
+```
+
+The app in the VM gets a placeholder token and the broker's address, in the
+variables below, where `GRANT` is the grant's name (`tg` above). They are not
+standard names, so tell the app to use them:
+
+| Template | The address (base URL) | The placeholder token |
+| --- | --- | --- |
+| `telegram` | `TELEGRAM_BASE_URL`: `http://GRANT.broker.koala.internal/bot`; for files, `TELEGRAM_BASE_FILE_URL` | `TELEGRAM_BOT_TOKEN`: `0:koala-brokered` |
+| `slack` | `SLACK_API_URL`: `http://GRANT.broker.koala.internal/api/` | `SLACK_BOT_TOKEN`: `xoxb-koala-brokered` |
+| `discord` | `DISCORD_API_URL`: `http://GRANT.broker.koala.internal/api/v10` | `DISCORD_BOT_TOKEN`: `koala-brokered` |
+
+For example, with python-telegram-bot:
+
+```python
+import os
+from telegram.ext import Application
+
+app = (Application.builder()
+       .token(os.environ["TELEGRAM_BOT_TOKEN"])
+       .base_url(os.environ["TELEGRAM_BASE_URL"])
+       .base_file_url(os.environ["TELEGRAM_BASE_FILE_URL"])
+       .build())
+```
+
+With slack_sdk, use `WebClient(token=os.environ["SLACK_BOT_TOKEN"],
+base_url=os.environ["SLACK_API_URL"])`.
+
+What each template covers:
+
+- **Telegram:** receiving updates by long polling (`getUpdates`) and sending
+  messages: the default groups, `updates` and `messages`. `--allow
+  updates,messages,files` adds getting and sending files, and `commands`
+  adds the bot's command menu. Long polling works with the VM's internet
+  off. Webhooks, which Telegram sends to a public address, are not part of
+  this.
+- **Slack:** the Web API, for posting, updating and deleting messages and
+  reading conversations (`messages` and `read`). `reactions` is available
+  with `--allow`.
+
+  **Socket Mode** needs the app-level token (`xapp-…`), in a policy of its
+  own:
+  1. Create it: `koala policy create slack-app --template slack --allow
+     socket-mode`.
+  2. Grant it under another name.
+  3. Point the Socket Mode client's Web API address at that grant. In
+     slack_sdk, that is the `web_client` you give `SocketModeClient`.
+
+  The WebSocket that follows connects straight to Slack, with a one-time
+  ticket rather than the token. So it needs the VM's internet on.
+- **Discord:** the REST API: the bot's identity, and posting, editing,
+  deleting and reading messages in channels.
+
+  **The Gateway** is the WebSocket through which most bot libraries receive
+  messages. The token travels inside it, where the broker can't add it. A
+  bot that needs the Gateway can't keep its token on your Mac.
+
+Good to know:
+
+- **How the key is sent:**
+  - Telegram's goes in the URL path (`/bot<TOKEN>/…`).
+  - Slack's is a bearer token.
+  - Discord's is sent as `Authorization: Bot <TOKEN>`.
+
+  The app's placeholder is never sent on.
+- **A bot can reach every chat or channel it belongs to.** Limit that in
+  the platform's own settings. For Discord, a policy you write can also
+  limit `{channel}` to listed IDs with `params`.
+- **Two grants made from one template set the same variables,** and the
+  later grant's values win. Give the app the other grant's address
+  yourself, as in the Socket Mode case.
+
 ## What a policy controls
 
 - **One service,** in `upstream.origin`. HTTPS only, except `http://` to a
   model server on your own Mac (`127.0.0.1`, `localhost`). The broker never
   follows redirects.
-- **The key,** in `auth`: `bearer`, a named `header` (such as `x-api-key`),
-  `basic`, or a `query` parameter, plus the credential's name.
+- **The key,** in `auth`, with the credential's name. It is sent in one of
+  these ways:
+  - `bearer`;
+  - a named `header` (such as `x-api-key`);
+  - `basic`;
+  - a `query` parameter;
+  - `authorization` with a `type`, such as Discord's `Bot`;
+  - the URL `path`, at a rule segment `PREFIX{credential}`, as in
+    Telegram's `/bot{credential}/sendMessage`. Every rule then has one
+    such segment. The VM's own text in that place is replaced, never sent.
+    `{credential}` is reserved for this: no other policy may use it.
 - **Requests:**
   - `rules` lists the allowed method and path pairs. A `{name}` segment can
     be limited to listed values with `params`, and `query` lists the allowed
@@ -103,8 +196,8 @@ upgrade` would replace your edits, and shows them first.
   - `body` limits the size and content types. `fieldAllow` can pin
     top-level JSON fields, for example the `model`, to listed values.
 - **Responses:** only `responseHeaders` come back. A response that contains
-  the key (as is, base64 or hex) is refused, including partway through a
-  stream.
+  the key is refused, including partway through a stream: as is, base64,
+  hex, or percent-encoded as in a URL.
 - **Limits** per VM, in `perVM`: requests per minute, concurrent requests,
   response size, and total and idle time. A grant can set lower `limits`,
   never higher.

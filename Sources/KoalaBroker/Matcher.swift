@@ -13,6 +13,23 @@ public struct MatchedRequest: Equatable, Sendable {
     }
 }
 
+extension MatchedRequest {
+    /// B01B2: the path sent upstream. For a rule with a `PREFIX{credential}`
+    /// segment, that segment becomes the prefix and the key, percent-encoded
+    /// where needed; the guest's placeholder is never sent. Nil if the rule
+    /// needs a key and there is none.
+    public func upstreamPath(key: [UInt8]?) -> String? {
+        guard let slot = rule.segments.firstIndex(where: { if case .credential = $0 { true } else { false } }) else {
+            return path
+        }
+        guard let key, !key.isEmpty, case .credential(let prefix) = rule.segments[slot] else { return nil }
+        var parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == rule.segments.count else { return nil }
+        parts[slot] = prefix + String(decoding: percentEncoded(key, keeping: pathKeySafe), as: UTF8.self)
+        return "/" + parts.joined(separator: "/")
+    }
+}
+
 public struct Refusal: Error, Equatable, Sendable {
     public let status: Int
     public let code: String
@@ -46,7 +63,7 @@ extension BrokerPolicy {
                 guard rule.query.contains(key) else { throw Refusal(403, "query_not_allowed") }
                 guard value.utf8.count <= 256, value.utf8.allSatisfy({ byte in
                     (0x30...0x39).contains(byte) || (0x41...0x5a).contains(byte) || (0x61...0x7a).contains(byte)
-                        || [0x2d, 0x2e, 0x5f, 0x7e, 0x25, 0x2b].contains(byte)
+                        || [0x2d, 0x2e, 0x5f, 0x7e, 0x25, 0x2b, 0x2c].contains(byte)  // B01B2: `,` (Slack's types=a,b)
                 }) else { throw Refusal(400, "bad_query") }
                 query.append((key, value))
             }
@@ -74,6 +91,14 @@ extension BrokerPolicy {
             case .parameter(let name):
                 if !validSegment(actual) { return false }
                 if let allowed = rule.params[name], !allowed.contains(actual) { return false }
+            case .credential(let prefix):
+                // B01B2: the guest's placeholder after the prefix is checked, then discarded.
+                guard actual.hasPrefix(prefix) else { return false }
+                let placeholder = actual.utf8.dropFirst(prefix.utf8.count)
+                // `%`: clients may percent-encode it (python-telegram-bot's file URLs).
+                if !(1...256).contains(placeholder.count) || !placeholder.allSatisfy({ pathKeySafe($0) || $0 == 0x25 }) {
+                    return false
+                }
             }
         }
         return true

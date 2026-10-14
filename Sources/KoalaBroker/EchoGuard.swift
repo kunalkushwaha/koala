@@ -17,6 +17,12 @@ public final class BrokerCredential: @unchecked Sendable {
         let digits = Array("0123456789abcdef".utf8)
         forms = [bytes, Array(Data(bytes).base64EncodedString().utf8),
                  bytes.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }]
+        // B01B2: a key sent in a URL (the path and query schemes) may come
+        // back as the URL quotes it, percent-encoded.
+        for encoded in [percentEncoded(bytes, keeping: pathKeySafe), percentEncoded(bytes, keeping: isAlnum)]
+        where !forms.contains(encoded) {
+            forms.append(encoded)
+        }
     }
 
     /// Reads `dev.koala.broker-credential.v1` / NAME from the login keychain,
@@ -105,6 +111,21 @@ public final class BrokerCredential: @unchecked Sendable {
         for index in forms.indices { wipe(&forms[index]) }
     }
 }
+
+/// `%XX` (uppercase hex) for every byte that `keep` refuses.
+func percentEncoded(_ bytes: [UInt8], keeping keep: (UInt8) -> Bool) -> [UInt8] {
+    let digits = Array("0123456789ABCDEF".utf8)
+    var result: [UInt8] = []
+    result.reserveCapacity(bytes.count)
+    for byte in bytes {
+        if keep(byte) { result.append(byte) } else { result += [0x25, digits[Int(byte >> 4)], digits[Int(byte & 15)]] }
+    }
+    return result
+}
+
+/// B01B2: bytes a key keeps in a URL path, and a guest's placeholder may use:
+/// A-Z a-z 0-9 - . _ ~ and `:` (Telegram's `DIGITS:TEXT` tokens).
+func pathKeySafe(_ byte: UInt8) -> Bool { isAlnum(byte) || [0x2d, 0x2e, 0x5f, 0x7e, 0x3a].contains(byte) }
 
 func wipe(_ bytes: inout [UInt8]) {
     bytes.withUnsafeMutableBytes { buffer in

@@ -11,6 +11,10 @@ public struct BrokerPolicy: Equatable, Sendable {
         case header(String)
         case basic
         case query(String)
+        /// B01B2: in the URL path, at each rule's `PREFIX{credential}` segment (Telegram).
+        case path
+        /// B01B2: `Authorization: TYPE KEY`, for types other than Bearer and Basic (Discord's `Bot`).
+        case authorization(String)
     }
 
     public struct Origin: Equatable, Sendable {
@@ -31,6 +35,8 @@ public struct BrokerPolicy: Equatable, Sendable {
     public enum Segment: Equatable, Sendable {
         case literal(String)
         case parameter(String)
+        /// B01B2: `PREFIX{credential}`, where a `path` policy puts the key.
+        case credential(prefix: String)
     }
 
     public struct Limits: Equatable, Sendable {
@@ -132,7 +138,7 @@ public func validName(_ text: String, max: Int = 64) -> Bool {
         && text.utf8.allSatisfy { isAlnum($0) || $0 == 0x2d || $0 == 0x2e || $0 == 0x5f }
 }
 
-private func isAlnum(_ byte: UInt8) -> Bool {
+func isAlnum(_ byte: UInt8) -> Bool {
     (0x30...0x39).contains(byte) || (0x41...0x5a).contains(byte) || (0x61...0x7a).contains(byte)
 }
 
@@ -216,8 +222,20 @@ extension BrokerPolicy {
             try exactKeys(auth, required: ["scheme", "credential", "query"], "auth")
             guard let query = auth["query"] as? String, validName(query) else { throw PolicyError("auth.query: a parameter name") }
             scheme = .query(query)
+        case "path":
+            try exactKeys(auth, required: ["scheme", "credential"], "auth"); scheme = .path
+        case "authorization":
+            try exactKeys(auth, required: ["scheme", "credential", "type"], "auth")
+            guard let type = auth["type"] as? String, (1...32).contains(type.utf8.count),
+                  type.utf8.first.map({ (0x41...0x5a).contains($0) || (0x61...0x7a).contains($0) }) == true,
+                  type.utf8.allSatisfy({ isAlnum($0) || $0 == 0x2d })
+            else { throw PolicyError("auth.type: 1-32 of A-Z a-z 0-9 -, starting with a letter") }
+            guard !["bearer", "basic"].contains(type.lowercased()) else {
+                throw PolicyError("auth.type: use the \(type.lowercased()) scheme for \(type)")
+            }
+            scheme = .authorization(type)
         default:
-            throw PolicyError("auth.scheme: none, bearer, header, basic or query")
+            throw PolicyError("auth.scheme: none, bearer, header, basic, query, path or authorization")
         }
         var credential: String?
         if scheme != .none {
@@ -236,6 +254,13 @@ extension BrokerPolicy {
             let rule = try parseRule(item)
             if case .query(let parameter) = scheme, rule.query.contains(parameter) {
                 throw PolicyError("rules: the auth query parameter cannot be a guest query parameter")
+            }
+            let slots = rule.segments.filter { if case .credential = $0 { true } else { false } }.count
+            if scheme == .path, slots != 1 {
+                throw PolicyError("rules: \(rule.method) \(rule.path) needs one {credential} segment (the path scheme)")
+            }
+            if scheme != .path, slots != 0 {
+                throw PolicyError("rules: {credential} in \(rule.path) needs the path auth scheme")
             }
             guard !rules.contains(where: { $0.method == rule.method && $0.path == rule.path }) else {
                 throw PolicyError("rules: duplicate \(rule.method) \(rule.path)")
@@ -342,12 +367,19 @@ extension BrokerPolicy {
         var names = Set<String>()
         for part in path.dropFirst().split(separator: "/", omittingEmptySubsequences: false) {
             let text = String(part)
-            if text.hasPrefix("{") && text.hasSuffix("}") {
+            if text.hasSuffix(credentialSlot) {
+                // B01B2: where a path policy puts the key; one per rule.
+                let prefix = String(text.dropLast(credentialSlot.count))
+                guard prefix.utf8.count <= 64, prefix.utf8.allSatisfy({ isAlnum($0) || [0x2d, 0x2e, 0x5f, 0x7e].contains($0) }),
+                      !segments.contains(where: { if case .credential = $0 { true } else { false } })
+                else { throw PolicyError("rule.path: one PREFIX{credential} segment, with PREFIX of A-Z a-z 0-9 - . _ ~") }
+                segments.append(.credential(prefix: prefix))
+            } else if text.hasPrefix("{") && text.hasSuffix("}") {
                 let name = String(text.dropFirst().dropLast())
                 guard validName(name), names.insert(name).inserted else { throw PolicyError("rule.path: bad parameter {\(name)}") }
                 segments.append(.parameter(name))
             } else {
-                guard validSegment(text) else { throw PolicyError("rule.path: invalid segment \"\(text)\"") }
+                guard validLiteral(text) else { throw PolicyError("rule.path: invalid segment \"\(text)\"") }
                 segments.append(.literal(text))
             }
         }
@@ -355,6 +387,7 @@ extension BrokerPolicy {
         if let raw = item["params"] {
             guard let fields = raw as? [String: Any] else { throw PolicyError("rule.params: an object") }
             for (name, values) in fields {
+                guard name != "credential" else { throw PolicyError("rule.params: {credential} is the key's place, not a parameter") }
                 guard names.contains(name) else { throw PolicyError("rule.params: \(name) is not in the path") }
                 guard let list = values as? [String], (1...256).contains(list.count), list.allSatisfy(validSegment) else {
                     throw PolicyError("rule.params.\(name): 1-256 segment values")
@@ -387,6 +420,15 @@ func validSegment(_ text: String) -> Bool {
     (1...128).contains(text.utf8.count) && text != "." && text != ".."
         && text.utf8.allSatisfy { isAlnum($0) || $0 == 0x2d || $0 == 0x2e || $0 == 0x5f || $0 == 0x7e }
 }
+
+/// A rule's literal segment: as `validSegment`, and `@` (B01B2: Discord's `/users/@me`).
+func validLiteral(_ text: String) -> Bool {
+    (1...128).contains(text.utf8.count) && text != "." && text != ".."
+        && text.utf8.allSatisfy { isAlnum($0) || [0x2d, 0x2e, 0x5f, 0x7e, 0x40].contains($0) }
+}
+
+/// B01B2: the rule segment suffix that marks the key's place in a path policy.
+let credentialSlot = "{credential}"
 
 func hexBytes(_ text: String) -> [UInt8]? {
     guard text.count % 2 == 0, text == text.lowercased() else { return nil }

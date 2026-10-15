@@ -230,6 +230,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S01C1](S01C1.md) | Host route monitor and fail-closed transitions | [S01B](S01B.md) |
 | [S01C2](S01C2.md) | Guest-root adversarial matrix on the production path | [S01C1](S01C1.md) |
 | [S01C3](S01C3.md) | Privileged route/VPN and sleep/wake evidence | [S01C1](S01C1.md) |
+| [S01D](S01D.md) | A burst of UDP datagrams (QUIC) deadlocked the network helper and starved new connections; one setup per UDP 4-tuple. Found by D07c (Complete 2026-10-15) | [S01A1](S01A1.md) |
 | [S02](S02.md) | Integrated guest-root adversarial and parser suite (Complete 2026-10-09; S02A+S02B) | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md) |
 | [S02A](S02A.md) | Trust-boundary parser fuzz and regression suite | [W04](W04.md), [W05](W05.md), [W06](W06.md), [W08](W08.md), [S01](S01.md), [C03](C03.md), [C04](C04.md) |
 | [S02A1](S02A1.md) | Decoder inventory and fuzz harness | [S02A](S02A.md) dependencies |

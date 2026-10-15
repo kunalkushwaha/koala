@@ -56,6 +56,10 @@ type Session struct {
 	udpIdle   time.Duration
 	// broker is the koala-broker channel (B01A2); nil without broker grants.
 	broker *brokerChannel
+	// udpTuples are the UDP flows being set up or live (S01D): one setup
+	// per 4-tuple.
+	udpMu     sync.Mutex
+	udpTuples map[stack.TransportEndpointID]struct{}
 }
 
 type controlMessage struct {
@@ -116,7 +120,8 @@ func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Di
 	session := &Session{policy: compiled, packet: packet, guard: guard, events: sink, dialer: dialer,
 		stack: s, switcher: switcher, flows: newFlowSet(compiled.MaxActiveFlows),
 		pending: make(chan struct{}, compiled.MaxPendingDials), ctx: ctx, cancel: cancel,
-		dnsSlots: make(chan struct{}, max(1, compiled.MaxDNSLookups))}
+		udpTuples: make(map[stack.TransportEndpointID]struct{}),
+		dnsSlots:  make(chan struct{}, max(1, compiled.MaxDNSLookups))}
 	if err := session.installDNS(); err != nil {
 		cancel()
 		return nil, err
@@ -364,12 +369,25 @@ func (s *Session) relayBroker(request *tcp.ForwarderRequest, alias netip.Addr, p
 	s.events.emit("flow-close", map[string]any{"id": flowID})
 }
 
+// forwardUDP sets up one UDP flow. gVisor's forwarder offers every datagram
+// that matches no endpoint, so the first datagrams of a flow, sent together
+// (QUIC sends several), can each arrive before its endpoint exists. Only the
+// first sets the flow up; the others are dropped, as datagrams may be, and
+// the sender retransmits (S01D). A second CreateEndpoint for the tuple would
+// fail to register, and this gVisor version then closes the endpoint while
+// holding its lock: a deadlock that would keep a pending-dial slot forever.
 func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
+	tuple := request.ID()
+	if !s.claimUDP(tuple) {
+		return
+	}
 	if !s.beginDial() {
+		s.releaseUDP(tuple)
 		s.events.emit("flow-denied", map[string]any{"protocol": "udp", "reason": "pending-dial-limit"})
 		return
 	}
 	go func() {
+		defer s.releaseUDP(tuple) // last: after the flow's endpoint is closed
 		pending := true
 		defer func() {
 			if pending {
@@ -418,6 +436,24 @@ func (s *Session) beginDial() bool {
 }
 
 func (s *Session) endDial() { <-s.pending }
+
+// claimUDP reports whether this request may set up the flow for tuple: true
+// once, until releaseUDP.
+func (s *Session) claimUDP(tuple stack.TransportEndpointID) bool {
+	s.udpMu.Lock()
+	defer s.udpMu.Unlock()
+	if _, taken := s.udpTuples[tuple]; taken {
+		return false
+	}
+	s.udpTuples[tuple] = struct{}{}
+	return true
+}
+
+func (s *Session) releaseUDP(tuple stack.TransportEndpointID) {
+	s.udpMu.Lock()
+	delete(s.udpTuples, tuple)
+	s.udpMu.Unlock()
+}
 
 type multiCloser []io.Closer
 

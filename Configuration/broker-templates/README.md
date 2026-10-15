@@ -10,10 +10,11 @@ koala policy create openai-main --template openai --model gpt-4.1-mini
 koala policy create openai-main --template openai --print   # the policy, without storing it
 ```
 
-- `openai.json`: the OpenAI API. With `--origin`, the same shape at Groq,
+- `openai.json`: the OpenAI API. With `--origin`, the same shape at
   Together, DeepSeek, Mistral and others. Providers with a base path (for
-  example OpenRouter's `/api/v1`) need the rule paths changed: use `--print`,
-  edit the file, then `koala policy add -f`.
+  example Groq's `/openai/v1` or OpenRouter's `/api/v1`) need the rule paths
+  and `OPENAI_BASE_URL` changed: use `--print`, edit the file, then
+  `koala policy add -f` ([D08](../../docs/tasks/D08.md)).
 - `anthropic.json`: the Anthropic Messages API.
 - `telegram.json`: the Telegram Bot API. The bot token goes in the URL path:
   its rules write `/bot{credential}/METHOD` ([B01B2](../../docs/tasks/B01B2.md)).

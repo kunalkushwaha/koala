@@ -196,6 +196,16 @@ func (h *harness) stop() {
 	_ = h.control.Close()
 	<-h.done
 	h.done <- nil
+	endStack(h.session)
+}
+
+// endStack closes a session's gVisor stack once Run has returned (S01E1).
+// The helper process exits with its session, so production never needs it;
+// tests run many sessions in one process, and under -race a stack left open
+// keeps its TCP processors busy on every CPU, slowing every later test.
+func endStack(s *Session) {
+	s.stack.Close()
+	s.stack.Wait()
 }
 
 func (h *harness) port(t *testing.T, index int) int {

@@ -111,7 +111,7 @@ func TestUDPFlowsAreAuthorizedPerDestinationAndCannotBeRetargeted(t *testing.T) 
 	control, closeControl := io.Pipe()
 	done := make(chan error, 1)
 	go func() { done <- session.Run(control) }()
-	defer func() { _ = closeControl.Close(); <-done }()
+	defer func() { _ = closeControl.Close(); <-done; endStack(session) }()
 
 	// The same guest socket sends to the granted destination, then to a
 	// second destination and to the granted address on another port.

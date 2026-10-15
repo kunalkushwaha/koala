@@ -75,7 +75,7 @@ func TestRouteTransitionsReclassifyEgressFailClosed(t *testing.T) {
 	control, controlWriter := io.Pipe()
 	done := make(chan error, 1)
 	go func() { done <- session.Run(control) }()
-	t.Cleanup(func() { _ = controlWriter.Close(); <-done })
+	t.Cleanup(func() { _ = controlWriter.Close(); <-done; endStack(session) })
 	events.waitFor(t, "ready", 1)
 
 	guest := guestStack(t, guestConn)

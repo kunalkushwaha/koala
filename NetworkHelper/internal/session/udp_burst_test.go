@@ -47,7 +47,7 @@ func TestUDPBurstSetsEachFlowUpOnceAndFreesEverySlot(t *testing.T) {
 	control, closeControl := io.Pipe()
 	done := make(chan error, 1)
 	go func() { done <- session.Run(control) }()
-	defer func() { _ = closeControl.Close(); <-done }()
+	defer func() { _ = closeControl.Close(); <-done; endStack(session) }()
 
 	burst := func(round byte) {
 		for flow := uint16(0); flow < 4; flow++ { // four flows, eight datagrams each, back to back

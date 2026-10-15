@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D07c: one read of X's timeline with the agent's own code and its default
+"""One read of X's timeline with the agent's own code and its default
 (X's) selectors, to compare with what you see in the live view. Run in the
 VM while no agent runs; it uses a tab of its own and closes it.
 

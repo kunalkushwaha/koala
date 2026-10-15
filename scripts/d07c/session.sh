@@ -1,18 +1,13 @@
 #!/bin/bash
-# D07c: a session with your X account in D07a's browser VM, with D07b's agent
-# and your local Ollama as the model (see docs/tasks/D07.md, "D07c in
-# detail"). This checkout's build runs in your Koala manager's slot; your own
-# manager is set aside by `up` and restored by `down`.
+# D07c/D07e: run the X agent example (examples/x-agent) on this checkout's
+# build, which has what no release has yet (W13, S01D). The build runs in
+# your Koala manager's slot; your own manager is set aside by `up` and
+# restored by `down`.
 #
-#   session.sh up            build, set up, create and start the VM; print the live view
-#   session.sh password      the live view's password
-#   session.sh check         read the timeline once with the agent's code (no agent running)
-#   session.sh refresh       copy this checkout's agent (and check.py, start.sh) into the VM's share
-#   session.sh config FILE   install the agent's settings; it starts within 5 s
-#   session.sh logs [N]      the agent's last N log lines, its drafts and its posts
-#   session.sh stop-agent    the stop file: the agent ends within a round
-#   session.sh restart       koala stop, then start
-#   session.sh down          remove the VM and its profile; restore your manager
+#   session.sh up               build, set your manager aside, run this build
+#   session.sh x-agent ARGS...  examples/x-agent/x-agent.sh against this build
+#   session.sh down             remove the example's VM and volume (x-agent.sh
+#                               down --forget), stop the build, restore yours
 set -euo pipefail
 umask 077
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -25,10 +20,9 @@ KOALA="$RUN/koala"
 PLIST="$HOME/Library/LaunchAgents/dev.koala.manager.plist"
 ASIDE="$PLIST.d07c-aside"
 JOB="gui/$(id -u)/dev.koala.manager"
-VM=xagent; VOLUME=xagent-profile
 OLLAMA=127.0.0.1:11434
 K() { "$KOALA" --socket "$SOCK" "$@"; }
-q() { K exec "$VM" -- /bin/bash -c "$1" </dev/null; }
+xa() { KOALA="$KOALA" KOALA_SOCKET="$SOCK" "$ROOT/examples/x-agent/x-agent.sh" "$@"; }
 say() { echo "== $*"; }
 
 up() {
@@ -120,42 +114,12 @@ PY
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
   K system start --timeout 120 >/dev/null
 
-  # --- The VM: D07a's image and start script, D07b's agent, your Ollama.
-  cp "$ROOT/scripts/d07a/start.sh" "$ROOT/scripts/d07b/xagent.py" "$SCRIPT_DIR/check.py" "$RUN/share/"
-  chmod -R go+rX "$RUN/share"
-  local SHARE HUB_TOKEN DIGEST VIEW_PORT=6080
-  SHARE="$(cd "$RUN/share" && pwd -P)"
-  HUB_TOKEN="$(curl -s -m 30 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/debian:pull' \
-    | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
-  DIGEST="$(curl -sI -m 30 -H "Authorization: Bearer $HUB_TOKEN" -H 'Accept: application/vnd.oci.image.index.v1+json' \
-    -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
-    "https://registry-1.docker.io/v2/library/debian/manifests/trixie-slim" | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p')"
-  unset HUB_TOKEN
-  lsof -nP -iTCP:$VIEW_PORT -sTCP:LISTEN >/dev/null 2>&1 && \
-    VIEW_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-  echo "$VIEW_PORT" >"$RUN/view-port"
-  say "creating the VM (debian:trixie-slim@$DIGEST)"
-  K volume create "$VOLUME" --size 2GiB --wait >/dev/null
-  K create "$VM" --image "docker.io/library/debian@$DIGEST" --mode service --memory 4096 --cpus 4 --disk 6144 \
-    --volume "$VOLUME:/profile" --mount "$SHARE:/d07:ro" --publish "$VIEW_PORT:6080" \
-    --host-service "$OLLAMA" --env "OPENAI_BASE_URL=http://host-1.koala.internal:11434/v1" --env "OPENAI_API_KEY=ollama" \
-    --wait --timeout 1800 -- /bin/bash /d07/start.sh >/dev/null
-  K start "$VM" --wait --timeout 1800 >/dev/null
-  say "installing Chromium in the VM on its first start (about a minute)"
-  for _ in $(seq 240); do
-    [[ "$(q 'grep -c ", ready$" /profile/d07-start.log' 2>/dev/null || true)" -ge 1 ]] && break
-    sleep 5
-  done
-  q 'grep -E "^(chromium|packages)" /profile/d07-start.log | tail -3'
-  say "live view: http://127.0.0.1:$VIEW_PORT/vnc.html?autoconnect=1&resize=scale"
-  say "its password: bash $0 password"
+  say "this build is running; now: $0 x-agent up"
 }
 
 down() {
   if [[ -x "$KOALA" && -S "$SOCK" ]]; then
-    K stop "$VM" --wait --timeout 300 >/dev/null 2>&1 || true
-    K rm "$VM" --wait --timeout 300 >/dev/null 2>&1 || true
-    K volume rm "$VOLUME" >/dev/null 2>&1 || true
+    xa down --forget || true
     K system stop --stop-vms --timeout 300 >/dev/null 2>&1 || true
   fi
   launchctl bootout "$JOB" >/dev/null 2>&1 || true
@@ -177,23 +141,6 @@ down() {
 case "${1:-}" in
   up) up ;;
   down) down ;;
-  password) q 'cat /profile/vnc-password.txt' ;;
-  check)
-    if q 'pgrep -f "python3 /d07/[x]agent.py" >/dev/null'; then echo "the agent is running: stop-agent first" >&2; exit 1; fi
-    q 'python3 /d07/check.py /d07/xagent.py' ;;
-  config)
-    [[ -f "${2:-}" ]] || { echo "usage: $0 config FILE" >&2; exit 2; }
-    python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$2"
-    cp "$2" "$RUN/share/config.json"; chmod go+r "$RUN/share/config.json"
-    q 'mkdir -p /profile/xagent && cp /d07/config.json /profile/xagent/config.json && rm -f /profile/xagent/STOP'
-    say "installed; the agent starts within 5 s" ;;
-  logs)
-    q "tail -n ${2:-30} /profile/xagent/agent.log 2>/dev/null; echo '-- drafts:'; tail -n 10 /profile/xagent/drafts.jsonl 2>/dev/null;
-       echo '-- posted:'; cat /profile/xagent/posted.jsonl 2>/dev/null; true" ;;
-  refresh)  # the agent reads its file when it starts; start.sh, when the VM starts
-    cp "$ROOT/scripts/d07a/start.sh" "$ROOT/scripts/d07b/xagent.py" "$SCRIPT_DIR/check.py" "$RUN/share/"
-    chmod -R go+rX "$RUN/share"; say "refreshed: restart the agent (stop-agent, then config) to use it" ;;
-  stop-agent) q 'touch /profile/xagent/STOP' && say "the agent stops within a round" ;;
-  restart) K stop "$VM" --wait --timeout 300 >/dev/null && K start "$VM" --wait --timeout 1800 >/dev/null && say restarted ;;
-  *) sed -n '2,15p' "$0" >&2; exit 2 ;;
+  x-agent) shift; xa "$@" ;;
+  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
 esac

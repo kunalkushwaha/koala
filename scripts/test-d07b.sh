@@ -1,6 +1,7 @@
 #!/bin/bash
-# D07b: the browser agent (scripts/d07b/xagent.py) in D07a's browser VM, on
-# the launchd production manager (B01A3's setup, with this checkout's build).
+# D07b/D07e: the X agent example (examples/x-agent), driven through its own
+# x-agent.sh, on the launchd production manager (B01A3's setup, with this
+# checkout's build).
 # The model is a stand-in (d07b_model.py, TLS, pinned) reached through the
 # broker: a policy from the openai template whose key is a random canary in
 # the user's LOGIN keychain (agent track: unique, deleted in a cleanup trap
@@ -11,9 +12,9 @@
 #                   the guardrails: perDay 3, minGapSeconds 5, per author 1; and
 #                   posts the approved text once (compose, D07c)
 #   3 stop, start   it resumes, keeps the day's limit, the session holds
-#   4 approved      live with replies.approved: only those, as they are, within
-#                   the guard (D07c); the model isn't asked
-#   5 dry run       drafts, nothing posted
+#   4 dry run       drafts, nothing posted
+#   5 approve       x-agent.sh drafts, then approve: only those, as they are,
+#                   within the guard; the model isn't asked (D07c, D07e)
 #   6 stop file     it stops
 #
 #   test-d07b.sh
@@ -132,8 +133,8 @@ KOALA_FIXTURE_LEAN_SBIN="$RUN/agents/koala-transfer" "$FIXTURE" prepare-manager 
   "$RUN/rt" "$RUN/manager.json" "$SOCK" "$APP/Contents/MacOS/koala-image-extractor"
 
 # --- The guest's files, the stand-ins, the canary.
-cp "$SCRIPT_DIR/d07a/start.sh" "$SCRIPT_DIR/d07a/probe.py" "$SCRIPT_DIR/d07b/xagent.py" "$SCRIPT_DIR/d07b/login.py" \
-  "$SCRIPT_DIR/d07b/guard_test.py" "$RUN/share/"
+EXAMPLE="$ROOT/examples/x-agent"
+cp "$SCRIPT_DIR/d07b/login.py" "$SCRIPT_DIR/d07b/guard_test.py" "$RUN/share/"
 python3 "$SCRIPT_DIR/d07b_minix.py" "$RUN/minix.port" "$EVIDENCE/minix-capture.jsonl" "$ME" >"$EVIDENCE/minix.log" 2>&1 &
 MINIX_PID=$!
 for _ in $(seq 50); do [[ -s "$RUN/minix.port" ]] && break; sleep 0.1; done
@@ -148,16 +149,11 @@ base = {"baseUrl": site, "me": me, "model": model, "sources": [{"kind": "home"},
                     "approvedText": "Approved: koala microVMs make browser agents easier to sandbox #koala"},
         "readEverySeconds": 8, "scrolls": 2, "typingDelayMs": [30, 90]}
 json.dump(base, open(f"{share}/config-live.json", "w"), indent=1)
-approved = json.loads(json.dumps(base))
-approved["replies"].update(perDay=5, approved=[{"postId": "1008", "text": "Approved: congrats on the koala news, frank"},
-                                               {"postId": "1002", "text": "Approved, but alice was answered today"}])
-json.dump(approved, open(f"{share}/config-approved.json", "w"), indent=1)
-base["replies"]["dryRun"] = True
+base["replies"].update(dryRun=True, perDay=5)  # approve (phase 5) keeps these settings, live
 base["compose"].update(dryRun=True, approvedText="")
 json.dump(base, open(f"{share}/config-dry.json", "w"), indent=1)
 PY
 chmod -R go+rX "$RUN/share"
-SHARE="$(cd "$RUN/share" && pwd -P)"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUN/up-key.pem" -out "$RUN/up-cert.pem" \
   -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
 PIN="$(openssl x509 -in "$RUN/up-cert.pem" -outform der | shasum -a 256 | awk '{print $1}')"
@@ -199,10 +195,17 @@ gx() {  # NAME SCRIPT: a shell command in the VM, as root
   echo $? >"$EVIDENCE/guest/$1.exit"; set -e
 }
 q() { K exec browser -- /bin/bash -c "$1" </dev/null 2>/dev/null || true; }  # a quiet query
+XA() { KOALA="$KOALA" KOALA_SOCKET="$SOCK" X_AGENT_VM=browser X_AGENT_VOLUME=d07-profile X_AGENT_IMAGE="$IMAGE" \
+  "$EXAMPLE/x-agent.sh" "$@"; }
+xcase() {  # NAME ARGS...: x-agent.sh, as a user runs it
+  local name="$1"; shift
+  set +e; XA "$@" </dev/null >"$EVIDENCE/cases/$name.out" 2>"$EVIDENCE/cases/$name.err"
+  echo $? >"$EVIDENCE/cases/$name.exit"; set -e
+}
 ready() {  # NAME N: the Nth "ready" in the start log (up to 20 min), or the VM stopped
   local t0; t0="$(date +%s)"
   for _ in $(seq 240); do
-    [[ "$(q 'grep -c ", ready$" /profile/d07-start.log')" -ge "$2" ]] && break
+    [[ "$(q 'grep -c ", ready$" /profile/start.log')" -ge "$2" ]] && break
     K inspect browser --json </dev/null 2>/dev/null | grep -q '"observedState" *: *"\(Stopped\|Failed\)"' && break
     sleep 5
   done
@@ -223,24 +226,24 @@ set +e; K policy create "$POLICY" --template openai --model "$MODEL" --credentia
   --tls-pin "$PIN" --value-stdin --json <"$PRIV/canary" >"$EVIDENCE/cases/policy-create.out" 2>"$EVIDENCE/cases/policy-create.err"
 echo $? >"$EVIDENCE/cases/policy-create.exit"; set -e
 security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1 && echo present >"$EVIDENCE/keychain-during.txt"
-kcase volume-create -- volume create d07-profile --size 2GiB --wait
-kcase create -- create browser --image "$IMAGE" --mode service --memory 4096 --cpus 2 --disk 16384 \
-  --volume d07-profile:/profile --mount "$SHARE:/d07:ro" --publish "$VIEW_PORT:6080" \
-  --host-service "127.0.0.1:$MINIX_PORT" --broker "ai=$POLICY" --wait --timeout 1800 -- /bin/bash /d07/start.sh
+xcase up up --broker "$POLICY" --host-service "127.0.0.1:$MINIX_PORT" --port "$VIEW_PORT"
 kcase inspect-created -- inspect browser --json
-kcase start-1 -- start browser --wait --timeout 1800
 ready ready-1 1
 gx env 'env | grep -E "^OPENAI_" | sort'
+# The harness's own helpers (the example has none of its test files).
+K exec browser -- mkdir -p /tmp/d07test </dev/null >/dev/null 2>&1
+for f in login.py guard_test.py; do K cp "$RUN/share/$f" "browser:/tmp/d07test/$f" >/dev/null; done
+gx test-files 'chmod 755 /tmp/d07test && chmod 644 /tmp/d07test/*.py && ls /tmp/d07test'
 
 # --- Phase 1: the agent's settings, signed out.
 mark 1
-gx guard-test 'cd /tmp && runuser -u browser -- python3 -I /d07/guard_test.py /d07/xagent.py'
-gx config-live 'mkdir -p /profile/xagent && cp /d07/config-live.json /profile/xagent/config.json'
+gx guard-test 'cd /tmp && runuser -u browser -- python3 -I /tmp/d07test/guard_test.py /x-agent/agent/xagent.py'
+xcase config-live config "$RUN/share/config-live.json"
 until_true signed-out 120 'grep -q "signed out: waiting" /profile/xagent/agent.log 2>/dev/null'
 
 # --- Phase 2: signed in (as you would in the live view); reads and replies.
 mark 2
-gx login "python3 /d07/login.py $SITE $ME"
+gx login "python3 /tmp/d07test/login.py $SITE $ME"
 until_true replies 420 '[ "$(wc -l </profile/xagent/posted.jsonl 2>/dev/null)" -ge 3 ] && grep -q "\"1008\"" /profile/xagent/tweets.jsonl 2>/dev/null'
 sleep 40  # two more rounds: nothing more is posted
 gx agent-log-2 'cat /profile/xagent/agent.log'
@@ -253,30 +256,34 @@ ready ready-2 2
 until_true resumed 120 'awk "/ start\$/ {n++} n >= 2 && /read [0-9]+ new posts/ {f = 1} END {exit !f}" /profile/xagent/agent.log'
 sleep 30
 
-# --- Phase 4: approved replies only.
+# --- Phase 4: dry run.
 mark 4
-gx config-approved 'cp /d07/config-approved.json /profile/xagent/config.json'
+xcase config-dry config "$RUN/share/config-dry.json"
+until_true drafts 180 '[ "$(wc -l </profile/xagent/drafts.jsonl 2>/dev/null)" -ge 3 ]'
+sleep 20
+
+# --- Phase 5: approve two drafts, as a user would: 1008's, and 1002's (alice,
+# answered today: the guard must refuse it).
+mark 5
+xcase drafts drafts
+number() { sed -n "s|^\[\([0-9]*\)\] @.*/status/$1\( .*\)\{0,1\}\$|\1|p" "$EVIDENCE/cases/drafts.out" | head -1; }
+xcase approve approve "$(number 1008)" "$(number 1002)"
 until_true approved 180 'grep -q "\"1008\"" /profile/xagent/posted.jsonl 2>/dev/null'
 sleep 25  # another round: nothing more
-
-# --- Phase 5: dry run.
-mark 5
-gx config-dry 'cp /d07/config-dry.json /profile/xagent/config.json'
-until_true drafts 180 '[ "$(wc -l </profile/xagent/drafts.jsonl 2>/dev/null)" -ge 2 ]'
-sleep 20
+xcase logs logs 50
 
 # --- Phase 6: the stop file.
 mark 6
-gx stop-file 'touch /profile/xagent/STOP'
+xcase stop-agent stop-agent
 until_true stopped 120 'grep -q "stop file" /profile/xagent/agent.log'
 sleep 12
 # "[x]agent.py": the pattern must not match this shell's own command line.
-gx agent-running 'pgrep -f "python3 /d07/[x]agent.py" >/dev/null && echo running || echo "not running"'
+gx agent-running 'pgrep -f "python3 /x-agent/agent/[x]agent.py" >/dev/null && echo running || echo "not running"'
 mark 7
 for f in agent.log tweets.jsonl posted.jsonl drafts.jsonl decisions.jsonl unconfirmed.jsonl agent.stderr; do
   kcase "cp-$f" -- cp "browser:/profile/xagent/$f" "$EVIDENCE/agent/$f"
 done
-gx start-log 'cat /profile/d07-start.log'
+gx start-log 'cat /profile/start.log'
 kcase policy-status -- policy status --json
 kcase stop-2 -- stop browser --wait --timeout 300
 
@@ -287,8 +294,7 @@ find "$HOME/Library/Logs/DiagnosticReports" -newer "$EVIDENCE/started-epoch.txt"
   >"$EVIDENCE/crash-reports.txt" 2>/dev/null || true
 CANARY_FILE="$PRIV/canary" python3 "$SCRIPT_DIR/validate_d07b.py" scan "$EVIDENCE" "$RUN/roots" "$RUN/rt" "$RUN/ps.txt" \
   >"$EVIDENCE/canary-scan.json"
-kcase rm -- rm browser --wait --timeout 300
-kcase volume-rm -- volume rm d07-profile
+xcase down down --forget
 kcase policy-rm -- policy rm "$POLICY"
 kcase credential-rm -- credential rm "$ACCOUNT"
 security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1 && echo present >"$EVIDENCE/keychain-after-rm.txt" \

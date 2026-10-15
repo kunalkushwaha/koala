@@ -90,6 +90,9 @@ Crash and endurance qualification, planned for release, is not finished yet
 - [Run the Hermes agent](example-hermes.md): an AI agent's gateway from its
   official image, as a service VM with internet off, its model key on your
   Mac, and its data on a volume.
+- [An X agent](example-x-agent.md): a normal browser in a VM that you sign
+  in to through a live view, and an agent that reads X, drafts with a model
+  (local Ollama or through the broker), and posts only what you approve.
 
 <!-- source-only -->
 Worked end-to-end examples, each run by a test harness against the real

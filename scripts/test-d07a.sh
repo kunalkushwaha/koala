@@ -1,7 +1,7 @@
 #!/bin/bash
 # D07a: a browser VM, on the launchd production manager (B01A3's setup, with
 # this checkout's build). A lean service VM from debian:trixie-slim (pinned by
-# digest) runs scripts/d07a/start.sh: Debian's Chromium, Xvfb, x11vnc with a
+# digest) runs examples/x-agent/vm/start.sh: Debian's Chromium, Xvfb, x11vnc with a
 # password, noVNC on a published port, and Chromium (headed) with its profile
 # on a named volume and DevTools on the VM's 127.0.0.1 only. Then, through a
 # host-service grant to a stand-in site on the Mac (d07a_site.py):
@@ -111,7 +111,7 @@ KOALA_FIXTURE_LEAN_SBIN="$RUN/agents/koala-transfer" "$FIXTURE" prepare-manager 
   "$RUN/rt" "$RUN/manager.json" "$SOCK" "$APP/Contents/MacOS/koala-image-extractor"
 
 # --- The guest's scripts (read-only share) and the stand-in site on the Mac.
-cp "$SCRIPT_DIR/d07a/start.sh" "$SCRIPT_DIR/d07a/probe.py" "$RUN/share/"
+cp "$ROOT/examples/x-agent/vm/start.sh" "$SCRIPT_DIR/d07a/probe.py" "$RUN/share/"
 chmod -R go+rX "$RUN/share"
 SHARE="$(cd "$RUN/share" && pwd -P)"
 python3 "$SCRIPT_DIR/d07a_site.py" "$RUN/site.port" "$EVIDENCE/site-capture.jsonl" "$TAG" >"$EVIDENCE/site.log" 2>&1 &
@@ -153,7 +153,7 @@ gx() {  # NAME SCRIPT: a shell command in the VM, as root
 ready() {  # NAME N: wait (up to 20 min) for the Nth "ready" in the start log, and the live view
   local t0; t0="$(date +%s)"
   for _ in $(seq 240); do
-    if [[ "$(K exec browser -- /bin/sh -c 'grep -c ", ready$" /profile/d07-start.log 2>/dev/null' </dev/null 2>/dev/null)" -ge "$2" ]] \
+    if [[ "$(K exec browser -- /bin/sh -c 'grep -c ", ready$" /profile/start.log 2>/dev/null' </dev/null 2>/dev/null)" -ge "$2" ]] \
        && curl -s -m 3 -o /dev/null "http://127.0.0.1:$VIEW_PORT/vnc.html"; then break; fi
     # A VM that stopped (its start script failed) won't become ready: stop waiting.
     K inspect browser --json </dev/null 2>/dev/null | grep -q '"observedState" *: *"\(Stopped\|Failed\)"' && break
@@ -167,11 +167,11 @@ create() {  # NAME
     --host-service "127.0.0.1:$SITE_PORT" --wait --timeout 1800 -- /bin/bash /d07/start.sh
 }
 log() {  # NAME: the start log; if the VM has stopped, from a short-lived Alpine VM with the volume read-only
-  if K exec browser -- /bin/sh -c 'cat /profile/d07-start.log' </dev/null >"$EVIDENCE/guest/log-$1.out" 2>/dev/null; then return; fi
+  if K exec browser -- /bin/sh -c 'cat /profile/start.log' </dev/null >"$EVIDENCE/guest/log-$1.out" 2>/dev/null; then return; fi
   set +e
   { K create logreader --image docker.io/library/alpine:3 --mode service --volume d07-profile:/profile:ro \
       --wait --timeout 600 -- sleep 600 && K start logreader --wait --timeout 300 \
-      && K exec logreader -- cat /profile/d07-start.log >"$EVIDENCE/guest/log-$1.out"
+      && K exec logreader -- cat /profile/start.log >"$EVIDENCE/guest/log-$1.out"
     K stop logreader --wait --timeout 120; K rm logreader --wait --timeout 120; } </dev/null 2>"$EVIDENCE/guest/log-$1.err" >/dev/null
   set -e
 }
@@ -183,7 +183,7 @@ print(c.execute(\"select host_key, name, expires_utc, is_persistent from cookies
     ls -la --time-style=+%T /profile/chromium/Default 2>&1 | head -40'
 }
 state() {  # NAME: what an agent's setup leaves behind, read in the VM
-  gx "$1" 'echo "sandbox=$(cat /profile/d07-sandbox.txt)"; stat -c "password=%a %U %s" /profile/vnc-password.txt;
+  gx "$1" 'echo "sandbox=$(cat /profile/sandbox.txt)"; stat -c "password=%a %U %s" /profile/vnc-password.txt;
     echo "chromiumRssKiB=$(ps -eo rss,args | awk "/[c]hrom/ {s+=\$1} END {print s}")"; free -m | sed -n 2p;
     awk "NR>1 && \$2 ~ /:2406\$/ {print \"devtools=\" \$2 \" state=\" \$4}" /proc/net/tcp'
 }
@@ -235,7 +235,7 @@ ready ready-3 3
 log 3
 gx probe-3 "python3 /d07/probe.py 3 $SITE"
 state state-3
-gx start-log 'cat /profile/d07-start.log'
+gx start-log 'cat /profile/start.log'
 
 kcase stop-3 -- stop browser --wait --timeout 300
 kcase rm-2 -- rm browser --wait --timeout 300

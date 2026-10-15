@@ -1,20 +1,22 @@
 #!/bin/bash
-# D07a: the browser VM's main command (the service's process, as root, in
-# debian:trixie-slim). On the first start it installs Debian's Chromium (the
-# standard browser), fonts, the virtual screen, the live view, and Python with
-# the Playwright package (for the agent). The VM's disk keeps them. It makes a
-# VNC password on first start (kept with the browser profile on the /profile
-# volume), then runs:
+# The X agent's VM: its main command (the service's process, as root, in
+# debian:trixie-slim; x-agent.sh up runs it from /x-agent/vm/start.sh).
+# On the first start it installs Debian's Chromium (the standard browser),
+# fonts, the virtual screen, the live view, and Python with the Playwright
+# package (for the agent). The VM's disk keeps them. It makes a VNC password
+# on first start (kept with the browser profile on the /profile volume), then
+# runs:
 #   Xvfb :99 (1280x900), x11vnc on 127.0.0.1:5900 (password), websockify +
 #   noVNC on 0.0.0.0:6080, and Chromium as the user `browser` on that screen,
 #   with its profile in /profile/chromium and DevTools on 127.0.0.1:9222 only.
 # Chromium keeps its own sandbox if the kernel allows it; otherwise it runs
 # with --no-sandbox, and the VM is the boundary. The choice is made at every
-# boot and written to /profile/d07-sandbox.txt. If Chromium exits, it is
-# started again.
+# boot and written to /profile/sandbox.txt. If Chromium exits, it is
+# started again. The agent (/x-agent/agent/xagent.py) runs whenever its
+# settings exist (/profile/xagent/config.json). The log is /profile/start.log.
 set -u
 PROFILE=/profile
-LOG=$PROFILE/d07-start.log
+LOG=$PROFILE/start.log
 mkdir -p "$PROFILE"
 exec >>"$LOG" 2>&1
 echo "== start $(date -u +%FT%TZ)"
@@ -81,16 +83,16 @@ launch() {  # [--no-sandbox]
   return 1
 }
 if launch; then
-  echo "kept" >"$PROFILE/d07-sandbox.txt"
+  echo "kept" >"$PROFILE/sandbox.txt"
 else
   kill "${CHROME_PID:-0}" 2>/dev/null; wait "${CHROME_PID:-0}" 2>/dev/null
   echo "chromium: its sandbox is not available here; --no-sandbox (the VM is the boundary)"
-  echo "disabled" >"$PROFILE/d07-sandbox.txt"
+  echo "disabled" >"$PROFILE/sandbox.txt"
   launch --no-sandbox || { echo "chromium: FAILED to start"; exit 1; }
 fi
-echo "chromium: sandbox $(cat "$PROFILE/d07-sandbox.txt"), ready"
+echo "chromium: sandbox $(cat "$PROFILE/sandbox.txt"), ready"
 
-# `koala stop` sends SIGTERM (W13): let Chromium close cleanly, so it writes
+# `koala stop` sends SIGTERM: let Chromium close cleanly, so it writes
 # its cookies and session, then exit.
 # SIGTERM to Chromium ends its network service (which keeps the cookies)
 # mid-write, so the browser is closed as automation tools close it: the
@@ -98,7 +100,7 @@ echo "chromium: sandbox $(cat "$PROFILE/d07-sandbox.txt"), ready"
 # if that fails, SIGTERM. Then wait until no Chromium process is left.
 stopping() {
   echo "stop: SIGTERM $(date -u +%FT%TZ)"
-  # D07b: the agent first, so it never acts on a closing browser (up to 4 s).
+  # The agent first, so it never acts on a closing browser (up to 4 s).
   if [ -n "${AGENT_PID:-}" ] && kill -0 "$AGENT_PID" 2>/dev/null; then
     kill -TERM "$AGENT_PID"
     for _ in $(seq 40); do kill -0 "$AGENT_PID" 2>/dev/null || break; sleep 0.1; done
@@ -122,10 +124,11 @@ with sync_playwright() as p:
 }
 trap stopping TERM INT
 
-# D07b: the agent runs when /profile/xagent/config.json exists and there is
-# no STOP file beside it: as the user browser, in its own session, with the
-# broker's variables. It attaches to this Chromium over DevTools.
-AGENT="${XAGENT:-/d07/xagent.py}"
+# The agent runs when /profile/xagent/config.json exists and there is no
+# STOP file beside it: as the user browser, in its own session, with the
+# model's two variables (from the broker, or from x-agent.sh up --ollama).
+# It attaches to this Chromium over DevTools.
+AGENT="${XAGENT:-/x-agent/agent/xagent.py}"
 AGENT_PID=""
 start_agent() {
   [ -f "$PROFILE/xagent/config.json" ] && [ ! -e "$PROFILE/xagent/STOP" ] && [ -f "$AGENT" ] || return 0
@@ -143,7 +146,7 @@ while true; do
   sleep 5 & wait $!
   if ! kill -0 "$CHROME_PID" 2>/dev/null; then
     echo "chromium: exited $(date -u +%FT%TZ); starting again"
-    if [ "$(cat "$PROFILE/d07-sandbox.txt")" = "disabled" ]; then launch --no-sandbox; else launch; fi
+    if [ "$(cat "$PROFILE/sandbox.txt")" = "disabled" ]; then launch --no-sandbox; else launch; fi
   fi
   if [ -z "$AGENT_PID" ] || ! kill -0 "$AGENT_PID" 2>/dev/null; then
     [ -n "$AGENT_PID" ] && { echo "agent: exited $(date -u +%FT%TZ)"; AGENT_PID=""; }

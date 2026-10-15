@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D07b: an agent that reads X (or a site with X's structure) in the VM's
+"""The X agent: it reads X (or a site with X's structure) in the VM's
 browser and replies within guardrails.
 
   python3 xagent.py CONFIG
@@ -9,7 +9,7 @@ uses the session you signed in with through the live view; it never types a
 password. Each round it reads its sources, asks the model (through the
 broker, $OPENAI_BASE_URL) whether and what to reply, checks the guardrails,
 and replies by typing, as a person would. With `compose` on, it also
-writes original posts on a topic, from what it has read (D07c). Everything
+writes original posts on a topic, from what it has read. Everything
 it reads, posts or drafts is appended to JSON-lines files beside CONFIG;
 agent.log says what it did and why. A file named STOP beside CONFIG ends it;
 so does SIGTERM."""
@@ -34,16 +34,16 @@ DEFAULTS = {
     "persona": "You help with market research. Reply briefly, helpfully and honestly, only when you have something useful to add.",
     "model": "gpt-4.1-mini",
     # Live with `approved` ([{"postId", "text"}]), only those replies are
-    # posted, as they are, and the model isn't asked (D07c).
+    # posted, as they are, and the model isn't asked.
     "replies": {"enabled": True, "dryRun": False, "perDay": 20, "minGapSeconds": 180, "jitterSeconds": 60,
                 "maxLength": 240, "perAuthorPerDay": 1, "approved": []},
-    # Original posts (D07c): off unless enabled; drafts until dryRun is off.
+    # Original posts: off unless enabled; drafts until dryRun is off.
     # Live, approvedText (if set) is posted as it is, instead of a new text.
     "compose": {"enabled": False, "topic": "", "dryRun": True, "perDay": 1, "minGapSeconds": 3600,
                 "maxLength": 280, "context": 10, "approvedText": "", "path": "/compose/post"},
     "readEverySeconds": 300, "scrolls": 3, "typingDelayMs": [40, 140],
     # The composer and its button are looked for in the open dialog: X's post
-    # page also has an inline reply box, before the dialog (found in D07c).
+    # page also has an inline reply box, before the dialog.
     "selectors": {"post": 'article[data-testid="tweet"]', "text": '[data-testid="tweetText"]',
                   "user": '[data-testid="User-Name"]', "statusLink": 'a[href*="/status/"]',
                   "reply": '[data-testid="reply"]', "composer": '[role="dialog"] [data-testid="tweetTextarea_0"]',
@@ -245,7 +245,7 @@ def signed_out(page, config):
 
 def settle(page):
     """Let the page finish loading before acting, as a person waits for it:
-    X's page loads scripts after it appears (D07c). A page that never goes
+    X's page loads scripts after it appears. A page that never goes
     quiet (X streams) is acted on after the limit."""
     try:
         page.wait_for_load_state("load", timeout=20000)
@@ -293,7 +293,7 @@ def type_and_send(page, config, text):
         time.sleep(random.uniform(low, high) / 1000)
     pause(0.8, 2)
     # A hashtag or mention at the end leaves X's suggestions open, and their
-    # layer covers Post (found in D07c). Escape closes them, and only them.
+    # layer covers Post. Escape closes them, and only them.
     suggestions = page.locator(s["suggestions"])
     if suggestions.count() and suggestions.first.is_visible():
         page.keyboard.press("Escape")
@@ -309,7 +309,7 @@ def type_and_send(page, config, text):
 
 def evidence(page, what):
     """What the site shows when a post isn't confirmed: its messages (alerts,
-    toasts) in the log, and a screenshot beside the settings (D07c)."""
+    toasts) in the log, and a screenshot beside the settings."""
     try:
         messages = [m.inner_text(timeout=2000)[:200] for m in
                     page.locator('[role="alert"], [role="alertdialog"], [data-testid="toast"]').all()]
@@ -450,7 +450,7 @@ def reply_approved(page, config, considered):
 
 
 def compose_once(page, config):
-    """An original post on the topic, within guard_post (D07c)."""
+    """An original post on the topic, within guard_post."""
     c = config["compose"]
     if not c["enabled"] or stopped():
         return

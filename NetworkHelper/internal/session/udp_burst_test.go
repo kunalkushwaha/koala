@@ -59,10 +59,10 @@ func TestUDPBurstSetsEachFlowUpOnceAndFreesEverySlot(t *testing.T) {
 		}
 	}
 	settled := func(dials int) int { // the slots still held once the flows are dialed and setups have had time
-		for deadline := time.Now().Add(10 * time.Second); len(dialer.seen()) < dials && time.Now().Before(deadline); {
+		for deadline := time.Now().Add(generous); len(dialer.seen()) < dials && time.Now().Before(deadline); {
 			time.Sleep(20 * time.Millisecond)
 		}
-		for deadline := time.Now().Add(2 * time.Second); len(session.pending) > 0 && time.Now().Before(deadline); {
+		for deadline := time.Now().Add(generous); len(session.pending) > 0 && time.Now().Before(deadline); {
 			time.Sleep(20 * time.Millisecond)
 		}
 		return len(session.pending)
@@ -77,7 +77,18 @@ func TestUDPBurstSetsEachFlowUpOnceAndFreesEverySlot(t *testing.T) {
 	}
 
 	// The flows end after 10 s without datagrams; their tuples are free again.
-	time.Sleep(11 * time.Second)
+	// S01E: wait for that, not for a fixed time.
+	live := func() int {
+		session.udpMu.Lock()
+		defer session.udpMu.Unlock()
+		return len(session.udpTuples)
+	}
+	for deadline := time.Now().Add(30 * time.Second); live() > 0 && time.Now().Before(deadline); {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if n := live(); n != 0 {
+		t.Fatalf("%d UDP tuples still claimed after the flows went idle", n)
+	}
 	burst(2)
 	if held := settled(8); held != 0 {
 		t.Fatalf("%d pending-dial slots are still held after the second burst", held)

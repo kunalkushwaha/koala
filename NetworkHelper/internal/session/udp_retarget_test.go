@@ -126,17 +126,27 @@ func TestUDPFlowsAreAuthorizedPerDestinationAndCannotBeRetargeted(t *testing.T) 
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if dials := dialer.seen(); len(dials) != 1 || dials[0] != "udp4 203.0.113.9:5353" {
-		t.Fatalf("outbound dials %v", dials)
+	// S01E: wait for the three decisions (the fourth datagram belongs to the
+	// granted flow) and the granted dial, however slow the run.
+	read := func() string {
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		return events.String()
 	}
-	eventsMu.Lock()
-	log := events.String()
-	eventsMu.Unlock()
+	log := read()
+	for deadline := time.Now().Add(generous); time.Now().Before(deadline); log = read() {
+		if strings.Count(log, `"kind":"dial-decision"`) >= 3 && len(dialer.seen()) >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	for _, want := range []string{`"finalAddress":"203.0.113.10"`, `"port":5354`} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("no decision event with %s:\n%s", want, log)
 		}
+	}
+	if dials := dialer.seen(); len(dials) != 1 || dials[0] != "udp4 203.0.113.9:5353" {
+		t.Fatalf("outbound dials %v", dials)
 	}
 	if strings.Count(log, `"allowed":true`) != 1 {
 		t.Fatalf("expected exactly one allowed decision:\n%s", log)

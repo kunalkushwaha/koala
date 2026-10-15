@@ -86,13 +86,17 @@ func TestRouteTransitionsReclassifyEgressFailClosed(t *testing.T) {
 		Gateway:     gateway, NIC: 1}))
 	target := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{1, 1, 1, 10}), Port: 443}
 
-	dial := func() (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// S01E: a dial that must work gets the generous limit (the first one
+	// resolves ARP, which can take seconds under -race); one that must fail
+	// is given 2 s.
+	const works, fails = generous, 2 * time.Second
+	dialFor := func(limit time.Duration) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		return gonet.DialContextTCP(ctx, guest, target, ipv4.ProtocolNumber)
 	}
-	echo := func(conn net.Conn) bool {
-		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	echoFor := func(conn net.Conn, limit time.Duration) bool {
+		_ = conn.SetDeadline(time.Now().Add(limit))
 		if _, err := conn.Write([]byte("ping")); err != nil {
 			return false
 		}
@@ -112,9 +116,12 @@ func TestRouteTransitionsReclassifyEgressFailClosed(t *testing.T) {
 			"hostPrefixes": []string{}})
 	}
 
+	dial := func() (net.Conn, error) { return dialFor(fails) }
+	echo := func(conn net.Conn) bool { return echoFor(conn, fails) }
+
 	// Revision 1: the address is internet; the flow works.
-	active, err := dial()
-	if err != nil || !echo(active) {
+	active, err := dialFor(works)
+	if err != nil || !echoFor(active, works) {
 		t.Fatalf("revision 1 flow: %v\n%s", err, events.String())
 	}
 
@@ -147,8 +154,8 @@ func TestRouteTransitionsReclassifyEgressFailClosed(t *testing.T) {
 	events.waitFor(t, "suspended", 2)
 	resume(3, []string{})
 	events.waitFor(t, "resumed", 2)
-	reopened, err := dial()
-	if err != nil || !echo(reopened) {
+	reopened, err := dialFor(works)
+	if err != nil || !echoFor(reopened, works) {
 		t.Fatalf("revision 3 flow: %v", err)
 	}
 	if session.policy.Digest() != digest {
@@ -161,7 +168,7 @@ func TestRouteTransitionsReclassifyEgressFailClosed(t *testing.T) {
 	select {
 	case err := <-done:
 		done <- err
-	case <-time.After(3 * time.Second):
+	case <-time.After(generous):
 		t.Fatal("a stale resume revision did not end the session")
 	}
 	if failures := events.kinds("control-failure"); len(failures) != 1 {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -42,7 +43,26 @@ type helperProcess struct {
 	cmd       *exec.Cmd
 	lifecycle *os.File
 	events    *bufio.Reader
-	stderr    *strings.Builder
+	stderr    *lockedBuffer
+}
+
+// lockedBuffer is the child's stderr: exec copies into it from its own
+// goroutine, so reads take the same lock (S01E).
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func startHelper(t *testing.T, publish string) *helperProcess {
@@ -59,7 +79,7 @@ func startHelper(t *testing.T, publish string) *helperProcess {
 	cmd := exec.Command(os.Args[0], "--production")
 	cmd.Env = append(os.Environ(), "KOALA_NET_TEST_HELPER=1")
 	cmd.ExtraFiles = child
-	stderr := &strings.Builder{}
+	stderr := &lockedBuffer{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -162,7 +182,8 @@ func TestHelperCollisionFailsBeforeReady(t *testing.T) {
 	if extra, err := helper.events.ReadBytes('\n'); err == nil {
 		t.Fatalf("helper emitted %s after closing", extra)
 	}
-	state, _ := helper.cmd.Process.Wait()
+	_ = helper.cmd.Wait() // the exit, and the end of exec's copy into stderr
+	state := helper.cmd.ProcessState
 	if state == nil || state.Success() || !strings.Contains(helper.stderr.String(), "address already in use") {
 		t.Fatalf("exit %v stderr %q", state, helper.stderr.String())
 	}

@@ -92,7 +92,7 @@ func TestBrokerConnectWaitsForAckThenRelays(t *testing.T) {
 	// The helper released its copy after the ack: closing the broker's end
 	// is seen as EOF by the local end.
 	_ = passed.Close()
-	_ = local.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = local.SetReadDeadline(time.Now().Add(generous))
 	if _, err := local.Read(buffer); err != io.EOF {
 		t.Fatalf("expected EOF after the broker closed, got %v", err)
 	}
@@ -122,7 +122,14 @@ func TestBrokerChannelLossRefusesAtOnce(t *testing.T) {
 	channel := newBrokerChannel(helper)
 	defer channel.Close()
 	_ = broker.Close()
-	time.Sleep(100 * time.Millisecond)
+	// S01E: wait until the channel has seen the loss, however slow the run.
+	lost := func() bool { channel.mu.Lock(); defer channel.mu.Unlock(); return channel.closed }
+	for deadline := time.Now().Add(generous); !lost() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !lost() {
+		t.Fatal("the channel never noticed the broker's end closing")
+	}
 	started := time.Now()
 	if _, err := channel.Connect("openai"); err != errBrokerUnavailable {
 		t.Fatalf("expected unavailable, got %v", err)

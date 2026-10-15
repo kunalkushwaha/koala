@@ -64,9 +64,15 @@ func (l *eventLog) kinds(kind string) []map[string]any {
 	return result
 }
 
+// generous bounds a wait for something that must happen (S01E). Waits
+// poll, so only a failure reaches it; under -race with the packages run in
+// parallel, a first exchange with the guest has taken over 5 s. A check that
+// something must not happen keeps its own short window.
+const generous = 20 * time.Second
+
 func (l *eventLog) waitFor(t *testing.T, kind string, count int) []map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(generous)
 	for time.Now().Before(deadline) {
 		if events := l.kinds(kind); len(events) >= count {
 			return events
@@ -146,7 +152,14 @@ type harness struct {
 	raw     net.Conn // the guest end of the packet socket
 }
 
+// startPublished's UDP mappings outlive any test that doesn't test their
+// expiry (S01E): under -race a first reply can take over a second.
 func startPublished(t *testing.T, publish []policy.Publish, flows, pending int) *harness {
+	t.Helper()
+	return startPublishedIdle(t, publish, flows, pending, 30*time.Second)
+}
+
+func startPublishedIdle(t *testing.T, publish []policy.Publish, flows, pending int, idle time.Duration) *harness {
 	t.Helper()
 	compiled, err := policy.Compile(publishPolicy(publish, flows, pending))
 	if err != nil {
@@ -169,7 +182,7 @@ func startPublished(t *testing.T, publish []policy.Publish, flows, pending int) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	session.udpIdle = 400 * time.Millisecond
+	session.udpIdle = idle
 	control, closeControl := io.Pipe()
 	h := &harness{session: session, guest: guestStack(t, guestConn), events: events,
 		control: closeControl, done: make(chan error, 1), raw: guestConn}
@@ -265,7 +278,7 @@ func TestPublishedTCPReachesOnlyTheDeclaredGuestPortWithHalfClose(t *testing.T) 
 	}
 	_, _ = client.Write([]byte("hello"))
 	_ = client.(*net.TCPConn).CloseWrite() // the guest replies only after EOF
-	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(generous))
 	reply, err := io.ReadAll(client)
 	if err != nil || string(reply) != "guest-8080:hello" {
 		t.Fatalf("reply %q err %v", reply, err)
@@ -278,26 +291,28 @@ func TestPublishedTCPReachesOnlyTheDeclaredGuestPortWithHalfClose(t *testing.T) 
 	h.events.waitFor(t, "flow-close", 1)
 }
 
-func TestPublishedUDPMapsEachClientAndExpiresIdleMappings(t *testing.T) {
+func publishedUDPClient(t *testing.T, port int) *net.UDPConn {
+	t.Helper()
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func TestPublishedUDPMapsEachClient(t *testing.T) {
 	h := startPublished(t, []policy.Publish{
 		{Protocol: policy.UDP, Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 0, GuestPort: 5353},
 	}, 8, 4)
 	guestUDPEcho(t, h.guest, 5353, "g:")
 	port := h.port(t, 0)
-	clients := make([]*net.UDPConn, 2)
-	for i := range clients {
-		conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		clients[i] = conn
-	}
+	clients := []*net.UDPConn{publishedUDPClient(t, port), publishedUDPClient(t, port)}
 	buffer := make([]byte, 64)
 	for i, client := range clients {
 		message := fmt.Sprintf("c%d", i)
 		_, _ = client.Write([]byte(message))
-		_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_ = client.SetReadDeadline(time.Now().Add(generous))
 		n, err := client.Read(buffer)
 		if err != nil || string(buffer[:n]) != "g:"+message {
 			t.Fatalf("client %d reply %q err %v", i, buffer[:n], err)
@@ -306,15 +321,39 @@ func TestPublishedUDPMapsEachClientAndExpiresIdleMappings(t *testing.T) {
 	if opened := len(h.events.kinds("flow-open")); opened != 2 {
 		t.Fatalf("expected one mapping per client, got %d", opened)
 	}
-	h.events.waitFor(t, "flow-close", 2) // idle expiry (400 ms in tests)
+	if count := h.session.flows.count(); count != 2 {
+		t.Fatalf("%d flows, want the two mappings", count)
+	}
+}
+
+func TestPublishedUDPExpiresIdleMappings(t *testing.T) {
+	h := startPublishedIdle(t, []policy.Publish{
+		{Protocol: policy.UDP, Scope: "loopback", HostAddress: "127.0.0.1", HostPort: 0, GuestPort: 5353},
+	}, 8, 4, 400*time.Millisecond)
+	guestUDPEcho(t, h.guest, 5353, "g:")
+	client := publishedUDPClient(t, h.port(t, 0))
+	_, _ = client.Write([]byte("c0"))
+	h.events.waitFor(t, "flow-open", 1)
+	h.events.waitFor(t, "flow-close", 1) // idle in both directions for 400 ms
 	if count := h.session.flows.count(); count != 0 {
 		t.Fatalf("%d flows remain after expiry", count)
 	}
-	// After expiry a client simply gets a new mapping.
-	_, _ = clients[0].Write([]byte("again"))
-	_ = clients[0].SetReadDeadline(time.Now().Add(5 * time.Second))
-	if n, err := clients[0].Read(buffer); err != nil || string(buffer[:n]) != "g:again" {
-		t.Fatalf("reply after expiry %q err %v", buffer[:n], err)
+	// After expiry a client simply gets a new mapping. A reply slower than
+	// the short idle is dropped with its mapping, so send until one arrives.
+	buffer := make([]byte, 64)
+	var reply string
+	for attempt := 0; attempt < 20 && reply != "g:again"; attempt++ {
+		_, _ = client.Write([]byte("again"))
+		_ = client.SetReadDeadline(time.Now().Add(time.Second))
+		if n, err := client.Read(buffer); err == nil {
+			reply = string(buffer[:n])
+		}
+	}
+	if reply != "g:again" {
+		t.Fatalf("no reply after expiry (last %q):\n%s", reply, h.events.String())
+	}
+	if opened := len(h.events.kinds("flow-open")); opened < 2 {
+		t.Fatalf("the client reused an expired mapping (%d flow-open)", opened)
 	}
 }
 
@@ -345,14 +384,16 @@ func TestInboundFlowsShareTheSessionQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 		clients = append(clients, conn)
-		time.Sleep(150 * time.Millisecond)
+		if i < 2 { // the first two take the quota before the rest arrive
+			h.events.waitFor(t, "flow-open", i+1)
+		}
 	}
 	defer func() {
 		for _, conn := range clients {
 			_ = conn.Close()
 		}
 	}()
-	time.Sleep(500 * time.Millisecond)
+	h.events.waitFor(t, "flow-denied", 4)
 	if count := h.session.flows.count(); count != 2 {
 		t.Fatalf("active flows %d, want the quota of 2", count)
 	}
@@ -381,7 +422,7 @@ func TestGuestCannotHijackOrExtendInboundFlows(t *testing.T) {
 	defer client.Close()
 	_, _ = client.Write([]byte("x"))
 	buffer := make([]byte, 64)
-	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(generous))
 	if n, err := client.Read(buffer); err != nil || string(buffer[:n]) != "real:x" {
 		t.Fatalf("reply %q err %v", buffer[:n], err)
 	}
@@ -404,9 +445,12 @@ func TestGuestCannotHijackOrExtendInboundFlows(t *testing.T) {
 	}
 	// The real service still answers through the same mapping.
 	_, _ = client.Write([]byte("y"))
-	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(generous))
 	if n, err := client.Read(buffer); err != nil || string(buffer[:n]) != "real:y" {
 		t.Fatalf("reply %q err %v", buffer[:n], err)
+	}
+	if opened := len(h.events.kinds("flow-open")); opened != 1 {
+		t.Fatalf("the replies came through %d mappings, not one:\n%s", opened, h.events.String())
 	}
 	// A guest TCP dial to the gateway (a protected address) is denied by
 	// egress policy: publication grants nothing outbound.
@@ -568,14 +612,23 @@ func TestIPv6LoopbackStaysIPv6LoopbackOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = client.(*net.TCPConn).CloseWrite()
-	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(generous))
 	if reply, err := io.ReadAll(client); err != nil || string(reply) != "v6:" {
 		t.Fatalf("reply %q err %v", reply, err)
 	}
 	_ = client.Close()
+	// IPv4 and IPv6 ports are separate, so another process (a parallel test
+	// package) may hold this port number on 127.0.0.1 (S01E). What must not
+	// happen is this session serving it: no new flow, no reply from the guest.
+	opened := len(h.events.kinds("flow-open"))
 	if conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), time.Second); err == nil {
+		_ = conn.(*net.TCPConn).CloseWrite()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		reply, _ := io.ReadAll(conn)
 		_ = conn.Close()
-		t.Fatal("an IPv6 loopback publication accepted IPv4")
+		if strings.HasPrefix(string(reply), "v6:") || len(h.events.kinds("flow-open")) != opened {
+			t.Fatal("an IPv6 loopback publication accepted IPv4")
+		}
 	}
 }
 
@@ -647,7 +700,7 @@ func TestTransientListenerErrorsDoNotStopServing(t *testing.T) {
 	go func() { s.serveTCP(listener); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(generous):
 		t.Fatal("serveTCP did not end after the listener closed")
 	}
 	if got := strings.Count(events.String(), `"reason":"listener-error"`); got != 2 {

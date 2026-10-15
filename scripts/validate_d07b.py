@@ -78,13 +78,19 @@ ME = "koala_agent"
 minix = lines("minix-capture.jsonl")
 replies = [r for r in minix if r.get("path") == "/api/reply"]
 tweets = lines("agent", "tweets.jsonl")
-posted = lines("agent", "posted.jsonl")
+everything_posted = lines("agent", "posted.jsonl")
+posted = [p for p in everything_posted if p.get("kind", "reply") == "reply"]
+own_posts = [p for p in everything_posted if p.get("kind") == "post"]
 unconfirmed = lines("agent", "unconfirmed.jsonl")
-drafts = lines("agent", "drafts.jsonl")
+all_drafts = lines("agent", "drafts.jsonl")
+drafts = [d for d in all_drafts if d.get("kind") != "post"]
+post_drafts = [d for d in all_drafts if d.get("kind") == "post"]
+site_posts = [r for r in minix if r.get("path") == "/api/post"]
+APPROVED = "Approved: koala microVMs make browser agents easier to sandbox #koala"
 log = read("agent", "agent.log")
 start_log = read("guest", "start-log.out")
 model = lines("broker", "model-capture.jsonl")
-P = {n: epoch(n) for n in range(1, 7)}
+P = {n: epoch(n) for n in range(1, 8)}
 
 # --- Setup.
 check(read("cases", "policy-create.exit").strip() == "0", "the model's policy (openai template) was created",
@@ -108,7 +114,7 @@ check(sorted(ids) == sorted(set(ids)) and set(ids) >= {"1001", "1002", "1003", "
       "BAC1: tweets.jsonl holds every post, each once (1005 is in both home and search)", str(ids))
 
 # --- BAC2: the guardrails.
-live = [r for r in replies if P[2] <= r["at"] < P[4]]
+live = [r for r in replies if P[2] <= r["at"] < P[3]]
 targets = [r.get("inReplyTo") for r in live]
 check(len(live) == 3, f"BAC2: with a daily limit of 3, exactly 3 replies ({len(live)})", str(targets))
 check(len(set(targets)) == len(targets), "BAC2: never twice to one post")
@@ -131,8 +137,8 @@ check(sum(1 for r in replies if r.get("inReplyTo") == "1005") == 1 and [u["postI
 typed = [(len(r.get("text") or ""), r.get("inputEvents") or 0, r.get("composeMs") or 0) for r in live]
 check(typed and all(events >= 0.9 * n and ms >= 25 * n for n, events, ms in typed),
       "BAC3: each reply was typed key by key (input events per character, at a human pace)", str(typed))
-check(sorted((p["postId"], p["text"]) for p in posted) == sorted((r.get("inReplyTo"), r.get("text")) for r in live),
-      "BAC3: posted.jsonl matches what the site received, exactly")
+check(sorted((p["postId"], p["text"]) for p in posted) == sorted((r.get("inReplyTo"), r.get("text")) for r in replies),
+      "BAC3: posted.jsonl matches what the site received over the whole run, exactly")
 
 check("1007" in targets and "1003" not in targets,
       "BAC3: the reply to 1007 went to 1007, though its page shows 1003 (its thread) above it", str(targets))
@@ -152,13 +158,50 @@ check("stop: agent stopped" in start_log or "stop: agent killed" in start_log,
 check("stop: Browser.close sent" in start_log, "BAC5: then closed the browser cleanly")
 
 # --- BAC6: dry run, and the stop file.
-check(not any(P[4] <= r["at"] for r in replies), "BAC6: in dry run, nothing was posted")
-check(sorted(d["postId"] for d in drafts) == ["1002", "1008"], "BAC6: the drafts are the two posts held back by the limits",
+check(not any(P[5] <= r["at"] for r in replies), "BAC6: in dry run, nothing was posted")
+check(sorted(d["postId"] for d in drafts) == ["1002"], "BAC6: the draft is the post still held back by the limits (1002)",
       str([d["postId"] for d in drafts]))
 after_stop = start_log.split("agent: exited")[-1] if "agent: exited" in start_log else ""
 check("stop file" in log and "agent: exited" in start_log and "agent: started" not in after_stop.split("stop: SIGTERM")[0]
       and read("guest", "agent-running.out").strip() == "not running",
       "BAC6: with the stop file, the agent stopped and was not started again", read("guest", "agent-running.out"))
+
+# --- BAC8 (D07c): original posts.
+live_posts = [r for r in site_posts if P[2] <= r["at"] < P[3]]
+check(len(live_posts) == 1 and live_posts[0].get("text") == APPROVED and live_posts[0].get("user") == ME,
+      "BAC8: live, the approved text was posted once, as it is, in the signed-in session",
+      str([(r.get("text"), r.get("user")) for r in site_posts]))
+check(live_posts and (live_posts[0].get("inputEvents") or 0) >= 0.9 * len(APPROVED)
+      and (live_posts[0].get("composeMs") or 0) >= 25 * len(APPROVED),
+      "BAC8: it was typed key by key in X's new-post dialog",
+      str([(r.get("inputEvents"), r.get("composeMs")) for r in live_posts]))
+check(live_posts and (live_posts[0].get("suggestShown") or 0) >= 1,
+      "BAC8: its closing hashtag opened suggestions over Post, as on X, and it still posted (Escape, then a text check)",
+      str([r.get("suggestShown") for r in live_posts]))
+check([p["text"] for p in own_posts] == [APPROVED], "BAC8: posted.jsonl records the post, once", str(own_posts)[:300])
+check(not any(r["at"] >= P[3] for r in site_posts), "BAC8: no second post: the daily post limit held across stop and start")
+compose_asks = [m for m in model if m.get("post") == "compose"]
+check(len(post_drafts) == 1 and "(compose)" in post_drafts[0]["text"] and compose_asks
+      and all(m["at"] >= P[5] for m in compose_asks),
+      "BAC8: in dryRun, the model's post is a draft (once); live, the model wasn't asked: the approved text was used",
+      str([d.get("text") for d in post_drafts]) + f" asks at {[round(m['at'] - P[5]) for m in compose_asks]}")
+
+# --- BAC9 (D07c): approved replies only; X's ads never.
+approved_window = [r for r in replies if P[4] <= r["at"] < P[5]]
+APPROVED_REPLY = "Approved: congrats on the koala news, frank"
+check([(r.get("inReplyTo"), r.get("text")) for r in approved_window] == [("1008", APPROVED_REPLY)],
+      "BAC9: with approvals, exactly the approved reply was posted, to its post, as it is",
+      str([(r.get("inReplyTo"), r.get("text")) for r in approved_window]))
+check(approved_window and (approved_window[0].get("inputEvents") or 0) >= 0.9 * len(APPROVED_REPLY),
+      "BAC9: typed key by key", str([r.get("inputEvents") for r in approved_window]))
+check("no approved reply to 1002 (@alice): already replied to @alice today" in log,
+      "BAC9: an approved reply the guard refuses (alice, answered today) is not posted, with the reason")
+check(not any(P[4] <= m["at"] < P[5] for m in model), "BAC9: with approvals, the model wasn't asked",
+      str([round(m["at"] - P[4]) for m in model if P[4] <= m["at"] < P[5]]))
+decisions = lines("agent", "decisions.jsonl")
+check(not any(r.get("inReplyTo") == "9001" for r in replies) and not any(m.get("post") == "9001" for m in model)
+      and any(d.get("id") == "9001" and d.get("outcome") == "an ad (no time)" for d in decisions),
+      "BAC9: the ad (no time) was never sent to the model nor replied to", str([d for d in decisions if d.get("id") == "9001"]))
 
 # --- BAC7: the key stays on the Mac.
 check(model and all(m.get("keyOk") for m in model) and all(m.get("model") == "gpt-4.1-mini" for m in model),

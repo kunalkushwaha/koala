@@ -8,10 +8,13 @@
 # on the Mac through a host-service grant. Phases:
 #   1 signed out    the agent waits; its guardrails, case by case (guard_test.py)
 #   2 signed in     (as you would in the live view) it reads and replies within
-#                   the guardrails: perDay 3, minGapSeconds 5, per author 1
+#                   the guardrails: perDay 3, minGapSeconds 5, per author 1; and
+#                   posts the approved text once (compose, D07c)
 #   3 stop, start   it resumes, keeps the day's limit, the session holds
-#   4 dry run       drafts, nothing posted
-#   5 stop file     it stops
+#   4 approved      live with replies.approved: only those, as they are, within
+#                   the guard (D07c); the model isn't asked
+#   5 dry run       drafts, nothing posted
+#   6 stop file     it stops
 #
 #   test-d07b.sh
 set -euo pipefail
@@ -141,9 +144,16 @@ share, site, me, model = sys.argv[1:5]
 base = {"baseUrl": site, "me": me, "model": model, "sources": [{"kind": "home"}, {"kind": "search", "query": "koala"}],
         "replies": {"enabled": True, "dryRun": False, "perDay": 3, "minGapSeconds": 5, "jitterSeconds": 2,
                     "maxLength": 240, "perAuthorPerDay": 1},
+        "compose": {"enabled": True, "topic": "koala", "dryRun": False, "perDay": 1, "minGapSeconds": 5,
+                    "approvedText": "Approved: koala microVMs make browser agents easier to sandbox #koala"},
         "readEverySeconds": 8, "scrolls": 2, "typingDelayMs": [30, 90]}
 json.dump(base, open(f"{share}/config-live.json", "w"), indent=1)
+approved = json.loads(json.dumps(base))
+approved["replies"].update(perDay=5, approved=[{"postId": "1008", "text": "Approved: congrats on the koala news, frank"},
+                                               {"postId": "1002", "text": "Approved, but alice was answered today"}])
+json.dump(approved, open(f"{share}/config-approved.json", "w"), indent=1)
 base["replies"]["dryRun"] = True
+base["compose"].update(dryRun=True, approvedText="")
 json.dump(base, open(f"{share}/config-dry.json", "w"), indent=1)
 PY
 chmod -R go+rX "$RUN/share"
@@ -243,20 +253,26 @@ ready ready-2 2
 until_true resumed 120 'awk "/ start\$/ {n++} n >= 2 && /read [0-9]+ new posts/ {f = 1} END {exit !f}" /profile/xagent/agent.log'
 sleep 30
 
-# --- Phase 4: dry run.
+# --- Phase 4: approved replies only.
 mark 4
+gx config-approved 'cp /d07/config-approved.json /profile/xagent/config.json'
+until_true approved 180 'grep -q "\"1008\"" /profile/xagent/posted.jsonl 2>/dev/null'
+sleep 25  # another round: nothing more
+
+# --- Phase 5: dry run.
+mark 5
 gx config-dry 'cp /d07/config-dry.json /profile/xagent/config.json'
 until_true drafts 180 '[ "$(wc -l </profile/xagent/drafts.jsonl 2>/dev/null)" -ge 2 ]'
 sleep 20
 
-# --- Phase 5: the stop file.
-mark 5
+# --- Phase 6: the stop file.
+mark 6
 gx stop-file 'touch /profile/xagent/STOP'
 until_true stopped 120 'grep -q "stop file" /profile/xagent/agent.log'
 sleep 12
 # "[x]agent.py": the pattern must not match this shell's own command line.
 gx agent-running 'pgrep -f "python3 /d07/[x]agent.py" >/dev/null && echo running || echo "not running"'
-mark 6
+mark 7
 for f in agent.log tweets.jsonl posted.jsonl drafts.jsonl decisions.jsonl unconfirmed.jsonl agent.stderr; do
   kcase "cp-$f" -- cp "browser:/profile/xagent/$f" "$EVIDENCE/agent/$f"
 done

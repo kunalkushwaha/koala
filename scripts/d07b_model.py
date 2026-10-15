@@ -7,9 +7,10 @@ reached through the broker. Test-only.
 POST /v1/chat/completions answers deterministically from the post in the
 last message (JSON with id, author and text): reply for posts about
 "koala", not otherwise; for post 1006, a 400-character reply (the agent must
-refuse it). Each request is appended to CAPTURE with the post's ID, the
-model, and whether the Authorization header carried the key in KEYFILE
-(never the key itself)."""
+refuse it). A compose request ({"task": "compose", ...}, D07c) gets a fixed
+post about the topic. Each request is appended to CAPTURE with the post's
+ID ("compose" for those), the model, and whether the Authorization header
+carried the key in KEYFILE (never the key itself)."""
 import http.server
 import json
 import os
@@ -45,7 +46,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ValueError, KeyError, IndexError, TypeError):
             post = {}
         text = str(post.get("text", "")).lower()
-        if "koala" in text:
+        if post.get("task") == "compose":
+            post["id"] = "compose"
+            answer = {"post": True, "text": f"A {post.get('topic')} thought: microVMs give each agent its own sandbox (compose)"}
+        elif "koala" in text:
             reply = ("x" * 400) if post.get("id") == "1006" else \
                 f"Thanks @{post.get('author')}, a good point about koala microVMs ({post.get('id')})"
             answer = {"reply": True, "text": reply}
@@ -54,7 +58,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with lock, open(CAPTURE, "a") as f:
             f.write(json.dumps({"at": time.time(), "path": self.path, "model": body.get("model"), "post": post.get("id"),
                                 "keyOk": self.headers.get("Authorization") == "Bearer " + SECRET,
-                                "reply": answer["reply"]}) + "\n")
+                                "reply": answer.get("reply", answer.get("post"))}) + "\n")
         self.send_json(200, {"id": "chatcmpl-d07b", "object": "chat.completion", "created": int(time.time()),
                              "model": body.get("model"), "choices": [{"index": 0, "finish_reason": "stop",
                              "message": {"role": "assistant", "content": json.dumps(answer)}}]})

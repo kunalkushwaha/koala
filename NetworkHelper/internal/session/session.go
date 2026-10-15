@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/containers/gvisor-tap-vsock/pkg/tap"
@@ -60,6 +61,11 @@ type Session struct {
 	// per 4-tuple.
 	udpMu     sync.Mutex
 	udpTuples map[stack.TransportEndpointID]struct{}
+	// dialWait bounds how long a TCP connect beyond the pending-dial limit
+	// waits for a slot (S01G); zero means defaultDialWait. dialWaiters counts
+	// the connects waiting now.
+	dialWait    time.Duration
+	dialWaiters atomic.Int32
 }
 
 type controlMessage struct {
@@ -274,9 +280,15 @@ func decisionMap(decision policy.Decision) map[string]any {
 		"routeRevision": decision.RouteRevision}
 }
 
+// forwardTCP sets up one TCP flow. gVisor runs each request on its own
+// goroutine and holds at most the active-flow limit of them, so a connect
+// beyond the pending-dial limit can wait here for a slot at no extra cost
+// (S01G). While it waits, the forwarder ignores the guest's retransmitted
+// SYNs; past the wait the SYN is dropped, not refused, and the guest's next
+// retransmission tries again, as with a busy server.
 func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
-	if !s.beginDial() {
-		request.Complete(true)
+	if !s.awaitDial() {
+		request.Complete(false)
 		s.events.emit("flow-denied", map[string]any{"protocol": "tcp", "reason": "pending-dial-limit"})
 		return
 	}
@@ -440,6 +452,33 @@ func (s *Session) beginDial() bool {
 }
 
 func (s *Session) endDial() { <-s.pending }
+
+// defaultDialWait is twice the dialer's timeout: a slot frees within it
+// unless the VM keeps every slot busy with slow dials.
+const defaultDialWait = 10 * time.Second
+
+// awaitDial takes a pending-dial slot, waiting up to the dial wait for one
+// (S01G). Waiters are served in arrival order: Go queues blocked senders.
+func (s *Session) awaitDial() bool {
+	if s.beginDial() {
+		return true
+	}
+	wait := s.dialWait
+	if wait <= 0 {
+		wait = defaultDialWait
+	}
+	s.dialWaiters.Add(1)
+	defer s.dialWaiters.Add(-1)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case s.pending <- struct{}{}:
+		return true
+	case <-timer.C:
+	case <-s.ctx.Done():
+	}
+	return false
+}
 
 // claimUDP reports whether this request may set up the flow for tuple: true
 // once, until releaseUDP.

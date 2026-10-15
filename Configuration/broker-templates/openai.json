@@ -1,5 +1,5 @@
 {"format": 1, "name": "openai", "version": 1,
- "description": "OpenAI, and APIs with the same shape under /v1 (Groq, Together, DeepSeek, Mistral and others: set --origin)",
+ "description": "OpenAI, and APIs with the same shape under /v1 (Together, DeepSeek, Mistral and others: set --origin)",
  "groups": {
    "chat": [{"method": "POST", "path": "/v1/chat/completions"}],
    "responses": [{"method": "POST", "path": "/v1/responses"}],

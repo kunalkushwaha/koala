@@ -285,7 +285,7 @@ public enum CLIHelp {
                 Option("--model M", "Allow only this model; repeat for more"),
                 Option("--allow G,G", "The groups of requests to allow (default: the template's)"),
                 Option("--credential C", "The broker key to use (default: NAME)"),
-                Option("--origin URL", "Another service with the same API, such as https://api.groq.com"),
+                Option("--origin URL", "Another service with the same API under /v1, such as https://api.mistral.ai"),
                 Option("--tls-pin SHA256", "Trust only this certificate (SHA-256 of its DER)"),
                 Option("--app-id ID", "A GitHub App's ID or client ID (template github)"),
                 Option("--installation-id N", "The App's installation (template github)"),
@@ -296,7 +296,7 @@ public enum CLIHelp {
                 json,
             ],
             examples: ["koala policy create openai-main --template openai --model gpt-4.1-mini",
-                       "koala policy create groq --template openai --origin https://api.groq.com",
+                       "koala policy create mistral --template openai --origin https://api.mistral.ai",
                        "koala policy create gh --template github --app-id 12 --installation-id 34"]),
         Command(
             name: "policy upgrade", summary: "Update a policy to its template's current version",

@@ -74,6 +74,25 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(anthropic.scheme == .header("x-api-key") && anthropic.rules.count == 3)
 }
 
+@Test func theGuidesGroqRecipeMovesEveryPathUnderOpenAIV1() throws {
+    // D08: docs/user-guide/broker.md prints the openai template's policy for Groq and
+    // pipes it through `sed 's#/v1#/openai/v1#g'`.
+    let openai = try #require(PolicyTemplate.builtIn["openai"])
+    let printed = String(decoding: try openai.render(.init(
+        name: "groq", origin: "https://api.groq.com", models: ["llama-3.3-70b-versatile"])), as: UTF8.self)
+    let edited = printed.replacingOccurrences(of: "/v1", with: "/openai/v1")
+    #expect(edited.components(separatedBy: "/openai/v1").count - 1 == 4, "three rules and the base URL, nothing else")
+    let policy = try BrokerPolicy.parse(Data(edited.utf8))
+    #expect(policy.origin.text == "https://api.groq.com" && policy.credentialName == "groq")
+    #expect(policy.rules.map { "\($0.method) \($0.path)" }
+        == ["POST /openai/v1/chat/completions", "GET /openai/v1/models", "GET /openai/v1/models/{model}"])
+    #expect(policy.guestEnvironment["OPENAI_BASE_URL"] == "http://{grant}.broker.koala.internal/openai/v1")
+    #expect(policy.fieldAllow == ["model": ["llama-3.3-70b-versatile"]])
+    let matched = try policy.match(method: "POST", target: "/openai/v1/chat/completions", headers: [])
+    #expect(matched.upstreamPath(key: nil) == "/openai/v1/chat/completions", "the path reaches Groq unchanged")
+    #expect(throws: Refusal.self) { _ = try policy.match(method: "POST", target: "/v1/chat/completions", headers: []) }
+}
+
 @Test func renderingIsCanonicalAndDeterministic() throws {
     let template = try PolicyTemplate.parse(templateJSON())
     let parameters = PolicyTemplate.Parameters(name: "p", groups: ["models", "chat"], models: ["m"])

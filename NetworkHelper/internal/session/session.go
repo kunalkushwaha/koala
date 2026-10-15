@@ -91,7 +91,7 @@ func New(compiled *policy.Compiled, packet net.Conn, events io.Writer, dialer Di
 	if err != nil {
 		return nil, err
 	}
-	switcher := tap.NewSwitch(false, 1500)
+	switcher := tap.NewSwitch(false)
 	endpoint.Connect(switcher)
 	switcher.Connect(endpoint)
 	s := stack.New(stack.Options{
@@ -373,18 +373,21 @@ func (s *Session) relayBroker(request *tcp.ForwarderRequest, alias netip.Addr, p
 // that matches no endpoint, so the first datagrams of a flow, sent together
 // (QUIC sends several), can each arrive before its endpoint exists. Only the
 // first sets the flow up; the others are dropped, as datagrams may be, and
-// the sender retransmits (S01D). A second CreateEndpoint for the tuple would
-// fail to register, and this gVisor version then closes the endpoint while
-// holding its lock: a deadlock that would keep a pending-dial slot forever.
-func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
+// the sender retransmits (S01D). A second setup for the tuple would take a
+// pending-dial slot only to fail to register its endpoint; before S01F's
+// gVisor, that failure also deadlocked and kept the slot forever.
+//
+// It always reports the datagram handled: the guest gets no ICMP answer for
+// a datagram that is denied or dropped (S01F).
+func (s *Session) forwardUDP(request *udp.ForwarderRequest) bool {
 	tuple := request.ID()
 	if !s.claimUDP(tuple) {
-		return
+		return true
 	}
 	if !s.beginDial() {
 		s.releaseUDP(tuple)
 		s.events.emit("flow-denied", map[string]any{"protocol": "udp", "reason": "pending-dial-limit"})
-		return
+		return true
 	}
 	go func() {
 		defer s.releaseUDP(tuple) // last: after the flow's endpoint is closed
@@ -424,6 +427,7 @@ func (s *Session) forwardUDP(request *udp.ForwarderRequest) {
 		proxyDatagrams(guest, outbound)
 		s.events.emit("flow-close", map[string]any{"id": flowID})
 	}()
+	return true
 }
 
 func (s *Session) beginDial() bool {

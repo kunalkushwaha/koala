@@ -132,9 +132,16 @@ def main():
             and degraded["network"]["published"] == [], f"helper loss: Degraded, nothing published: {degraded['network']}")
     require(", not listening" in text(cli / "inspect-after-helper-human.out"), "the human view shows the detachment")
     require(pids("helpers-after-manager-kill.txt") == [], "manager SIGKILL ends the helper (lifecycle EOF)")
+    # Since C09F1 the restarted manager rebuilds the session of a VM that
+    # kept running: a new helper, the same five listeners, serving again.
     recovered = inspect("inspect-after-manager")
-    require(recovered["observedState"] == "Degraded" and recovered["network"]["attached"] is False
-            and recovered["network"]["published"] == [], "after recovery the VM is Degraded and publishes nothing")
+    require(recovered["observedState"] == "Running" and recovered["network"]["attached"] is True
+            and len(recovered["network"]["published"]) == 5,
+            f"after the manager's restart the VM keeps Running with its network rebuilt: {recovered['network']}")
+    rebuilt = pids("helpers-after-recovery.txt")
+    require(len(rebuilt) == 1 and rebuilt != pids("helpers-running-4.txt"), f"a new helper serves the rebuilt session: {rebuilt}")
+    require(all(e["reply"] in ("pub-8080", "udp-ok:ping") or (e["hostAddress"] == "0.0.0.0" and lan == "none")
+                for e in load("reach-after-manager.json")), "after recovery the listeners serve again")
     stopped = inspect("inspect-stopped-1")["network"]
     require(stopped["attached"] is False and stopped["published"] == [], "a stopped VM publishes nothing")
 
@@ -143,14 +150,20 @@ def main():
     require(len(rows) == 4, f"four sessions were recorded: {len(rows)}")
     events = [json.loads(line[5:]) for line in text(evidence / "events.raw").splitlines() if line.startswith("data:")]
     attached = [e for e in events if e.get("kind") == "network.attached"]
-    require(len(attached) == 4 and all(e.get("count") == 5 and rows.get(e.get("runId")) == e.get("grantDigest")
-                                       for e in attached),
-            f"each activation is audited with its policy digest and listener count: {attached}")
+    # Four starts, and phase 4's rebuild after the manager's restart (C09F1),
+    # which records the run's new digest; each run's latest one is its record's.
+    latest = {e.get("runId"): e for e in attached}
+    require(len(attached) == 5 and len(latest) == 4 and all(e.get("count") == 5 for e in attached)
+            and all(rows.get(run) == e.get("grantDigest") for run, e in latest.items()),
+            f"each activation and the rebuild are audited with the policy digest and listener count: {attached}")
     collide = text(evidence / "collide-id.txt").strip()
     require(not any(e.get("vmId") == collide for e in attached), "the refused activation is not audited as attached")
+    # Helper loss degrades phase 3's run; manager loss is now a rebuild
+    # (C09F1), audited above as phase 4's second attachment.
     lost = [e for e in events if e.get("kind") == "vm.degraded"]
-    require(len(lost) >= 2 and all(e.get("errorCode") == "NETWORK_HELPER_LOST" for e in lost),
-            f"helper and manager loss are audited: {lost}")
+    runs = list(dict.fromkeys(e.get("runId") for e in attached))
+    require(len(lost) == 1 and lost[0].get("errorCode") == "NETWORK_HELPER_LOST" and len(runs) == 4
+            and lost[0].get("runId") == runs[2], f"helper loss is audited on its run: {lost}")
 
     require(pids("helpers-final.txt") == [] and pids("workers-final.txt") == [], "no helper or worker remains")
     print(f"S01B2B validation passed: {count} checks")

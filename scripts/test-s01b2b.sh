@@ -349,7 +349,9 @@ cli inspect-after-helper --json inspect pub
 cli inspect-after-helper-human inspect pub
 cli stop-3 stop pub --wait --timeout 300
 
-# Phase 4: manager SIGKILL; helpers end on lifecycle EOF, recovery degrades.
+# Phase 4: manager SIGKILL; helpers end on lifecycle EOF. Since C09F1 the
+# restarted manager rebuilds a running VM's session: it keeps Running, and
+# its listeners serve again (S01F found this phase still expected Degraded).
 cli start-4 start pub --wait --timeout 300
 snapshot running-4
 reach running-4 inspect-running-4
@@ -359,8 +361,14 @@ sleep 3
 helpers >"$EVIDENCE/helpers-after-manager-kill.txt"
 release_check manager inspect-running-4
 cli restart system start --timeout 120
-wait_state pub Degraded 30 || true
+for _ in $(seq 120); do  # the rebuilt session: Running, attached, publishing
+  "$KOALA" --socket "$SOCK" inspect --json pub 2>/dev/null | python3 -c 'import json, sys
+j = json.load(sys.stdin); sys.exit(0 if j["observedState"] == "Running" and j["network"]["attached"] and j["network"]["published"] else 1)' && break
+  sleep 0.5
+done
+helpers >"$EVIDENCE/helpers-after-recovery.txt"
 cli inspect-after-manager --json inspect pub
+reach after-manager inspect-after-manager
 cli stop-4 stop pub --wait --timeout 300
 
 curl -sN --unix-socket "$SOCK" -H "Last-Event-ID: 0" "http://koala/v1/events?follow=false" >"$EVIDENCE/events.raw"

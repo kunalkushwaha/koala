@@ -26,7 +26,7 @@ cp settings/dry-run.json my-settings.json   # set "me"; adjust persona, sources,
 ./x-agent.sh down                     # remove the VM (down --forget also removes your sign-in)
 ```
 
-Needs Koala newer than 0.1.0-preview.6, and the folder outside Desktop,
+Needs Koala 0.1.0-preview.7 or later, and the folder outside Desktop,
 Documents and Downloads, which macOS protects.
 
 ## Files

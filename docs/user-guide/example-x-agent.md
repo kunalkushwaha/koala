@@ -9,7 +9,12 @@ reply and what to say. By default it only **drafts**. You read the drafts,
 and approve what goes out. The agent then types and posts exactly that, at
 a person's pace.
 
-The code is in the `examples/x-agent` folder: `x-agent.sh` and the agent.
+The code is in the `examples/x-agent` folder of Koala's Homebrew tap,
+which Homebrew keeps on your Mac. Copy it to a folder of your own:
+
+```sh
+cp -R "$(brew --repository kunalkushwaha/koala)/examples/x-agent" ~/x-agent
+```
 
 > **X's rules.** X's terms restrict automating its website, and X can limit
 > or suspend accounts it finds automated. Use a separate account, not your
@@ -17,15 +22,15 @@ The code is in the `examples/x-agent` folder: `x-agent.sh` and the agent.
 > doesn't hide that it is automated: its pace and waits are what a person
 > does, and what X's pages need.
 
-Tested on 2026-10-14 and 15 with the code of Koala after 0.1.0-preview.6:
+Tested on 2026-10-14 and 15 with Koala 0.1.0-preview.7's code:
 - **On X itself:** a test account, with Ollama's `gemma4:12b` on the Mac. It
   made one approved post and two approved replies.
 - **By a test harness,** against a stand-in for X.
 
 ## What you need
 
-- **Koala newer than 0.1.0-preview.6.** Two fixes made for this example
-  are needed:
+- **Koala 0.1.0-preview.7 or later.** It has two fixes made for this
+  example:
   - stopping a VM now lets its programs finish, so the browser keeps your
     sign-in;
   - a browser's network traffic no longer starves the VM of connections.

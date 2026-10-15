@@ -274,6 +274,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [R02L](R02L.md) | Publish 0.1.0-preview.5: preview.4 plus the fresh-Mac fix (Complete 2026-10-13) | [R02K](R02K.md), [R02J](R02J.md) |
 | [R02M](R02M.md) | Publish 0.1.0-preview.6: the credential broker, the agent-ready fixes (M3), policy templates, VMs without JSON, readable output; a new release check of the broker from the installed archive (Complete 2026-10-14) | [R02L](R02L.md), [B01A3](B01A3.md), [B01B1](B01B1.md), [W11](W11.md), [W12](W12.md) |
 | [R02N](R02N.md) | Correct the published preview.6 guide: after a manager restart the network is rebuilt (C09F1), and the broker shipped; five pages on `main` and in homebrew-koala `4df7d291c291` (Complete 2026-10-14) | [R02M](R02M.md), [C09F1](C09F1.md) |
+| [R02O](R02O.md) | Publish 0.1.0-preview.7: chat and GitHub broker templates, the stop (W13) and network (S01D) fixes, the X agent example in the tap; a new installed-release check with a preview.6 control (Complete 2026-10-15) | [R02M](R02M.md), [W13](W13.md), [S01D](S01D.md), [D07](D07.md) |
 | [R03](R03.md) | Performance and density acceptance | [R02](R02.md), [S04](S04.md) |
 | [R04](R04.md) | v0.1 acceptance and release review | [R03](R03.md), [S03](S03.md) |
 

@@ -21,12 +21,13 @@ granted.
 
 > **Two configurations, kept apart.**
 > - **Koala's: the VM.** Its image, resources, network, grants, volume and
->   secret are set with `koala create` flags in step 3. `koala inspect
->   claw` shows them, and `koala edit claw` changes them.
+>   secret are set by `openclaw.sh up` with `koala create` flags. `koala
+>   inspect claw` shows them, and `koala edit claw` changes them.
 > - **OpenClaw's: `openclaw.json`, inside the VM,** on the volume. OpenClaw
 >   writes it with its own command, `openclaw onboard`, and changes it with
->   `openclaw config set`. Koala never reads or writes this file. It only
->   runs OpenClaw's command once, on the first start.
+>   `openclaw config set`. Koala never reads or writes this file. The VM's
+>   start command, `vm/start.sh`, only runs OpenClaw's command once, on the
+>   first start.
 
 ## What OpenClaw's image needs
 
@@ -53,92 +54,99 @@ its image:
   [custom provider](https://docs.openclaw.ai/concepts/model-providers/custom-providers):
   an OpenAI-compatible `baseUrl`, here the broker.
 
-## 1. Store the model key on your Mac
+## Get the example
+
+The files are in the `examples/openclaw` folder of Koala's Homebrew tap,
+which Homebrew keeps on your Mac. Copy it to a folder of your own, outside
+Desktop, Documents and Downloads: macOS protects those, and the VM reads
+this folder.
 
 ```sh
-koala policy create claw-openai --template openai --model gpt-4.1-mini
+cp -R "$(brew --repository kunalkushwaha/koala)/examples/openclaw" ~/openclaw
+cd ~/openclaw
 ```
 
-It asks for your model provider's API key, which stays on your Mac. For
-another OpenAI-compatible provider, add `--origin`, as on the
-[Hermes page](example-hermes.md#store-the-model-key-on-your-mac).
+| File | What it is |
+| --- | --- |
+| `openclaw.sh` | The commands on this page. They use the `koala` CLI. |
+| `vm/start.sh` | The VM's main command, run as root, shared into the VM read-only. |
 
-## 2. Make a gateway token
-
-The Control UI asks for this token. Koala gives it to the VM, and never
-shows it again, so keep a copy, for example in your password manager:
+## Start it
 
 ```sh
-TOKEN=$(openssl rand -hex 24)
-echo "$TOKEN"
-printf '%s' "$TOKEN" | koala secret set claw-gateway-token --value-stdin
+./openclaw.sh up
 ```
 
-## 3. Create the VM
+It asks for your model provider's API key, which stays on your Mac. It
+prints the gateway token once: keep it, for example in your password
+manager. The Control UI asks for it, and Koala doesn't show it again.
 
-```sh
-koala volume create claw-state --size 4GiB --wait
-koala create claw --image ghcr.io/openclaw/openclaw:latest --mode service \
-  --cpus 2 --memory 2048 --disk 8192 --user root --workdir /app --entrypoint /bin/sh \
-  --env HOME=/home/node --env OPENCLAW_DISABLE_BONJOUR=1 --env KOALA_MODEL=gpt-4.1-mini \
-  --no-internet --broker openai=claw-openai --publish 18789:18789 \
-  --volume claw-state:/home/node/.openclaw --secret-env claw-gateway-token=OPENCLAW_GATEWAY_TOKEN \
-  --wait -- -c '
-set -e
-chown node:node /home/node/.openclaw
-if [ ! -s /home/node/.openclaw/openclaw.json ]; then
-  setpriv --reuid=node --regid=node --init-groups -- openclaw onboard \
-    --non-interactive --accept-risk --skip-health --skip-daemon --mode local \
-    --gateway-bind lan --gateway-port 18789 \
-    --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --auth-choice custom-api-key --custom-compatibility openai \
-    --custom-base-url http://openai.broker.koala.internal/v1 \
-    --custom-model-id "$KOALA_MODEL" --custom-api-key koala-brokered --secret-input-mode plaintext \
-    --skip-channels --skip-skills --skip-search --skip-ui
-fi
-exec setpriv --reuid=node --regid=node --init-groups -- \
-  tini -s -- node /app/docker-entrypoint.mjs node dist/index.js gateway --bind lan --port 18789'
-koala start claw --wait
-```
+- `up --model M` picks another model.
+- `up --origin URL` picks another OpenAI-compatible provider, as on the
+  [Hermes page](example-hermes.md#store-the-model-key-on-your-mac).
+- `up --port N` publishes the Control UI on another port.
 
-- **`koala create` prints what the VM can reach** before it creates it:
-  only the broker grant, the published port, the volume and the secret.
-  Not the internet, your Mac or your LAN.
-- **The command after `--`** runs as root:
-  1. It gives the volume to `node`.
-  2. On the first start only, it runs OpenClaw's
-     [non-interactive onboarding](https://docs.openclaw.ai/cli/onboard) as
-     `node`. This writes OpenClaw's configuration:
-     - local mode, listening on the VM's network;
-     - the gateway token from `OPENCLAW_GATEWAY_TOKEN`;
-     - your model, through the broker, as an OpenAI-compatible provider.
-  3. As `node`, it runs OpenClaw's own entrypoint with the gateway.
-- **`koala-brokered`** is a placeholder, not a key: the broker replaces it.
-- **For another model,** change `KOALA_MODEL`, and the model the policy
-  allows in step 1.
-- **After the first start,** the configuration is OpenClaw's. Change it
-  with OpenClaw's own commands, such as `openclaw config set`.
-- **The first start downloads the image,** about 1.3 GB.
+**What `up` does with Koala:**
+1. `koala policy create claw-openai --template openai --model …`: the
+   key on your Mac, for that model only.
+2. `koala secret set claw-gateway-token`: a random gateway token.
+3. `koala volume create claw-state`: OpenClaw's state.
+4. `koala create claw …`, with flags:
+   - the image, run as root from `/app`, with `vm/start.sh` as its command;
+   - internet off, and the broker grant `openai`;
+   - the Control UI published on `127.0.0.1:18789`;
+   - the volume at `/home/node/.openclaw`;
+   - the token as `OPENCLAW_GATEWAY_TOKEN`;
+   - this folder, read-only, at `/openclaw`.
 
-Check the gateway from your Mac:
+   `koala create` prints all of that first.
+5. `koala start claw`, then it waits until the gateway's `/healthz`
+   answers inside the VM. The first start downloads the image, about
+   1.3 GB.
 
-```sh
-curl -s http://127.0.0.1:18789/healthz
-```
+Each step that exists already (the policy, the token, the volume) is reused.
 
-## 4. Open the Control UI
+**What `vm/start.sh` does in the VM**, as root:
+1. It gives the volume to `node`.
+2. On the first start only, it runs OpenClaw's
+   [non-interactive onboarding](https://docs.openclaw.ai/cli/onboard) as
+   `node`. This writes OpenClaw's configuration:
+   - local mode, listening on the VM's network;
+   - the gateway token from `OPENCLAW_GATEWAY_TOKEN`;
+   - your model, through the broker, as an OpenAI-compatible provider. Its
+     key is `koala-brokered`, a placeholder that the broker replaces.
+3. It allows the Control UI's address on your Mac, with `openclaw config
+   set`.
+4. As `node`, it runs OpenClaw's own entrypoint with the gateway.
 
-Open `http://127.0.0.1:18789` and sign in with the token from step 2.
+After the first start, the configuration is OpenClaw's. Change it with
+OpenClaw's own commands, such as `openclaw config set`.
+
+## Open the Control UI
+
+Open `http://127.0.0.1:18789` and sign in with the gateway token.
 
 OpenClaw treats a browser that arrives through a published port as remote,
 so it asks for the device to be approved. Approve it from the VM:
 
 ```sh
-koala exec --user node claw -- openclaw devices list
-koala exec --user node claw -- openclaw devices approve REQUEST_ID
+./openclaw.sh approve             # the devices waiting
+./openclaw.sh approve REQUEST_ID  # approve yours
 ```
 
-`--user node` runs OpenClaw's command as the user that owns its state.
+These run OpenClaw's `devices list` and `devices approve` in the VM, as the
+user that owns its state.
+
+## Stop or remove it
+
+```sh
+./openclaw.sh logs                # the gateway's output
+./openclaw.sh down                # remove the VM; its state stays on the volume
+./openclaw.sh down --forget       # also remove the volume, the token and the policy
+```
+
+Your API key stays stored after `down --forget`. `koala credential rm
+claw-openai` removes it.
 
 ## Chat apps
 
@@ -167,12 +175,12 @@ need work, and where to look:
 
 | Part | What to check |
 | --- | --- |
-| The start: `setpriv`, `tini` and `/app/docker-entrypoint.mjs`, from the image as documented | `koala logs claw`. If the gateway exits at once, the VM stops; `koala inspect claw` says why. |
+| The start: `setpriv`, `tini` and `/app/docker-entrypoint.mjs`, from the image as documented | `./openclaw.sh logs`. If the gateway exits at once, the VM stops; `koala inspect claw` says why. |
 | The volume's owner | If OpenClaw can't write `/home/node/.openclaw`, check with `koala exec claw -- ls -ld /home/node/.openclaw`. |
-| The onboarding flags, from OpenClaw's `onboard` reference for 2026.10 | If onboarding fails, the VM stops, and `koala logs claw` shows OpenClaw's message. An invalid configuration exits with code 78. To start over, remove the VM and the volume, and recreate them. |
-| The Control UI's address | OpenClaw allows the browser origin of its own port. If you publish another port than 18789, add that origin to `gateway.controlUi.allowedOrigins`. |
+| The onboarding flags, from OpenClaw's `onboard` reference for 2026.10 | If onboarding fails, the VM stops, and `./openclaw.sh logs` shows OpenClaw's message. An invalid configuration exits with code 78. To start over, run `./openclaw.sh down --forget`, then `up`. |
+| `openclaw config set --batch-json`, for the Control UI's address | If the start stops there, see the logs. With the default port, the line can be removed from `vm/start.sh`. |
 | Requests to the model | The `openai` policy allows chat completions and the model list for the one model. If OpenClaw asks for more, the broker refuses with `"source":"koala-broker"`. `koala policy status` shows the counts, and `koala policy inspect claw-openai` what is allowed. |
-| The devices commands | They may need the gateway token: add `--token TOKEN`. |
+| The devices commands | They may need the gateway token: run `koala exec --user node claw -- openclaw devices list --token TOKEN`. |
 
 If you get it working, the changes you needed are worth reporting. They
 let a tested built-in template follow, so that OpenClaw becomes `koala

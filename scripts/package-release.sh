@@ -52,10 +52,12 @@ bash "$SCRIPT_DIR/koala-broker-app.sh" "$OUTPUT/koala-broker" "$PREFIX/libexec/k
 mkdir -p "$PREFIX/share/koala/broker-templates"
 cp "$ROOT/Configuration/broker-templates/"*.json "$ROOT/Configuration/broker-templates/README.md" \
   "$PREFIX/share/koala/broker-templates/"
-# W14: the agent VM templates (compiled into koala; packaged for reading).
+# W14, D10: the agent VM templates (compiled into koala; packaged for
+# reading), from each example that has one.
 mkdir -p "$PREFIX/share/koala/vm-templates"
-cp "$ROOT/Configuration/vm-templates/"*.json "$ROOT/Configuration/vm-templates/README.md" \
-  "$PREFIX/share/koala/vm-templates/"
+for template in "$ROOT"/examples/*/template.json; do
+  cp "$template" "$PREFIX/share/koala/vm-templates/$(basename "$(dirname "$template")").json"
+done
 APP="$PREFIX/libexec/koala/KoalaImageExtractor.app"
 mkdir -p "$APP/Contents/MacOS"
 cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"

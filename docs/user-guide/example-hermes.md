@@ -41,6 +41,9 @@ the gateway is running, and it prints how to reach it.
   [VM templates for agents](templates.md#parameters).
 - `koala template inspect hermes` lists the parameters and what the
   template makes.
+- The template's file is `examples/hermes/template.json` in Koala's
+  Homebrew tap (`brew --repository kunalkushwaha/koala`). To change it,
+  copy it, edit it, and use `--template ./template.json`.
 
 The rest of this page sets Hermes up step by step, and explains each part.
 

@@ -9,7 +9,7 @@ private let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
 private func hermes() throws -> [String: Any] {
-    let data = try Data(contentsOf: root.appendingPathComponent("Configuration/vm-templates/hermes.json"))
+    let data = try Data(contentsOf: root.appendingPathComponent("examples/hermes/template.json"))
     return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
 }
 
@@ -33,12 +33,15 @@ private func object(_ data: Data) throws -> [String: Any] {
 @Test func builtInVMTemplatesAreCompiledInAndMatchTheirFiles() throws {
     #expect(Set(VMTemplate.builtIn.keys) == ["hermes"])
     #expect(VMTemplate.builtIn.count == BuiltInVMTemplates.json.count, "every built-in parses")
-    let directory = root.appendingPathComponent("Configuration/vm-templates")
-    let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".json") }
-    #expect(Set(files.map { String($0.dropLast(5)) }) == Set(BuiltInVMTemplates.json.keys))
-    for file in files {
-        let text = try String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8)
-        #expect(BuiltInVMTemplates.json[String(file.dropLast(5))] == text, "\(file) is embedded byte for byte")
+    // D10: examples/NAME/template.json, for the examples that have one.
+    let examples = root.appendingPathComponent("examples")
+    let names = try FileManager.default.contentsOfDirectory(atPath: examples.path).filter {
+        FileManager.default.fileExists(atPath: examples.appendingPathComponent("\($0)/template.json").path)
+    }
+    #expect(Set(names) == Set(BuiltInVMTemplates.json.keys))
+    for name in names {
+        let text = try String(contentsOf: examples.appendingPathComponent("\(name)/template.json"), encoding: .utf8)
+        #expect(BuiltInVMTemplates.json[name] == text, "examples/\(name)/template.json is embedded byte for byte")
     }
     // Every built-in renders with its defaults.
     for template in VMTemplate.builtIn.values {
@@ -159,7 +162,7 @@ private func object(_ data: Data) throws -> [String: Any] {
     func vm(_ change: @escaping (inout [String: Any]) -> Void) throws -> Data {
         try hermes { var vm = $0["vm"] as! [String: Any]; change(&vm); $0["vm"] = vm }
     }
-    let original = try Data(contentsOf: root.appendingPathComponent("Configuration/vm-templates/hermes.json"))
+    let original = try Data(contentsOf: root.appendingPathComponent("examples/hermes/template.json"))
     let duplicate = Data(String(decoding: original, as: UTF8.self)
         .replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 1, \"version\": 2,").utf8)
     let cases: [(Data, String)] = [

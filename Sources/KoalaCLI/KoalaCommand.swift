@@ -76,6 +76,7 @@ struct Runner {
             case "policy-upgrade": return try await policyUpgrade()
             case "template-list": return templateList()
             case "template-inspect": return templateInspect()
+            case "template-update": return await templateUpdate()
             case "image-list": return try await imageList()
             case "image-pull": return try await mutate(resource: nil) { key in
                 try await client.pullImage(reference: command.arguments[0],

@@ -22,8 +22,9 @@ private struct PlannedPolicy {
 }
 
 extension Runner {
-    /// T is a built-in template's name, or a file (it has a `/` or ends in
-    /// `.json`). Returns the template and its source label.
+    /// T is a template's name (built in, or downloaded and newer: W15), or a
+    /// file (it has a `/` or ends in `.json`). Returns the template and its
+    /// source label.
     private func loadTemplate(_ reference: String) throws -> (template: VMTemplate, source: String) {
         if reference.contains("/") || reference.hasSuffix(".json") {
             let url = URL(fileURLWithPath: reference)
@@ -35,14 +36,14 @@ extension Runner {
             let data = (try? handle.read(upToCount: VMTemplate.maximumBytes + 1)) ?? Data()
             return (try VMTemplate.parse(data), "file")
         }
-        guard let template = VMTemplate.builtIn[reference] else {
+        guard let found = TemplateCatalog.current.vm[reference] else {
             throw TemplateFailure(message: "no template \(reference); see koala template list")
         }
-        return (template, "built-in")
+        return (found.template, found.downloaded ? "downloaded" : "built-in")
     }
 
     private func renderPolicy(_ request: VMTemplate.PolicyRequest) throws -> PlannedPolicy {
-        guard let template = PolicyTemplate.builtIn[request.template] else {
+        guard let template = TemplateCatalog.current.policy[request.template]?.template else {
             throw TemplateFailure(message: "policy \(request.name): no policy template \(request.template); "
                                   + "see koala policy templates")
         }
@@ -61,13 +62,17 @@ extension Runner {
 
     /// `koala template list [--json]`
     func templateList() -> Int32 {
-        let templates = VMTemplate.builtIn.values.sorted { $0.name < $1.name }
+        let templates = TemplateCatalog.current.vm.values.sorted { $0.template.name < $1.template.name }
         if command.json {
-            emit(jsonText(["templates": templates.map { ["name": $0.name, "version": $0.version, "description": $0.description] }]))
+            emit(jsonText(["templates": templates.map { template, downloaded in
+                ["name": template.name, "version": template.version, "description": template.description,
+                 "source": downloaded ? "downloaded" : "built-in"]
+            }]))
             return 0
         }
-        for template in templates {
-            emit("\(TerminalText.escape(template.name)) v\(template.version): \(TerminalText.escape(template.description))")
+        for (template, downloaded) in templates {
+            emit("\(TerminalText.escape(template.name)) v\(template.version)\(downloaded ? " (downloaded)" : ""): "
+                 + TerminalText.escape(template.description))
         }
         return 0
     }
@@ -97,7 +102,8 @@ extension Runner {
         } catch {
             return report(error, template: template.name)
         }
-        emit("\(TerminalText.escape(template.name)) v\(template.version) (\(loaded.source == "file" ? "from a file" : "built in")): "
+        let origin = ["file": "from a file", "downloaded": "downloaded"][loaded.source] ?? "built in"
+        emit("\(TerminalText.escape(template.name)) v\(template.version) (\(origin)): "
              + TerminalText.escape(template.description))
         if !template.parameters.isEmpty {
             emit("")
@@ -292,7 +298,7 @@ extension Runner {
 
         // 3. The plan.
         say("Template \(TerminalText.escape(template.name)) v\(template.version) "
-            + "(\(source == "file" ? "from the file \(TerminalText.escape(reference))" : "built in")): "
+            + "(\(["file": "from the file \(TerminalText.escape(reference))", "downloaded": "downloaded"][source] ?? "built in")): "
             + TerminalText.escape(template.description))
         let parameters = template.parameters.map { "\($0.name)=\(rendered.values[$0.name] ?? "")" }
         if !parameters.isEmpty { say("Parameters: " + TerminalText.escape(parameters.joined(separator: " "))) }

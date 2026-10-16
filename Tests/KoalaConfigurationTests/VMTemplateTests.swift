@@ -96,6 +96,9 @@ private func object(_ data: Data) throws -> [String: Any] {
     #expect((network["allow"] as? [[String: Any]])?.first?["policy"] as? String == "agent-2-openai")
     #expect((spec["volumes"] as? [[String: Any]])?.first?["name"] as? String == "agent-2-data")
     #expect((spec["labels"] as? [String: String])?["koala.dev/template-source"] == "file")
+    // W15: a template from `koala template update`.
+    let downloaded = try object(try template.render(vm: "agent-2", settings: [], source: "downloaded").spec)
+    #expect((downloaded["labels"] as? [String: String])?["koala.dev/template-source"] == "downloaded")
     #expect(rendered.policies.first == .init(name: "agent-2-openai", template: "openai", credential: "mistral",
                                              origin: "https://api.mistral.ai", tlsPin: String(repeating: "ab", count: 32),
                                              groups: nil, models: ["mistral-small"]))

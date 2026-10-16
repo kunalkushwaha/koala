@@ -50,7 +50,7 @@ extension Runner {
             if let template = item["template"] as? [String: Any], let name = template["name"] as? String,
                let version = template["version"] as? Int {
                 origin = "  \(name) v\(version)"
-                if let current = PolicyTemplate.builtIn[name], current.version > version {
+                if let current = TemplateCatalog.current.policy[name]?.template, current.version > version {
                     origin += " (v\(current.version) available: koala policy upgrade)"
                 }
             }
@@ -59,19 +59,21 @@ extension Runner {
         return 0
     }
 
-    /// B01B1: `koala policy templates`, the templates compiled into this koala.
+    /// B01B1: `koala policy templates`, the templates compiled into this
+    /// koala, or downloaded and newer (W15).
     func policyTemplates() -> Int32 {
-        let templates = PolicyTemplate.builtIn.values.sorted { $0.name < $1.name }
+        let templates = TemplateCatalog.current.policy.values.sorted { $0.template.name < $1.template.name }
         if command.json {
-            emit(jsonText(["templates": templates.map { template -> [String: Any] in
+            emit(jsonText(["templates": templates.map { template, downloaded -> [String: Any] in
                 ["name": template.name, "version": template.version, "description": template.description,
+                 "source": downloaded ? "downloaded" : "built-in",
                  "scheme": template.scheme, "origin": template.defaultOrigin, "groups": template.groups,
                  "defaultGroups": template.defaultGroups, "modelField": template.modelField ?? NSNull()]
             }]))
             return 0
         }
-        for template in templates {
-            emit("\(template.name) v\(template.version): \(template.description)")
+        for (template, downloaded) in templates {
+            emit("\(template.name) v\(template.version)\(downloaded ? " (downloaded)" : ""): \(template.description)")
             let key = ["none": "no key", "bearer": "key as a bearer token", "header": "key in a header",
                        "basic": "key as basic authentication", "query": "key in the query",
                        "path": "key in the URL path", "authorization": "key in the Authorization header",
@@ -89,7 +91,7 @@ extension Runner {
     /// credential, then stores the policy.
     func policyCreate() async throws -> Int32 {
         let name = command.arguments[0], templateName = command.template!
-        guard let template = PolicyTemplate.builtIn[templateName] else {
+        guard let template = TemplateCatalog.current.policy[templateName]?.template else {
             say("koala: no template \(TerminalText.escape(templateName)); see koala policy templates")
             return 1
         }
@@ -165,12 +167,14 @@ extension Runner {
     }
 
     /// B01B1: `koala policy upgrade NAME [--yes]`: re-render from this koala's
-    /// template, show the change, and apply it only with --yes.
+    /// template (or a newer downloaded one: W15), show the change, and apply
+    /// it only with --yes.
     func policyUpgrade() async throws -> Int32 {
         let name = command.arguments[0]
         let plan: PolicyUpgrade
         do {
-            plan = try PolicyUpgrade.plan(stored: try await client.policy(name: name), templates: PolicyTemplate.builtIn)
+            plan = try PolicyUpgrade.plan(stored: try await client.policy(name: name),
+                                          templates: TemplateCatalog.current.policy.mapValues(\.template))
         } catch let error as PolicyError {
             say("koala: cannot upgrade \(TerminalText.escape(name)): \(TerminalText.escape(error.description))")
             return 1
@@ -209,7 +213,8 @@ extension Runner {
         let listed = ((try await client.policies())["policies"] as? [[String: Any]] ?? [])
             .first { $0["name"] as? String == name }
         var state = (listed?["disabled"] as? Bool == true) ? "disabled" : "enabled"
-        if let template = policy.template, let current = PolicyTemplate.builtIn[template.name], current.version > template.version {
+        if let template = policy.template, let current = TemplateCatalog.current.policy[template.name]?.template,
+           current.version > template.version {
             state += "; \(template.name) v\(current.version) is available: koala policy upgrade \(name)"
         }
         InspectRenderer.labeled(title: name, policy.describe() + [(label: "state", lines: [state])]).forEach(emit)

@@ -14,6 +14,7 @@ usage:
                         [--username USER --password-stdin] [--pin-leaf-sha256 HEX]
   koala-runtime pull --reference REGISTRY/REPO@sha256:DIGEST --trust FILE --output DIR
                      [--pin-leaf-sha256 HEX]
+  koala-runtime sign --key-id ID --input FILE --output FILE [--keychain PATH]
 """
 
 func options(_ arguments: ArraySlice<String>, allowed: Set<String>) throws -> [String: String] {
@@ -137,6 +138,15 @@ func run() async throws {
             output: URL(fileURLWithPath: try required(values, "--output")))
         try printJSON(["downloadedFiles": pulled.downloadedFiles, "keptFiles": pulled.keptFiles,
                        "lean": pulled.verified.leanDigest, "version": pulled.verified.index.version])
+    case ("sign", _):
+        // W15: the template index's signature, in the release envelope.
+        let values = try options(arguments.dropFirst(), allowed: ["--key-id", "--input", "--output", "--keychain"])
+        let keyID = try required(values, "--key-id")
+        let output = try required(values, "--output")
+        let digest = try DetachedSignature.sign(
+            input: URL(fileURLWithPath: try required(values, "--input")), output: URL(fileURLWithPath: output),
+            key: try ReleaseKeychain(path: values["--keychain"]).signingKey(keyID: keyID), keyID: keyID)
+        try printJSON(["keyId": keyID, "payloadSHA256": digest, "signature": output])
     default:
         throw ReleaseError.invalid(usage)
     }

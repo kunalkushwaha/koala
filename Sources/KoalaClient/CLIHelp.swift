@@ -63,7 +63,8 @@ public enum CLIHelp {
     ]
 
     public static let groups: [Group] = [
-        Group(name: "template", summary: "See the VM templates for agents", subcommands: ["list", "inspect"]),
+        Group(name: "template", summary: "See the VM templates for agents, and update them",
+              subcommands: ["list", "inspect", "update"]),
         Group(name: "volume", summary: "Manage volumes", subcommands: ["create", "list", "rm"]),
         Group(name: "image", summary: "Manage images", subcommands: ["pull", "list", "prune"]),
         Group(name: "registry", summary: "Log in to registries", subcommands: ["login", "logout"]),
@@ -231,9 +232,10 @@ public enum CLIHelp {
                 about: nil,
                 options: [Option("--size SIZE", "Like 512MiB or 10GiB, from 128 MiB to 1 TiB (required)"), json],
                 examples: ["koala volume create data --size 10GiB"]),
-        Command(name: "template list", summary: "List the built-in VM templates", usage: ["template list"],
+        Command(name: "template list", summary: "List the VM templates", usage: ["template list"],
                 about: "A template describes everything an agent needs: its VM, broker policies, volumes and setup. "
-                    + "Use one with koala create NAME --template T.",
+                    + "Use one with koala create NAME --template T. Templates from koala template update are "
+                    + "marked (downloaded).",
                 options: [json], examples: ["koala template list"]),
         Command(
             name: "template inspect", summary: "Show what a VM template creates",
@@ -243,6 +245,17 @@ public enum CLIHelp {
                 + "and change.",
             options: [Option("--set NAME=VALUE", "Set a parameter, as koala create would. Repeatable."), json],
             examples: ["koala template inspect hermes", "koala template inspect hermes --json"]),
+        Command(
+            name: "template update", summary: "Download the latest VM and policy templates",
+            usage: ["template update [--source URL]"],
+            about: "Fetches the templates published with Koala's releases, only when you run it. They are kept "
+                + "only if their index is signed with the release key of this koala, and is not older than the "
+                + "one you have. A downloaded template is used when its version is higher than the built-in "
+                + "one. Nothing changes if any check fails. Needs a released koala (Homebrew or a release "
+                + "archive).",
+            options: [Option("--source URL", "Fetch from here: https://…, http:// on this Mac, or file:///… "
+                             + "(default: the homebrew-koala repository)"), json],
+            examples: ["koala template update"]),
         Command(name: "volume list", summary: "List volumes", usage: ["volume list"], about: nil,
                 options: [json], examples: ["koala volume list"]),
         Command(name: "volume rm", summary: "Delete a volume", usage: ["volume rm NAME"], about: nil,
@@ -293,8 +306,9 @@ public enum CLIHelp {
         Command(name: "credential rm", summary: "Delete a broker key", usage: ["credential rm NAME"], about: nil,
                 options: [], examples: ["koala credential rm openai-main"]),
         Command(
-            name: "policy templates", summary: "List the built-in policy templates", usage: ["policy templates"],
-            about: "Each template is a reviewed policy for one service, with named groups of requests.",
+            name: "policy templates", summary: "List the policy templates", usage: ["policy templates"],
+            about: "Each template is a reviewed policy for one service, with named groups of requests. "
+                + "Templates from koala template update are marked (downloaded).",
             options: [json], examples: ["koala policy templates"]),
         Command(
             name: "policy create", summary: "Create a broker policy from a template",

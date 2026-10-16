@@ -379,6 +379,8 @@ public struct ParsedCommand: Equatable, Sendable {
     public var trailing: [String]?
     /// W14: `--set NAME=VALUE` for `create --template` and `template inspect`, in order.
     public var settings: [Setting] = []
+    /// W15: `template update --source URL`.
+    public var source: String?
 
     public struct Setting: Equatable, Sendable {
         public let name: String
@@ -547,7 +549,7 @@ public enum CLIArguments {
         "credential-set", "credential-inspect", "credential-rm",
         "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
         "policy-disable", "policy-enable", "policy-status", "policy-templates", "policy-create", "policy-upgrade",
-        "template-list", "template-inspect",
+        "template-list", "template-inspect", "template-update",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
                                        "registry", "secret", "credential", "policy", "template"]
@@ -621,6 +623,7 @@ public enum CLIArguments {
             case "--purge": command.purge = true
             case "--yes": command.yes = true
             case "--template": command.template = try next()
+            case "--source": command.source = try next()
             case "--set":
                 let pair = try next()
                 guard let equals = pair.firstIndex(of: "="), equals != pair.startIndex else {
@@ -802,6 +805,8 @@ public enum CLIArguments {
             try require(count == 0, "template list [--json]")
         case "template-inspect":
             try require(count == 1, "template inspect T|FILE [--set NAME=VALUE]... [--json]")
+        case "template-update":
+            try require(count == 0, "template update [--source URL] [--json]")
         case "policy-upgrade":
             try require(count == 1, "policy upgrade NAME [--yes]")
             try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
@@ -884,6 +889,7 @@ public enum CLIArguments {
         try require(!command.replace || verb == "cp" || verb == "policy-create", "--replace applies to cp and policy create")
         try require(command.template == nil || verb == "policy-create" || verb == "create",
                     "--template applies to create and policy create")
+        try require(command.source == nil || verb == "template-update", "--source applies to template update")
         try require((command.credential == nil && command.origin == nil && command.tlsPin == nil
                      && command.allow.isEmpty && command.models.isEmpty && !command.printOnly && command.appId == nil
                      && command.installationId == nil && command.repos.isEmpty) || verb == "policy-create",

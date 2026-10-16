@@ -80,6 +80,19 @@ enum ReleaseSignature {
     }
 }
 
+/// W15: a detached signature of any file (the template index), in the
+/// envelope above. Refuses to overwrite `output`.
+public enum DetachedSignature {
+    public static let maximumBytes: Int64 = 16 << 20
+
+    /// Returns the signed file's SHA-256.
+    public static func sign(input: URL, output: URL, key: Curve25519.Signing.PrivateKey, keyID: String) throws -> String {
+        let payload = try ReleaseFiles.read(input, maximumBytes: maximumBytes)
+        try ReleaseFiles.write(try ReleaseSignature.sign(payload, key: key, keyID: keyID), to: output)
+        return ReleaseFiles.sha256(payload)
+    }
+}
+
 /// Owner-only files and directories, as the runtime stores require.
 enum ReleaseFiles {
     static func sha256(_ data: Data) -> String {

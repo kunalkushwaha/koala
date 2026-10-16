@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KoalaConfiguration
 import KoalaCore
 @_spi(Testing) import KoalaRelease
 import KoalaRuntimeBundle
@@ -202,4 +203,26 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     #expect((result.configuration["catalogDigests"] as? [String: String]) == [:])
     #expect((result.configuration["runtimeDigestsByFamily"] as? [String: String]) == [:])
     #expect((result.configuration["defaultRuntimeDigests"] as? [String: String]) == ["lean": verified.leanDigest])
+}
+
+@Test func theTemplateIndexSignatureIsTheReleaseEnvelope() throws {
+    // W15: what `koala-runtime sign` writes, the template index check accepts.
+    let root = try temporaryDirectory("w15"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let store = try ReleaseKeychain(path: keychain.path)
+    let trust = ["w15-test": try store.create(keyID: "w15-test").rawRepresentation]
+    let index = root.appendingPathComponent("index.json"), signature = root.appendingPathComponent("index.json.sig")
+    try write(#"{"schemaVersion":1,"serial":3,"templates":[]}"#, index)
+    let digest = try DetachedSignature.sign(input: index, output: signature,
+                                            key: try store.signingKey(keyID: "w15-test"), keyID: "w15-test")
+    let verified = try TemplateIndex.verify(index: try Data(contentsOf: index), signature: try Data(contentsOf: signature),
+                                            trust: trust)
+    #expect(verified.serial == 3 && verified.keyID == "w15-test")
+    #expect(digest == TemplateIndex.sha256(try Data(contentsOf: index)))
+    var status = stat()
+    #expect(lstat(signature.path, &status) == 0 && status.st_mode & 0o777 == 0o600)
+    // It never overwrites a signature.
+    #expect(throws: (any Error).self) {
+        try DetachedSignature.sign(input: index, output: signature, key: try store.signingKey(keyID: "w15-test"), keyID: "w15-test")
+    }
 }

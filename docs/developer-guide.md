@@ -574,6 +574,30 @@ helpers:
 5. **Test** on real lean and full VMs. Rebuilding the full root re-runs
    `prepare-f08.sh`, which detects changed inputs by digest.
 
+### Publish the templates (at release)
+
+`koala template update` (W15) reads `templates/` from the Homebrew tap's
+`main` branch. A release that changes a template, or adds one, publishes the
+tree with the release key:
+
+```sh
+scripts/templates-index.py OUT --serial N   # N above the tap's current serial
+.build/release/koala-runtime sign --key-id koala-release-1 \
+  --input OUT/templates/index.json --output OUT/templates/index.json.sig
+```
+
+- The tree holds `examples/NAME/template.json` as `templates/vm/NAME.json`,
+  and `Configuration/broker-templates/NAME.json` as
+  `templates/policy/NAME.json`, byte for byte.
+- Raise a template's `version` whenever it changes. A koala uses a
+  downloaded template only if its version is higher than its built-in one.
+- Raise the serial with every publication. A koala refuses an index older
+  than the one it has.
+- Replace the tap's `templates/` with `OUT/templates/`, and commit it with
+  the release. The tap must never link the private repository.
+- Then check it from the release archive:
+  `koala template update --source file:///path/to/the/tap/`.
+
 ### Add a harness
 
 1. Copy the closest recent harness (`test-w09b3.sh` or `test-w09b4.sh` for

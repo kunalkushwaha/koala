@@ -57,6 +57,15 @@ private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments
         ["template", "inspect", "a", "b"],
         ["template", "inspect", "hermes", "--yes"],
         ["template", "inspect", "hermes", "--value-stdin"],
+        // W15
+        ["template", "update", "extra"],
+        ["template", "update", "--source"],
+        ["template", "update", "--yes"],
+        ["template", "update", "--set", "k=v"],
+        ["template", "list", "--source", "file:///tmp/t"],
+        ["template", "inspect", "hermes", "--source", "file:///tmp/t"],
+        ["create", "x", "--template", "t", "--source", "file:///tmp/t"],
+        ["policy", "templates", "--source", "file:///tmp/t"],
     ] {
         #expect(throws: CLIUsageError.self, "\(bad)") { try parse(bad) }
     }
@@ -68,6 +77,11 @@ private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments
     let inspect = try parse(["template", "inspect", "./agent.json", "--set", "port=1", "--json"])
     #expect(inspect.verb == "template-inspect" && inspect.arguments == ["./agent.json"] && inspect.json
             && inspect.settings == [.init(name: "port", value: "1")])
+    // W15
+    let update = try parse(["template", "update"])
+    #expect(update.verb == "template-update" && update.arguments.isEmpty && update.source == nil)
+    let mirror = try parse(["template", "update", "--source", "https://example.com/tap/", "--json"])
+    #expect(mirror.source == "https://example.com/tap/" && mirror.json)
 }
 
 @Test func templateVolumeSizesFollowVolumeCreate() {

@@ -14,9 +14,10 @@ everything the agent needs:
 - the setup to run inside the VM once it is up.
 
 ```sh
-koala template list                     # the built-in templates
+koala template list                     # the templates
 koala template inspect hermes           # what one makes, and its parameters
 koala create hermes --template hermes   # make it
+koala template update                   # get newer templates, when you want them
 ```
 
 The built-in template is `hermes`, the [Hermes agent](example-hermes.md).
@@ -191,6 +192,50 @@ Koala checks a template strictly before using it. Unknown fields and
 references to parameters that don't exist are errors, given with the place
 in the file, such as `at /vm/network/publish/0/hostPort`.
 
+## Newer templates
+
+Templates come with Koala, and newer ones can be published between
+releases. `koala template update` downloads them, with the
+[policy templates](broker.md#set-it-up):
+
+```sh
+koala template update
+```
+
+```text
+updated the templates from https://raw.githubusercontent.com/kunalkushwaha/homebrew-koala/main/
+serial 7, signed by koala-release-1
+  vm hermes v2: replaces built-in v1
+  policy openai v1: same as built-in
+```
+
+- **It runs only when you ask.** Koala never fetches templates on its own.
+- **It keeps only what Koala's release key signed.** The templates' index
+  is signed with the key that signs Koala's releases. Your koala checks it
+  against the key in its own installation, then checks each file against
+  the index. If any check fails, nothing changes.
+- **It never goes back.** An index older than the one you have is refused.
+- **A downloaded template is used when its version is higher** than the one
+  built into your koala.
+  - `koala template list` and `koala policy templates` mark it
+    `(downloaded)`.
+  - A VM made from it has the label `koala.dev/template-source: downloaded`.
+- **What you already made doesn't change.** A policy made from an older
+  template is updated with `koala policy upgrade`, which shows the change
+  first ([Day to day](broker.md#day-to-day)).
+- **The templates are kept in `~/Library/Application Support/Koala/templates`**,
+  and checked again each time koala uses them. If they were changed, koala
+  says so, ignores them and uses its built-ins. `koala template update`
+  downloads them again.
+- **`--source URL`** reads another copy of Koala's Homebrew tap:
+  - an `https://` address;
+  - `http://` on this Mac only (`127.0.0.1`, `::1` or `localhost`);
+  - a folder, as `file:///path/to/homebrew-koala/`.
+
+  The signature is still required, so a copy can't change what you get.
+- **It needs a released koala** (Homebrew or a release archive), which
+  carries the release key. A koala built from source has none, and refuses.
+
 ## Safety
 
 - **Read the plan, especially for a template from a file.** A template can
@@ -203,5 +248,8 @@ in the file, such as `at /vm/network/publish/0/hostPort`.
   policy's key, or that volume's data.
 - **Templates run nothing on your Mac.** Setup commands run inside the VM,
   as `koala exec` would run them.
+- **A downloaded template is as safe as Koala's review of it.** The
+  signature proves it was published with Koala's releases. The plan still
+  shows everything it asks for before anything changes.
 - **Keys never appear in a template.** They come from the prompt or stdin,
   and stay in your login keychain. The VM gets broker grants, not keys.

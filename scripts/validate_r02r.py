@@ -62,8 +62,9 @@ after = read("cases", "template-list-after-update.out")
 hermes_v1 = after.startswith("hermes v1:") or re.search(r"^hermes\s+v1\s", after, re.M) is not None
 check(ok("template-list-after-update") and hermes_v1 and "(downloaded)" not in after,
       "after the update, hermes is still the built-in (same version)", after[:200])
-check(read("user-cache-before.txt").strip() == read("user-cache-after.txt").strip() == "absent",
-      "the user's own template cache is untouched (absent before and after)")
+# R02S: the user may have a cache of their own (they ran `template update`); it must be as it was.
+check(read("user-cache-before.txt").strip() == read("user-cache-after.txt").strip() != "",
+      "the user's own template cache is untouched (the same before and after)")
 
 # W14: the plan without --yes and without a terminal; nothing is made.
 plan = read("cases", "hermes-plan.err")

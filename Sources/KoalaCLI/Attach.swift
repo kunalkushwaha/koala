@@ -76,8 +76,24 @@ struct AttachLoop {
     let resultFile: String?
     let json: Bool
     var cursor: UInt64?
+    /// W14: where the execution's output goes, and whether the closing
+    /// line is printed. A template's setup sends its output to stderr; its
+    /// readiness checks are retried silently.
+    var output: OutputRoute = .standard
+    var quiet = false
     /// A manager restart with run recovery takes tens of seconds.
     static let reconnectWindow: TimeInterval = 60
+
+    enum OutputRoute { case standard, standardError, discard }
+
+    /// Writes one output channel's bytes along the route.
+    private func deliver(_ channel: Int32, _ bytes: Data) -> Bool {
+        switch output {
+        case .standard: return Self.writeAll(channel, bytes)
+        case .standardError: return Self.writeAll(2, bytes)
+        case .discard: return true
+        }
+    }
 
     func run() async -> Int32 {
         signal(SIGPIPE, SIG_IGN)
@@ -119,7 +135,7 @@ struct AttachLoop {
                         }
                     case .output(let channel, let sequence, let bytes):
                         shared.lastSequence = max(shared.lastSequence ?? 0, sequence)
-                        if !Self.writeAll(channel == 2 ? 2 : 1, bytes) {
+                        if !deliver(channel == 2 ? 2 : 1, bytes) {
                             // A closed host pipe detaches; it never cancels.
                             shared.requestDetach()
                             try? await attachment.send(.detach)
@@ -218,7 +234,7 @@ struct AttachLoop {
             catch { say("koala: cannot write result file: \(TerminalText.escape("\(error)"))") }
         }
         let code = ExecutionExit.code(result: view)
-        if !json {
+        if !json && !quiet {
             say("koala: execution \(executionID) \(TerminalText.escape("\(view["reason"] ?? "unknown")")) (exit \(code))")
         }
         return code
@@ -244,7 +260,7 @@ struct AttachLoop {
                     say("koala: output gap (\(TerminalText.escape("\(gap["reason"] ?? "unknown")")))"); continue
                 }
                 guard let encoded = entry["data"] as? String, let data = Data(base64Encoded: encoded) else { continue }
-                guard Self.writeAll(entry["channel"] as? String == "stderr" ? 2 : 1, data) else { return }
+                guard deliver(entry["channel"] as? String == "stderr" ? 2 : 1, data) else { return }
             }
             if let cursor = page["cursor"] as? String { query["cursor"] = cursor }
             if page["complete"] as? Bool == true { return }

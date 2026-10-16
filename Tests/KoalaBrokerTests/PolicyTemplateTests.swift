@@ -1,5 +1,6 @@
 import Foundation
 @testable import KoalaBroker
+import KoalaConfiguration
 import Testing
 
 // B01B1: policy templates — strict parsing, rendering, provenance and upgrade.
@@ -271,4 +272,23 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(handLabels["key"] == ["credential gh, sent in the x-token header"])
     #expect(handLabels["allows"] == ["GET /repos/{owner}/{repo}  ({owner}: acme, zeta)  ?page&per_page"])
     #expect(handLabels["tier only"] == ["free"] && handLabels["in the VM"] == nil)
+}
+
+// W14: the agent VM templates' policies are requests for these templates.
+@Test func vmTemplatePoliciesRenderAndHermesIsTheGuidesPolicy() throws {
+    for template in VMTemplate.builtIn.values {
+        for request in try template.render(vm: "check", settings: []).policies {
+            let policyTemplate = try #require(PolicyTemplate.builtIn[request.template], "\(template.name): \(request.template)")
+            _ = try BrokerPolicy.parse(try policyTemplate.render(.init(
+                name: request.name, credential: request.credential, origin: request.origin, tlsPin: request.tlsPin,
+                groups: request.groups, models: request.models)))
+        }
+    }
+    // The guide's step: koala policy create hermes-openai --template openai --model gpt-4.1-mini
+    let hermes = try #require(VMTemplate.builtIn["hermes"])
+    let request = try #require(try hermes.render(vm: "hermes", settings: []).policies.first)
+    let openai = try #require(PolicyTemplate.builtIn["openai"])
+    let fromTemplate = try openai.render(.init(name: request.name, credential: request.credential, origin: request.origin,
+                                               tlsPin: request.tlsPin, groups: request.groups, models: request.models))
+    #expect(fromTemplate == (try openai.render(.init(name: "hermes-openai", models: ["gpt-4.1-mini"]))))
 }

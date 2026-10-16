@@ -76,14 +76,16 @@ Crash and endurance qualification, planned for release, is not finished yet
    login keychain and its approval prompt.
 6. [Keys on your Mac (the broker)](broker.md): `credential`, `policy` and
    broker grants, so an agent's API keys never enter its VM.
-7. [Networking](networking.md): internet access, host services, the LAN and
+7. [VM templates for agents](templates.md): `koala create --template`, an
+   agent's VM, keys, volumes and setup in one command.
+8. [Networking](networking.md): internet access, host services, the LAN and
    published ports.
-8. [Shares, volumes and disks](storage.md): host directories, named
+9. [Shares, volumes and disks](storage.md): host directories, named
    volumes and disk sizes.
-9. [Profiles: lean and full](profiles.md): systemd and Docker.
-10. [Limits and behaviour](limits.md): logout, sleep, restarts, memory and
+10. [Profiles: lean and full](profiles.md): systemd and Docker.
+11. [Limits and behaviour](limits.md): logout, sleep, restarts, memory and
     disk, and what is not available yet.
-11. [Troubleshooting](troubleshooting.md): error codes and what to do.
+12. [Troubleshooting](troubleshooting.md): error codes and what to do.
 
 ### Examples
 

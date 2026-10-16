@@ -89,6 +89,10 @@ public enum InspectRenderer {
             if let variable = text(secret["variable"]) { return "\(name) as $\(variable)" }
             return "\(name) as the file \(text(secret["destination"]) ?? "-")"
         }))
+        // W14: a VM made from a template says which, in its labels.
+        if let labels = spec["labels"] as? [String: Any], !labels.isEmpty {
+            entries.append(("labels", labels.keys.sorted().map { "\($0)=\(text(labels[$0]) ?? "")" }))
+        }
         var run: [String] = []
         if let id = text(vm["currentRunId"]) { run.append(id) }
         if let execution = text(vm["primaryExecutionId"]) { run.append("primary execution \(execution)") }

@@ -1,0 +1,80 @@
+import Foundation
+import Testing
+@testable import KoalaClient
+@testable import KoalaConfiguration
+
+// W14: `koala create NAME --template T`, `--set`, and `koala template`.
+
+private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments.parse(words) }
+
+@Test func createTakesATemplateItsParametersAndResources() throws {
+    let command = try parse(["create", "hermes", "--template", "hermes", "--set", "model=gpt-4.1", "--set", "port=9000",
+                             "--cpus", "4", "--memory", "4096", "--yes", "--value-stdin", "--timeout", "1800", "--wait"])
+    #expect(command.verb == "create" && command.arguments == ["hermes"] && command.template == "hermes")
+    #expect(command.settings == [.init(name: "model", value: "gpt-4.1"), .init(name: "port", value: "9000")])
+    #expect(command.cpus == 4 && command.memoryMiB == 4096 && command.yes && command.valueStdin && command.timeoutSeconds == 1800)
+    // A value keeps everything after the first '=', and may be empty.
+    #expect(try parse(["create", "x", "--template", "./t.json", "--set", "a=b=c", "--set", "tls-pin="]).settings
+            == [.init(name: "a", value: "b=c"), .init(name: "tls-pin", value: "")])
+    // The other ways to create are unchanged.
+    #expect(try parse(["create", "x", "--image", "alpine"]).template == nil)
+    #expect(try parse(["create", "-f", "vm.json"]).file == "vm.json")
+}
+
+@Test func templateMisuseFailsBeforeAnythingIsSent() {
+    for bad in [
+        ["create", "x", "--template", "t", "--image", "alpine"],
+        ["create", "x", "--template", "t", "--catalog", "ubuntu"],
+        ["create", "x", "--template", "t", "-f", "vm.json"],
+        ["create", "--template", "t"],
+        ["create", "x", "y", "--template", "t"],
+        ["create", "x", "--template", "t", "--", "gateway", "run"],
+        ["create", "x", "--template", "t", "--json"],
+        ["create", "x", "--template", "t", "--publish", "8642:8642"],
+        ["create", "x", "--template", "t", "--volume", "data:/data"],
+        ["create", "x", "--template", "t", "--mount", "/tmp:/tmp"],
+        ["create", "x", "--template", "t", "--no-internet"],
+        ["create", "x", "--template", "t", "--broker", "a=b"],
+        ["create", "x", "--template", "t", "--host-service", "127.0.0.1:5432"],
+        ["create", "x", "--template", "t", "--secret-env", "a=B"],
+        ["create", "x", "--template", "t", "--secret-file", "a=/b"],
+        ["create", "x", "--template", "t", "--env", "A=B"],
+        ["create", "x", "--template", "t", "--user", "root"],
+        ["create", "x", "--template", "t", "--workdir", "/w"],
+        ["create", "x", "--template", "t", "--entrypoint", "/bin/sh"],
+        ["create", "x", "--template", "t", "--mode", "service"],
+        ["create", "x", "--template", "t", "--profile", "lean"],
+        ["create", "x", "--template", "t", "--set", "no-equals"],
+        ["create", "x", "--template", "t", "--set", "=value"],
+        ["create", "x", "--template", "t", "--model", "m"],
+        ["create", "x", "--image", "alpine", "--set", "k=v"],
+        ["create", "x", "--image", "alpine", "--yes"],
+        ["create", "x", "--image", "alpine", "--value-stdin"],
+        ["policy", "create", "p", "--template", "openai", "--set", "k=v"],
+        ["run", "--image", "alpine", "--template", "t", "--", "true"],
+        ["template", "list", "extra"],
+        ["template", "inspect"],
+        ["template", "inspect", "a", "b"],
+        ["template", "inspect", "hermes", "--yes"],
+        ["template", "inspect", "hermes", "--value-stdin"],
+    ] {
+        #expect(throws: CLIUsageError.self, "\(bad)") { try parse(bad) }
+    }
+}
+
+@Test func templateCommandsParse() throws {
+    #expect(try parse(["template", "list"]).verb == "template-list")
+    #expect(try parse(["template", "ls", "--json"]).verb == "template-list")
+    let inspect = try parse(["template", "inspect", "./agent.json", "--set", "port=1", "--json"])
+    #expect(inspect.verb == "template-inspect" && inspect.arguments == ["./agent.json"] && inspect.json
+            && inspect.settings == [.init(name: "port", value: "1")])
+}
+
+@Test func templateVolumeSizesFollowVolumeCreate() {
+    for text in ["2GiB", "2gib", "128MiB", "128", "127", "1024GiB", "1025GiB", "0", "-1GiB", " 2GiB", "2 GiB",
+                 "2TB", "", "GiB", "99999999999999999999GiB"] {
+        #expect(VMTemplate.sizeMiB(text) == VolumeSize.parseMiB(text), "\(text)")
+    }
+    // Stricter only on a sign, which `volume create` lets Int64 accept.
+    #expect(VMTemplate.sizeMiB("+2GiB") == nil && VolumeSize.parseMiB("+2GiB") == 2048)
+}

@@ -58,11 +58,12 @@ public enum CLIHelp {
     public static let sections: [(title: String, names: [String])] = [
         ("Common commands", ["run", "create", "start", "stop", "exec", "list", "logs", "cp"]),
         ("More VM commands", ["inspect", "rm", "edit", "update", "attach", "console", "stats", "events"]),
-        ("Management commands", ["volume", "image", "registry", "secret", "credential", "policy", "execution", "system",
-                                 "config", "runtime"]),
+        ("Management commands", ["template", "volume", "image", "registry", "secret", "credential", "policy", "execution",
+                                 "system", "config", "runtime"]),
     ]
 
     public static let groups: [Group] = [
+        Group(name: "template", summary: "See the VM templates for agents", subcommands: ["list", "inspect"]),
         Group(name: "volume", summary: "Manage volumes", subcommands: ["create", "list", "rm"]),
         Group(name: "image", summary: "Manage images", subcommands: ["pull", "list", "prune"]),
         Group(name: "registry", summary: "Log in to registries", subcommands: ["login", "logout"]),
@@ -103,12 +104,19 @@ public enum CLIHelp {
             ]),
         Command(
             name: "create", summary: "Create a VM",
-            usage: ["create NAME (--image REF | --catalog NAME) [OPTIONS] [-- ARG...]", "create -f FILE [--wait]"],
+            usage: ["create NAME (--image REF | --catalog NAME) [OPTIONS] [-- ARG...]", "create -f FILE [--wait]",
+                    "create NAME --template T [--set NAME=VALUE]... [--yes]"],
             about: "Creates a VM from an image or catalog entry, or from a VM definition file. It prints "
                 + "the access the VM is given (internet, grants, ports, volumes, mounts, secrets) first. "
-                + "Arguments after -- replace the image's command.",
+                + "Arguments after -- replace the image's command. With --template, it also creates the "
+                + "template's broker policies and volumes, asks for any missing key, then starts the VM "
+                + "and sets it up; it shows all of that and asks before changing anything.",
             options: [
                 Option("-f, --file FILE", "Create from a VM definition file"),
+                Option("--template T", "Create from a VM template: a name (koala template list) or a file"),
+                Option("--set NAME=VALUE", "With --template: set a template parameter. Repeatable."),
+                Option("--value-stdin", "With --template: read the one missing key from stdin"),
+                Option("--yes", "With --template: don't ask before creating"),
                 Option("--image REF", "An OCI image (lean profile)"),
                 Option("--catalog NAME", "A Koala catalog entry (full profile)"),
                 Option("--profile P", "The runtime profile: lean or full"),
@@ -138,6 +146,7 @@ public enum CLIHelp {
                 "koala create bot --image alpine --no-internet --broker ai=openai-main",
                 "koala create svc --image alpine --mode service --wait -- sleep 3600",
                 "koala create -f web.json --wait",
+                "koala create hermes --template hermes --set model=gpt-4.1-mini",
             ]),
         Command(name: "start", summary: "Start a VM", usage: ["start VM [--wait]"], about: nil,
                 options: [wait, timeout], examples: ["koala start dev --wait"]),
@@ -222,6 +231,18 @@ public enum CLIHelp {
                 about: nil,
                 options: [Option("--size SIZE", "Like 512MiB or 10GiB, from 128 MiB to 1 TiB (required)"), json],
                 examples: ["koala volume create data --size 10GiB"]),
+        Command(name: "template list", summary: "List the built-in VM templates", usage: ["template list"],
+                about: "A template describes everything an agent needs: its VM, broker policies, volumes and setup. "
+                    + "Use one with koala create NAME --template T.",
+                options: [json], examples: ["koala template list"]),
+        Command(
+            name: "template inspect", summary: "Show what a VM template creates",
+            usage: ["template inspect T|FILE [--set NAME=VALUE]... [--json]"],
+            about: "Shows the template's parameters, and what koala create would make from it: the VM and what "
+                + "it can reach, the policies, volumes and setup. --json prints the template itself, to copy "
+                + "and change.",
+            options: [Option("--set NAME=VALUE", "Set a parameter, as koala create would. Repeatable."), json],
+            examples: ["koala template inspect hermes", "koala template inspect hermes --json"]),
         Command(name: "volume list", summary: "List volumes", usage: ["volume list"], about: nil,
                 options: [json], examples: ["koala volume list"]),
         Command(name: "volume rm", summary: "Delete a volume", usage: ["volume rm NAME"], about: nil,

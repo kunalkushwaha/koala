@@ -326,7 +326,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaBrokerTests",
-            dependencies: ["KoalaBroker"]
+            dependencies: ["KoalaBroker", "KoalaConfiguration"]
         ),
         .executableTarget(
             name: "KoalaBrokerExample",

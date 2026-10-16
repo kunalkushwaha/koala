@@ -156,7 +156,7 @@ extension Runner {
     }
 
     /// The manager answers 404 for a credential the broker does not have.
-    private func credentialExists(_ name: String) async throws -> Bool {
+    func credentialExists(_ name: String) async throws -> Bool {
         do {
             return (try await client.credential(name: name))["exists"] as? Bool == true
         } catch KoalaClientError.api(let status, _, _, _, _, _) where status == 404 {

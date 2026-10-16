@@ -18,7 +18,14 @@
 # --tls-pin for the stand-in, plus the template checks (--print equals the
 # stored policy, list, upgrade, refusal to overwrite).
 #
+# W14: KOALA_B01A3_MODE=template runs the page's quick way instead, `koala
+# create hermes --template hermes` (with the same test substitutions as
+# --set values, --value-stdin and --yes), then the same journey and scan,
+# plus the template's refusals, a failing setup, and a re-run that reuses
+# the stored key, policy and volume.
+#
 #   test-b01a3.sh      KOALA_B01A3_IMAGE=REF overrides the pinned image
+#                      KOALA_B01A3_MODE=guide (default) | template
 set -euo pipefail
 umask 077
 unset VISUAL  # W11: `koala edit` prefers $VISUAL; the scripted $EDITOR must win
@@ -27,6 +34,8 @@ ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 F02="${KOALA_F02_ARTIFACTS:-$ROOT/.artifacts/f02/runtime}"
 F08="${KOALA_F08_ARTIFACTS:-$ROOT/.artifacts/f08/runtime}"
 TOOLS="${KOALA_GUEST_TOOLS:-$ROOT/.artifacts/guest-tools/62e2810e33b6}"
+MODE="${KOALA_B01A3_MODE:-guide}"
+[[ "$MODE" == guide || "$MODE" == template ]] || { echo "KOALA_B01A3_MODE is guide or template" >&2; exit 2; }
 IMAGE="${KOALA_B01A3_IMAGE:-docker.io/nousresearch/hermes-agent@sha256:444b42594e7f467425872fc35e077a227d377f0fe0726bc818706d62175fad8b}"
 GUIDE="$ROOT/docs/user-guide/example-hermes.md"
 TOKEN="$(uuidgen | tr '[:upper:]' '[:lower:]')"
@@ -84,6 +93,7 @@ trap cleanup EXIT INT TERM
   git -C "$ROOT" status --short; } >"$EVIDENCE/toolchain.txt" 2>&1
 date +%s >"$EVIDENCE/started-epoch.txt"
 echo "$IMAGE" >"$EVIDENCE/image-reference.txt"
+echo "$MODE" >"$EVIDENCE/mode.txt"
 
 # --- Build: production binaries, the broker bundle, guest tools and the probe.
 for product in koala-manager koala koala-transfer koala-job-volume-success-fixture koala-image-extractor koala-broker; do
@@ -143,7 +153,10 @@ import json, re, socket, sys
 guide, run, evidence, image, account, pin = sys.argv[1:7]
 text = open(guide).read()
 # W11: the VM is one `koala create hermes ...` command, with line continuations.
-vm_creates = [m.replace("\\\n", " ") for m in re.findall(r"^koala create hermes (?:.*\\\n)*.*$", text, re.M)]
+vm_creates = [m.replace("\\\n", " ") for m in re.findall(r"^koala create hermes (?!--template)(?:.*\\\n)*.*$", text, re.M)]
+# W14: the quick way, one line.
+templates = re.findall(r"^koala create hermes --template hermes$", text, re.M)
+assert len(templates) == 1, templates
 assert len(vm_creates) == 1, vm_creates
 vm_create = vm_creates[0].split()
 assert not re.findall(r"```json", text), "the page has no JSON"
@@ -170,16 +183,19 @@ grant = vm_create[vm_create.index("--broker") + 1].split("=")[0]
 subs["policyCreate.appended"] = [None, f"--credential {account} --value-stdin --origin https://127.0.0.1:PORT "
                                        "--tls-pin LEAF (the stand-in)"]
 open(f"{run}/policy-create.txt", "w").write(creates[0] + "\n")
+open(f"{run}/template-create.txt", "w").write(templates[0] + "\n")
+subs["templateCreate.appended"] = [None, "--set image=PINNED --set origin=https://127.0.0.1:PORT --set tls-pin=LEAF "
+                                         "--set credential=CANARY [--set port=FREE] --value-stdin --yes (the stand-in)"]
 open(f"{run}/vm-create.txt", "w").write(" ".join(vm_create[1:]) + "\n")
 open(f"{run}/config-set.txt", "w").write("\n".join(lines) + "\n")
 for name, value in (("model", model), ("host-port", str(port)), ("policy-name", policy_name),
                     ("grant", grant)):
     open(f"{run}/{name}", "w").write(value)
 json.dump({"substitutions": subs, "configSetLines": lines, "policyCreateLine": creates[0], "model": model,
-           "vmCreateLine": vm_creates[0]},
+           "vmCreateLine": vm_creates[0], "templateCreateLine": templates[0]},
           open(f"{evidence}/guide-substitutions.json", "w"), indent=1)
 PY
-cp "$RUN/vm-create.txt" "$RUN/config-set.txt" "$RUN/policy-create.txt" "$EVIDENCE/cases/"
+cp "$RUN/vm-create.txt" "$RUN/config-set.txt" "$RUN/policy-create.txt" "$RUN/template-create.txt" "$EVIDENCE/cases/"
 # W11: scripted editors for `koala edit` (the page's keys-in-the-VM path, and back).
 cat >"$RUN/editor.py" <<'EDITOR'
 import json, sys
@@ -263,11 +279,49 @@ K system start --timeout 120 >"$EVIDENCE/cases/system-start.out" 2>&1
 # stores the key, here the canary from a private file on stdin.
 kcase policy-templates -- policy templates --json
 kcase policy-print -- "${CREATE[@]}" "${TEST_FLAGS[@]}" --print
-CANARY_MADE=1
-set +e; K "${CREATE[@]}" "${TEST_FLAGS[@]}" --value-stdin --json <"$PRIV/canary" \
-  >"$EVIDENCE/cases/policy-create.out" 2>"$EVIDENCE/cases/policy-create.err"
-echo $? >"$EVIDENCE/cases/policy-create.exit"; set -e
-security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1 && echo present >"$EVIDENCE/keychain-during.txt"
+if [[ "$MODE" == template ]]; then
+  # W14: the page's quick way, with the test substitutions as parameters.
+  read -r -a TEMPLATE_CREATE <<<"$(sed 's/^koala //' "$RUN/template-create.txt")"
+  TEMPLATE_FLAGS=(--set "image=$IMAGE" --set "origin=https://127.0.0.1:$UPSTREAM_PORT" --set "tls-pin=$PIN"
+                  --set "credential=$ACCOUNT")
+  [[ "$HOSTPORT" != 8642 ]] && TEMPLATE_FLAGS+=(--set "port=$HOSTPORT")
+  kcase template-list -- template list --json
+  kcase template-inspect -- template inspect hermes
+  # Refusals first; none may change anything. Without --yes and with no
+  # terminal (a new session has none), it must refuse after the plan.
+  set +e
+  python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$KOALA" --socket "$SOCK" \
+    "${TEMPLATE_CREATE[@]}" "${TEMPLATE_FLAGS[@]}" --value-stdin <"$PRIV/canary" \
+    >"$EVIDENCE/cases/template-no-yes.out" 2>"$EVIDENCE/cases/template-no-yes.err"
+  echo $? >"$EVIDENCE/cases/template-no-yes.exit"; set -e
+  # On a terminal (script(1) gives it a pseudo-terminal), it asks; `n` changes nothing.
+  ANSWER_OUT="$EVIDENCE/cases/template-answer-no.out"
+  set +e
+  { for _ in $(seq 240); do grep -q 'Continue? \[y/N\]' "$ANSWER_OUT" 2>/dev/null && break; sleep 0.5; done
+    printf 'n\n'; sleep 1; } | script -q /dev/null "$KOALA" --socket "$SOCK" "${TEMPLATE_CREATE[@]}" "${TEMPLATE_FLAGS[@]}" \
+    >"$ANSWER_OUT" 2>&1
+  echo $? >"$EVIDENCE/cases/template-answer-no.exit"; set -e
+  kcase template-bad-set -- "${TEMPLATE_CREATE[@]}" "${TEMPLATE_FLAGS[@]}" --set port=abc --yes
+  kcase template-unknown-set -- "${TEMPLATE_CREATE[@]}" "${TEMPLATE_FLAGS[@]}" --set surprise=1 --yes
+  kcase list-after-refusals -- list --json
+  kcase volumes-after-refusals -- volume list --json
+  kcase policies-after-refusals -- policy list --json
+  kcase credential-after-refusals -- credential inspect "$ACCOUNT"
+  CANARY_MADE=1
+  date +%s >"$EVIDENCE/cases/template-create.began"
+  set +e; K "${TEMPLATE_CREATE[@]}" "${TEMPLATE_FLAGS[@]}" --value-stdin --yes <"$PRIV/canary" \
+    >"$EVIDENCE/cases/template-create.out" 2>"$EVIDENCE/cases/template-create.err"
+  echo $? >"$EVIDENCE/cases/template-create.exit"; set -e
+  date +%s >"$EVIDENCE/cases/template-create.ended"
+  security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1 && echo present >"$EVIDENCE/keychain-during.txt"
+  kcase template-create-again -- "${TEMPLATE_CREATE[@]}" "${TEMPLATE_FLAGS[@]}" --yes
+else
+  CANARY_MADE=1
+  set +e; K "${CREATE[@]}" "${TEST_FLAGS[@]}" --value-stdin --json <"$PRIV/canary" \
+    >"$EVIDENCE/cases/policy-create.out" 2>"$EVIDENCE/cases/policy-create.err"
+  echo $? >"$EVIDENCE/cases/policy-create.exit"; set -e
+  security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1 && echo present >"$EVIDENCE/keychain-during.txt"
+fi
 kcase policy-create-again -- "${CREATE[@]}" "${TEST_FLAGS[@]}"
 kcase policy-inspect -- policy inspect "$POLICY" --json
 kcase policy-inspect-human -- policy inspect "$POLICY"
@@ -275,15 +329,43 @@ cp "$EVIDENCE/cases/policy-inspect.out" "$EVIDENCE/broker/policy.json"
 kcase policy-list -- policy list
 kcase policy-list-json -- policy list --json
 kcase policy-upgrade -- policy upgrade "$POLICY"
-kcase volume-create -- volume create hermes-data --size 2GiB --wait
-read -r -a VM_CREATE <<<"$(cat "$RUN/vm-create.txt")"
-kcase create -- "${VM_CREATE[@]}"
-kcase inspect-created -- inspect hermes --json
-date +%s >"$EVIDENCE/cases/start-1.began"
-kcase start-1 -- start hermes --wait --timeout 1800
-date +%s >"$EVIDENCE/cases/start-1.ended"
-kcase image-list -- image list --json
-health health-1
+if [[ "$MODE" == guide ]]; then
+  kcase volume-create -- volume create hermes-data --size 2GiB --wait
+  read -r -a VM_CREATE <<<"$(cat "$RUN/vm-create.txt")"
+  kcase create -- "${VM_CREATE[@]}"
+  kcase inspect-created -- inspect hermes --json
+  date +%s >"$EVIDENCE/cases/start-1.began"
+  kcase start-1 -- start hermes --wait --timeout 1800
+  date +%s >"$EVIDENCE/cases/start-1.ended"
+  kcase image-list -- image list --json
+  health health-1
+else
+  kcase inspect-created -- inspect hermes --json
+  kcase image-list -- image list --json
+  # A stored policy that differs is refused, changing nothing.
+  kcase diff-policy -- policy create w14-diff-openai --template openai --model other-model --credential "$ACCOUNT"
+  kcase template-policy-differs -- create w14-diff --template hermes --set "credential=$ACCOUNT" --yes
+  kcase list-after-differs -- list --json
+  kcase volumes-after-differs -- volume list --json
+  kcase diff-policy-rm -- policy rm w14-diff-openai
+  # A template file that uses a policy and a volume it doesn't make: the
+  # plan names them as the user's own (no terminal, no --yes: it stops there).
+  cat >"$RUN/w14-foreign.json" <<'TEMPLATE'
+{"format": 1, "name": "w14-foreign", "version": 1, "description": "Uses what it does not make (W14 test)",
+ "vm": {"mode": "service", "image": {"kind": "oci", "reference": "docker.io/library/alpine:3", "platform": "linux/arm64"},
+        "process": {"arguments": ["sleep", "3600"]},
+        "network": {"internet": false, "allow": [{"kind": "broker", "name": "openai", "policy": "hermes-openai"}],
+                    "publish": []},
+        "volumes": [{"name": "hermes-data", "destination": "/data", "readOnly": true}]}}
+TEMPLATE
+  cp "$RUN/w14-foreign.json" "$EVIDENCE/cases/w14-foreign.json"
+  set +e
+  python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$KOALA" --socket "$SOCK" \
+    create w14-foreign --template "$RUN/w14-foreign.json" </dev/null \
+    >"$EVIDENCE/cases/template-foreign.out" 2>"$EVIDENCE/cases/template-foreign.err"
+  echo $? >"$EVIDENCE/cases/template-foreign.exit"; set -e
+  kcase list-after-foreign -- list --json
+fi
 
 # --- M3 on the real image (AC4), and the guest's view of the grant (AC2).
 gx whoami 'id -un; echo "HOME=$HOME"'
@@ -296,17 +378,23 @@ set +e; K exec hermes -- sed -n 's/^API_SERVER_KEY=//p' /opt/data/.env </dev/nul
 echo $? >"$EVIDENCE/cases/read-key.exit"; set -e
 tr -d '\n' <"$PRIV/gateway-key" >"$PRIV/gateway-key.1"; mv "$PRIV/gateway-key.1" "$PRIV/gateway-key"
 [[ -s "$PRIV/gateway-key" ]] && echo "read $(wc -c <"$PRIV/gateway-key" | tr -d ' ') bytes" >"$EVIDENCE/cases/read-key.out"
-chat before-config "Hello" "$PRIV/gateway-key"
+if [[ "$MODE" == guide ]]; then
+  chat before-config "Hello" "$PRIV/gateway-key"
 
-# --- The page's configuration, then a restart.
-N=0
-while IFS= read -r line; do
-  N=$((N + 1)); read -r -a argv <<<"${line#koala }"
-  kcase "config-set-$N" -- "${argv[@]}"
-done <"$RUN/config-set.txt"
-gx config-owner 'stat -c "%U %G %a" /opt/data/config.yaml'
-kcase stop-1 -- stop hermes --wait --timeout 300
-kcase start-2 -- start hermes --wait --timeout 600
+  # --- The page's configuration, then a restart.
+  N=0
+  while IFS= read -r line; do
+    N=$((N + 1)); read -r -a argv <<<"${line#koala }"
+    kcase "config-set-$N" -- "${argv[@]}"
+  done <"$RUN/config-set.txt"
+  gx config-owner 'stat -c "%U %G %a" /opt/data/config.yaml'
+  kcase stop-1 -- stop hermes --wait --timeout 300
+  kcase start-2 -- start hermes --wait --timeout 600
+else
+  # The template ran the same four lines, then restarted the VM.
+  gx config-owner 'stat -c "%U %G %a" /opt/data/config.yaml'
+  gx config-values 'grep -E "^ *(provider|base_url|default|api_key):" /opt/data/config.yaml'
+fi
 health health-2
 # W12: the readable views, from the real manager.
 kcase inspect-human-running -- inspect hermes
@@ -375,6 +463,30 @@ kcase inspect-human-failed -- inspect hermes
 kcase policy-enable -- policy enable "$POLICY"
 kcase stop-final -- stop hermes --wait --timeout 300
 kcase inspect-final -- inspect hermes --json
+
+if [[ "$MODE" == template ]]; then
+  # W14: a template whose setup fails stops, reports, and leaves its VM.
+  cat >"$RUN/w14-fail.json" <<'TEMPLATE'
+{"format": 1, "name": "w14-fail", "version": 1, "description": "A setup that fails (W14 test)",
+ "vm": {"mode": "service", "image": {"kind": "oci", "reference": "docker.io/library/alpine:3", "platform": "linux/arm64"},
+        "process": {"arguments": ["sleep", "3600"]}, "network": {"internet": false, "allow": [], "publish": []}},
+ "setup": {"ready": {"command": ["true"], "timeoutSeconds": 120},
+           "commands": [{"command": ["true"]}, {"command": ["sh", "-c", "echo setup-output-w14; exit 3"]},
+                        {"command": ["echo", "never"]}]}}
+TEMPLATE
+  cp "$RUN/w14-fail.json" "$EVIDENCE/cases/w14-fail.json"
+  kcase fail-setup -- create w14-fail --template "$RUN/w14-fail.json" --yes --timeout 600
+  kcase fail-inspect -- inspect w14-fail --json
+  kcase fail-stop -- stop w14-fail --wait --timeout 300
+  kcase fail-rm -- rm w14-fail --wait --timeout 300
+  # Remove the VM, and run the page's command again: it reuses the stored
+  # key, the identical policy and the volume with its data.
+  kcase rm-for-recreate -- rm hermes --wait --timeout 300
+  kcase template-recreate -- "${TEMPLATE_CREATE[@]}" "${TEMPLATE_FLAGS[@]}" --yes --timeout 1200
+  health health-recreate
+  gx marker-after-recreate 'ls /opt/data/config.yaml /opt/data/.env'
+  kcase stop-recreated -- stop hermes --wait --timeout 300
+fi
 
 # --- Teardown, then the canary scan (before the keychain item is deleted).
 ps -axww -o args >"$RUN/ps.txt"

@@ -116,18 +116,26 @@ except ValueError:
 upstream = [json.loads(l) for l in read("broker", "upstream-capture.jsonl").splitlines() if l.strip()]
 scan_result = json.loads(read("canary-scan.json") or "{}")
 model = subs.get("model")
+# W14: the page's quick way (`koala create hermes --template hermes`) or its steps.
+template_mode = read("mode.txt").strip() == "template"
+print(f"mode: {'template' if template_mode else 'guide'}")
 
 # --- The inputs are the page's.
-check(set(subs.get("substitutions", {})) <= {"image.reference", "publish.hostPort", "policyCreate.appended"}
+check(set(subs.get("substitutions", {})) <= {"image.reference", "publish.hostPort", "policyCreate.appended",
+                                             "templateCreate.appended"}
       and len(subs.get("configSetLines", [])) == 4 and subs.get("policyCreateLine", "").startswith("koala policy create ")
-      and subs.get("vmCreateLine", "").startswith("koala create hermes "),
+      and subs.get("vmCreateLine", "").startswith("koala create hermes ")
+      and subs.get("templateCreateLine") == "koala create hermes --template hermes",
       "the VM create command, the policy create line and the config lines are the page's, with only the recorded substitutions",
       str(subs))
 check(spec.get("network", {}).get("internet") is False and spec.get("secrets") == []
       and "user" not in spec.get("process", {})
       and [g.get("kind") for g in spec.get("network", {}).get("allow", [])] == ["broker"],
       "the VM has internet off, no secrets, no process.user and one broker grant")
-for name in ("policy-templates", "policy-print", "policy-create", "volume-create", "create", "inspect-created"):
+setup_steps = (("policy-templates", "policy-print", "template-list", "template-inspect", "template-create", "inspect-created")
+               if template_mode else
+               ("policy-templates", "policy-print", "policy-create", "volume-create", "create", "inspect-created"))
+for name in setup_steps:
     check(ok(name), f"setup: {name} succeeds", case(name)[1][-300:])
 
 # --- B01B1: the policy comes from the built-in template.
@@ -135,18 +143,20 @@ try:
     templates = {t["name"]: t for t in json.loads(read("cases", "policy-templates.out"))["templates"]}
 except (ValueError, KeyError, TypeError):
     templates = {}
-check(set(templates) == {"openai", "anthropic"} and templates["openai"]["defaultGroups"] == ["chat", "models"],
-      "B01B1 `policy templates` lists the built-in openai and anthropic templates", str(list(templates)))
+check({"openai", "anthropic"} <= set(templates) and templates["openai"]["defaultGroups"] == ["chat", "models"],
+      "B01B1 `policy templates` lists the built-in openai and anthropic templates, among others", str(list(templates)))
 try:
     created = json.loads(read("cases", "policy-create.out"))
 except ValueError:
     created = {}
-check(created.get("credentialStored") is True and created.get("template") == {"name": "openai", "version": 1,
-                                                                             "groups": ["chat", "models"]},
-      "B01B1 `policy create` stored the key from stdin and the policy from openai v1 (chat, models)", str(created))
+if not template_mode:
+    check(created.get("credentialStored") is True and created.get("template") == {"name": "openai", "version": 1,
+                                                                                 "groups": ["chat", "models"]},
+          "B01B1 `policy create` stored the key from stdin and the policy from openai v1 (chat, models)", str(created))
 stored = read("cases", "policy-inspect.out")
 check(stored and stored == read("cases", "policy-print.out"),
-      "B01B1 the stored policy is byte for byte what `--print` rendered")
+      "B01B1 the stored policy is byte for byte what the page's `policy create --print` renders"
+      + (" (W14: the template made it)" if template_mode else ""))
 try:
     policy_doc = json.loads(stored)
 except ValueError:
@@ -173,16 +183,29 @@ check(ok("policy-upgrade") and "is up to date (openai v1)" in case("policy-upgra
       "B01B1 `policy upgrade` reports the policy up to date", case("policy-upgrade")[1][-200:])
 
 # --- AC4: M3 on the real image.
-began, ended = read("cases", "start-1.began").strip(), read("cases", "start-1.ended").strip()
-check(ok("start-1"), f"AC4 the VM starts with the image's `root` (first start, with the fetch: "
-      f"{int(ended or 0) - int(began or 0)} s)", case("start-1")[1][-400:])
+if template_mode:
+    began, ended = read("cases", "template-create.began").strip(), read("cases", "template-create.ended").strip()
+    check(ok("template-create"), f"AC4 the template's VM starts with the image's `root` (the whole template run, with the "
+          f"fetch, the setup and the restart: {int(ended or 0) - int(began or 0)} s)", case("template-create")[1][-400:])
+else:
+    began, ended = read("cases", "start-1.began").strip(), read("cases", "start-1.ended").strip()
+    check(ok("start-1"), f"AC4 the VM starts with the image's `root` (first start, with the fetch: "
+          f"{int(ended or 0) - int(began or 0)} s)", case("start-1")[1][-400:])
 check(read("guest", "whoami.out").split() == ["root", "HOME=/root"],
       "AC4 `koala exec` runs as the image's root with HOME=/root", read("guest", "whoami.out"))
 check(read("guest", "whoami-hermes.out").split() == ["hermes", "HOME=/opt/data"],
       "AC4 `--user hermes` resolves the name and gets HOME=/opt/data", case("whoami-hermes", "guest")[1])
-check(all(ok(f"config-set-{n}") and "Set model." in case(f"config-set-{n}")[1] for n in range(1, 5)),
-      "AC4 the page's four `hermes config set` lines work with no --user or --env HOME",
-      str([case(f"config-set-{n}")[1][-120:] for n in range(1, 5)]))
+if template_mode:
+    values = read("guest", "config-values.out")
+    # Hermes writes some values quoted (`provider: "custom"`).
+    check(all(re.search(rf'^\s*{key}: "?{re.escape(value)}"?\s*$', values, re.M) for key, value in (
+              ("provider", "custom"), ("base_url", "http://openai.broker.koala.internal/v1"), ("default", model),
+              ("api_key", "koala-brokered"))),
+          "W14 the template's setup set Hermes's model to the broker, as the page's four lines do", values)
+else:
+    check(all(ok(f"config-set-{n}") and "Set model." in case(f"config-set-{n}")[1] for n in range(1, 5)),
+          "AC4 the page's four `hermes config set` lines work with no --user or --env HOME",
+          str([case(f"config-set-{n}")[1][-120:] for n in range(1, 5)]))
 check(read("guest", "config-owner.out").split()[:2] == ["hermes", "hermes"],
       "AC4 the image's `hermes` command switched to its user: config.yaml is owned by hermes",
       read("guest", "config-owner.out"))
@@ -191,9 +214,10 @@ check(read("guest", "config-owner.out").split()[:2] == ["hermes", "hermes"],
 health = read("cases", "health-2.out")
 check('"status": "ok"' in health, f"AC1 the gateway is healthy after the restart "
       f"({read('cases', 'health-2.seconds').strip()} s): {health.strip()}", health)
-status, text = reply("before-config")
-check(status == "200" and "HTTP 403" in text and '"code":"not_allowed","source":"koala-broker"' in text,
-      "troubleshooting row: before the config lines, the broker refuses Hermes's own guess (not_allowed)", text[:300])
+if not template_mode:
+    status, text = reply("before-config")
+    check(status == "200" and "HTTP 403" in text and '"code":"not_allowed","source":"koala-broker"' in text,
+          "troubleshooting row: before the config lines, the broker refuses Hermes's own guess (not_allowed)", text[:300])
 other = case("chat-q-other-model")[1]
 check("field_not_allowed" in other and "koala-broker" in other,
       "troubleshooting row: through Hermes, a model outside fieldAllow is refused (field_not_allowed)", other[-300:])
@@ -270,7 +294,7 @@ check(spec.get("mode") == "service" and spec.get("profile") == "lean"
       and publish.get("guestPort") == 8642 and publish.get("hostAddress") == "127.0.0.1"
       and spec.get("volumes") == [{"name": "hermes-data", "destination": "/opt/data", "readOnly": False}],
       "W11 the page's `koala create hermes` flags made the spec the page's JSON used to give", json.dumps(spec)[:600])
-created = case("create")[1]
+created = case("template-create" if template_mode else "create")[1]
 check(all(line in created for line in ("internet off", "broker openai -> policy hermes-openai", "volume hermes-data -> /opt/data (rw)",
                                        f"publish tcp 127.0.0.1:{publish.get('hostPort')} -> 8642 (loopback)")),
       "W11 `create` printed the VM's whole reach first", created[-400:])
@@ -286,6 +310,104 @@ check(ok("edit-online") and "internet on" in online and "broker openai" not in o
       "W11 the page's keys-in-the-VM edit turns internet on and drops the grant", online[-300:])
 check(ok("edit-back") and "internet off" in back and "broker openai -> policy hermes-openai" in back,
       "W11 an edit back restores the grant", back[-300:])
+
+# --- W14: the template: refusals, the plan, labels, a failing setup, and a re-run.
+if template_mode:
+    printed = json.loads(read("cases", "policy-print.out") or "{}")
+    account = printed.get("auth", {}).get("credential", "?")
+    origin = printed.get("upstream", {}).get("origin", "?")
+    try:
+        listed_templates = json.loads(read("cases", "template-list.out"))["templates"]
+    except (ValueError, KeyError):
+        listed_templates = []
+    check({"name": "hermes", "version": 1} in [{k: t.get(k) for k in ("name", "version")} for t in listed_templates],
+          "W14 `template list` has hermes v1", str(listed_templates))
+    inspect_text = read("cases", "template-inspect.out")
+    check(all(text in inspect_text for text in ("Parameters (set with --set NAME=VALUE):",
+                                                "koala create hermes --template hermes makes:",
+                                                "runs in the VM: hermes config set model.default gpt-4.1-mini",
+                                                "then restarts the VM")),
+          "W14 `template inspect hermes` shows the parameters and what it makes", inspect_text[:600])
+    no_yes = case("template-no-yes")[1]
+    check(case("template-no-yes")[0] == "1" and "It will make:" in no_yes
+          and "no terminal to confirm on; add --yes" in no_yes and "nothing was changed" in no_yes,
+          "W14 without --yes or a terminal, it shows the plan and refuses", no_yes[-400:])
+    answered = read("cases", "template-answer-no.out")
+    check(read("cases", "template-answer-no.exit").strip() == "1" and "It will make:" in answered
+          and "Continue? [y/N]" in answered and "koala: nothing was changed" in answered,
+          "W14 on a terminal, it shows the plan and asks; answering n changes nothing", answered[-400:])
+    check(case("template-bad-set")[0] == "2" and "--set port: port is an integer" in case("template-bad-set")[1],
+          "W14 a bad integer parameter is a usage error", case("template-bad-set")[1][-200:])
+    check(case("template-unknown-set")[0] == "2" and "has no parameter surprise" in case("template-unknown-set")[1],
+          "W14 an unknown parameter is a usage error", case("template-unknown-set")[1][-200:])
+    try:
+        after = (json.loads(read("cases", "list-after-refusals.out"))["items"],
+                 json.loads(read("cases", "volumes-after-refusals.out"))["items"],
+                 [p["name"] for p in json.loads(read("cases", "policies-after-refusals.out"))["policies"]])
+    except (ValueError, KeyError, TypeError):
+        after = None
+    check(after == ([], [], []) and case("credential-after-refusals")[0] != "0",
+          "W14 the refusals changed nothing: no VM, volume, policy or key", str(after) + case("credential-after-refusals")[1][-200:])
+    out, err = read("cases", "template-create.out"), read("cases", "template-create.err")
+    port = str((spec.get("network", {}).get("publish") or [{}])[0].get("hostPort", ""))
+    check(out.splitlines()[:1] == ["hermes is running (template hermes v1)"]
+          and f"The gateway's API is on http://127.0.0.1:{port}; check it with: curl -s http://127.0.0.1:{port}/health" in out
+          and "Ask Hermes: koala exec hermes -- hermes chat -q \"Hello\"" in out,
+          "W14 the run ends with `hermes is running` and the template's notes", out[-500:])
+    check(all(text in err for text in (
+              "Template hermes v1 (built in):", f"credential {account}: set from stdin",
+              f"policy hermes-openai: openai v1, {origin}, models {model}, key {account}",
+              "volume hermes-data: 2048 MiB, new", "runs in the VM: hermes config set model.provider custom",
+              "runs in the VM: hermes config set model.api_key koala-brokered", "then restarts the VM",
+              "waiting until the VM is ready", "restarting VM hermes")),
+          "W14 the plan names the key, policy, volume, setup and restart, and the run does them", err[-900:])
+    labels = spec.get("labels", {})
+    check(labels == {"koala.dev/template": "hermes", "koala.dev/template-version": "1", "koala.dev/template-source": "built-in"},
+          "W14 the VM's labels name the template", str(labels))
+    check(case("template-create-again")[0] == "1"
+          and "a VM named hermes exists; nothing was changed" in case("template-create-again")[1],
+          "W14 running it again refuses: the VM exists", case("template-create-again")[1][-200:])
+    differs = case("template-policy-differs")[1]
+    try:
+        names_after = [i.get("name") for i in json.loads(read("cases", "list-after-differs.out"))["items"]]
+        volumes_after = [i.get("name") for i in json.loads(read("cases", "volumes-after-differs.out"))["items"]]
+    except (ValueError, KeyError, TypeError):
+        names_after = volumes_after = ["?"]
+    check(ok("diff-policy") and case("template-policy-differs")[0] == "1"
+          and "policy w14-diff-openai exists and differs" in differs and "w14-diff" not in names_after
+          and "w14-diff-data" not in volumes_after and ok("diff-policy-rm"),
+          "W14 a stored policy that differs is refused, and nothing is made", differs[-300:] + str(names_after + volumes_after))
+    foreign = case("template-foreign")[1]
+    try:
+        foreign_after = [i.get("name") for i in json.loads(read("cases", "list-after-foreign.out"))["items"]]
+    except (ValueError, KeyError, TypeError):
+        foreign_after = ["?"]
+    check(case("template-foreign")[0] == "1" and "This template is not one of koala's" in foreign
+          and "policy hermes-openai: yours, not made by this template (the VM can use its key)" in foreign
+          and "volume hermes-data: yours, not made by this template (the VM gets its data)" in foreign
+          and "nothing was changed" in foreign and "w14-foreign" not in foreign_after,
+          "W14 a template file's plan names the policy and volume it uses but doesn't make", foreign[-600:])
+    fail = case("fail-setup")[1]
+    stop_at, rm_at = fail.find("koala stop w14-fail --wait"), fail.find("koala rm w14-fail")
+    try:
+        fail_state = json.loads(read("cases", "fail-inspect.out")).get("observedState")
+    except ValueError:
+        fail_state = None
+    check(case("fail-setup")[0] == "1" and "setup-output-w14" in fail and "the setup command exited 3" in fail
+          and "Done so far: VM w14-fail, VM w14-fail started." in fail and "To finish by hand:" in fail
+          and "koala exec w14-fail -- sh -c 'echo setup-output-w14; exit 3'" in fail
+          and "koala exec w14-fail -- echo never" in fail and 0 <= stop_at < rm_at
+          and "is running" not in read("cases", "fail-setup.out") and fail_state == "Running",
+          "W14 a failing setup stops, shows its output, says how to finish and how to remove, and leaves the VM running",
+          fail[-700:] + f" state={fail_state}")
+    check(ok("fail-stop") and ok("fail-rm"), "W14 the failed template's VM stops and is removed")
+    again = case("template-recreate")[1]
+    check(ok("rm-for-recreate") and ok("template-recreate") and f"credential {account}: the stored key" in again
+          and "policy hermes-openai: the stored one, which is the same" in again
+          and "volume hermes-data: the existing one, with its data" in again
+          and '"status": "ok"' in read("cases", "health-recreate.out") and ok("stop-recreated"),
+          "W14 after `koala rm hermes`, the same command reuses the stored key, the policy and the volume",
+          again[-600:])
 
 # --- W12: the readable views, from the real manager.
 hostport = str((spec.get("network", {}).get("publish") or [{}])[0].get("hostPort", ""))

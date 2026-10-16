@@ -377,6 +377,13 @@ public struct ParsedCommand: Equatable, Sendable {
     public var secretFile: [String] = []
     /// The words after `--`, also in `arguments` (W11: `create NAME -- ARG…`).
     public var trailing: [String]?
+    /// W14: `--set NAME=VALUE` for `create --template` and `template inspect`, in order.
+    public var settings: [Setting] = []
+
+    public struct Setting: Equatable, Sendable {
+        public let name: String
+        public let value: String
+    }
 }
 
 /// W09A3: the server's shapes for registries and secret names, checked
@@ -540,9 +547,10 @@ public enum CLIArguments {
         "credential-set", "credential-inspect", "credential-rm",
         "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
         "policy-disable", "policy-enable", "policy-status", "policy-templates", "policy-create", "policy-upgrade",
+        "template-list", "template-inspect",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
-                                       "registry", "secret", "credential", "policy"]
+                                       "registry", "secret", "credential", "policy", "template"]
     /// C13A: Docker's names for the same commands. They are rewritten
     /// before any check, so each behaves exactly as its command.
     public static let aliases: [String: [String]] = ["ps": ["list"], "ls": ["list"], "images": ["image", "list"]]
@@ -613,6 +621,12 @@ public enum CLIArguments {
             case "--purge": command.purge = true
             case "--yes": command.yes = true
             case "--template": command.template = try next()
+            case "--set":
+                let pair = try next()
+                guard let equals = pair.firstIndex(of: "="), equals != pair.startIndex else {
+                    throw CLIUsageError.invalid("--set takes NAME=VALUE")
+                }
+                command.settings.append(.init(name: String(pair[..<equals]), value: String(pair[pair.index(after: equals)...])))
             case "--credential": command.credential = try next()
             case "--origin": command.origin = try next()
             case "--tls-pin": command.tlsPin = try next()
@@ -687,9 +701,21 @@ public enum CLIArguments {
             let flags = command.image != nil || command.catalog != nil
             let trailing = command.trailing?.count ?? 0
             try require(command.trailing.map { !$0.isEmpty } ?? true, "-- needs the process arguments after it")
-            try require((count == 0 && command.file != nil && !flags && command.trailing == nil)
-                         || (count == 1 + trailing && command.file == nil && (command.image != nil) != (command.catalog != nil)),
-                         "create -f FILE | create NAME (--image REF | --catalog NAME) [OPTIONS] [-- ARG...]")
+            // W14: a template describes the whole VM; only its parameters,
+            // the resources and the confirmation are given here.
+            let fromTemplate = count == 1 && command.template != nil && command.file == nil && !flags && command.trailing == nil
+            try require((count == 0 && command.file != nil && !flags && command.trailing == nil && command.template == nil)
+                         || (count == 1 + trailing && command.file == nil && (command.image != nil) != (command.catalog != nil)
+                             && command.template == nil)
+                         || fromTemplate,
+                         "create -f FILE | create NAME (--image REF | --catalog NAME) [OPTIONS] [-- ARG...] "
+                         + "| create NAME --template T [--set NAME=VALUE]...")
+            try require(command.template == nil || (command.profile == nil && command.mode == nil && command.publish.isEmpty
+                         && command.volumes.isEmpty && command.mounts.isEmpty && command.user == nil && command.workdir == nil
+                         && command.environment.isEmpty && command.entrypoint == nil && !command.noInternet
+                         && command.brokers.isEmpty && command.hostServices.isEmpty && command.secretEnv.isEmpty
+                         && command.secretFile.isEmpty && !command.json),
+                        "with --template, only --set, --cpus, --memory, --disk, --value-stdin, --yes and --timeout apply")
             // Authority flags are validated here so a usage error is immediate.
             _ = try command.publish.map(FlagSpec.publish)
             _ = try command.volumes.map(FlagSpec.volume)
@@ -772,6 +798,10 @@ public enum CLIArguments {
                         "--app-id takes the GitHub App's ID or client ID")
             try require(command.repos.allSatisfy(CredentialNames.validRepository),
                         "--repo takes OWNER/NAME, such as acme/app")
+        case "template-list":
+            try require(count == 0, "template list [--json]")
+        case "template-inspect":
+            try require(count == 1, "template inspect T|FILE [--set NAME=VALUE]... [--json]")
         case "policy-upgrade":
             try require(count == 1, "policy upgrade NAME [--yes]")
             try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
@@ -806,8 +836,11 @@ public enum CLIArguments {
         try require(command.registryLeafSHA256 == nil || verb == "system-install",
                     "--registry-leaf-sha256 applies to system install")
         try require(!command.purge || verb == "system-uninstall", "--purge applies to system uninstall")
-        try require(!command.yes || verb == "system-uninstall" || verb == "policy-upgrade",
-                    "--yes applies to system uninstall and policy upgrade")
+        try require(!command.yes || verb == "system-uninstall" || verb == "policy-upgrade"
+                        || (verb == "create" && command.template != nil),
+                    "--yes applies to system uninstall, policy upgrade and create --template")
+        try require(command.settings.isEmpty || verb == "template-inspect" || (verb == "create" && command.template != nil),
+                    "--set applies to create --template and template inspect")
         try require(command.root.map { $0.hasPrefix("/") } ?? true, "--root takes an absolute path")
         try require(command.registryLeafSHA256.map { $0.utf8.count == 64 && $0.utf8.allSatisfy {
                         (48...57).contains($0) || (97...102).contains($0) } } ?? true,
@@ -849,15 +882,18 @@ public enum CLIArguments {
         try require(command.vm == nil || verb == "events", "--vm applies to events")
         try require(command.transferHelper == nil || verb == "cp", "--transfer-helper applies to cp")
         try require(!command.replace || verb == "cp" || verb == "policy-create", "--replace applies to cp and policy create")
-        try require((command.template == nil && command.credential == nil && command.origin == nil && command.tlsPin == nil
+        try require(command.template == nil || verb == "policy-create" || verb == "create",
+                    "--template applies to create and policy create")
+        try require((command.credential == nil && command.origin == nil && command.tlsPin == nil
                      && command.allow.isEmpty && command.models.isEmpty && !command.printOnly && command.appId == nil
                      && command.installationId == nil && command.repos.isEmpty) || verb == "policy-create",
-                    "--template, --credential, --origin, --tls-pin, --allow, --model, --print, --app-id, "
+                    "--credential, --origin, --tls-pin, --allow, --model, --print, --app-id, "
                     + "--installation-id and --repo apply to policy create")
         try require((command.username == nil && !command.passwordStdin) || verb == "registry-login",
                     "--username and --password-stdin apply to registry login")
-        try require(!command.valueStdin || ["secret-set", "credential-set", "policy-create"].contains(verb),
-                    "--value-stdin applies to secret set, credential set and policy create")
+        try require(!command.valueStdin || ["secret-set", "credential-set", "policy-create"].contains(verb)
+                        || (verb == "create" && command.template != nil),
+                    "--value-stdin applies to secret set, credential set, policy create and create --template")
         return command
     }
 }

@@ -54,7 +54,7 @@ struct Runner {
             switch command.verb {
             case "list": return try await list()
             case "inspect": return try await inspect()
-            case "create": return try await create()
+            case "create": return try await (command.template != nil ? createFromTemplate() : create())
             case "start", "stop": return try await lifecycle(command.verb)
             case "rm": return try await remove()
             case "edit": return try await edit()
@@ -74,6 +74,8 @@ struct Runner {
             case "policy-templates": return policyTemplates()
             case "policy-create": return try await policyCreate()
             case "policy-upgrade": return try await policyUpgrade()
+            case "template-list": return templateList()
+            case "template-inspect": return templateInspect()
             case "image-list": return try await imageList()
             case "image-pull": return try await mutate(resource: nil) { key in
                 try await client.pullImage(reference: command.arguments[0],

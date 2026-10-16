@@ -106,7 +106,10 @@ check(numbers and numbers == list(range(1, len(numbers) + 1)) and ticks[-2:] and
       and any(l == "ticks-done" for _, l in ticks),
       "the attached exec ran through the sleep and exited 0", f"n={len(numbers)} last={ticks[-2:]}")
 check(any(t >= woke for t, l in ticks if l.startswith("tick-")), "ticks continued after the wake")
-check(read("cases", "exec-after.out").strip() == "after-ok", "exec after the session")
+# The CLI's status lines share the file (2>&1): the output line and exit 0.
+after = read("cases", "exec-after.out").splitlines()
+check("after-ok" in after and any(l.endswith("exited (exit 0)") for l in after), "exec after the session",
+      str(after))
 try:
     remaining = [i.get("name") for i in json.loads(read("cases", "list-after.json")).get("items", [])]
 except ValueError:

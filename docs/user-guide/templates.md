@@ -2,10 +2,6 @@
 
 [User guide](README.md) > VM templates for agents
 
-> **Not in 0.1.0-preview.8.** Templates come with the next release. With
-> preview.8, set an agent up step by step, as in
-> [Run the Hermes agent](example-hermes.md#store-the-model-key-on-your-mac).
-
 A **VM template** sets an agent up in one command. One template holds
 everything the agent needs:
 - its VM: the image, resources, command, network and published ports;

@@ -39,7 +39,7 @@ koala stop hermes --wait && koala rm hermes
 koala volume rm hermes-data && koala policy rm hermes-openai && koala credential rm hermes-openai
 ```
 
-You need Koala with VM templates (after 0.1.0-preview.8), and an
+You need Koala 0.1.0-preview.9 or later, and an
 OpenAI-compatible API key.
 
 ## Files

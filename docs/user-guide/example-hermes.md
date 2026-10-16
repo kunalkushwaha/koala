@@ -20,10 +20,6 @@ OpenAI-compatible server on the Mac, not a real provider.
 
 ## The quick way: a template
 
-> **Not in 0.1.0-preview.8.** Templates come with the next release. With
-> preview.8, follow the steps from
-> [Store the model key on your Mac](#store-the-model-key-on-your-mac) on.
-
 ```sh
 koala create hermes --template hermes
 ```

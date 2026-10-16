@@ -8,6 +8,7 @@ trust, each case's exit, output and the cache it left, the http requests,
 the keychain's cleanup and the user's own cache."""
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -29,6 +30,15 @@ def case(name):
             "parent": read("parent").split()}
 
 
+def row(text, name):
+    """A listing row's version, `vN` or `vN (downloaded)` (W16's tables), or None."""
+    for line in text.splitlines():
+        match = re.match(rf"^{re.escape(name)}\s+(v\d+(?: \(downloaded\))?)(?:\s|$)", line)
+        if match:
+            return match.group(1)
+    return None
+
+
 def tree_hashes(listing):
     """path -> sha256, from a cache listing's shasum lines."""
     hashes = {}
@@ -47,7 +57,7 @@ check(list(other) == ["w15-other"] and other["w15-other"] != trust["w15-test"], 
 
 # Before an update, and the refusals that come first: nothing is cached.
 before = case("before-list")
-check(before["exit"] == 0 and "hermes v1:" in before["out"] and "(downloaded)" not in before["out"],
+check(before["exit"] == 0 and row(before["out"], "hermes") == "v1" and "(downloaded)" not in before["out"],
       "before-list: the built-in hermes v1")
 for name, reason in [
     ("dev-build", "this one is a development build"),
@@ -87,7 +97,8 @@ check(tree_hashes(again["cache"]) == published, "good-again-json: the same tree"
 
 # The newer templates are used.
 listed = case("list")
-check(listed["exit"] == 0 and "hermes v2 (downloaded):" in listed["out"] and "(W15 test v2)" in listed["out"],
+check(listed["exit"] == 0 and row(listed["out"], "hermes") == "v2 (downloaded)" and "(W15 test v2)" in listed["out"]
+      and row(listed["out"], "openai") == "v2 (downloaded)" and row(listed["out"], "slack") == "v1",
       "list: hermes v2, downloaded")
 check("future" not in listed["out"], "list: the skipped template is not listed")
 items = json.loads(case("list-json")["out"])["templates"]
@@ -96,8 +107,8 @@ check([(item["name"], item["version"], item["source"]) for item in items] == [("
 inspected = case("inspect")
 check(inspected["exit"] == 0 and inspected["out"].startswith("hermes v2 (downloaded):"), "inspect: hermes v2 (downloaded)")
 policies = case("policy-templates")["out"]
-check("openai v2 (downloaded):" in policies, "policy-templates: openai v2, downloaded")
-check("anthropic v1: " in policies and "anthropic v1 (downloaded)" not in policies, "policy-templates: anthropic built in")
+check(row(policies, "openai") == "v2 (downloaded)", "policy-templates: openai v2, downloaded")
+check(row(policies, "anthropic") == "v1", "policy-templates: anthropic built in")
 entries = {item["name"]: item for item in json.loads(case("policy-templates-json")["out"])["templates"]}
 check(entries["openai"]["version"] == 2 and entries["openai"]["source"] == "downloaded"
       and entries["slack"]["source"] == "built-in", "policy-templates-json: openai v2 downloaded, slack built in")
@@ -149,9 +160,9 @@ tampered = case("tampered-list")
 check(tampered["exit"] == 0 and "koala: ignoring the downloaded templates (templates/vm/hermes.json does not match "
       "the index's sha256); koala template update downloads them again" in tampered["err"],
       f"tampered-list: warns: {tampered['err']!r}")
-check("hermes v1:" in tampered["out"] and "(downloaded)" not in tampered["out"], "tampered-list: the built-in hermes")
-check("openai v1:" in case("tampered-policy-templates")["out"], "tampered-policy-templates: the whole cache is ignored")
-check(case("repair")["exit"] == 0 and "hermes v2 (downloaded):" in case("repaired-list")["out"],
+check(row(tampered["out"], "hermes") == "v1" and "(downloaded)" not in tampered["out"], "tampered-list: the built-in hermes")
+check(row(case("tampered-policy-templates")["out"], "openai") == "v1", "tampered-policy-templates: the whole cache is ignored")
+check(case("repair")["exit"] == 0 and row(case("repaired-list")["out"], "hermes") == "v2 (downloaded)",
       "repair: the same serial repairs the cache")
 
 # The user's own cache, and the keychain.

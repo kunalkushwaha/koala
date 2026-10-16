@@ -232,10 +232,11 @@ public enum CLIHelp {
                 about: nil,
                 options: [Option("--size SIZE", "Like 512MiB or 10GiB, from 128 MiB to 1 TiB (required)"), json],
                 examples: ["koala volume create data --size 10GiB"]),
-        Command(name: "template list", summary: "List the VM templates", usage: ["template list"],
-                about: "A template describes everything an agent needs: its VM, broker policies, volumes and setup. "
-                    + "Use one with koala create NAME --template T. Templates from koala template update are "
-                    + "marked (downloaded).",
+        Command(name: "template list", summary: "List the VM and policy templates", usage: ["template list"],
+                about: "A VM template describes everything an agent needs: its VM, broker policies, volumes and "
+                    + "setup; use one with koala create NAME --template T. A policy template is one service's "
+                    + "policy; use one with koala policy create NAME --template T. Templates from koala template "
+                    + "update are marked (downloaded).",
                 options: [json], examples: ["koala template list"]),
         Command(
             name: "template inspect", summary: "Show what a VM template creates",
@@ -306,10 +307,12 @@ public enum CLIHelp {
         Command(name: "credential rm", summary: "Delete a broker key", usage: ["credential rm NAME"], about: nil,
                 options: [], examples: ["koala credential rm openai-main"]),
         Command(
-            name: "policy templates", summary: "List the policy templates", usage: ["policy templates"],
-            about: "Each template is a reviewed policy for one service, with named groups of requests. "
-                + "Templates from koala template update are marked (downloaded).",
-            options: [json], examples: ["koala policy templates"]),
+            name: "policy templates", summary: "List the policy templates, or show one",
+            usage: ["policy templates [NAME]"],
+            about: "Each template is a reviewed policy for one service, with named groups of requests. Without "
+                + "NAME, a table; with NAME, its description, key, groups and how to use it. Templates from "
+                + "koala template update are marked (downloaded).",
+            options: [json], examples: ["koala policy templates", "koala policy templates openai"]),
         Command(
             name: "policy create", summary: "Create a broker policy from a template",
             usage: ["policy create NAME --template T [--model M]... [OPTIONS]"],

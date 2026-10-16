@@ -11,6 +11,7 @@ acceptance criteria from the evidence alone."""
 import base64
 import json
 import os
+import re
 import sys
 import time
 
@@ -113,7 +114,10 @@ check({"openai", "anthropic", "telegram", "slack", "discord"} <= set(templates),
 check({n: templates.get(n, {}).get("scheme") for n in ("telegram", "slack", "discord")}
       == {"telegram": "path", "slack": "bearer", "discord": "authorization"}, "the chat templates' schemes")
 listing = read("cases", "policy-templates.out")
-check("key in the URL path" in listing and "key in the Authorization header" in listing, "the listing names how keys go")
+# W16's table names them shortly (`URL path`, `Authorization`); B01B2's listing named them in full.
+check(("key in the URL path" in listing and "key in the Authorization header" in listing)
+      or (re.search(r"^telegram\s.*\sURL path\s", listing, re.M) and re.search(r"^discord\s.*\sAuthorization\s", listing, re.M)),
+      "the listing names how keys go")
 for name in ("tg", "tgodd", "slack", "slackapp", "discord"):
     reply = load(read("cases", f"policy-create-{name}.out"), {})
     check(ok(f"policy-create-{name}") and reply.get("credentialStored") is True and reply.get("loaded") is True,

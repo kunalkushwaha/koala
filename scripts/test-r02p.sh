@@ -66,6 +66,7 @@ kcase help-policy-create -- help policy create
 kcase install -- system install --root "$INSTALL" --json
 INSTALLED=1
 kcase policy-templates -- policy templates
+kcase policy-templates-json -- policy templates --json
 
 # --- connects: UDP bursts, then 30, 64 and 128 TCP connections at once.
 CONNECTS='

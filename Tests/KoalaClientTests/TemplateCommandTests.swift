@@ -57,6 +57,8 @@ private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments
         ["template", "inspect", "a", "b"],
         ["template", "inspect", "hermes", "--yes"],
         ["template", "inspect", "hermes", "--value-stdin"],
+        // W16
+        ["policy", "templates", "a", "b"],
         // W15
         ["template", "update", "extra"],
         ["template", "update", "--source"],
@@ -77,6 +79,9 @@ private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments
     let inspect = try parse(["template", "inspect", "./agent.json", "--set", "port=1", "--json"])
     #expect(inspect.verb == "template-inspect" && inspect.arguments == ["./agent.json"] && inspect.json
             && inspect.settings == [.init(name: "port", value: "1")])
+    // W16
+    #expect(try parse(["policy", "templates", "openai", "--json"]).arguments == ["openai"])
+    #expect(try parse(["policy", "templates"]).arguments.isEmpty)
     // W15
     let update = try parse(["template", "update"])
     #expect(update.verb == "template-update" && update.arguments.isEmpty && update.source == nil)

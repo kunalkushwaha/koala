@@ -34,8 +34,12 @@ check(ok("install"), "system install --root succeeded", read("cases", "install.e
 helptext = read("cases", "help-policy-create.out")
 check(ok("help-policy-create") and "https://api.mistral.ai" in helptext and "groq" not in helptext.lower(),
       "help: --origin gives Mistral, and Groq is gone", helptext[-400:])
-openai = next((line for line in read("cases", "policy-templates.out").splitlines() if line.startswith("openai")), "")
-check(ok("policy-templates") and "Mistral" in openai and "Groq" not in openai,
+try:
+    openai = next((t.get("description", "") for t in json.loads(read("cases", "policy-templates-json.out"))["templates"]
+                   if t.get("name") == "openai"), "")
+except (ValueError, KeyError, TypeError):
+    openai = ""
+check(ok("policy-templates") and ok("policy-templates-json") and "Mistral" in openai and "Groq" not in openai,
       "templates: openai's description names Mistral, not Groq", openai)
 
 # S01F: the linked modules, from NOTICE.

@@ -4,6 +4,7 @@
   validate_r02r.py EVIDENCE"""
 import json
 import os
+import re
 import sys
 
 E = sys.argv[1]
@@ -57,7 +58,9 @@ check(ok("template-update") and "updated the templates from https://raw.githubus
       "template update from the tap: serial 1, signed by koala-release-1, 7 the same as built-in",
       (updated + read("cases", "template-update.err"))[-400:])
 after = read("cases", "template-list-after-update.out")
-check(ok("template-list-after-update") and after.startswith("hermes v1:") and "(downloaded)" not in after,
+# W16 changed `template list` to tables; preview.9 printed `hermes v1: …`.
+hermes_v1 = after.startswith("hermes v1:") or re.search(r"^hermes\s+v1\s", after, re.M) is not None
+check(ok("template-list-after-update") and hermes_v1 and "(downloaded)" not in after,
       "after the update, hermes is still the built-in (same version)", after[:200])
 check(read("user-cache-before.txt").strip() == read("user-cache-after.txt").strip() == "absent",
       "the user's own template cache is untouched (absent before and after)")

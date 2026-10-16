@@ -784,8 +784,10 @@ public enum CLIArguments {
         case "policy-add", "policy-validate":
             // B01A2c: broker policies (JSON); the name comes from the file.
             try require(count == 0 && command.file != nil, "policy \(verb.dropFirst(7)) -f FILE")
-        case "policy-list", "policy-status", "policy-templates":
+        case "policy-list", "policy-status":
             try require(count == 0, "policy \(verb.dropFirst(7)) [--json]")
+        case "policy-templates":
+            try require(count <= 1, "policy templates [NAME] [--json]")
         case "policy-create":
             // B01B1: a policy rendered from a built-in template.
             try require(count == 1 && command.template != nil,

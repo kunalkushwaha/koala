@@ -60,20 +60,23 @@ extension Runner {
 
     // MARK: koala template list|inspect
 
-    /// `koala template list [--json]`
+    /// `koala template list [--json]`: the VM templates, then the policy
+    /// templates (W16).
     func templateList() -> Int32 {
         let templates = TemplateCatalog.current.vm.values.sorted { $0.template.name < $1.template.name }
+        let policies = TemplateCatalog.current.policy.values.sorted { $0.template.name < $1.template.name }
         if command.json {
+            // W16: `templates` stays the VM templates; `policyTemplates` is added.
             emit(jsonText(["templates": templates.map { template, downloaded in
                 ["name": template.name, "version": template.version, "description": template.description,
                  "source": downloaded ? "downloaded" : "built-in"]
-            }]))
+            }, "policyTemplates": policies.map { Self.policyTemplateJSON($0.template, downloaded: $0.downloaded) }]))
             return 0
         }
-        for (template, downloaded) in templates {
-            emit("\(TerminalText.escape(template.name)) v\(template.version)\(downloaded ? " (downloaded)" : ""): "
-                 + TerminalText.escape(template.description))
-        }
+        TemplateListing.templateList(
+            vm: templates.map { .init(name: $0.template.name, version: $0.template.version, downloaded: $0.downloaded,
+                                      description: $0.template.description) },
+            policy: policies.map { Self.policyTemplateRow($0.template, downloaded: $0.downloaded) }).forEach(emit)
         return 0
     }
 

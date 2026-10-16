@@ -24,7 +24,8 @@ private func parse(_ line: String) throws -> ParsedCommand {
 }
 
 @Test func policyTemplateCommandsRefuseMisuse() {
-    for bad in ["policy templates extra", "policy create p", "policy create --template openai",
+    // W16: `policy templates NAME` shows one template; two names are still misuse.
+    for bad in ["policy templates a b", "policy create p", "policy create --template openai",
                 "policy create p q --template openai", "policy create .p --template openai",
                 "policy create p --template openai --credential a/b",
                 "policy create p --template openai --print --value-stdin",

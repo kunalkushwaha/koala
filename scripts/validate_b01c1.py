@@ -13,6 +13,7 @@ the acceptance criteria from the evidence alone."""
 import base64
 import json
 import os
+import re
 import sys
 import time
 
@@ -123,7 +124,10 @@ WRITE_PERMISSIONS = dict(READ_PERMISSIONS, issues="write")
 templates = {t.get("name"): t for t in load(read("cases", "policy-templates-json.out"), {}).get("templates", [])}
 check(templates.get("github", {}).get("scheme") == "github-app" and templates["github"].get("defaultGroups") == ["read"],
       "policy templates lists github (github-app, read by default)")
-check("a GitHub App key, sent as 1-hour tokens it mints" in read("cases", "policy-templates.out"), "the listing says how")
+# W16's table says `GitHub App`; B01C1's listing said it in full.
+listing = read("cases", "policy-templates.out")
+check("a GitHub App key, sent as 1-hour tokens it mints" in listing or re.search(r"^github\s.*\sGitHub App\s", listing, re.M),
+      "the listing says how")
 check(case("policy-create-no-app")[0] == "1" and "needs --app-id and --installation-id" in case("policy-create-no-app")[1],
       "the github template refuses to render without --app-id and --installation-id")
 check(read("key-pkcs1-header.txt").strip() == "-----BEGIN RSA PRIVATE KEY-----"

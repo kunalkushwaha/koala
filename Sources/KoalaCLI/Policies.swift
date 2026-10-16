@@ -59,31 +59,40 @@ extension Runner {
         return 0
     }
 
-    /// B01B1: `koala policy templates`, the templates compiled into this
-    /// koala, or downloaded and newer (W15).
+    /// B01B1: `koala policy templates [NAME]`, the templates compiled into
+    /// this koala, or downloaded and newer (W15): a table, or one template's
+    /// details (W16).
     func policyTemplates() -> Int32 {
         let templates = TemplateCatalog.current.policy.values.sorted { $0.template.name < $1.template.name }
-        if command.json {
-            emit(jsonText(["templates": templates.map { template, downloaded -> [String: Any] in
-                ["name": template.name, "version": template.version, "description": template.description,
-                 "source": downloaded ? "downloaded" : "built-in",
-                 "scheme": template.scheme, "origin": template.defaultOrigin, "groups": template.groups,
-                 "defaultGroups": template.defaultGroups, "modelField": template.modelField ?? NSNull()]
-            }]))
+        if let name = command.arguments.first {
+            guard let (template, downloaded) = TemplateCatalog.current.policy[name] else {
+                say("koala: no template \(TerminalText.escape(name)); see koala policy templates")
+                return 1
+            }
+            if command.json { emit(jsonText(Self.policyTemplateJSON(template, downloaded: downloaded))); return 0 }
+            TemplateListing.policyDetails(Self.policyTemplateRow(template, downloaded: downloaded)).forEach(emit)
             return 0
         }
-        for (template, downloaded) in templates {
-            emit("\(template.name) v\(template.version)\(downloaded ? " (downloaded)" : ""): \(template.description)")
-            let key = ["none": "no key", "bearer": "key as a bearer token", "header": "key in a header",
-                       "basic": "key as basic authentication", "query": "key in the query",
-                       "path": "key in the URL path", "authorization": "key in the Authorization header",
-                       "github-app": "a GitHub App key, sent as 1-hour tokens it mints"]
-            emit("  origin \(template.defaultOrigin), \(key[template.scheme] ?? "key as \(template.scheme)")"
-                 + (template.modelField.map { ", --model pins the \"\($0)\" field" } ?? ""))
-            emit("  groups: " + template.groups.map { template.defaultGroups.contains($0) ? $0 + " (default)" : $0 }
-                .joined(separator: ", "))
+        if command.json {
+            emit(jsonText(["templates": templates.map { Self.policyTemplateJSON($0.template, downloaded: $0.downloaded) }]))
+            return 0
         }
+        TemplateListing.policyTable(templates.map { Self.policyTemplateRow($0.template, downloaded: $0.downloaded) })
+            .forEach(emit)
         return 0
+    }
+
+    static func policyTemplateJSON(_ template: PolicyTemplate, downloaded: Bool) -> [String: Any] {
+        ["name": template.name, "version": template.version, "description": template.description,
+         "source": downloaded ? "downloaded" : "built-in",
+         "scheme": template.scheme, "origin": template.defaultOrigin, "groups": template.groups,
+         "defaultGroups": template.defaultGroups, "modelField": template.modelField ?? NSNull()]
+    }
+
+    static func policyTemplateRow(_ template: PolicyTemplate, downloaded: Bool) -> TemplateListing.PolicyRow {
+        .init(name: template.name, version: template.version, downloaded: downloaded, description: template.description,
+              origin: template.defaultOrigin, scheme: template.scheme, groups: template.groups,
+              defaultGroups: template.defaultGroups, modelField: template.modelField)
     }
 
     /// B01B1: `koala policy create NAME --template T …`. Renders locally (bad

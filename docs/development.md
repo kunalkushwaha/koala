@@ -29,6 +29,7 @@ Status: Design | Implement | Test | Verify | Review | Complete | Blocked
 ## Verify
 - Each acceptance criterion mapped to evidence
 - Actual behavior/artifact inspection and remaining limitations
+- For CLI output, the real binary's text, read as a user would ([AGENTS.md](../AGENTS.md#human-readable-cli-output))
 
 ## Review
 - Reviewer identity or explicitly labelled self-review

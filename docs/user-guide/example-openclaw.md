@@ -7,9 +7,6 @@
 > (`ghcr.io/openclaw/openclaw:latest`, OpenClaw 2026.10.4). It has not been
 > run on Koala. Expect to adjust it: see
 > [What may need changing](#what-may-need-changing).
->
-> **Not in 0.1.0-preview.8.** It uses [VM templates](templates.md), which
-> come with the next release.
 
 [OpenClaw](https://openclaw.ai) is a personal AI assistant. Its gateway
 connects a model to chat apps and runs tools. This page runs the gateway
@@ -30,21 +27,34 @@ its image:
 - **The image** is `ghcr.io/openclaw/openclaw`, for `linux/arm64` too. It
   runs OpenClaw as the user `node` (uid 1000), from `/app`.
 - **Everything it keeps** is in `/home/node/.openclaw`: its configuration
-  (`openclaw.json`), sessions, memory, installed skills and credentials. It
-  must persist as a directory, so it goes on a volume. A new volume may not
-  be writable by `node`, so the VM starts as root, gives that directory to
-  `node`, then runs OpenClaw's own entrypoint as `node`.
+  (`openclaw.json`), sessions, memory, installed skills and credentials.
+  - It must persist as a directory, so it goes on a volume.
+  - A new volume may not be writable by `node`. So the VM starts as root,
+    gives that directory to `node`, then runs OpenClaw's own entrypoint as
+    `node`.
 - **The gateway refuses to start** until its configuration sets
-  `gateway.mode` to `local`. To be reached through a published port, it
-  must listen on the VM's network (`--bind lan`), and then it requires a
-  token. The template writes a first `openclaw.json` if there is none, as
-  OpenClaw's Kubernetes example does, and passes the token from a Koala
-  [secret](secrets.md) as `OPENCLAW_GATEWAY_TOKEN`.
+  `gateway.mode` to `local`.
+  - To be reached through a published port, it must listen on the VM's
+    network (`--bind lan`), and then it requires a token.
+  - The VM writes a first `openclaw.json` from your file if there is none,
+    as OpenClaw's Kubernetes example does.
+  - The token comes from a Koala [secret](secrets.md), as
+    `OPENCLAW_GATEWAY_TOKEN`.
 - **The model** is reached as a
   [custom provider](https://docs.openclaw.ai/concepts/model-providers/custom-providers):
   an OpenAI-compatible `baseUrl`, here the broker.
 
-## 1. Make a gateway token
+## 1. Store the model key on your Mac
+
+```sh
+koala policy create claw-openai --template openai --model gpt-4.1-mini
+```
+
+It asks for your model provider's API key, which stays on your Mac. For
+another OpenAI-compatible provider, add `--origin`, as on the
+[Hermes page](example-hermes.md#store-the-model-key-on-your-mac).
+
+## 2. Make a gateway token
 
 The Control UI asks for this token. Koala gives it to the VM, and never
 shows it again, so keep a copy, for example in your password manager:
@@ -55,93 +65,68 @@ echo "$TOKEN"
 printf '%s' "$TOKEN" | koala secret set claw-gateway-token --value-stdin
 ```
 
-The template expects the secret `VM-gateway-token`, here for a VM named
-`claw`.
+## 3. Write OpenClaw's first configuration
 
-## 2. Save the template
-
-Save this as `openclaw.json`:
+Save this as `openclaw-config.json`. It is OpenClaw's own configuration,
+not Koala's:
 
 ```json
-{"format": 1, "name": "openclaw", "version": 1,
- "description": "The OpenClaw gateway, with its model key on your Mac and no internet (not tested on Koala)",
- "parameters": {
-   "model": {"description": "The model's name at your provider", "default": "gpt-4.1-mini"},
-   "origin": {"description": "Your provider, if not OpenAI: one with the same API under /v1",
-              "default": "https://api.openai.com"},
-   "credential": {"description": "The stored key to use; koala asks for it if it is missing",
-                  "default": "{{vm}}-openai"},
-   "token-secret": {"description": "The Koala secret with the gateway's token", "default": "{{vm}}-gateway-token"},
-   "image": {"description": "The OpenClaw image", "default": "ghcr.io/openclaw/openclaw:latest"},
-   "port": {"description": "The port on your Mac for the Control UI", "type": "integer", "default": 18789}},
- "policies": [{"name": "{{vm}}-openai", "template": "openai", "credential": "{{credential}}",
-               "origin": "{{origin}}", "models": ["{{model}}"]}],
- "volumes": [{"name": "{{vm}}-state", "size": "4GiB"}],
- "vm": {"mode": "service", "profile": "lean",
-        "image": {"kind": "oci", "reference": "{{image}}", "platform": "linux/arm64"},
-        "resources": {"vcpus": 2, "memoryMiB": 2048, "diskMiB": 8192},
-        "process": {"user": "root", "workingDirectory": "/app", "entrypoint": ["/bin/sh"],
-                    "arguments": ["-c", "set -e; chown node:node /home/node/.openclaw; [ -s \"$OPENCLAW_CONFIG_PATH\" ] || setpriv --reuid=node --regid=node --init-groups -- node -e 'require(\"fs\").writeFileSync(process.env.OPENCLAW_CONFIG_PATH, process.env.KOALA_OPENCLAW_CONFIG + \"\\n\")'; exec setpriv --reuid=node --regid=node --init-groups -- tini -s -- node /app/docker-entrypoint.mjs node dist/index.js gateway --bind lan --port 18789"],
-                    "environment": {
-                      "HOME": "/home/node",
-                      "OPENCLAW_STATE_DIR": "/home/node/.openclaw",
-                      "OPENCLAW_CONFIG_PATH": "/home/node/.openclaw/openclaw.json",
-                      "OPENCLAW_DISABLE_BONJOUR": "1",
-                      "KOALA_OPENCLAW_CONFIG": "{\"gateway\": {\"mode\": \"local\", \"bind\": \"lan\", \"port\": 18789, \"auth\": {\"mode\": \"token\"}, \"controlUi\": {\"allowedOrigins\": [\"http://127.0.0.1:{{port}}\", \"http://localhost:{{port}}\"]}}, \"models\": {\"mode\": \"merge\", \"providers\": {\"koala\": {\"baseUrl\": \"http://openai.broker.koala.internal/v1\", \"apiKey\": \"koala-brokered\", \"api\": \"openai-completions\", \"models\": [{\"id\": \"{{model}}\", \"name\": \"{{model}}\", \"input\": [\"text\"], \"contextWindow\": 128000, \"maxTokens\": 8192}]}}}, \"agents\": {\"defaults\": {\"model\": {\"primary\": \"koala/{{model}}\"}}}}"}},
-        "network": {"internet": false,
-                    "allow": [{"kind": "broker", "name": "openai", "policy": "{{vm}}-openai"}],
-                    "publish": [{"protocol": "tcp", "hostAddress": "127.0.0.1", "hostPort": "{{port}}",
-                                 "guestPort": 18789}]},
-        "volumes": [{"name": "{{vm}}-state", "destination": "/home/node/.openclaw", "readOnly": false}],
-        "secrets": [{"name": "{{token-secret}}", "mode": "environment", "variable": "OPENCLAW_GATEWAY_TOKEN"}]},
- "setup": {"ready": {"command": ["node", "-e", "fetch('http://127.0.0.1:18789/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"],
-                     "timeoutSeconds": 600}},
- "notes": ["The Control UI: http://127.0.0.1:{{port}} (sign in with your gateway token)",
-           "Approve your browser: koala exec --user node {{vm}} -- openclaw devices list, then devices approve ID",
-           "The gateway's output: koala logs {{vm}}",
-           "This template is not tested on Koala; see the OpenClaw example in the Koala user guide if a step fails."]}
+{"gateway": {"mode": "local", "bind": "lan", "port": 18789, "auth": {"mode": "token"},
+             "controlUi": {"allowedOrigins": ["http://127.0.0.1:18789", "http://localhost:18789"]}},
+ "models": {"mode": "merge",
+            "providers": {"koala": {"baseUrl": "http://openai.broker.koala.internal/v1",
+                                    "apiKey": "koala-brokered", "api": "openai-completions",
+                                    "models": [{"id": "gpt-4.1-mini", "name": "gpt-4.1-mini", "input": ["text"],
+                                                "contextWindow": 128000, "maxTokens": 8192}]}}},
+ "agents": {"defaults": {"model": {"primary": "koala/gpt-4.1-mini"}}}}
 ```
 
-The first `openclaw.json` the VM writes, shown readably:
-
-```json5
-{gateway: {mode: "local", bind: "lan", port: 18789, auth: {mode: "token"},
-           controlUi: {allowedOrigins: ["http://127.0.0.1:18789", "http://localhost:18789"]}},
- models: {mode: "merge",
-          providers: {koala: {baseUrl: "http://openai.broker.koala.internal/v1", apiKey: "koala-brokered",
-                              api: "openai-completions",
-                              models: [{id: "gpt-4.1-mini", name: "gpt-4.1-mini", input: ["text"],
-                                        contextWindow: 128000, maxTokens: 8192}]}}},
- agents: {defaults: {model: {primary: "koala/gpt-4.1-mini"}}}}
-```
-
+- **The model** is the one the policy allows. For another model, change
+  `id`, `name` and `primary`, and the model's limits (`contextWindow` and
+  `maxTokens`).
 - **`koala-brokered`** is a placeholder, not a key: the broker replaces it.
 - **The token** is not in the file: `auth.mode: "token"` uses
   `OPENCLAW_GATEWAY_TOKEN`.
-- **Once written,** the file is OpenClaw's: later starts leave it as it is,
-  and OpenClaw's own commands change it.
+- **`allowedOrigins`** names the address of the Control UI on your Mac. If
+  you publish another port than 18789, change it here too.
 
-## 3. Create the VM
+The VM copies this into `openclaw.json` on its first start only. After
+that, the file is OpenClaw's, and OpenClaw's own commands change it.
 
-See what the template makes, then make it:
+## 4. Create the VM
 
 ```sh
-koala template inspect ./openclaw.json
-koala create claw --template ./openclaw.json --set model=gpt-4.1-mini
+koala volume create claw-state --size 4GiB --wait
+koala create claw --image ghcr.io/openclaw/openclaw:latest --mode service \
+  --cpus 2 --memory 2048 --disk 8192 --user root --workdir /app --entrypoint /bin/sh \
+  --env HOME=/home/node --env OPENCLAW_STATE_DIR=/home/node/.openclaw \
+  --env OPENCLAW_CONFIG_PATH=/home/node/.openclaw/openclaw.json --env OPENCLAW_DISABLE_BONJOUR=1 \
+  --env "KOALA_OPENCLAW_CONFIG=$(cat openclaw-config.json)" \
+  --no-internet --broker openai=claw-openai --publish 18789:18789 \
+  --volume claw-state:/home/node/.openclaw --secret-env claw-gateway-token=OPENCLAW_GATEWAY_TOKEN \
+  --wait -- -c 'set -e; chown node:node /home/node/.openclaw; if [ ! -s "$OPENCLAW_CONFIG_PATH" ]; then printf "%s\n" "$KOALA_OPENCLAW_CONFIG" > "$OPENCLAW_CONFIG_PATH"; chown node:node "$OPENCLAW_CONFIG_PATH"; chmod 600 "$OPENCLAW_CONFIG_PATH"; fi; exec setpriv --reuid=node --regid=node --init-groups -- tini -s -- node /app/docker-entrypoint.mjs node dist/index.js gateway --bind lan --port 18789'
+koala start claw --wait
 ```
 
-- **It shows the plan and asks** before it changes anything. It asks for
-  your model provider's API key, which stays on your Mac.
-- **It creates and starts the VM,** then waits until the gateway's
-  `/healthz` answers. The first start downloads the image, about 1.3 GB.
-- **The VM reaches** only the broker grant: not the internet, your Mac or
-  your LAN. The plan lists all of this.
-- **Another model or OpenAI-compatible provider:** use `--set model=…` and
-  `--set origin=…`, as for [Hermes](example-hermes.md).
+- **`koala create` prints what the VM can reach** before it creates it:
+  only the broker grant, the published port, the volume and the secret.
+  Not the internet, your Mac or your LAN.
+- **The command after `--`** runs as root:
+  1. It gives the volume to `node`.
+  2. It writes the first `openclaw.json` from your file.
+  3. As `node`, it runs OpenClaw's own entrypoint with the gateway on the
+     VM's network.
+- **The first start downloads the image,** about 1.3 GB.
 
-## 4. Open the Control UI
+Check the gateway from your Mac:
 
-Open `http://127.0.0.1:18789` and sign in with the token from step 1.
+```sh
+curl -s http://127.0.0.1:18789/healthz
+```
+
+## 5. Open the Control UI
+
+Open `http://127.0.0.1:18789` and sign in with the token from step 2.
 
 OpenClaw treats a browser that arrives through a published port as remote,
 so it asks for the device to be approved. Approve it from the VM:
@@ -182,14 +167,13 @@ need work, and where to look:
 | --- | --- |
 | The start: `setpriv`, `tini` and `/app/docker-entrypoint.mjs`, from the image as documented | `koala logs claw`. If the gateway exits at once, the VM stops; `koala inspect claw` says why. |
 | The volume's owner | If OpenClaw can't write `/home/node/.openclaw`, check with `koala exec claw -- ls -ld /home/node/.openclaw`. |
-| The configuration keys, from OpenClaw's configuration reference for 2026.10 | `koala logs claw` shows OpenClaw's own errors. An invalid configuration exits with code 78. |
+| The configuration keys, from OpenClaw's configuration reference for 2026.10 | `koala logs claw` shows OpenClaw's own errors. An invalid configuration exits with code 78. To start again from your file, remove the VM and the volume, and recreate them. |
 | Requests to the model | The `openai` policy allows chat completions and the model list for the one model. If OpenClaw asks for more, the broker refuses with `"source":"koala-broker"`. `koala policy status` shows the counts, and `koala policy inspect claw-openai` what is allowed. |
 | The devices commands | They may need the gateway token: add `--token TOKEN`. |
-| The model entry's `contextWindow` and `maxTokens` | They are the model's limits, written for `gpt-4.1-mini`; change them for another model. |
-| `ready` | It uses Node's `fetch` inside the VM. If OpenClaw is slow to start, raise `timeoutSeconds`. |
 
-If you get it working, the changes you needed are worth reporting, so that
-a tested template can follow.
+If you get it working, the changes you needed are worth reporting. They
+let a tested built-in template follow, so that OpenClaw becomes `koala
+create claw --template openclaw`, as [Hermes](templates.md) is.
 
 ## Keys and what the agent can reach
 

@@ -247,3 +247,26 @@ private func object(_ data: Data) throws -> [String: Any] {
     #expect(rendered.policies.map(\.name) == ["my-agent-openai"] && rendered.volumes.map(\.name) == ["my-agent-data"])
     #expect(rendered.notes == ["It listens on http://127.0.0.1:9000"])
 }
+
+/// D09: the OpenClaw page's template file (not run on Koala) must at least
+/// be a valid template whose seeded configuration is valid JSON.
+@Test func theOpenClawPagesTemplateParsesAndRenders() throws {
+    let page = try String(contentsOf: root.appendingPathComponent("docs/user-guide/example-openclaw.md"), encoding: .utf8)
+    let block = try #require(page.components(separatedBy: "```json\n").dropFirst().first?.components(separatedBy: "\n```").first)
+    let template = try VMTemplate.parse(Data(block.utf8))
+    let rendered = try template.render(vm: "claw", settings: [("model", "gpt-4.1-mini"), ("port", "18790")], source: "file")
+    let spec = try object(rendered.spec)
+    let process = try #require(spec["process"] as? [String: Any])
+    let environment = try #require(process["environment"] as? [String: String])
+    let seeded = try object(Data(try #require(environment["KOALA_OPENCLAW_CONFIG"]).utf8))
+    let gateway = try #require(seeded["gateway"] as? [String: Any])
+    #expect(gateway["mode"] as? String == "local" && gateway["bind"] as? String == "lan")
+    #expect((gateway["controlUi"] as? [String: Any])?["allowedOrigins"] as? [String]
+            == ["http://127.0.0.1:18790", "http://localhost:18790"])
+    #expect(((seeded["agents"] as? [String: Any])?["defaults"] as? [String: Any]).flatMap { $0["model"] as? [String: Any] }?["primary"]
+            as? String == "koala/gpt-4.1-mini")
+    #expect((spec["secrets"] as? [[String: Any]])?.first?["name"] as? String == "claw-gateway-token")
+    #expect((spec["volumes"] as? [[String: Any]])?.first?["destination"] as? String == "/home/node/.openclaw")
+    #expect(rendered.policies.map(\.name) == ["claw-openai"] && rendered.volumes.map(\.name) == ["claw-state"])
+    #expect(rendered.setup?.ready?.arguments.first == "node" && rendered.setup?.commands == [])
+}

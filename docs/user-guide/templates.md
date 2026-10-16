@@ -20,7 +20,9 @@ koala create hermes --template hermes   # make it
 ```
 
 The built-in template is `hermes`, the [Hermes agent](example-hermes.md).
-You can also [write your own](#your-own-templates).
+You can also [write your own](#your-own-templates). The
+[OpenClaw example](example-openclaw.md) is a template file, written from
+OpenClaw's documentation and not tested on Koala.
 
 ## What `koala create --template` does
 

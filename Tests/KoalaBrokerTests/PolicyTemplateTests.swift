@@ -292,3 +292,21 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
                                                tlsPin: request.tlsPin, groups: request.groups, models: request.models))
     #expect(fromTemplate == (try openai.render(.init(name: "hermes-openai", models: ["gpt-4.1-mini"]))))
 }
+
+// W14, D09: the guide's template files' policies render too.
+@Test func theGuidesTemplateFilesPoliciesRender() throws {
+    let guide = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("docs/user-guide")
+    for (page, settings) in [("templates.md", [("port", "9000")]), ("example-openclaw.md", [("model", "gpt-4.1-mini")])] {
+        let text = try String(contentsOf: guide.appendingPathComponent(page), encoding: .utf8)
+        let block = try #require(text.components(separatedBy: "```json\n").dropFirst().first?.components(separatedBy: "\n```").first)
+        let rendered = try VMTemplate.parse(Data(block.utf8)).render(vm: "agent", settings: settings, source: "file")
+        #expect(!rendered.policies.isEmpty, "\(page)")
+        for request in rendered.policies {
+            let template = try #require(PolicyTemplate.builtIn[request.template])
+            _ = try BrokerPolicy.parse(try template.render(.init(
+                name: request.name, credential: request.credential, origin: request.origin, tlsPin: request.tlsPin,
+                groups: request.groups, models: request.models)))
+        }
+    }
+}

@@ -199,6 +199,12 @@ public protocol WorkerExecutionCommunicating: Sendable {
         _ handle: ManagedWorkerHandle, executionID: String,
         kind: WorkerExecutionKind, requestDigest: String
     ) async throws -> WorkerExecutionStatus
+    /// C14: a query for an execution the worker has; for one it never
+    /// received, a fence that records it as never started.
+    func abandon(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus
 }
 
 public extension WorkerExecutionCommunicating {
@@ -207,6 +213,13 @@ public extension WorkerExecutionCommunicating {
         kind: WorkerExecutionKind, requestDigest: String
     ) async throws -> WorkerExecutionStatus {
         throw ManagerError.control("execution cancellation unavailable")
+    }
+
+    func abandon(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        throw ManagerError.control("execution abandonment unavailable")
     }
 }
 

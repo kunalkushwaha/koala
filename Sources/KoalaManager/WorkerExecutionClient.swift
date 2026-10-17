@@ -37,6 +37,15 @@ public struct UnixWorkerExecutionClient: WorkerExecutionCommunicating, Sendable 
             receiveTimeoutSeconds: Self.cancelReceiveTimeoutSeconds)
     }
 
+    public func abandon(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        try await request(
+            operation: "execution-abandon", handle: handle, executionID: executionID,
+            kind: kind, requestDigest: requestDigest, spec: nil)
+    }
+
     /// Grace (2 s) + kill observation (up to 5 s) + guest RPC margin.
     public static let cancelReceiveTimeoutSeconds = 20
 

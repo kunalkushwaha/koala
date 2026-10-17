@@ -221,7 +221,7 @@ private actor ImmediateStreamingBackend: GuestExecutionBackend {
     try await withThrowingTaskGroup(of: WorkerExecutionStatus.self) { group in
         for _ in 0..<16 {
             group.addTask {
-                try await engine.cancel(executionID: id, requestDigest: digest)
+                try await engine.cancel(executionID: id, kind: .exec, requestDigest: digest)
             }
         }
         for try await result in group {
@@ -515,4 +515,207 @@ private func executionJournal(_ name: String) throws -> (URL, WorkerJournal) {
     let recovered = try WorkerExecutionEngine(journal: journal, backend: ExecutionBackendProbe())
     let replay = try await recovered.start(executionID: id, kind: .exec, requestDigest: try spec.digest(), spec: spec)
     #expect(replay.state == .failed && replay.reason == .startFailed && replay.startErrno == nil)
+}
+
+// MARK: C14: an execution the worker never received
+
+private func reopened(_ root: URL) throws -> WorkerJournal {
+    try WorkerJournal(
+        url: root.appendingPathComponent("events.jsonl"),
+        runID: "run-execution", workerID: "worker-execution")
+}
+
+@Test func abandonFencesAnExecutionNeverReceivedAndALateStartIsRefused() async throws {
+    let (root, journal) = try executionJournal("abandon-fence")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backend = ExecutionBackendProbe()
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/echo", "late"])
+    let digest = try spec.digest()
+
+    let fenced = try await engine.abandon(executionID: id, kind: .exec, requestDigest: digest)
+    #expect(fenced.state == .failed && fenced.reason == .startFailed)
+    #expect(fenced.exitCode == nil && fenced.signal == nil && fenced.observedAt != nil)
+    let record = try #require(journal.records.last)
+    #expect(record.kind == "execution-abandoned")
+    #expect(record.payload == [
+        "executionId": id, "requestDigest": digest, "kind": "exec",
+        "reason": "start_failed", "observedAt": fenced.observedAt!,
+    ])
+
+    // The start that arrives later is answered, and nothing starts.
+    let late = try await engine.start(executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    #expect(late.state == .failed && late.reason == .startFailed && late.observedAt == fenced.observedAt)
+    #expect(try await engine.query(executionID: id, requestDigest: digest).state == .failed)
+    #expect(await backend.counts() == (0, 0))
+
+    // Across a worker restart, too: the journal holds the fence, never an intent.
+    let recoveredBackend = ExecutionBackendProbe()
+    let recovered = try WorkerExecutionEngine(journal: try reopened(root), backend: recoveredBackend)
+    let afterRestart = try await recovered.start(
+        executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    #expect(afterRestart.state == .failed && afterRestart.reason == .startFailed)
+    #expect(await recoveredBackend.counts() == (0, 0))
+    #expect(!journal.records.contains { $0.kind == "execution-intent" })
+
+    // A different request under the same ID is refused, as for a start.
+    let other = WorkerExecutionSpec(argv: ["/bin/echo", "other"])
+    await #expect(throws: WorkerError.self) {
+        try await engine.start(executionID: id, kind: .exec, requestDigest: try other.digest(), spec: other)
+    }
+    await #expect(throws: WorkerError.self) {
+        try await engine.abandon(executionID: id, kind: .primary, requestDigest: digest)
+    }
+}
+
+@Test func abandonOfAReceivedExecutionIsAQueryAndChangesNothing() async throws {
+    let cases: [(GuestExecutionObservation, WorkerExecutionState)] = [
+        (.unknown, .pending),
+        (.running(observedAt: "2027-01-01T00:00:01.000Z"), .running),
+        (.exited(code: 3, observedAt: "2027-01-01T00:00:02.000Z"), .completed),
+    ]
+    for (observation, expected) in cases {
+        let (root, journal) = try executionJournal("abandon-known")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = ExecutionBackendProbe(start: observation, query: observation)
+        let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+        let id = UUID().uuidString.lowercased()
+        let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+        let digest = try spec.digest()
+        _ = try await engine.start(executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+        let before = journal.records.count
+        let answer = try await engine.abandon(executionID: id, kind: .exec, requestDigest: digest)
+        #expect(answer.state == expected, "\(observation)")
+        #expect(answer.reason != .startFailed)
+        #expect(!journal.records.contains { $0.kind == "execution-abandoned" })
+        #expect(journal.records.count == before)
+        #expect(await backend.counts().0 == 1)
+        // A conflicting identity is refused, never fenced.
+        await #expect(throws: WorkerError.self) {
+            try await engine.abandon(executionID: id, kind: .exec, requestDigest: String(repeating: "0", count: 64))
+        }
+    }
+}
+
+@Test func cancelOfAnExecutionNeverReceivedFencesItWithoutAskingTheGuest() async throws {
+    let (root, journal) = try executionJournal("cancel-fence")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backend = ExecutionBackendProbe()
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/sleep", "100"])
+    let digest = try spec.digest()
+    let cancelled = try await engine.cancel(executionID: id, kind: .exec, requestDigest: digest)
+    #expect(cancelled.state == .failed && cancelled.reason == .cancelled)
+    #expect(await backend.cancellationCount() == 0)
+    #expect(journal.records.last?.payload["reason"] == "cancelled")
+    let late = try await engine.start(executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    #expect(late.state == .failed && late.reason == .cancelled)
+    #expect(await backend.counts().0 == 0)
+    let recovered = try WorkerExecutionEngine(journal: try reopened(root), backend: ExecutionBackendProbe())
+    #expect(try await recovered.query(executionID: id, requestDigest: digest).reason == .cancelled)
+}
+
+/// Exactly one of a start and an abandon of the same ID wins, however they
+/// interleave. Launched in a random order; with a stream hub, a start
+/// suspends while it registers, and an abandon can fence it there.
+@Test func abandonRacingAStartNeverBothStartsAndFences() async throws {
+    for withHub in [false, true] {
+        let (root, journal) = try executionJournal("abandon-race")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = withHub ? try ExecutionStreamHub(runID: "run-execution") : nil
+        let backend = ExecutionBackendProbe(start: .exited(code: 0, observedAt: "2027-01-01T00:00:01.000Z"))
+        let engine = try WorkerExecutionEngine(journal: journal, backend: backend, streamHub: hub)
+        let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+        let digest = try spec.digest()
+        var started = 0
+        var fencedFirst = 0
+        var fencedWhileRegistering = 0
+        for _ in 0..<150 {
+            let id = UUID().uuidString.lowercased()
+            let abandonFirst = Bool.random()
+            let (startAnswer, abandonAnswer) = try await withThrowingTaskGroup(
+                of: (Bool, WorkerExecutionStatus).self
+            ) { group in
+                let launches: [Bool] = abandonFirst ? [false, true] : [true, false]
+                for isStart in launches {
+                    group.addTask {
+                        isStart
+                            ? (true, try await engine.start(
+                                executionID: id, kind: .exec, requestDigest: digest, spec: spec))
+                            : (false, try await engine.abandon(
+                                executionID: id, kind: .exec, requestDigest: digest))
+                    }
+                }
+                var answers: [Bool: WorkerExecutionStatus] = [:]
+                for try await (isStart, answer) in group { answers[isStart] = answer }
+                return (answers[true]!, answers[false]!)
+            }
+            let intents = journal.records.filter { $0.kind == "execution-intent" && $0.payload["executionId"] == id }
+            let fences = journal.records.filter { $0.kind == "execution-abandoned" && $0.payload["executionId"] == id }
+            #expect(intents.count + fences.count == 1, "\(id): \(intents.count) intents, \(fences.count) fences")
+            if fences.isEmpty {
+                started += 1
+                #expect(startAnswer.state == .completed && abandonAnswer.reason != .startFailed)
+                continue
+            }
+            #expect(startAnswer.state == .failed && startAnswer.reason == .startFailed)
+            #expect(abandonAnswer == startAnswer)
+            // A stream the start registered before it lost ends with the result.
+            if let hub, (try? await hub.snapshot(executionID: id)) != nil {
+                fencedWhileRegistering += 1
+                let attachment = try await hub.attach(
+                    executionID: id, expectedRunID: "run-execution", afterSequence: nil, wantsWrite: false)
+                let events = try await hub.pull(subscriberID: attachment.subscriberID)
+                _ = await hub.detach(subscriberID: attachment.subscriberID)
+                #expect(events.contains(.result(startAnswer)))
+            } else {
+                fencedFirst += 1
+            }
+        }
+        #expect(await backend.counts().0 == started)
+        #expect(started + fencedFirst + fencedWhileRegistering == 150)
+        // Each path was taken. Without a hub, a start that runs first can't
+        // be overtaken; with one, it can be while it registers.
+        if withHub {
+            #expect(fencedWhileRegistering > 0, "started \(started), fenced first \(fencedFirst)")
+        } else {
+            #expect(started > 0 && fencedFirst > 0, "started \(started), fenced first \(fencedFirst)")
+        }
+        // The journal recovers: no ID has both records.
+        _ = try WorkerExecutionEngine(journal: try reopened(root), backend: ExecutionBackendProbe())
+    }
+}
+
+@Test func theEndpointServesAbandonOnlyWithoutASpec() async throws {
+    let (root, journal) = try executionJournal("endpoint-abandon")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let engine = try WorkerExecutionEngine(journal: journal, backend: ExecutionBackendProbe())
+    let authenticator = try ReconnectAuthenticator(secret: Data(repeating: 0x3c, count: 32), runID: "run-execution")
+    let endpoint = WorkerExecutionEndpoint(
+        runID: "run-execution", workerInstanceID: "worker-execution",
+        engine: engine, authenticator: authenticator)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+    let digest = try spec.digest()
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    func request(_ spec: WorkerExecutionSpec?) -> (WorkerExecutionRequest, String) {
+        let nonce = ReconnectAuthenticator.makeNonce()
+        return (WorkerExecutionRequest(
+            operation: "execution-abandon", runId: "run-execution", executionId: id,
+            kind: .exec, requestDigest: digest, nonce: nonce,
+            proof: authenticator.executionProof(
+                operation: "execution-abandon", executionID: id,
+                kind: .exec, requestDigest: digest, nonce: nonce), spec: spec), nonce)
+    }
+    let (withSpec, _) = request(spec)
+    await #expect(throws: WorkerError.self) { try await endpoint.handle(encoder.encode(withSpec)) }
+    #expect(journal.records.isEmpty)
+    let (plain, nonce) = request(nil)
+    let response = try JSONDecoder().decode(
+        WorkerExecutionResponse.self, from: try await endpoint.handle(encoder.encode(plain)))
+    #expect(authenticator.verifyExecutionResponse(response, nonce: nonce))
+    #expect(response.status.state == .failed && response.status.reason == .startFailed)
+    #expect(response.protocolVersion == WorkerProtocolVersion(major: 1, minor: 2))
 }

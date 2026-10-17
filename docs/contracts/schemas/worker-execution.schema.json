@@ -21,7 +21,8 @@
           "enum": [
             "execution-start",
             "execution-query",
-            "execution-cancel"
+            "execution-cancel",
+            "execution-abandon"
           ]
         },
         "proof": {

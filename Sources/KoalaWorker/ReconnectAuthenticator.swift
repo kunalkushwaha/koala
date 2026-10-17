@@ -92,7 +92,9 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
         guard let proofBytes = Self.decodeHex(request.proof),
               request.schemaVersion == 1, request.type == "execution-request",
               request.runId == runID,
-              ["execution-start", "execution-query", "execution-cancel"].contains(request.operation),
+              [
+                "execution-start", "execution-query", "execution-cancel", "execution-abandon",
+              ].contains(request.operation),
               (request.operation == "execution-start") == (request.spec != nil),
               UUID(uuidString: request.executionId)?.uuidString.lowercased()
                 == request.executionId,

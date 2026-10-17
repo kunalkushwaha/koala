@@ -9,14 +9,16 @@ second VM, run, execution or job; every live worker belongs to a live run with
 its recorded PID and identity, and every live run has its worker; leases and
 reservations are held exactly while their run is live; the case settled in
 its allowed states with no TerminationUnknown; the store is intact; the
-control VM was untouched."""
+control VM was untouched. C14: an execution the crash kept from its worker
+fails as start_failed, an exec never stops its VM, and a job's command runs
+once, to exit 0."""
 import copy
 import glob
 import json
 import os
 import sys
 
-MANIFEST_POINTS = 20
+MANIFEST_CASES = 22
 KNOWN_GAPS = []
 
 
@@ -101,10 +103,23 @@ def case_checks(record, baseline):
         check(not any(w.get("runId") in case_runs for w in workers), "the stopped VM has no worker", str(workers))
     if scenario == "exec":
         view = record.get("execution") or {}
-        check((view.get("state") == "completed" and view.get("exitCode") == 0)
-              or (view.get("state") == "failed" and view.get("reason") == "lost"),
-              "the execution finished (exit 0, or lost with that reason)", str(view)[:200])
+        if point == "store.afterExecutionAcceptanceCommit":
+            # C14: accepted, and the crash came before it was sent.
+            check(view.get("state") == "failed" and view.get("reason") == "start_failed",
+                  "the execution the crash kept from its worker failed as start_failed", str(view)[:200])
+        else:
+            check((view.get("state") == "completed" and view.get("exitCode") == 0)
+                  or (view.get("state") == "failed" and view.get("reason") == "lost"),
+                  "the execution finished (exit 0, or lost with that reason)", str(view)[:200])
+        if view.get("reason") != "lost":
+            check(not view.get("vmStoppedForEnforcement") and case_vms
+                  and all(v.get("observed_state") == "Running" for v in case_vms),
+                  "the VM kept running (never stopped for the execution)",
+                  f"{view.get('vmStoppedForEnforcement')} {[(v['name'], v['observed_state']) for v in case_vms]}")
     if scenario in ("job", "cleanup"):
+        primaries = [e for e in store.get("executions", []) if e.get("kind") == "primary" and e.get("vm_id") in case_vm_ids]
+        check(len(primaries) == 1 and primaries[0].get("state") == "completed" and primaries[0].get("exit_code") == 0,
+              "the job's command ran once, and exited 0", str(primaries))
         check(record.get("vmGone"), "the job's VM was removed by its cleanup", str(record.get("vmGone")))
         disks = [d for d in store.get("disks", []) if d.get("vm_id") in case_vm_ids]
         check(all(d.get("state") == "deleted" and not d.get("fileExists") for d in disks),
@@ -158,7 +173,7 @@ def validate(evidence):
             continue
         for ok, label, detail in results:
             checks.append((ok, f"{record['index']:02d} {record['point']}: {label}", detail))
-    checks.append((len(cases) == MANIFEST_POINTS, f"all {MANIFEST_POINTS} manifest points ran", f"{len(cases)} ran"))
+    checks.append((len(cases) == MANIFEST_CASES, f"all {MANIFEST_CASES} manifest cases ran", f"{len(cases)} ran"))
     final = json.load(open(os.path.join(evidence, "final.json")))
     checks.append(((final.get("control") or {}).get("runId") == baseline.get("runId"),
                    "the control VM kept its run to the end", ""))
@@ -197,6 +212,20 @@ def self_test():
     }
     failures = []
     assert all(ok for ok, _, _ in case_checks(good, baseline)), [c for c in case_checks(good, baseline) if not c[0]]
+    # C14's outcomes pass: an undelivered exec, and a job whose command ran.
+    passing = {
+        "undelivered exec": lambda r: (
+            r.update(point="store.afterExecutionAcceptanceCommit", scenario="exec",
+                     execution={"state": "failed", "reason": "start_failed", "vmStoppedForEnforcement": False}),
+            r["marker"].update(point="store.afterExecutionAcceptanceCommit"),
+            r["store"].update(executions=[{"kind": "exec", "vm_id": "v1"}])),
+        "job": lambda r: (r.update(scenario="job", vmGone=True), r["store"].update(
+            executions=[{"kind": "primary", "vm_id": "v1", "state": "completed", "exit_code": 0}])),
+    }
+    for name, change in passing.items():
+        record = copy.deepcopy(good)
+        change(record)
+        assert all(ok for ok, _, _ in case_checks(record, baseline)), (name, [c for c in case_checks(record, baseline) if not c[0]])
 
     def mutate(name, change):
         record = copy.deepcopy(good)
@@ -220,11 +249,27 @@ def self_test():
     mutate("control worker replaced", lambda r: r["control"]["workers"][0].update(pid=11))
     mutate("TerminationUnknown left", lambda r: r["store"]["vms"][0].update(observed_state="TerminationUnknown"))
     mutate("retry answered with another operation", lambda r: r["replay"]["body"].update(operationId="op9"))
+    primary = {"kind": "primary", "vm_id": "v1", "state": "completed", "exit_code": 0}
     mutate("job disk left", lambda r: (r.update(scenario="cleanup", vmGone=True),
-                                       r["store"].update(disks=[{"vm_id": "v1", "state": "ready", "fileExists": True}])))
+                                       r["store"].update(executions=[dict(primary)],
+                                                         disks=[{"vm_id": "v1", "state": "ready", "fileExists": True}])))
+    mutate("job command never ran", lambda r: (r.update(scenario="job", vmGone=True), r["store"].update(
+        executions=[dict(primary, state="failed", exit_code=None)])))
+    undelivered = {"state": "failed", "reason": "start_failed", "vmStoppedForEnforcement": False}
+    mutate("undelivered execution stopped its VM", lambda r: (
+        r.update(point="store.afterExecutionAcceptanceCommit", scenario="exec",
+                 execution={"state": "failed", "reason": "timed_out", "vmStoppedForEnforcement": True}),
+        r["marker"].update(point="store.afterExecutionAcceptanceCommit"),
+        r["store"].update(executions=[{"kind": "exec", "vm_id": "v1"}])))
+    mutate("delivered execution failed as start_failed", lambda r: (
+        r.update(point="exec.finished", scenario="exec", execution=dict(undelivered)),
+        r["marker"].update(point="exec.finished"), r["store"].update(executions=[{"kind": "exec", "vm_id": "v1"}])))
+    mutate("exec VM stopped", lambda r: (
+        r.update(scenario="exec", execution={"state": "completed", "exitCode": 0, "vmStoppedForEnforcement": False}),
+        r["store"].update(executions=[{"kind": "exec", "vm_id": "v1"}]), r["store"]["vms"][0].update(observed_state="Stopped")))
     mutate("case worker left after cleanup", lambda r: r["afterCleanup"]["processes"].append(
         {"pid": 20, "identity": "2:2", "runId": "r1", "kind": "worker"}))
-    count = 15
+    count = 19
     print(f"self-test: {count - len(failures)} of {count} faults fail a check" + (f"; NOT caught: {failures}" if failures else ""))
     print(f"RESULT: {'PASS' if not failures else 'FAIL'} (self-test)")
     return not failures

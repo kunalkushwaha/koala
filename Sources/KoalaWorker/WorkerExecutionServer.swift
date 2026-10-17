@@ -48,7 +48,11 @@ public actor WorkerExecutionEndpoint {
                 requestDigest: request.requestDigest)
         case "execution-cancel":
             status = try await engine.cancel(
-                executionID: request.executionId,
+                executionID: request.executionId, kind: request.kind,
+                requestDigest: request.requestDigest)
+        case "execution-abandon":
+            status = try await engine.abandon(
+                executionID: request.executionId, kind: request.kind,
                 requestDigest: request.requestDigest)
         default: throw WorkerError.authenticationFailed
         }

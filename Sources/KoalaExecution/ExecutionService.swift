@@ -76,6 +76,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
     private let enforcer: ExecutionEnforcer
     /// B01A2b: the run's broker-grant environment, if any.
     private let brokerEnvironment: (@Sendable (String) async -> [String: String])?
+    private let dispatches: ExecutionDispatches
 
     public init(
         store: StateStore, lifecycle: LifecycleManager,
@@ -83,13 +84,15 @@ public actor ExecutionService: LocalWebSocketAttaching {
         worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient(),
         streams: any WorkerStreamConnecting = UnixWorkerStreamClient(),
         enforcer: ExecutionEnforcer? = nil,
-        brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil
+        brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil,
+        dispatches: ExecutionDispatches = .shared
     ) {
         self.store = store; self.lifecycle = lifecycle
         self.metadata = metadata; self.worker = worker; self.streams = streams
         self.brokerEnvironment = brokerEnvironment
+        self.dispatches = dispatches
         self.enforcer = enforcer ?? ExecutionEnforcer(
-            store: store, lifecycle: lifecycle, worker: worker)
+            store: store, lifecycle: lifecycle, worker: worker, dispatches: dispatches)
     }
 
     public func create(
@@ -108,7 +111,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
             try await enforcer.rescan()
             let receipt = try await lifecycle.withReadyWorker(
                 vmID: vmID, runID: input.runID
-            ) { [store, metadata, worker, brokerEnvironment] vm, run, handle in
+            ) { [store, metadata, worker, brokerEnvironment, dispatches] vm, run, handle in
                 if vm.mode == .job {
                     guard try await store.primaryExecution(runID: run.id)?.state == .running
                     else { throw ExecutionServiceError.invalidState }
@@ -132,6 +135,11 @@ public actor ExecutionService: LocalWebSocketAttaching {
                 let deadline = input.timeoutSeconds.map {
                     Self.timestamp(now.addingTimeInterval(TimeInterval($0)))
                 }
+                // C14: marked as being sent from before its acceptance commits
+                // until the worker has answered, so the reconciler never
+                // abandons it in between.
+                dispatches.begin(executionID)
+                defer { dispatches.end(executionID) }
                 let accepted = try await store.beginExecution(ExecutionAcceptance(
                     id: executionID, vmID: vm.id, runID: run.id,
                     operationID: operationID, kind: .exec,
@@ -313,14 +321,16 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
     private let metadata: any ImageProcessMetadataProviding
     private let worker: any WorkerExecutionCommunicating
     private let brokerEnvironment: (@Sendable (String) async -> [String: String])?
+    private let dispatches: ExecutionDispatches
 
     public init(
         store: StateStore, metadata: any ImageProcessMetadataProviding,
         worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient(),
-        brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil
+        brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil,
+        dispatches: ExecutionDispatches = .shared
     ) {
         self.store = store; self.metadata = metadata; self.worker = worker
-        self.brokerEnvironment = brokerEnvironment
+        self.brokerEnvironment = brokerEnvironment; self.dispatches = dispatches
     }
 
     /// W10B: why a run's primary did not start, kept until the manager exits.
@@ -368,6 +378,8 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
             return .definitelyNotStarted
         }
         let digest = try resolved.digest()
+        dispatches.begin(identity.executionID)
+        defer { dispatches.end(identity.executionID) }
         let accepted = try await store.beginExecution(ExecutionAcceptance(
             id: identity.executionID, vmID: vm.id, runID: run.id,
             operationID: identity.operationID, kind: .primary,
@@ -419,14 +431,33 @@ public actor PrimaryExecutionCoordinator: PrimaryExecutionLaunching {
         let intent = try await store.executionIntent(id: execution.id)
         let status: WorkerExecutionStatus
         do {
-            status = try await worker.query(
-                handle, executionID: execution.id, kind: .primary,
-                requestDigest: intent.requestDigest)
+            if execution.state == .pending, let spec = Self.accepted(intent) {
+                // C14: accepted, but perhaps never sent (the manager stopped
+                // in between). The job is still waiting for it, so it is sent
+                // again: a worker that has it answers as a query, and one
+                // that doesn't starts it once.
+                dispatches.begin(execution.id)
+                defer { dispatches.end(execution.id) }
+                status = try await worker.start(
+                    handle, executionID: execution.id, kind: .primary, spec: spec)
+            } else {
+                status = try await worker.query(
+                    handle, executionID: execution.id, kind: .primary,
+                    requestDigest: intent.requestDigest)
+            }
         } catch { return .uncertain }
         note(status, runID: run.id)
         _ = try await ExecutionService.persist(
             status, store: store, now: Date(), keyed: false)
         return Self.outcome(status)
+    }
+
+    /// The accepted request, if it decodes to exactly what was accepted.
+    private static func accepted(_ intent: ExecutionIntentSnapshot) -> WorkerExecutionSpec? {
+        guard let spec = try? JSONDecoder().decode(
+                WorkerExecutionSpec.self, from: Data(intent.canonicalRequestJSON.utf8)),
+              (try? spec.digest()) == intent.requestDigest else { return nil }
+        return spec
     }
 
     private static func outcome(_ status: WorkerExecutionStatus) -> PrimaryExecutionOutcome {

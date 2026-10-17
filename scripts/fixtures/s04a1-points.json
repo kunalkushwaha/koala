@@ -49,12 +49,19 @@
   },
   {
    "point": "store.afterExecutionAcceptanceCommit",
-   "scenario": "exec",
-   "knownGap": "C14"
+   "scenario": "exec"
   },
   {
    "point": "exec.finished",
    "scenario": "exec"
+  },
+  {
+   "point": "store.afterExecutionAcceptanceRowsBeforeCommit",
+   "scenario": "job"
+  },
+  {
+   "point": "store.afterExecutionAcceptanceCommit",
+   "scenario": "job"
   },
   {
    "point": "store.afterJobAcceptanceRowsBeforeCommit",

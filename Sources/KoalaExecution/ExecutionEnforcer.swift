@@ -31,16 +31,18 @@ public actor ExecutionEnforcer {
     private let lifecycle: LifecycleManager
     private let worker: any WorkerExecutionCommunicating
     private let time: any ExecutionTimeSource
+    private let dispatches: ExecutionDispatches
     private var timers: [String: Task<Void, Never>] = [:]
     private var active: Set<String> = []
 
     public init(
         store: StateStore, lifecycle: LifecycleManager,
         worker: any WorkerExecutionCommunicating = UnixWorkerExecutionClient(),
-        time: any ExecutionTimeSource = SystemExecutionTimeSource()
+        time: any ExecutionTimeSource = SystemExecutionTimeSource(),
+        dispatches: ExecutionDispatches = .shared
     ) {
         self.store = store; self.lifecycle = lifecycle
-        self.worker = worker; self.time = time
+        self.worker = worker; self.time = time; self.dispatches = dispatches
     }
 
     public func start() async throws { try await rescan() }
@@ -123,6 +125,12 @@ public actor ExecutionEnforcer {
 
     private func perform(executionID: String) async {
         defer { active.remove(executionID) }
+        // C14: a cancel sent while the start is still on its way could reach
+        // the worker first and fence it; wait for the start's answer.
+        if dispatches.contains(executionID) {
+            scheduleRetry(executionID)
+            return
+        }
         do {
             let execution = try await store.execution(id: executionID)
             let intent = try await store.executionIntent(id: executionID)

@@ -251,13 +251,18 @@ public actor WorkerExecutionEngine {
             throw WorkerError.invalidPlan("execution request digest")
         }
         if let existing = entries[executionID] {
-            guard existing.digest == requestDigest, existing.kind == kind else {
-                throw WorkerError.invalidPlan("execution identity conflict")
-            }
-            return try await reconcile(existing)
+            return try await repeated(existing, requestDigest: requestDigest, kind: kind)
         }
         try await streamHub?.register(
             executionID: executionID, mode: spec.terminal ? .pty : .pipes)
+        // C14: registering suspends; an abandon, a cancel or another start
+        // of this ID may have run meanwhile. A fenced execution's stream
+        // ends with its result.
+        if let existing = entries[executionID] {
+            let result = try await repeated(existing, requestDigest: requestDigest, kind: kind)
+            await publishTerminal(result)
+            return result
+        }
         try journal.append(
             kind: "execution-intent",
             payload: [
@@ -298,10 +303,40 @@ public actor WorkerExecutionEngine {
         return result
     }
 
-    public func cancel(
-        executionID: String, requestDigest: String
+    /// C14: for an execution this worker has, a query. For one it never
+    /// received, a fence: it is journaled as never started (`start_failed`)
+    /// before the answer, and a start that arrives later gets that answer.
+    /// Requests are served in arrival order, so a start already sent is
+    /// served first.
+    public func abandon(
+        executionID: String, kind: WorkerExecutionKind, requestDigest: String
     ) async throws -> WorkerExecutionStatus {
-        guard let entry = entries[executionID], entry.digest == requestDigest else {
+        guard let entry = entries[executionID] else {
+            return try fence(
+                executionID: executionID, kind: kind, requestDigest: requestDigest,
+                reason: .startFailed)
+        }
+        guard entry.digest == requestDigest, entry.kind == kind else {
+            throw WorkerError.invalidPlan("unknown execution identity")
+        }
+        let result = try await reconcile(entry)
+        if result.state == .running {
+            startObservation(executionID: executionID, requestDigest: requestDigest)
+        }
+        return result
+    }
+
+    /// Cancelling an execution this worker never received fences it (C14):
+    /// it is recorded as cancelled, and never started.
+    public func cancel(
+        executionID: String, kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        guard let entry = entries[executionID] else {
+            return try fence(
+                executionID: executionID, kind: kind, requestDigest: requestDigest,
+                reason: .cancelled)
+        }
+        guard entry.digest == requestDigest, entry.kind == kind else {
             throw WorkerError.invalidPlan("unknown execution identity")
         }
         if [.completed, .failed].contains(entry.state) { return status(entry) }
@@ -369,6 +404,51 @@ public actor WorkerExecutionEngine {
             // A transient query failure cannot establish a terminal result.
         }
         return false
+    }
+
+    /// A start of an execution this worker already has: answered, never
+    /// started again.
+    private func repeated(
+        _ existing: Entry, requestDigest: String, kind: WorkerExecutionKind
+    ) async throws -> WorkerExecutionStatus {
+        guard existing.digest == requestDigest, existing.kind == kind else {
+            throw WorkerError.invalidPlan("execution identity conflict")
+        }
+        return try await reconcile(existing)
+    }
+
+    /// Records an execution this worker never received as ended without
+    /// starting. No `await` between the lookup and the record, so nothing
+    /// can start it in between.
+    private func fence(
+        executionID: String, kind: WorkerExecutionKind, requestDigest: String,
+        reason: WorkerExecutionReason
+    ) throws -> WorkerExecutionStatus {
+        try Self.validateIdentity(executionID: executionID, requestDigest: requestDigest)
+        let observedAt = Self.timestamp()
+        try journal.append(
+            kind: "execution-abandoned",
+            payload: [
+                "executionId": executionID, "requestDigest": requestDigest,
+                "kind": kind.rawValue, "reason": reason.rawValue,
+                "observedAt": observedAt,
+            ], durable: true)
+        let entry = Entry(
+            id: executionID, digest: requestDigest, kind: kind, state: .failed,
+            reason: reason, exitCode: nil, signal: nil, observedAt: observedAt)
+        entries[executionID] = entry
+        return status(entry)
+    }
+
+    private func publishTerminal(_ result: WorkerExecutionStatus) async {
+        guard [.completed, .failed].contains(result.state), let streamHub,
+              !finishedStreams.contains(result.executionId) else { return }
+        do {
+            try await streamHub.finish(executionID: result.executionId, result: result)
+            finishedStreams.insert(result.executionId)
+        } catch {
+            // The journaled result remains authoritative.
+        }
     }
 
     private func reconcile(_ entry: Entry) async throws -> WorkerExecutionStatus {
@@ -500,6 +580,22 @@ public actor WorkerExecutionEngine {
                 entry.exitCode = exitValue.value
                 entry.signal = signalValue.value
                 entry.observedAt = observedAt; entries[id] = entry
+            case "execution-abandoned":
+                // C14: the first and only record of an execution never received.
+                guard payload.count == 5,
+                      let id = payload["executionId"], let digest = payload["requestDigest"],
+                      let kindRaw = payload["kind"],
+                      let kind = WorkerExecutionKind(rawValue: kindRaw),
+                      let reasonRaw = payload["reason"],
+                      let reason = WorkerExecutionReason(rawValue: reasonRaw),
+                      [.startFailed, .cancelled].contains(reason),
+                      let observedAt = payload["observedAt"],
+                      entries[id] == nil else {
+                    throw WorkerError.invalidPlan("invalid execution journal abandon")
+                }
+                entries[id] = Entry(
+                    id: id, digest: digest, kind: kind, state: .failed,
+                    reason: reason, exitCode: nil, signal: nil, observedAt: observedAt)
             default: continue
             }
         }
@@ -515,14 +611,19 @@ public actor WorkerExecutionEngine {
         return OptionalInt32Value(value: parsed)
     }
 
-    private static func validate(
-        executionID: String, requestDigest: String, spec: WorkerExecutionSpec
-    ) throws {
+    private static func validateIdentity(executionID: String, requestDigest: String) throws {
         guard let uuid = UUID(uuidString: executionID),
               uuid.uuidString.lowercased() == executionID,
               requestDigest.utf8.count == 64,
-              requestDigest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              (1...256).contains(spec.argv.count),
+              requestDigest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw WorkerError.invalidPlan("execution request bounds") }
+    }
+
+    private static func validate(
+        executionID: String, requestDigest: String, spec: WorkerExecutionSpec
+    ) throws {
+        try validateIdentity(executionID: executionID, requestDigest: requestDigest)
+        guard (1...256).contains(spec.argv.count),
               spec.argv.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 && !$0.contains("\0") }),
               spec.argv.reduce(0, { $0 + $1.utf8.count }) <= 64 << 10,
               spec.environment.count <= 256,

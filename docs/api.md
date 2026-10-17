@@ -289,7 +289,7 @@ Example terminal execution result:
 }
 ```
 
-For `timed_out`, `cancelled`, or `lost`, preserve an observed exit code only if actually received and label the reason independently. Missing observations remain null. A successful API call that observes a command exiting nonzero is not an API error. A guest agent failing to start a process is `EXEC_START_FAILED`, not a fabricated workload exit status.
+For `timed_out`, `cancelled`, or `lost`, preserve an observed exit code only if actually received and label the reason independently. Missing observations remain null. A successful API call that observes a command exiting nonzero is not an API error. A guest agent failing to start a process is `EXEC_START_FAILED`, not a fabricated workload exit status. An execution the manager accepted but never delivered to its VM (the manager stopped in between) ends `failed` with reason `start_failed` once the manager is back, and is never started later; a deadline or a cancel of such an execution ends it without stopping the VM. A job's primary execution in that state is delivered instead, because the job is still waiting for it (C14).
 
 ## Errors and compatibility
 

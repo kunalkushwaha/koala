@@ -1133,3 +1133,211 @@ private actor JournaledErrnoExecutions: WorkerExecutionCommunicating {
     #expect(try await coordinator.queryPrimary(vm: vm, run: run, handle: fixture.handle) == .definitelyNotStarted)
     #expect(await coordinator.startFailureReason(runID: run.id) == GuestStartFailure.explain(errno: 13))
 }
+
+// MARK: C14: an execution accepted but never delivered
+
+/// A worker that never received anything: a start is lost on the way, a
+/// query fails, and cancel and abandon answer with the fence.
+private actor UndeliveredExecutions: WorkerExecutionCommunicating {
+    private(set) var cancels = 0
+    func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus { throw TestExecutionError.receiptLost }
+    func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus { throw TestExecutionError.receiptLost }
+    func cancel(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        cancels += 1
+        return status(executionID, kind: kind, digest: requestDigest, state: .failed,
+                      reason: .cancelled, exit: nil)
+    }
+}
+
+/// Records whether a start found its execution marked as being sent.
+private actor DispatchProbeExecutions: WorkerExecutionCommunicating {
+    let dispatches: ExecutionDispatches
+    private(set) var sentWhileMarked: [Bool] = []
+    init(_ dispatches: ExecutionDispatches) { self.dispatches = dispatches }
+    func start(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, spec: WorkerExecutionSpec
+    ) async throws -> WorkerExecutionStatus {
+        sentWhileMarked.append(dispatches.contains(executionID))
+        return status(executionID, kind: kind, digest: try spec.digest(), state: .running,
+                      reason: nil, exit: nil)
+    }
+    func query(
+        _ handle: ManagedWorkerHandle, executionID: String,
+        kind: WorkerExecutionKind, requestDigest: String
+    ) async throws -> WorkerExecutionStatus {
+        status(executionID, kind: kind, digest: requestDigest, state: .running, reason: nil, exit: nil)
+    }
+}
+
+@Test func anExecutionIsMarkedAsBeingSentOnlyWhileItIsSent() async throws {
+    let dispatches = ExecutionDispatches()
+    let worker = DispatchProbeExecutions(dispatches)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker, dispatches: dispatches)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let receipt = try await service.create(
+        vmID: vmID, input: AdditionalExecutionInput(runID: fixture.handle.runID, arguments: ["/bin/true"]),
+        idempotencyKey: nil)
+    #expect(await worker.sentWhileMarked == [true])
+    #expect(!dispatches.contains(receipt.executionId))
+}
+
+@Test func aDeadlineOnAnExecutionNeverDeliveredEndsItWithoutStoppingTheVM() async throws {
+    let worker = UndeliveredExecutions()
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let clock = TestExecutionClock(base)
+    let dispatches = ExecutionDispatches()
+    let enforcer = ExecutionEnforcer(
+        store: fixture.store, lifecycle: fixture.manager, worker: worker, time: clock,
+        dispatches: dispatches)
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker, enforcer: enforcer, dispatches: dispatches)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let execution = try await service.create(
+        vmID: vmID, input: AdditionalExecutionInput(
+            runID: fixture.handle.runID, arguments: ["sleep", "100"], timeoutSeconds: 60),
+        idempotencyKey: nil, now: base)
+    #expect(execution.state == "pending")
+    await clock.set(base.addingTimeInterval(61))
+    try await enforcer.notifyResumeOrWallClockChange()
+    for _ in 0..<200 {
+        if try await service.get(id: execution.executionId).state == "failed" { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let result = try await service.get(id: execution.executionId)
+    #expect(result.state == "failed" && result.reason == "timed_out")
+    #expect(!result.vmStoppedForEnforcement)
+    #expect(try await fixture.store.vm(id: vmID).observedState == .running)
+    #expect(await worker.cancels == 1)
+}
+
+@Test func anEnforcementWaitsForTheStartItWouldOvertake() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let clock = TestExecutionClock(base)
+    let dispatches = ExecutionDispatches()
+    let enforcer = ExecutionEnforcer(
+        store: fixture.store, lifecycle: fixture.manager, worker: worker, time: clock,
+        dispatches: dispatches)
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker, enforcer: enforcer, dispatches: dispatches)
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    let execution = try await service.create(
+        vmID: vmID, input: AdditionalExecutionInput(
+            runID: fixture.handle.runID, arguments: ["sleep", "100"], timeoutSeconds: 60),
+        idempotencyKey: nil, now: base)
+    // As if its start were still on its way.
+    dispatches.begin(execution.executionId)
+    await clock.set(base.addingTimeInterval(61))
+    try await enforcer.notifyResumeOrWallClockChange()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await worker.cancellationCount() == 0)
+    #expect(try await service.get(id: execution.executionId).state == "running")
+    dispatches.end(execution.executionId)
+    for _ in 0..<200 {
+        if try await service.get(id: execution.executionId).state == "failed" { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(try await service.get(id: execution.executionId).reason == "timed_out")
+    #expect(await worker.cancellationCount() == 1)
+}
+
+/// A job's VM starting, with its primary accepted (CANONICAL) and not yet sent.
+private func pendingPrimary(
+    canonical: Data, digest: String
+) async throws -> (URL, StateStore, JobIdentity, RunSnapshot, ManagedWorkerHandle) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-c14-primary-\(UUID().uuidString.lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = try StateStore(root: root.appendingPathComponent("state"))
+    let identity = acceptedJobIdentity()
+    let normalized = try ConfigurationParser.validateVMSpec(Data("""
+    {"name":"resend","mode":"job","profile":"lean",
+    "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    "process":{"entrypoint":["/bin/app"]}}
+    """.utf8)).canonicalData
+    _ = try await store.acceptJob(JobAcceptance(
+        identity: identity, canonicalSpec: normalized, requestDigest: "resend-digest",
+        resultJSON: Data("{}".utf8), createdAt: observed))
+    _ = try await store.createVM(VMCreation(
+        id: identity.vmID, name: "resend", mode: .job, cleanupPolicy: .remove,
+        normalizedSpec: normalized, imageDigest: "sha256:image",
+        runtimeDigest: "sha256:runtime", profileID: "lean-v1",
+        operationID: identity.createOperationID, createdAt: observed))
+    _ = try await store.completeCreation(
+        vmID: identity.vmID, operationID: identity.createOperationID, completedAt: observed)
+    let workerID = UUID().uuidString.lowercased()
+    let run = try await store.beginRun(RunCreation(
+        id: identity.runID, vmID: identity.vmID, operationID: identity.startOperationID,
+        ownerInstanceID: workerID, createdAt: observed, leases: [], reservations: []))
+    _ = try await store.beginExecution(ExecutionAcceptance(
+        id: identity.executionID, vmID: identity.vmID, runID: identity.runID,
+        operationID: identity.executionOperationID, kind: .primary,
+        canonicalRequest: canonical, requestDigest: digest,
+        createdAt: observed, readyGuestChannel: true))
+    let handle = ManagedWorkerHandle(
+        runID: identity.runID, workerInstanceID: workerID, pid: 101,
+        processStartIdentity: "101:1", controlSocket: root.appendingPathComponent("control.sock"),
+        journal: root.appendingPathComponent("journal.jsonl"),
+        reconnectSecret: Data(repeating: 7, count: 32))
+    return (root, store, identity, run, handle)
+}
+
+@Test func aPrimaryAcceptedButNeverSentIsSentAgain() async throws {
+    // Accepted, and the manager stopped before sending it.
+    let spec = WorkerExecutionSpec(argv: ["/bin/app"], environment: ["IMAGE": "yes"], cwd: "/work")
+    let (root, store, identity, run, handle) = try await pendingPrimary(
+        canonical: try spec.canonicalData(), digest: try spec.digest())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let coordinator = PrimaryExecutionCoordinator(
+        store: store,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker)
+    let vm = try await store.vm(id: identity.vmID)
+    #expect(try await coordinator.queryPrimary(vm: vm, run: run, handle: handle) == .running)
+    // Sent with the accepted request: its digest matched, so the store took the answer.
+    #expect(await worker.counts() == (1, 0))
+    #expect(try await store.execution(id: identity.executionID).state == .running)
+    // Once it runs, it is only queried.
+    #expect(try await coordinator.queryPrimary(vm: vm, run: run, handle: handle) == .running)
+    #expect(await worker.counts() == (1, 1))
+}
+
+@Test func aPrimaryWhoseRequestCantBeReadIsQueried() async throws {
+    // Valid JSON, but not a request this version can send again.
+    let canonical = Data("{\"argv\":\"not-a-list\"}".utf8)
+    let digest = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
+    let (root, store, identity, run, handle) = try await pendingPrimary(canonical: canonical, digest: digest)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let coordinator = PrimaryExecutionCoordinator(
+        store: store,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker)
+    let vm = try await store.vm(id: identity.vmID)
+    #expect(try await coordinator.queryPrimary(vm: vm, run: run, handle: handle) == .running)
+    #expect(await worker.counts() == (0, 1))
+}

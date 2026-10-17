@@ -86,7 +86,8 @@ public enum ImageControlRoutes {
                             } catch {
                                 try? await operations.complete(
                                     id: receipt.operationId, state: .failed,
-                                    checkpoint: "pull-failed", errorCode: errorCode(error))
+                                    checkpoint: "pull-failed", resultJSON: failure(error),
+                                    errorCode: errorCode(error))
                             }
                         }
                     }
@@ -138,6 +139,34 @@ public enum ImageControlRoutes {
         return routes
     }
 
+    /// S04A2B1: at startup, before anything is served. A pull or a prune runs
+    /// in a task that a manager crash ends, and nothing resumes it, so it
+    /// fails with a reason instead of staying pending (a keyed retry would
+    /// get the stuck receipt back). Returns how many it failed.
+    public static func recover(operations: OperationService, state: StateStore) async throws -> Int {
+        let interrupted = try await state.nonterminalOperations(kinds: ["image.pull", "image.prune"])
+        for operation in interrupted {
+            let pull = operation.kind == "image.pull"
+            try await operations.complete(
+                id: operation.id, state: .failed, checkpoint: "interrupted",
+                resultJSON: reason("the manager restarted during the \(pull ? "pull" : "prune"); "
+                                   + "run the command again"),
+                errorCode: pull ? "IMAGE_PULL_INTERRUPTED" : "IMAGE_PRUNE_INTERRUPTED")
+        }
+        return interrupted.count
+    }
+
+    /// S04A2B1: why a pull failed, when the code alone doesn't say what to do
+    /// (W10B's `result.reason`, which `--wait` prints after the code).
+    static func failure(_ error: Error) -> Data? {
+        guard case .extractorFailed(let how)? = error as? ImageError else { return nil }
+        return reason("the image helper failed (\(how)); run the command again")
+    }
+
+    private static func reason(_ text: String) -> Data? {
+        try? JSONEncoder.sorted.encode(["reason": text])
+    }
+
     public static func errorCode(_ error: Error) -> String {
         if error is URLError { return "REGISTRY_ERROR" }
         if error is StrictJSONError || error is DecodingError { return "IMAGE_INCOMPATIBLE" }
@@ -170,6 +199,7 @@ public enum ImageControlRoutes {
         case .invalidReference: return "INVALID_ARGUMENT"
         case .filesystem: return "INTERNAL"
         case .preparationTimeout: return "PREPARATION_TIMEOUT"
+        case .extractorFailed: return "IMAGE_PREPARATION_FAILED"
         }
     }
 

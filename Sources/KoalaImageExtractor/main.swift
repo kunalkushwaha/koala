@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import KoalaCore
 import KoalaImage
 
 private func readAll(_ descriptor: Int32, maximum: Int) throws -> Data {
@@ -24,6 +25,22 @@ private func writeAll(_ data: Data, descriptor: Int32) throws {
     }
 }
 
+/// S04A2B1: the manager is this process's parent, and the only reader of its
+/// result. If the manager dies, this process is re-parented and nothing will
+/// read what it makes, so it ends instead of running on to its deadline
+/// holding staging space (launchd doesn't kill it: the manager's job keeps
+/// its process group, for the workers).
+private func exitWhenOrphaned() {
+    let parent = getppid()
+    if parent == 1 { _exit(75) }
+    Thread.detachNewThread {
+        while true {
+            if getppid() != parent { _exit(75) }
+            usleep(100_000)
+        }
+    }
+}
+
 private struct Failure: Codable { let errorCode: String; let message: String }
 private struct Envelope: Codable {
     let report: ExtractionReport?
@@ -32,6 +49,7 @@ private struct Envelope: Codable {
 
 @main struct Main {
     static func main() async {
+        exitWhenOrphaned()
         do {
             guard CommandLine.arguments.count == 4,
                   ["inspect", "run"].contains(CommandLine.arguments[1]),
@@ -43,13 +61,16 @@ private struct Envelope: Codable {
             }
             let plan = try JSONDecoder().decode(
                 ExtractionPlan.self, from: readAll(planDescriptor, maximum: 1024 * 1024))
-            let report = CommandLine.arguments[1] == "inspect"
+            let inspecting = CommandLine.arguments[1] == "inspect"
+            if inspecting { FaultPoints.hit("extractor.inspect-started") } else { FaultPoints.hit("extractor.build-started") }
+            let report = inspecting
                 ? try await LayerExtractor.inspect(plan)
                 : try await LayerExtractor.build(plan)
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             try writeAll(
                 try encoder.encode(Envelope(report: report, failure: nil)),
                 descriptor: resultDescriptor)
+            if !inspecting { FaultPoints.hit("extractor.result-written") }
         } catch {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             let failure = Envelope(

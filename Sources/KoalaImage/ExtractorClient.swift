@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import KoalaCore
 
 public struct ExtractorClient: Sendable {
     public let executable: URL
@@ -37,18 +38,9 @@ public struct ExtractorClient: Sendable {
             guard lseek(resultFile, 0, SEEK_SET) >= 0 else {
                 throw ImageError.filesystem("rewind extraction result")
             }
-            let data = try Self.readAll(resultFile, maximum: 1024 * 1024)
-            let envelope = try JSONDecoder().decode(ExtractorEnvelope.self, from: data)
-            if (status & 0x7f) == 0, ((status >> 8) & 0xff) == 0,
-               let report = envelope.report {
-                return report
-            }
-            let failure = envelope.failure
-            switch failure?.errorCode {
-            case "RESOURCE_EXHAUSTED": throw ImageError.expansionLimit
-            case "PREPARATION_TIMEOUT": throw ImageError.preparationTimeout
-            default: throw ImageError.extractionRejected(failure?.message ?? "extractor failed")
-            }
+            let envelope = (try? Self.readAll(resultFile, maximum: 1024 * 1024))
+                .flatMap { try? JSONDecoder().decode(ExtractorEnvelope.self, from: $0) }
+            return try Self.outcome(status: status, envelope: envelope)
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -57,10 +49,32 @@ public struct ExtractorClient: Sendable {
         }
     }
 
-    private struct ExtractorEnvelope: Decodable {
+    struct ExtractorEnvelope: Decodable {
         struct Failure: Decodable { let errorCode: String; let message: String }
         let report: ExtractionReport?
         let failure: Failure?
+    }
+
+    /// S04A2B1: the exit status decides first. Only a normal exit 0 with a
+    /// report succeeds, and only a normal exit 1 with a failure is the
+    /// helper's decision about the image. Anything else (a signal, another
+    /// status, no or unreadable result, or the helper's own `INTERNAL`) is
+    /// the helper failing, never the image's fault.
+    static func outcome(status: Int32, envelope: ExtractorEnvelope?) throws -> ExtractionReport {
+        let signal = status & 0x7f, code = (status >> 8) & 0xff
+        if signal == 0, code == 0, let report = envelope?.report { return report }
+        if signal == 0, code == 1, let failure = envelope?.failure {
+            switch failure.errorCode {
+            case "RESOURCE_EXHAUSTED": throw ImageError.expansionLimit
+            case "PREPARATION_TIMEOUT": throw ImageError.preparationTimeout
+            // Its text reaches the user's reason: bounded.
+            case "INTERNAL": throw ImageError.extractorFailed(String(failure.message.prefix(200)))
+            default: throw ImageError.extractionRejected(failure.message)
+            }
+        }
+        if signal != 0 { throw ImageError.extractorFailed("signal \(signal)") }
+        if code != 0 { throw ImageError.extractorFailed("exit status \(code)") }
+        throw ImageError.extractorFailed("no result")
     }
 
     private static func spawn(
@@ -92,17 +106,29 @@ public struct ExtractorClient: Sendable {
         var argv = ([executable.path] + arguments).map { strdup($0) }
         argv.append(nil)
         defer { for value in argv where value != nil { free(value) } }
-        var environment = [strdup("PATH=/usr/bin:/bin"), strdup("LC_ALL=en_US.UTF-8"), nil]
+        var environment = [strdup("PATH=/usr/bin:/bin"), strdup("LC_ALL=en_US.UTF-8")]
+#if KOALA_FAULT_POINTS
+        // S04A2B1: the sandboxed helper reads no file; it is handed its point.
+        let armed = FaultPoints.armedForChild(prefix: "extractor.")
+        if let armed { environment.append(strdup("KOALA_FAULT_POINT=" + armed.point)) }
+#endif
+        environment.append(nil)
         defer { for value in environment where value != nil { free(value) } }
         var pid: pid_t = 0
         let spawned = posix_spawn(
             &pid, executable.path, &actions, &attributes, &argv, &environment)
         guard spawned == 0 else { throw ImageError.filesystem("spawn extractor") }
+        FaultPoints.hit("image.extracting")
         var status: Int32 = 0
         let deadline = ContinuousClock.now.advanced(by: .seconds(max(0, timeoutSeconds)))
         while true {
             let result = waitpid(pid, &status, WNOHANG)
-            if result == pid { return status }
+            if result == pid {
+#if KOALA_FAULT_POINTS
+                if let armed { FaultPoints.childExited(armed, pid: pid, status: status) }
+#endif
+                return status
+            }
             if result < 0, errno != EINTR {
                 throw ImageError.filesystem("wait for extractor")
             }

@@ -17,7 +17,16 @@ S04A2A (the evidence's manifest.json, from the run's manifest): a worker
 point crashed its worker while the manager stayed up; an idle kill hit only
 the PID whose start identity the store held; a case's `expect` (VM state,
 failure code, execution) holds; no Virtualization process holds the disks of
-a VM without a live run; and a recovered VM started again and ran a command."""
+a VM without a live run; and a recovered VM started again and ran a command.
+
+S04A2B1: an extractor point crashed the extractor (the manager claims its
+marker) while the manager stayed up; the image operation ended with its
+expected code and reason; no staging or trash entry, blob without a row, or
+extractor is left, and the failed image isn't listed; a crash expected to
+leave files did; the image pulled again and a VM made from it read its file;
+an orphaned extractor exited within 3 s of its parent, and not before; the
+real `koala image pull --wait` exited 1 with one line naming the code and its
+reason (wrapped within 100 columns), and waited through a manager restart."""
 import copy
 import glob
 import json
@@ -38,7 +47,47 @@ def case_checks(record, baseline):
     store = record.get("store") or {}
     marker = record.get("marker") or {}
     worker_point = bool(point) and point.startswith("worker.")
+    extractor_point = bool(point) and point.startswith("extractor.")
+    image_case = scenario == "pull" or extractor_point
     expect = record.get("expect") or {}
+
+    if scenario == "cli-pull":
+        cli = record.get("cli") or {}
+        check(record.get("crashed") and marker.get("point") == point, "the crash was injected at the point",
+              f"crashed={record.get('crashed')} marker={marker}")
+        if extractor_point:
+            check(record.get("managerAfterCrash") is not None and record.get("managerAfterCrash") == record.get("managerBefore"),
+                  "the manager stayed up", f"{record.get('managerBefore')} -> {record.get('managerAfterCrash')}")
+        else:
+            check(record.get("managerAfterCrash") is None and record.get("relaunched") is True,
+                  "the manager was gone, and relaunched", f"{record.get('managerAfterCrash')} {record.get('relaunched')}")
+            # Its wait outlived the crash: the outcome it printed exists only
+            # after the relaunched manager's recovery. ("still waiting" shows
+            # only if a poll lands while the manager is down: timing.)
+            check(cli.get("exit") == 1 and expect.get("code") in (cli.get("stdout") or "")
+                  and record.get("relaunched") is True,
+                  "the CLI waited through the restart, for the relaunched manager's outcome",
+                  f"exit={cli.get('exit')} stdout={cli.get('stdout')!r}")
+        lines = (cli.get("stdout") or "").rstrip("\n").splitlines()
+        # One line, whose reason may wrap: continuations start two spaces in.
+        logical = " ".join(line.strip() for line in lines)
+        wanted = f" {expect.get('code')}: {expect.get('reason')}"
+        check(cli.get("exit") == 1 and lines and lines[0].startswith("failed ")
+              and all(line.startswith("  ") for line in lines[1:]) and logical.endswith(wanted),
+              f"koala printed one line: failed, {expect.get('code')} and the reason",
+              f"exit={cli.get('exit')} stdout={cli.get('stdout')!r}")
+        check(lines and all(len(line) <= 100 for line in lines), "its lines are within 100 columns",
+              str([len(line) for line in lines]))
+        tail(record, baseline, check)
+        return out
+    if scenario == "extractor-orphan":
+        orphan = record.get("orphan") or {}
+        check(orphan.get("pid") and orphan.get("aliveWithParent"), "the extractor waited while its parent lived",
+              str(orphan))
+        check(orphan.get("goneAfterParent") and orphan.get("seconds", 99) <= 3,
+              "the orphaned extractor exited within 3 s of its parent", str(orphan))
+        tail(record, baseline, check)
+        return out
 
     # 1. Injected at its point (or killed by identity), and the manager came back.
     if scenario == "idle-kill":
@@ -51,9 +100,12 @@ def case_checks(record, baseline):
               f"crashed={record.get('crashed')} marker={marker}")
     if worker_point:
         check(len(record.get("markerRuns") or []) == 1, "one worker crashed", str(record.get("markerRuns")))
+    if extractor_point:
+        check(marker.get("pid") and marker.get("pid") != record.get("managerBefore"),
+              "the extractor crashed, not the manager", f"{marker} manager={record.get('managerBefore')}")
     if scenario == "manager-restart":
         check(record.get("managerRestarted") is True, "the manager restarted", str(record.get("managerRestarted")))
-    elif worker_point or scenario == "idle-kill":
+    elif worker_point or scenario == "idle-kill" or extractor_point:
         check(record.get("managerAfterCrash") is not None and record.get("managerAfterCrash") == record.get("managerBefore"),
               "the manager stayed up", f"{record.get('managerBefore')} -> {record.get('managerAfterCrash')}")
     else:
@@ -109,7 +161,9 @@ def case_checks(record, baseline):
     check(all(v.get("observed_state") != "TerminationUnknown" for v in states.values()),
           "no TerminationUnknown left", str([(v["name"], v["observed_state"]) for v in states.values()]))
     operation = record.get("operation") or {}
-    if scenario == "create":
+    if scenario == "create" and extractor_point:
+        check(record.get("vmsNamed") == 0, "the failed create left no VM", str(record.get("vmsNamed")))
+    elif scenario == "create":
         # W07B1's designed recovery: an interrupted create fails explicitly,
         # and its VM, if one was recorded, is Failed (removable).
         succeeded = operation.get("state") == "succeeded" and record.get("vmsNamed") == 1
@@ -175,7 +229,55 @@ def case_checks(record, baseline):
         view = again.get("exec") or {}
         check(again.get("running") and view.get("state") == "completed" and view.get("exitCode") == 0,
               "the VM started again and ran a command", str(again)[:300])
+    if image_case:
+        image_checks(record, operation, expect, check)
 
+    tail(record, baseline, check)
+
+    # After the case's cleanup: none of its workers remain.
+    left = [p for p in (record.get("afterCleanup") or {}).get("processes", [])
+            if p.get("kind") == "worker" and p.get("runId") in case_runs]
+    check(not left, "no worker of the case remains after its cleanup", str(left))
+    return out
+
+
+def image_checks(record, operation, expect, check):
+    """S04A2B1: the image operation's outcome, the image store after recovery,
+    and the image usable again."""
+    wanted = expect.get("operation") or {}
+    reason = (operation.get("result") or {}).get("reason") if isinstance(operation.get("result"), dict) else None
+    check(wanted and all(operation.get(k) == v for k, v in wanted.items() if k != "reason")
+          and (not wanted.get("reason") or reason == wanted["reason"]),
+          f"the operation ended {wanted.get('state')} {wanted.get('errorCode')}"
+          + (" with its reason" if wanted.get("reason") else ""),
+          f"{ {k: operation.get(k) for k in ('state', 'errorCode')} } reason={reason!r}")
+    image_store = record.get("imageStore") or {}
+    check(image_store.get("contentStaging") == [] and image_store.get("preparedStaging") == ["channels"]
+          and image_store.get("channels") == [] and image_store.get("trash") == [],
+          "no staging or trash entry is left", str(image_store))
+    check(image_store.get("unrecordedContent") == [] and image_store.get("unrecordedPrepared") == [],
+          "every blob has its artifact row", str(image_store))
+    check(record.get("extractorsAfter") == [], "no extractor is left running", str(record.get("extractorsAfter")))
+    body = (record.get("request") or {}).get("body") or {}
+    reference = body.get("reference") or (body.get("image") or {}).get("reference")
+    check(reference and reference not in (record.get("imagesListed") or []), "the failed image isn't listed",
+          f"{reference} in {record.get('imagesListed')}")
+    if expect.get("leftovers"):
+        at = record.get("imageStoreAtCrash") or {}
+        left = (at.get("contentStaging") or [n for n in at.get("preparedStaging") or [] if n != "channels"]
+                or at.get("channels") or at.get("trash") or at.get("unrecordedContent") or at.get("unrecordedPrepared"))
+        check(left, "the crash left files for recovery to remove", str(at))
+    again = record.get("againImage") or {}
+    check((again.get("pull") or {}).get("state") == "succeeded" and again.get("listed"),
+          "the image pulled again", str(again.get("pull"))[:200])
+    view = again.get("exec") or {}
+    check(again.get("running") and view.get("state") == "completed" and view.get("exitCode") == 0,
+          "a VM made from it started and read its file", str(again)[:300])
+
+
+def tail(record, baseline, check):
+    """The store, and the control VM."""
+    store = record.get("store") or {}
     # 6. The store.
     check(store.get("integrity") == ["ok"] and not store.get("foreignKeys"), "the store is intact",
           f"{store.get('integrity')} {store.get('foreignKeys')}")
@@ -191,12 +293,6 @@ def case_checks(record, baseline):
     exec_view = control.get("exec") or {}
     check(exec_view.get("state") == "completed" and exec_view.get("exitCode") == 0, "the control VM runs commands",
           str(exec_view)[:200])
-
-    # After the case's cleanup: none of its workers remain.
-    left = [p for p in (record.get("afterCleanup") or {}).get("processes", [])
-            if p.get("kind") == "worker" and p.get("runId") in case_runs]
-    check(not left, "no worker of the case remains after its cleanup", str(left))
-    return out
 
 
 def failure_code(view):
@@ -228,6 +324,12 @@ def validate(evidence):
     baseline = setup.get("baseline") or {}
     count = open(os.path.join(evidence, "manager-has-fault-points.txt")).read().strip()
     checks.append((count.isdigit() and int(count) >= 1, "the test manager was built with fault points", count))
+    manifest_path = os.path.join(evidence, "manifest.json")
+    manifest = json.load(open(manifest_path)) if os.path.exists(manifest_path) else {}
+    if manifest.get("registry") == "fixture":  # S04A2B1
+        path = os.path.join(evidence, "extractor-has-fault-points.txt")
+        count = open(path).read().strip() if os.path.exists(path) else ""
+        checks.append((count.isdigit() and int(count) >= 1, "the test extractor was built with fault points", count))
     checks.append((setup.get("controlRunning") and (baseline.get("exec") or {}).get("exitCode") == 0,
                    "setup: the control VM runs", str(baseline)[:200]))
     cases = sorted(glob.glob(os.path.join(evidence, "cases", "*.json")))
@@ -254,10 +356,11 @@ def validate(evidence):
             continue
         for ok, label, detail in results:
             checks.append((ok, f"{record['index']:02d} {record.get('point') or record.get('scenario')}: {label}", detail))
-    manifest_path = os.path.join(evidence, "manifest.json")
-    expected_cases = len(json.load(open(manifest_path))["cases"]) if os.path.exists(manifest_path) else MANIFEST_CASES
+    expected_cases = len(manifest["cases"]) if manifest else MANIFEST_CASES
     checks.append((len(cases) == expected_cases, f"all {expected_cases} manifest cases ran", f"{len(cases)} ran"))
-    final = json.load(open(os.path.join(evidence, "final.json")))
+    final_path = os.path.join(evidence, "final.json")
+    final = json.load(open(final_path)) if os.path.exists(final_path) else {}
+    checks.append((bool(final), "the run reached its end (final.json)", "no final.json: the driver stopped early"))
     checks.append(((final.get("control") or {}).get("runId") == baseline.get("runId"),
                    "the control VM kept its run to the end", ""))
     checks.append((not [p for p in final.get("afterControlRemoved", []) if p.get("kind") == "worker"],
@@ -407,7 +510,81 @@ def self_test():
     broken_more["store"]["vms"][0].update(observed_state="Stopped")
     if all(ok for ok, _, _ in excuse(case_checks(broken_more, baseline), gap)[0]):
         failures.append("a known gap excused another check")
-    count = 29
+    # S04A2B1: an extractor crashed during a pull; the manager during a pull;
+    # an orphaned extractor.
+    clean = {"contentStaging": [], "preparedStaging": ["channels"], "channels": [], "trash": [],
+             "unrecordedContent": [], "unrecordedPrepared": []}
+    reference = "127.0.0.1:1/unique/0:v1"
+    helper_reason = "the image helper failed (exit status 86); run the command again"
+    pull_good = copy.deepcopy(good)
+    pull_good.update(
+        point="extractor.unpacked", scenario="pull", marker={"point": "extractor.unpacked", "pid": 77},
+        managerBefore=5, managerAfterCrash=5, relaunched=None,
+        request={"method": "POST", "path": "/v1/images/pull", "body": {"reference": reference}},
+        expect={"operation": {"state": "failed", "errorCode": "IMAGE_PREPARATION_FAILED", "reason": helper_reason}},
+        operation={"state": "failed", "errorCode": "IMAGE_PREPARATION_FAILED", "result": {"reason": helper_reason}},
+        imageStore=dict(clean), imageStoreAtCrash=dict(clean), extractorsAfter=[], imagesListed=["127.0.0.1:1/tools/busybox:v1"],
+        againImage={"pull": {"state": "succeeded"}, "listed": True, "running": True,
+                    "exec": {"state": "completed", "exitCode": 0}})
+    pull_good["store"].update(liveRuns=[pull_good["store"]["liveRuns"][0]], runs=[], leases=[], reservations=[],
+                              vms=[pull_good["store"]["vms"][1]])
+    pull_good["processes"] = [pull_good["processes"][0]]
+    interrupted_reason = "the manager restarted during the pull; run the command again"
+    manager_pull = copy.deepcopy(pull_good)
+    manager_pull.update(
+        point="image.prepared-linked", marker={"point": "image.prepared-linked", "pid": 5},
+        managerAfterCrash=None, relaunched=True,
+        expect={"operation": {"state": "failed", "errorCode": "IMAGE_PULL_INTERRUPTED", "reason": interrupted_reason},
+                "leftovers": True},
+        operation={"state": "failed", "errorCode": "IMAGE_PULL_INTERRUPTED", "result": {"reason": interrupted_reason}},
+        imageStoreAtCrash=dict(clean, preparedStaging=["channels", "ext4-1"], unrecordedPrepared=["ab"]))
+    orphan_good = {"index": 11, "point": None, "scenario": "extractor-orphan",
+                   "orphan": {"pid": 88, "aliveWithParent": True, "goneAfterParent": True, "seconds": 0.2},
+                   "store": copy.deepcopy(pull_good["store"]), "control": copy.deepcopy(good["control"])}
+    for name, sample in (("extractor crash", pull_good), ("manager crash in a pull", manager_pull),
+                         ("orphan", orphan_good)):
+        assert all(ok for ok, _, _ in case_checks(sample, baseline)), (name, [c for c in case_checks(sample, baseline) if not c[0]])
+    mutate_from(pull_good, "extractor point: the manager restarted", lambda r: r.update(managerAfterCrash=6))
+    mutate_from(pull_good, "extractor point: the manager's own PID in the marker", lambda r: r["marker"].update(pid=5))
+    mutate_from(pull_good, "a crash reported as IMAGE_INCOMPATIBLE", lambda r: r["operation"].update(
+        errorCode="IMAGE_INCOMPATIBLE"))
+    mutate_from(pull_good, "no reason", lambda r: r["operation"].pop("result"))
+    mutate_from(manager_pull, "an interrupted pull left pending", lambda r: r.update(
+        operation={"state": "pending", "errorCode": None}))
+    mutate_from(pull_good, "staging left", lambda r: r["imageStore"].update(preparedStaging=["channels", "ext4-1"]))
+    mutate_from(pull_good, "trash left", lambda r: r["imageStore"].update(trash=["1"]))
+    mutate_from(pull_good, "a blob without a row", lambda r: r["imageStore"].update(unrecordedContent=["cd"]))
+    mutate_from(pull_good, "an extractor left running", lambda r: r.update(extractorsAfter=[{"pid": 77}]))
+    mutate_from(pull_good, "the failed image listed", lambda r: r["imagesListed"].append(reference))
+    mutate_from(pull_good, "the image didn't pull again", lambda r: r["againImage"]["pull"].update(state="failed"))
+    mutate_from(pull_good, "its VM didn't read the file", lambda r: r["againImage"]["exec"].update(exitCode=1))
+    mutate_from(manager_pull, "no leftovers where the crash should leave some",
+                lambda r: r.update(imageStoreAtCrash=dict(clean)))
+    mutate_from(orphan_good, "the orphan stayed", lambda r: r["orphan"].update(goneAfterParent=False))
+    mutate_from(orphan_good, "the orphan was slow", lambda r: r["orphan"].update(seconds=4.5))
+    mutate_from(orphan_good, "the extractor never waited", lambda r: r["orphan"].update(aliveWithParent=False))
+    cli_good = {"index": 12, "point": "image.prepared-linked", "scenario": "cli-pull", "crashed": True,
+                "marker": {"point": "image.prepared-linked", "pid": 5}, "managerBefore": 5,
+                "managerAfterCrash": None, "relaunched": True,
+                "expect": {"code": "IMAGE_PULL_INTERRUPTED", "reason": interrupted_reason},
+                "cli": {"exit": 1, "stdout": f"failed op1 IMAGE_PULL_INTERRUPTED: {interrupted_reason}\n",
+                        "stderr": "accepted operation op1\nkoala: manager unreachable; still waiting for op1\n"},
+                "store": copy.deepcopy(pull_good["store"]), "control": copy.deepcopy(good["control"])}
+    assert all(ok for ok, _, _ in case_checks(cli_good, baseline)), [c for c in case_checks(cli_good, baseline) if not c[0]]
+    mutate_from(cli_good, "koala printed another code", lambda r: r["cli"].update(
+        stdout="failed op1 IMAGE_INCOMPATIBLE\n"))
+    mutate_from(cli_good, "koala printed no reason", lambda r: r["cli"].update(
+        stdout="failed op1 IMAGE_PULL_INTERRUPTED\n"))
+    mutate_from(cli_good, "koala gave up waiting", lambda r: r["cli"].update(exit=3, stdout=""))
+    mutate_from(cli_good, "koala ended at the restart", lambda r: r["cli"].update(
+        exit=1, stdout="", stderr="koala: the manager closed the connection\n"))
+    mutate_from(cli_good, "a line past 100 columns", lambda r: r["cli"].update(
+        stdout=f"failed {'0' * 40} IMAGE_PULL_INTERRUPTED: {interrupted_reason}\n"))
+    wrapped = copy.deepcopy(cli_good)
+    wrapped["cli"]["stdout"] = ("failed 6c376bcc-e41d-4753-9066-ee42f32f3826 IMAGE_PULL_INTERRUPTED: the manager "
+                                "restarted during the\n  pull; run the command again\n")
+    assert all(ok for ok, _, _ in case_checks(wrapped, baseline)), [c for c in case_checks(wrapped, baseline) if not c[0]]
+    count = 50
     print(f"self-test: {count - len(failures)} of {count} faults fail a check" + (f"; NOT caught: {failures}" if failures else ""))
     print(f"RESULT: {'PASS' if not failures else 'FAIL'} (self-test)")
     return not failures

@@ -204,6 +204,10 @@ struct Manager {
         let recovered = await lifecycle.recover()
         log("recovered \(recovered.count) live runs")
         _ = try await transfers.recover()
+        // S04A2B1: image work a crash interrupted, before any pull can start.
+        let swept = try await content.recover() + preparation.recover()
+        let interruptedImages = try await ImageControlRoutes.recover(operations: operations, state: state)
+        log("image recovery: \(swept) staging entries removed, \(interruptedImages) operations interrupted")
         _ = await runtimeUpdates.recover(now: Date())
         try await enforcer.start()
         try await cleanup.start()

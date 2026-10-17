@@ -343,7 +343,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaImageExtractor",
-            dependencies: ["KoalaImage"]
+            dependencies: ["KoalaCore", "KoalaImage"]
         ),
         .executableTarget(
             name: "KoalaStorageFixture",

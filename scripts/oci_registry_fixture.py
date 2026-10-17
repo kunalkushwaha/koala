@@ -235,6 +235,8 @@ def add_busybox(path):
         {"name": "etc/passwd", "body": b"root:x:0:0:root:/root:/bin/sh\n"},
         {"name": "tmp", "kind": "dir", "mode": 0o1777},
     ])
+    global BUSYBOX_LAYER
+    BUSYBOX_LAYER = busybox_layer
     PREPARED_IMAGES["tools/rootuser"] = prepared_image([busybox_layer], process={"User": "root"})
     PREPARED_IMAGES["tools/users"] = prepared_image([busybox_layer, tar([
         {"name": "etc", "kind": "dir", "mode": 0o755},
@@ -269,6 +271,26 @@ def add_busybox(path):
 # every request and issues anonymous tokens. A token names its generation;
 # writing a higher number to the fault file revokes older tokens.
 ANONYMOUS_REPO = "public/busybox"
+BUSYBOX_LAYER = None
+UNIQUE_LOCK = threading.Lock()
+
+
+def unique_image(repo):
+    """S04A2B1: `unique/N` for any number N, made on its first request (with
+    --busybox): the busybox layer plus `/koala-unique` holding N. Every N is a
+    new image (a new digest), so preparing it runs the extractor again."""
+    name, _, number = repo.partition("/")
+    if name != "unique" or not number.isdigit() or BUSYBOX_LAYER is None:
+        return
+    with UNIQUE_LOCK:
+        if repo in PREPARED_IMAGES:
+            return
+        image = prepared_image([BUSYBOX_LAYER, tar([
+            {"name": "koala-unique", "body": f"{number}\n".encode()},
+        ])])
+        PREPARED_BLOBS.update(image["blobs"])
+        PREPARED_MANIFESTS[image["manifest_desc"]["digest"]] = image["manifest"]
+        PREPARED_IMAGES[repo] = image
 
 
 def anonymous_generation():
@@ -423,6 +445,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if len(parts) < 5 or parts[0] != "v2": self.send(404, head=head); return
         repo = "/".join(parts[1:3]); category = parts[3]; selector = "/".join(parts[4:])
+        unique_image(repo)
         if repo == ANONYMOUS_REPO and self.headers.get("Authorization") != f"Bearer anon-{anonymous_generation()}":
             realm = f"https://127.0.0.1:{self.state.registry_port}/token"
             challenge = f'Bearer realm="{realm}",service="koala-test",scope="repository:{repo}:pull"'
@@ -458,7 +481,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(307, headers={"Location": location}, head=head); return
             if selector in PREPARED_BLOBS:
                 body = PREPARED_BLOBS[selector]
-                if any(selector == layer["digest"] for image in PREPARED_IMAGES.values()
+                if any(selector == layer["digest"] for image in list(PREPARED_IMAGES.values())
                        for layer in image["layer_descs"]):
                     location = f"https://127.0.0.1:{self.state.content_port}/content/{selector}"
                     self.send(307, headers={"Location": location}, head=head); return

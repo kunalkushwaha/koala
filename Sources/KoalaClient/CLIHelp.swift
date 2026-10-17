@@ -597,7 +597,7 @@ public enum CLIHelp {
     }
 
     /// `text` after `first`, wrapped at `width`, continuing at `indent`.
-    static func wrap(_ text: String, first: String, indent: Int) -> [String] {
+    static func wrap(_ text: String, first: String, indent: Int, width: Int = width) -> [String] {
         var lines: [String] = []
         var line = first
         var empty = true

@@ -6,6 +6,8 @@
 # user's own dev.koala.manager is never touched. A healthy control VM runs
 # through every case. See docs/tasks/S04A1.md; S04A2A runs the same harness
 # with its own manifest (worker points, full VMs; scripts/test-s04a2a.sh).
+# S04A2B1: a manifest with "registry": "fixture" runs offline, against the
+# local TLS registry fixture, pinned by its leaf certificate.
 #   test-s04a1.sh [--manifest FILE] [POINT...]   (default: every case in the manifest)
 #   KOALA_S04A1_BUILD  the SwiftPM scratch path (default .artifacts/s04a/build)
 set -euo pipefail
@@ -51,14 +53,16 @@ trap cleanup EXIT INT TERM
   git -C "$ROOT" status --short; pmset -g batt | head -2; } >"$EVIDENCE/toolchain.txt" 2>&1
 
 # --- Build, with fault points: the manager, the fixture that prepares it, the extractor.
-for product in koala-manager koala-job-volume-success-fixture koala-image-extractor; do
+for product in koala-manager koala-job-volume-success-fixture koala-image-extractor koala; do
   swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
     -c release --product "$product" -Xswiftc -DKOALA_FAULT_POINTS 2>&1 | tail -1 >>"$EVIDENCE/build.txt"
 done
 REL="$BUILD/arm64-apple-macosx/release"
 MANAGER="$RUN/koala-manager"; FIXTURE="$RUN/fixture"
 cp "$REL/koala-manager" "$MANAGER"; cp "$REL/koala-job-volume-success-fixture" "$FIXTURE"
+cp "$REL/koala" "$RUN/koala"   # S04A2B1: the real CLI, for what a person sees
 strings "$MANAGER" | grep -c KOALA_FAULT_FILE >"$EVIDENCE/manager-has-fault-points.txt" || true
+strings "$REL/koala-image-extractor" | grep -c KOALA_FAULT_POINT >"$EVIDENCE/extractor-has-fault-points.txt" || true
 codesign --force --sign - --identifier dev.koala.manager \
   --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
 codesign --force --sign - --identifier dev.koala.job-volume-success-fixture \
@@ -88,12 +92,32 @@ docker rm -f "koala-s04a1-$TAG" >/dev/null
 "$SCRIPT_DIR/prepare-f08.sh" >"$EVIDENCE/prepare-f08.txt" 2>&1
 swiftc -O -o "$RUN/identity" "$SCRIPT_DIR/fixtures/s04a1-identity.swift" 2>>"$EVIDENCE/build.txt"
 
+# --- S04A2B1: the offline registry, if the manifest asks for it.
+PIN=""
+if [[ "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("registry",""))' "$MANIFEST")" == fixture ]]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUN/registry-key.pem" -out "$RUN/registry-cert.pem" \
+    -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+  PIN="$(openssl x509 -in "$RUN/registry-cert.pem" -outform der | shasum -a 256 | awk '{print $1}')"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/oci_registry_fixture.py" --cert "$RUN/registry-cert.pem" \
+    --key "$RUN/registry-key.pem" --busybox "$TOOLS/busybox" --ready "$RUN/registry.json" \
+    --audit "$EVIDENCE/registry-audit.jsonl" >"$EVIDENCE/registry.stdout" 2>"$EVIDENCE/registry.stderr" &
+  for _ in $(seq 100); do [[ -f "$RUN/registry.json" ]] && break; sleep 0.1; done
+  KOALA_S04A_REGISTRY="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["registry"])' "$RUN/registry.json")"
+  export KOALA_S04A_REGISTRY
+  echo "registry: $KOALA_S04A_REGISTRY (pinned)"
+fi
+export KOALA_S04A_EXTRACTOR="$APP/Contents/MacOS/koala-image-extractor" KOALA_S04A_CLI="$RUN/koala"
+
 # --- The manager's roots and config, with the network helper.
 "$FIXTURE" prepare-manager "$RUN/roots" "$F02" "$F08" "$TOOLS/busybox" "$RUN/helper" "$FIXTURE" \
   "$RUN/rt" "$RUN/manager.json" "$RUN/sock/manager.sock" "$APP/Contents/MacOS/koala-image-extractor"
-python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" <<'PY'
+python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" "$PIN" <<'PY'
 import json, sys
-c = json.load(open(sys.argv[1])); c.pop("registryLeafSHA256", None); c["networkHelper"] = sys.argv[2]
+c = json.load(open(sys.argv[1])); c["networkHelper"] = sys.argv[2]
+if sys.argv[3]:
+    c["registryLeafSHA256"] = sys.argv[3]
+else:
+    c.pop("registryLeafSHA256", None)
 json.dump(c, open(sys.argv[1], "w"), indent=2, sort_keys=True)
 PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"

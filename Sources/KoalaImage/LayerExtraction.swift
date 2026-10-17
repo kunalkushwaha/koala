@@ -3,6 +3,7 @@ import ContainerizationEXT4
 import CryptoKit
 import Darwin
 import Foundation
+import KoalaCore
 import zlib
 import SystemPackage
 
@@ -344,6 +345,7 @@ public enum LayerExtractor {
         let formatter = try EXT4.Formatter(
             FilePath("/dev/fd/\(plan.outputDescriptor)"),
             minDiskSize: UInt64(plan.outputBytes), journal: nil)
+        FaultPoints.hit("extractor.unpacking")
         do {
             for layer in plan.layers {
                 try check(deadline)
@@ -357,6 +359,7 @@ public enum LayerExtractor {
                     fileHandle: FileHandle(fileDescriptor: duplicate, closeOnDealloc: true))
                 try await formatter.unpack(reader: reader)
             }
+            FaultPoints.hit("extractor.unpacked")
             try formatter.close()
             guard fsync(plan.outputDescriptor) == 0 else {
                 throw ImageError.filesystem("synchronize ext4")

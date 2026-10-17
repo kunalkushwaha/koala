@@ -65,10 +65,12 @@ public actor ContentStore {
                 throw ImageError.filesystem("chmod staging content")
             }
             try Self.syncFile(temporary)
+            FaultPoints.hit("image.content-staged")
             let final = blobs.appendingPathComponent(String(descriptor.digest.dropFirst(7)))
             if link(temporary.path, final.path) != 0 && errno != EEXIST {
                 throw ImageError.filesystem("exclusive content publication")
             }
+            FaultPoints.hit("image.content-linked")
             let finalObserved = try Self.inspect(final)
             guard finalObserved == observed else {
                 throw ImageError.contentUnavailable(descriptor.digest)
@@ -89,6 +91,20 @@ public actor ContentStore {
             inflight[descriptor.digest] = nil
             throw error
         }
+    }
+
+    /// S04A2B1: at startup, before anything is served. Staging is in use only
+    /// during a fetch, and a blob whose row was never written (a crash between
+    /// the link and the row) is never used, since the row is the authority,
+    /// and never pruned. Both are removed. Returns how many entries went.
+    public func recover() async throws -> Int {
+        var removed = try StoreSweep.empty(staging)
+        let recorded = Set(try await state.artifacts().map(\.relativePath))
+        for name in try StoreSweep.entries(blobs) where !recorded.contains("blobs/sha256/" + name) {
+            try StoreSweep.remove(blobs.appendingPathComponent(name)); removed += 1
+        }
+        if removed > 0 { try Self.syncDirectory(blobs) }
+        return removed
     }
 
     public func readyURL(descriptor: OCIDescriptor) async throws -> URL {
@@ -241,4 +257,25 @@ private extension JSONEncoder {
 
 private extension Digest {
     var hex: String { map { String(format: "%02x", $0) }.joined() }
+}
+
+/// S04A2B1: the startup sweep's file operations. `removeItem` removes a
+/// symbolic link itself, never what it points to.
+enum StoreSweep {
+    static func entries(_ directory: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+    }
+
+    static func remove(_ url: URL) throws {
+        try FileManager.default.removeItem(at: url)
+    }
+
+    /// Removes every entry in DIRECTORY except KEEPING; returns how many.
+    static func empty(_ directory: URL, keeping: Set<String> = []) throws -> Int {
+        var removed = 0
+        for name in try entries(directory) where !keeping.contains(name) {
+            try remove(directory.appendingPathComponent(name)); removed += 1
+        }
+        return removed
+    }
 }

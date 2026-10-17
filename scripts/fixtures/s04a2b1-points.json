@@ -1,0 +1,151 @@
+{
+ "schemaVersion": 1,
+ "task": "S04A2B1",
+ "process": "koala-image-extractor (handed its point by koala-manager); koala-manager",
+ "registry": "fixture",
+ "cases": [
+  {
+   "point": "extractor.inspect-started",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PREPARATION_FAILED",
+     "reason": "the image helper failed (exit status 86); run the command again"
+    }
+   }
+  },
+  {
+   "point": "extractor.build-started",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PREPARATION_FAILED",
+     "reason": "the image helper failed (exit status 86); run the command again"
+    }
+   }
+  },
+  {
+   "point": "extractor.unpacking",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PREPARATION_FAILED",
+     "reason": "the image helper failed (exit status 86); run the command again"
+    }
+   }
+  },
+  {
+   "point": "extractor.unpacked",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PREPARATION_FAILED",
+     "reason": "the image helper failed (exit status 86); run the command again"
+    }
+   }
+  },
+  {
+   "point": "extractor.result-written",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PREPARATION_FAILED",
+     "reason": "the image helper failed (exit status 86); run the command again"
+    }
+   }
+  },
+  {
+   "point": "extractor.build-started",
+   "scenario": "create",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PREPARATION_FAILED"
+    }
+   }
+  },
+  {
+   "point": "image.content-staged",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PULL_INTERRUPTED",
+     "reason": "the manager restarted during the pull; run the command again"
+    },
+    "leftovers": true
+   }
+  },
+  {
+   "point": "image.content-linked",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PULL_INTERRUPTED",
+     "reason": "the manager restarted during the pull; run the command again"
+    },
+    "leftovers": true
+   }
+  },
+  {
+   "point": "image.extracting",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PULL_INTERRUPTED",
+     "reason": "the manager restarted during the pull; run the command again"
+    }
+   }
+  },
+  {
+   "point": "image.prepared-linked",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PULL_INTERRUPTED",
+     "reason": "the manager restarted during the pull; run the command again"
+    },
+    "leftovers": true
+   }
+  },
+  {
+   "point": "image.prepared-recorded",
+   "scenario": "pull",
+   "expect": {
+    "operation": {
+     "state": "failed",
+     "errorCode": "IMAGE_PULL_INTERRUPTED",
+     "reason": "the manager restarted during the pull; run the command again"
+    },
+    "leftovers": true
+   }
+  },
+  {
+   "point": "extractor.unpacked",
+   "scenario": "cli-pull",
+   "expect": {
+    "code": "IMAGE_PREPARATION_FAILED",
+    "reason": "the image helper failed (exit status 86); run the command again"
+   }
+  },
+  {
+   "point": "image.prepared-linked",
+   "scenario": "cli-pull",
+   "expect": {
+    "code": "IMAGE_PULL_INTERRUPTED",
+    "reason": "the manager restarted during the pull; run the command again"
+   }
+  },
+  {
+   "scenario": "extractor-orphan"
+  }
+ ]
+}

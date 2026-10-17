@@ -61,16 +61,16 @@ private func scratch() throws -> URL {
     #expect(!FaultPoints.claim(marker: link, point: "stop.begun") && !FileManager.default.fileExists(atPath: target))
 }
 
-/// Every point in `Sources/` is in a harness manifest (S04A1's, S04A2A's), and
+/// Every point in `Sources/` is in a harness manifest (S04A1's, S04A2A's, S04A2B1's), and
 /// every manifest point is in `Sources/` (a store point is a `StoreFaultPoint`).
 @Test func theHarnessManifestMatchesTheSources() throws {
     var points: Set<String> = []
-    for name in ["s04a1-points.json", "s04a2a-points.json"] {
+    for name in ["s04a1-points.json", "s04a2a-points.json", "s04a2b1-points.json"] {
         let manifest = try #require(try JSONSerialization.jsonObject(
             with: Data(contentsOf: root.appendingPathComponent("scripts/fixtures/\(name)"))) as? [String: Any])
         points.formUnion(try #require(manifest["cases"] as? [[String: Any]]).compactMap { $0["point"] as? String })
     }
-    #expect(points.count == 29)
+    #expect(points.count == 39)
     var named: Set<String> = []
     let walker = try #require(FileManager.default.enumerator(atPath: root.appendingPathComponent("Sources").path))
     let pattern = try NSRegularExpression(pattern: #"FaultPoints\.hit\("([a-z][a-z.-]+)"\)"#)

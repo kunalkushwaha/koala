@@ -117,6 +117,7 @@ public actor ImagePreparationService: ImagePreparer {
             if link(output.path, final.path) != 0 && errno != EEXIST {
                 throw ImageError.filesystem("publish prepared image")
             }
+            FaultPoints.hit("image.prepared-linked")
             let finalObserved = try Self.inspectFile(final)
             guard finalObserved.digest == observed.digest,
                   finalObserved.logicalBytes == observed.logicalBytes else {
@@ -131,6 +132,7 @@ public actor ImagePreparationService: ImagePreparer {
                 try await self.state.addArtifactReference(
                     digest: observed.digest, ownerKind: .operation, ownerID: operationID)
             }
+            FaultPoints.hit("image.prepared-recorded")
             let info = PreparedImageInfo(
                 cacheKey: key, artifactDigest: observed.digest,
                 logicalBytes: observed.logicalBytes, allocatedBytes: finalObserved.allocatedBytes,
@@ -145,6 +147,27 @@ public actor ImagePreparationService: ImagePreparer {
         inflight[key] = task
         do { let value = try await task.value; inflight[key] = nil; return value }
         catch { inflight[key] = nil; throw error }
+    }
+
+    /// S04A2B1: at startup, before anything is served (no preparation is in
+    /// flight, and an orphaned extractor of a crashed manager exits by
+    /// itself). Removes what a crash left: staging (an ext4 being built, a key
+    /// record being written, helper channels), the prune trash, and prepared
+    /// blobs whose row was never written or was already deleted. Returns how
+    /// many entries went.
+    public func recover() async throws -> Int {
+        let channels = staging.appendingPathComponent("channels", isDirectory: true)
+        var removed = try StoreSweep.empty(staging, keeping: ["channels"])
+        removed += try StoreSweep.empty(channels)
+        removed += try StoreSweep.empty(trash)
+        let recorded = Set(try await state.artifacts(kind: "prepared-ext4").map(\.relativePath))
+        var orphans = 0
+        for name in try StoreSweep.entries(blobs)
+        where !recorded.contains("prepared/blobs/sha256/" + name) {
+            try StoreSweep.remove(blobs.appendingPathComponent(name)); orphans += 1
+        }
+        if orphans > 0 { try Self.syncDirectory(blobs) }
+        return removed + orphans
     }
 
     public func validatePrepared(_ info: PreparedImageInfo) async throws {

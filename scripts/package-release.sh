@@ -90,13 +90,12 @@ sign dev.koala.broker "$PREFIX/libexec/koala/KoalaBroker.app" "$ROOT/Configurati
 chmod -R u+rwX,go+rX,go-w "$PREFIX"
 # R02K: nothing may load a resource bundle; it would exist only on this Mac.
 python3 "$SCRIPT_DIR/release_payload.py" self-contained "$PREFIX"
-# S04A1: crash fault points exist only in -D KOALA_FAULT_POINTS test builds.
-for binary in "$PREFIX/bin/koala" "$PREFIX/libexec/koala/koala-manager"; do
-  if strings "$binary" | grep -q KOALA_FAULT_FILE; then
-    echo "refusing: $(basename "$binary") was built with fault points" >&2; exit 1
-  fi
-done
-echo "no fault points in koala or koala-manager"
+# S04A1, S04A2B1: crash-test switches exist only in test builds; every
+# shipped binary is checked.
+bash "$SCRIPT_DIR/check-fault-free.sh" "$PREFIX/bin/koala" "$PREFIX/bin/koala-transfer" \
+  "$PREFIX/libexec/koala/koala-manager" "$PREFIX/libexec/koala/KoalaNet.app/Contents/MacOS/koala-net" \
+  "$PREFIX/libexec/koala/KoalaBroker.app/Contents/MacOS/koala-broker" "$APP/Contents/MacOS/koala-image-extractor" \
+  || { echo "refusing: a shipped binary was built with crash-test switches" >&2; exit 1; }
 
 # 3. install.json, then the archive and its checksum.
 python3 "$SCRIPT_DIR/release_payload.py" install-json "$PREFIX" "$VERSION" "$REFERENCE" "$TRUST"

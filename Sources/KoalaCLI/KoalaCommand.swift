@@ -807,14 +807,14 @@ struct Runner {
             if ["succeeded", "failed", "cancelled"].contains(state) {
                 if command.json { emit(jsonText(operation)) }
                 else {
-                    var line = "\(state) \(TerminalText.escape(operationID))"
-                    if let code = operation["errorCode"] as? String { line += " \(TerminalText.escape(code))" }
                     // W10B: a failed operation can say why.
-                    if state == "failed", let result = operation["result"] as? [String: Any],
-                       let reason = result["reason"] as? String {
-                        line += ": \(TerminalText.escape(reason))"
+                    let reason = state == "failed"
+                        ? (operation["result"] as? [String: Any])?["reason"] as? String : nil
+                    for line in OperationText.finished(
+                        state: state, id: operationID,
+                        code: operation["errorCode"] as? String, reason: reason) {
+                        emit(line)
                     }
-                    emit(line)
                 }
                 return state == "succeeded" ? 0 : 1
             }

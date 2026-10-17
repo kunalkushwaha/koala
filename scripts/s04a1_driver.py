@@ -21,6 +21,21 @@ S04A2A adds, from its manifest's `profile`, `expect` and point names:
   - Virtualization processes, with the VMs whose disks they hold;
   - after the snapshot, the VM is started again and runs a command.
 
+S04A2B1 adds, with KOALA_S04A_REGISTRY (an offline registry; its
+`tools/busybox` is every VM's image) and KOALA_S04A_EXTRACTOR:
+  - `pull`: an image pull with a key, of `unique/N` (a new image each case,
+    so the extractor runs); an `extractor.` point is handed by the manager to
+    its extractor, which crashes while the manager stays up; a `create` with
+    an `extractor.` point does the same through a VM create;
+  - the image store's staging, trash and blobs with no row, at the crash and
+    after recovery, and the extractor processes;
+  - after the snapshot, the image pulls again and a VM made from it starts
+    and reads its unique file;
+  - `extractor-orphan`: the real extractor, blocked reading its plan, outlives
+    its parent by at most 3 s;
+  - `cli-pull` (KOALA_S04A_CLI): the real `koala image pull --wait`, as a
+    person runs it, through the crash; what it prints is kept.
+
   s04a1_driver.py CONFIG LABEL EVIDENCE IDENTITY_TOOL MANIFEST [POINT...]
 
 Each case is written to EVIDENCE/cases/NN-POINT.json."""
@@ -50,6 +65,13 @@ FAULT_FILE = os.path.join(RUN, "fault.json")
 MARKERS = os.path.join(RUN, "markers")
 SERVICE = f"gui/{os.getuid()}/{LABEL}"
 IMAGE = {"kind": "oci", "reference": "docker.io/library/alpine:3", "platform": "linux/arm64"}
+REGISTRY = os.environ.get("KOALA_S04A_REGISTRY")
+EXTRACTOR = os.environ.get("KOALA_S04A_EXTRACTOR")
+CLI = os.environ.get("KOALA_S04A_CLI")
+ARTIFACTS = config["artifactRoot"]
+if REGISTRY:  # S04A2B1: offline; busybox has no /bin/true
+    IMAGE = {"kind": "oci", "reference": f"{REGISTRY}/tools/busybox:v1", "platform": "linux/arm64"}
+TRUE = ["/bin/sh", "-c", "true"] if REGISTRY else ["/bin/true"]
 RESOURCES = {"vcpus": 1, "memoryMiB": 512, "diskMiB": 1024}
 FULL_IMAGE = {"kind": "catalog", "reference": "fixture-full", "platform": "linux/arm64"}
 os.makedirs(MARKERS, exist_ok=True)
@@ -205,6 +227,8 @@ def processes():
                 entry["kind"], entry["runId"] = "worker", os.path.basename(tail.rstrip("/"))
             elif "KoalaNet.app" in command:
                 entry["kind"] = "network-helper"
+            elif "KoalaImageExtractor.app" in command:
+                entry["kind"] = "extractor"
             elif "koala-manager" in command:
                 entry["kind"] = "manager"
             else:
@@ -257,7 +281,7 @@ def store(key, vm_ids):
 def control_check(control):
     run_id = current_run(control["vm"])
     reply = api("POST", f"/v1/vms/{control['vm']}/executions",
-                {"runId": run_id, "arguments": ["/bin/true"], "timeoutSeconds": 30}, key=str(uuid.uuid4()))
+                {"runId": run_id, "arguments": TRUE, "timeoutSeconds": 30}, key=str(uuid.uuid4()))
     execution_id = (reply.get("body") or {}).get("executionId")
     result = None
     if execution_id:
@@ -371,7 +395,7 @@ def again(vm_id, crashed_run=None):
     run_id = current_run(vm_id) if result["running"] else None
     if result["running"]:
         reply = api("POST", f"/v1/vms/{vm_id}/executions",
-                    {"runId": run_id, "arguments": ["/bin/true"], "timeoutSeconds": 30}, key=str(uuid.uuid4()))
+                    {"runId": run_id, "arguments": TRUE, "timeoutSeconds": 30}, key=str(uuid.uuid4()))
         execution_id = (reply.get("body") or {}).get("executionId")
         view = {}
         if execution_id:
@@ -387,11 +411,157 @@ def again(vm_id, crashed_run=None):
     return result
 
 
+# --- S04A2B1: images and the extractor ---------------------------------------
+
+def unique_reference(index):
+    return f"{REGISTRY}/unique/{index}:v1"
+
+
+def images_listed():
+    body = api("GET", "/v1/images").get("body") or {}
+    return sorted(item.get("reference") for item in body.get("items", []) if isinstance(item, dict))
+
+
+def extractors():
+    return [p for p in processes() if p.get("kind") == "extractor"]
+
+
+def image_store():
+    """What a crash can leave in the image store: staging and trash entries,
+    and blobs that no artifact row names."""
+    def names(*parts):
+        try:
+            return sorted(os.listdir(os.path.join(ARTIFACTS, *parts)))
+        except FileNotFoundError:
+            return None
+    database = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=10)
+    recorded = {row[0] for row in database.execute("SELECT relative_path FROM artifacts")}
+    database.close()
+    return {
+        "contentStaging": names(".staging"),
+        "preparedStaging": names("prepared", ".staging"),
+        "channels": names("prepared", ".staging", "channels"),
+        "trash": names("prepared", ".trash"),
+        "unrecordedContent": [n for n in names("blobs", "sha256") or [] if f"blobs/sha256/{n}" not in recorded],
+        "unrecordedPrepared": [n for n in names("prepared", "blobs", "sha256") or []
+                               if f"prepared/blobs/sha256/{n}" not in recorded],
+    }
+
+
+def run_exec(vm_id, arguments):
+    reply = api("POST", f"/v1/vms/{vm_id}/executions",
+                {"runId": current_run(vm_id), "arguments": arguments, "timeoutSeconds": 30}, key=str(uuid.uuid4()))
+    execution_id = (reply.get("body") or {}).get("executionId")
+    view = {}
+    if execution_id:
+        def finished():
+            nonlocal view
+            view = api("GET", f"/v1/executions/{execution_id}").get("body") or {}
+            return view.get("state") in ("completed", "failed")
+        wait(finished, 60)
+    return view
+
+
+def again_image(reference, name):
+    """The image pulls again (a new key), and a VM made from it starts and
+    reads its unique file."""
+    result = {}
+    reply = api("POST", "/v1/images/pull", {"reference": reference}, key=str(uuid.uuid4()))
+    result["pull"] = operation(receipt_field(reply, "operationId"), 300)
+    result["listed"] = reference in images_listed()
+    spec = {"name": name, "mode": "environment", "resources": RESOURCES,
+            "image": {"kind": "oci", "reference": reference, "platform": "linux/arm64"}}
+    reply = api("POST", "/v1/vms", spec, key=str(uuid.uuid4()))
+    result["create"] = operation(receipt_field(reply, "operationId"))
+    found = find_vm(name)
+    vm_id = found[0]["id"] if found else None
+    result["running"] = bool(vm_id and start_vm(vm_id))
+    if result["running"]:
+        number = reference.rsplit("/", 1)[1].split(":")[0]
+        result["exec"] = run_exec(vm_id, ["/bin/sh", "-c", f'read x < /koala-unique && test "$x" = {number}'])
+    remove_vm(vm_id)
+    return result
+
+
+def orphan_check():
+    """The real, signed extractor, its plan on a pipe this driver holds open
+    (so it blocks reading it), started by a parent that exits after 4 s."""
+    plan_read, plan_write = os.pipe()
+    result = os.open(os.path.join(RUN, "orphan-result"), os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+    report_read, report_write = os.pipe()
+    parent = os.fork()
+    if parent == 0:
+        try:
+            os.close(plan_write)
+            os.close(report_read)
+            for descriptor in (plan_read, result):
+                os.set_inheritable(descriptor, True)
+            child = os.posix_spawn(EXTRACTOR, [EXTRACTOR, "inspect", str(plan_read), str(result)],
+                                   {"PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"})
+            os.write(report_write, str(child).encode())
+            os.close(report_write)
+            time.sleep(4)
+        finally:
+            os._exit(0)
+    os.close(plan_read)
+    os.close(report_write)
+    os.close(result)
+    child = int(os.read(report_read, 32) or b"0")
+    os.close(report_read)
+    time.sleep(3)
+    record = {"pid": child, "parent": parent, "aliveWithParent": bool(child) and alive(child)}
+    os.waitpid(parent, 0)
+    started = time.time()
+    record["goneAfterParent"] = bool(wait(lambda: not alive(child), 5, step=0.1))
+    record["seconds"] = round(time.time() - started, 2)
+    os.close(plan_write)
+    if child and alive(child):
+        os.kill(child, signal.SIGKILL)
+    return record
+
+
+def cli_case(index, point, record, control):
+    """The real `koala image pull --wait` while POINT crashes the extractor
+    (the manager stays up) or the manager (relaunched here, as launchd's
+    KeepAlive would). The CLI's wait survives the restart."""
+    reference = unique_reference(index)
+    marker = os.path.join(MARKERS, f"{index:02d}.json")
+    record["managerBefore"] = manager_pid()
+    argv = [CLI, "--socket", SOCKET, "image", "pull", reference, "--wait", "--timeout", "300"]
+    set_fault(point, marker)
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    manager_point = not point.startswith("extractor.")
+    record["crashed"] = bool(wait(lambda: os.path.exists(marker) and (not manager_point or manager_pid() is None),
+                                  240))
+    set_fault(None, "")
+    record["marker"] = json.load(open(marker)) if os.path.exists(marker) else None
+    record["managerAfterCrash"] = manager_pid()
+    if manager_pid() is None:
+        record["relaunched"] = bool(relaunch())
+    try:
+        out, err = process.communicate(timeout=360)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        out, err = process.communicate()
+    record["cli"] = {"argv": ["koala"] + argv[1:], "exit": process.returncode, "stdout": out, "stderr": err}
+    with open(os.path.join(EVIDENCE, f"cli-{index:02d}.txt"), "w") as handle:
+        handle.write(f"$ koala image pull {reference} --wait --timeout 300   ({point})\n{err}{out}"
+                     f"(exit status {process.returncode})\n")
+    record["store"] = store("", [control["vm"]])
+    record["processes"] = processes()
+    record["control"] = control_check(control)
+    record["ended"] = time.time()
+    return record
+
+
 # --- The scenarios ----------------------------------------------------------
 
-def scenario_request(scenario, name, vm_id, run_id):
+def scenario_request(scenario, name, vm_id, run_id, image=None):
+    if scenario == "pull":
+        return "POST", "/v1/images/pull", {"reference": image["reference"]}
     if scenario == "create":
-        return "POST", "/v1/vms", {"name": name, "mode": "environment", "image": IMAGE, "resources": RESOURCES}
+        return "POST", "/v1/vms", {"name": name, "mode": "environment", "image": image or IMAGE,
+                                   "resources": RESOURCES}
     if scenario == "start":
         return "POST", f"/v1/vms/{vm_id}/start", {}
     if scenario == "stop":
@@ -413,10 +583,23 @@ def receipt_field(reply, field):
 def run_case(index, case, control):
     point, scenario, profile = case.get("point"), case["scenario"], case.get("profile", "lean")
     worker_point = bool(point) and point.startswith("worker.")
+    extractor_point = bool(point) and point.startswith("extractor.")
     name = f"s04a1-{index:02d}"
     record = {"index": index, "point": point, "scenario": scenario, "profile": profile, "name": name,
               "expect": case.get("expect"), "started": time.time()}
     set_fault(None, "")
+    if scenario == "cli-pull":
+        return cli_case(index, point, record, control)
+    if scenario == "extractor-orphan":
+        record["orphan"] = orphan_check()
+        record["store"] = store("", [control["vm"]])
+        record["processes"] = processes()
+        record["control"] = control_check(control)
+        record["ended"] = time.time()
+        return record
+    # S04A2B1: a new image for each image case (pull, or a create at an extractor point).
+    image_case = scenario == "pull" or extractor_point
+    image = {"kind": "oci", "reference": unique_reference(index), "platform": "linux/arm64"} if image_case else None
     vm_id = run_id = None
     if scenario in ("start", "stop", "exec", "idle-kill", "manager-restart"):
         vm_id, _ = create_vm(name, profile)
@@ -428,7 +611,7 @@ def run_case(index, case, control):
     method = path = body = None
     key = str(uuid.uuid4())
     if scenario not in ("idle-kill", "manager-restart"):
-        method, path, body = scenario_request(scenario, name, vm_id, run_id)
+        method, path, body = scenario_request(scenario, name, vm_id, run_id, image)
         record.update(key=key, request={"method": method, "path": path, "body": body})
     # Arm the point.
     marker = os.path.join(MARKERS, f"{index:02d}.json")
@@ -457,8 +640,10 @@ def run_case(index, case, control):
         nudge = f"/v1/operations/{receipt_field(first, 'operationId')}"
 
     def fired():
-        if nudge:
-            api("GET", nudge, timeout=5)
+        view = (api("GET", nudge, timeout=5).get("body") if nudge else None) or {}
+        if extractor_point:  # the manager claims the marker when its extractor exits there
+            return os.path.exists(marker) and isinstance(view, dict) \
+                and view.get("state") in ("succeeded", "failed", "cancelled")
         if worker_point:
             new = {run: m for run, m in worker_markers().items() if run not in earlier}
             return bool(new) and all(not alive(m.get("pid", 0)) for m in new.values())
@@ -474,8 +659,14 @@ def run_case(index, case, control):
     elif point:
         record["marker"] = json.load(open(marker)) if os.path.exists(marker) else None
     record["managerAfterCrash"] = manager_pid()
+    if image_case:
+        record["imageStoreAtCrash"] = image_store()
+        record["extractorsAtCrash"] = extractors()
     if manager_pid() is None:
         record["relaunched"] = bool(relaunch())
+    if image_case:  # an orphaned extractor exits by itself
+        wait(lambda: not extractors(), 10, step=0.2)
+        record["extractorsAfter"] = extractors()
     # The same request, the same key.
     if method:
         record["replay"] = api(method, path, body, key=key)
@@ -505,13 +696,18 @@ def run_case(index, case, control):
             vm_ids = [job_vm]
             record["jobVM"] = job_vm
             record["vmGone"] = bool(wait(lambda: vm_state(job_vm)[0] == 404 or vm_state(job_vm)[1] == "Deleted", 300))
+    if image_case:
+        record["imageStore"] = image_store()
+        record["imagesListed"] = images_listed()
     record["vmViews"] = {v: vm_view(v) for v in vm_ids}
     time.sleep(2)  # let the last checkpoint land before reading the store
     record["store"] = store(key, vm_ids + [control["vm"]])
     record["processes"] = processes()
     record["vz"] = vz_processes()
     record["control"] = control_check(control)
-    if profile == "full" or case.get("expect"):
+    if image_case:
+        record["againImage"] = again_image(image["reference"], f"{name}-again")
+    elif profile == "full" or case.get("expect"):
         record["again"] = again(vm_id, run_id or next(iter(record.get("markerRuns") or []), None)) if vm_id else None
     for v in vm_ids:
         remove_vm(v)
@@ -526,11 +722,12 @@ def main():
     pull = api("POST", "/v1/images/pull", {"reference": IMAGE["reference"]}, key=str(uuid.uuid4()))
     pulled = operation(receipt_field(pull, "operationId"), 900)
     control = {"vm": None}
-    # Admission can refuse briefly (a memory-pressure warning); retry the
-    # control VM, and stop the run if it never comes up.
+    # Admission can refuse while macOS reports a memory-pressure warning (other
+    # apps' VMs, swap); retry the control VM for about 5 minutes, and stop the
+    # run if it never comes up.
     control_running = False
     attempts = []
-    for attempt in range(5):
+    for attempt in range(10):
         if not control["vm"]:
             control["vm"], created = create_vm("s04a1-control")
             attempts.append({"create": (created or {}).get("state"), "error": (created or {}).get("errorCode")})
@@ -538,7 +735,7 @@ def main():
             control_running = bool(start_vm(control["vm"]))
         if control_running:
             break
-        time.sleep(15)
+        time.sleep(30)
     baseline = control_check(control) if control_running else {"runId": None, "workers": [], "exec": None}
     json.dump({"pull": pulled, "control": control, "controlRunning": control_running, "baseline": baseline,
                "controlAttempts": attempts},
@@ -554,7 +751,7 @@ def main():
         label = case.get("point") or case["scenario"]
         path = os.path.join(EVIDENCE, "cases", f"{index:02d}-{label}.json")
         json.dump(record, open(path, "w"), indent=1, default=str)
-        print(f"{index:02d} {label} ({case.get('profile', 'lean')}): crashed={record['crashed']} "
+        print(f"{index:02d} {label} ({case.get('profile', 'lean')}): crashed={record.get('crashed')} "
               f"relaunched={record.get('relaunched')}", flush=True)
     final = {"control": control_check(control), "processes": processes()}
     remove_vm(control["vm"])

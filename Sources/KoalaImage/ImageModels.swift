@@ -25,6 +25,9 @@ public enum ImageError: Error, Equatable, Sendable, CustomStringConvertible {
     case expansionLimit
     case diffIDMismatch(expected: String, actual: String)
     case preparationTimeout
+    /// S04A2B1: the extractor ended without a decided outcome (a signal, an
+    /// unexpected exit status, no result) or failed on its own side.
+    case extractorFailed(String)
 
     public var description: String {
         switch self {
@@ -52,6 +55,7 @@ public enum ImageError: Error, Equatable, Sendable, CustomStringConvertible {
         case .expansionLimit: "OCI expanded content exceeds its preparation limit"
         case .diffIDMismatch: "OCI layer DiffID mismatch"
         case .preparationTimeout: "OCI image preparation exceeded its time limit"
+        case .extractorFailed(let how): "the image helper failed: \(how)"
         }
     }
 }

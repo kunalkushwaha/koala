@@ -90,6 +90,13 @@ sign dev.koala.broker "$PREFIX/libexec/koala/KoalaBroker.app" "$ROOT/Configurati
 chmod -R u+rwX,go+rX,go-w "$PREFIX"
 # R02K: nothing may load a resource bundle; it would exist only on this Mac.
 python3 "$SCRIPT_DIR/release_payload.py" self-contained "$PREFIX"
+# S04A1: crash fault points exist only in -D KOALA_FAULT_POINTS test builds.
+for binary in "$PREFIX/bin/koala" "$PREFIX/libexec/koala/koala-manager"; do
+  if strings "$binary" | grep -q KOALA_FAULT_FILE; then
+    echo "refusing: $(basename "$binary") was built with fault points" >&2; exit 1
+  fi
+done
+echo "no fault points in koala or koala-manager"
 
 # 3. install.json, then the archive and its checksum.
 python3 "$SCRIPT_DIR/release_payload.py" install-json "$PREFIX" "$VERSION" "$REFERENCE" "$TRUST"

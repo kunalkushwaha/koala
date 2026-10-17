@@ -411,6 +411,11 @@ public struct RecoveryRunSnapshot: Codable, Equatable, Sendable {
     public let run: RunSnapshot
     public let cleanup: CleanupIntentSnapshot?
     public let activeOperation: OperationSnapshot?
+
+    /// S04A1: the same item, with its run's newly bound process identity.
+    public func with(run: RunSnapshot) -> RecoveryRunSnapshot {
+        RecoveryRunSnapshot(vm: vm, run: run, cleanup: cleanup, activeOperation: activeOperation)
+    }
 }
 
 public struct OperationSnapshot: Codable, Equatable, Sendable {

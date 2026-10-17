@@ -91,6 +91,7 @@ public actor JobOrchestrationCoordinator: OperationCancellationObserving {
                     completedAt: Self.timestamp(now),
                     idempotencyExpiresAt: Self.timestamp(
                         now.addingTimeInterval(OperationService.idempotencyRetentionSeconds)))
+                FaultPoints.hit("job.completed")
             case .retry(let checkpoint, let result, let errorCode):
                 guard Self.matches(result, identity: intent.identity),
                       ["running", "termination-uncertain", "cleanup-retrying"]

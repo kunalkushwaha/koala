@@ -279,12 +279,14 @@ public actor ExecutionService: LocalWebSocketAttaching {
                 throw ExecutionServiceError.guestUnavailable
             }
             let expiry = keyed ? Self.timestamp(now.addingTimeInterval(86_400)) : nil
-            return try await store.finishExecution(
+            let finished = try await store.finishExecution(
                 id: status.executionId, requestDigest: status.requestDigest,
                 evidence: ExecutionResultEvidence(
                     reason: reason, exitCode: status.exitCode,
                     signal: status.signal, observedAt: observed,
                     idempotencyExpiresAt: expiry))
+            FaultPoints.hit("exec.finished")
+            return finished
         }
     }
 

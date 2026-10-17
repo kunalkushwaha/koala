@@ -116,6 +116,7 @@ public actor JobCleanupCoordinator: JobCleanupScheduling {
                     vmID: vmID, releasedAt: timestamp)
                 try await store.recordCleanupCheckpoint(
                     vmID: vmID, checkpoint: "operation-reservations-released")
+                FaultPoints.hit("cleanup.reservations-released")
                 guard let current = try await store.cleanupIntent(vmID: vmID) else {
                     throw StateStoreError.notFound("cleanup \(vmID)")
                 }
@@ -125,6 +126,7 @@ public actor JobCleanupCoordinator: JobCleanupScheduling {
                 _ = try await store.detachVolumeAttachmentsForCleanup(vmID: vmID)
                 try await store.recordCleanupCheckpoint(
                     vmID: vmID, checkpoint: "attachments-detached")
+                FaultPoints.hit("cleanup.attachments-detached")
                 guard let current = try await store.cleanupIntent(vmID: vmID) else {
                     throw StateStoreError.notFound("cleanup \(vmID)")
                 }
@@ -137,10 +139,12 @@ public actor JobCleanupCoordinator: JobCleanupScheduling {
                 }
                 try await store.recordCleanupCheckpoint(
                     vmID: vmID, checkpoint: "writable-disks-deleted")
+                FaultPoints.hit("cleanup.disks-deleted")
             }
             _ = try await store.finishVMDeletion(
                 vmID: vmID, operationID: operationID,
                 completedAt: Self.timestamp(await time.now()))
+            FaultPoints.hit("cleanup.finished")
             timers.removeValue(forKey: vmID)?.cancel()
         } catch {
             await retainAndRetry(vmID: vmID, error: error)

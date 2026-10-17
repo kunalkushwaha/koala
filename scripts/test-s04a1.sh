@@ -1,0 +1,117 @@
+#!/bin/bash
+# S04A1: crash the real koala-manager at each durable step, with real lean
+# VMs, then check recovery. The binaries are built with -D KOALA_FAULT_POINTS
+# into their own scratch path (no release product ever has fault points). The
+# manager runs under launchd with its own label, dev.koala.s04a1.TAG, so the
+# user's own dev.koala.manager is never touched. A healthy control VM runs
+# through every case. See docs/tasks/S04A1.md.
+#   test-s04a1.sh [POINT...]   (default: every point in the manifest)
+#   KOALA_S04A1_BUILD  the SwiftPM scratch path (default .artifacts/s04a/build)
+set -euo pipefail
+umask 077
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+F02="${KOALA_F02_ARTIFACTS:-$ROOT/.artifacts/f02/runtime}"
+F08="${KOALA_F08_ARTIFACTS:-$ROOT/.artifacts/f08/runtime}"
+TOOLS="${KOALA_GUEST_TOOLS:-$ROOT/.artifacts/guest-tools/62e2810e33b6}"
+TOKEN="$(uuidgen | tr '[:upper:]' '[:lower:]')"; TAG="${TOKEN:0:8}"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$TAG"
+EVIDENCE="$ROOT/.artifacts/s04a1/evidence/$STAMP"
+BUILD="${KOALA_S04A1_BUILD:-$ROOT/.artifacts/s04a/build}"
+RUN="/tmp/koala-s04a1-$TAG"          # short: worker socket paths live under it
+LABEL="dev.koala.s04a1.$TAG"
+SERVICE="gui/$(id -u)/$LABEL"
+PLIST="$RUN/$LABEL.plist"
+if ioreg -r -k AppleClamshellState -d 1 2>/dev/null | grep -q '"AppleClamshellState" = Yes'; then
+  echo "refusing: the lid is closed (clamshell sleep would suspend the VMs)" >&2; exit 1
+fi
+mkdir -p "$EVIDENCE" "$RUN"
+chmod 700 "$EVIDENCE" "$RUN"
+export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/s04a/clang-module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/s04a/swiftpm-module-cache"
+echo "evidence: $EVIDENCE"
+LOADED=""
+cleanup() {
+  if [[ -n "$LOADED" ]]; then
+    launchctl bootout "$SERVICE" >/dev/null 2>&1 || true
+  fi
+  # This run's own processes only: everything lives under $RUN.
+  pkill -f -- "$RUN/" >/dev/null 2>&1 || true
+  sleep 1
+  pgrep -fl -- "$RUN/" >"$EVIDENCE/processes-after-cleanup.txt" 2>/dev/null || true
+  rm -rf "$RUN"
+}
+trap cleanup EXIT INT TERM
+{ sw_vers; swift --version 2>&1 | head -1; go version; git -C "$ROOT" rev-parse HEAD; echo "status:"
+  git -C "$ROOT" status --short; pmset -g batt | head -2; } >"$EVIDENCE/toolchain.txt" 2>&1
+
+# --- Build, with fault points: the manager, the fixture that prepares it, the extractor.
+for product in koala-manager koala-job-volume-success-fixture koala-image-extractor; do
+  swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+    -c release --product "$product" -Xswiftc -DKOALA_FAULT_POINTS 2>&1 | tail -1 >>"$EVIDENCE/build.txt"
+done
+REL="$BUILD/arm64-apple-macosx/release"
+MANAGER="$RUN/koala-manager"; FIXTURE="$RUN/fixture"
+cp "$REL/koala-manager" "$MANAGER"; cp "$REL/koala-job-volume-success-fixture" "$FIXTURE"
+strings "$MANAGER" | grep -c KOALA_FAULT_FILE >"$EVIDENCE/manager-has-fault-points.txt" || true
+codesign --force --sign - --identifier dev.koala.manager \
+  --entitlements "$ROOT/config/koala-worker.entitlements" "$MANAGER"
+codesign --force --sign - --identifier dev.koala.job-volume-success-fixture \
+  --entitlements "$ROOT/config/koala-worker.entitlements" "$FIXTURE"
+APP="$RUN/KoalaImageExtractor.app"; mkdir -p "$APP/Contents/MacOS"
+cp "$REL/koala-image-extractor" "$APP/Contents/MacOS/"
+cat >"$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>koala-image-extractor</string>
+<key>CFBundleIdentifier</key><string>dev.koala.image-extractor</string><key>CFBundleName</key>
+<string>KoalaImageExtractor</string><key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string></dict></plist>
+PLIST
+codesign --force --sign - --timestamp=none --identifier dev.koala.image-extractor \
+  --entitlements "$ROOT/Configuration/koala-image-extractor.entitlements" "$APP"
+GOFLAGS=-mod=readonly GOCACHE="$ROOT/.artifacts/portable/go-cache" GOMODCACHE="$ROOT/.artifacts/portable/go-mod" \
+  go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$RUN/koala-net" ./cmd/koala-net
+bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app" >>"$EVIDENCE/build.txt" 2>&1
+python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null
+docker build --platform linux/arm64 --provenance=false --target subreaper-builder \
+  --tag koala-s04a1-guest-builder "$ROOT/Experiments/F08/Guest" >"$EVIDENCE/guest-helper-build.txt" 2>&1
+docker rm -f "koala-s04a1-$TAG" >/dev/null 2>&1 || true
+docker create --name "koala-s04a1-$TAG" koala-s04a1-guest-builder >/dev/null
+docker cp "koala-s04a1-$TAG:/koala-exec-status" "$RUN/helper"
+docker rm -f "koala-s04a1-$TAG" >/dev/null
+"$SCRIPT_DIR/prepare-f08.sh" >"$EVIDENCE/prepare-f08.txt" 2>&1
+swiftc -O -o "$RUN/identity" "$SCRIPT_DIR/fixtures/s04a1-identity.swift" 2>>"$EVIDENCE/build.txt"
+
+# --- The manager's roots and config, with the network helper.
+"$FIXTURE" prepare-manager "$RUN/roots" "$F02" "$F08" "$TOOLS/busybox" "$RUN/helper" "$FIXTURE" \
+  "$RUN/rt" "$RUN/manager.json" "$RUN/sock/manager.sock" "$APP/Contents/MacOS/koala-image-extractor"
+python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); c.pop("registryLeafSHA256", None); c["networkHelper"] = sys.argv[2]
+json.dump(c, open(sys.argv[1], "w"), indent=2, sort_keys=True)
+PY
+cp "$RUN/manager.json" "$EVIDENCE/manager.json"
+STATE_ROOT="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["stateRoot"])' "$RUN/manager.json")"
+
+# --- Its own launchd job, with the fault file.
+echo '{}' >"$RUN/fault.json"
+python3 - "$PLIST" "$LABEL" "$MANAGER" "$RUN/manager.json" "$RUN/fault.json" "$EVIDENCE/manager.log" <<'PY'
+import plistlib, sys
+plist, label, manager, config, fault, log = sys.argv[1:7]
+with open(plist, "wb") as handle:
+    plistlib.dump({"Label": label, "ProgramArguments": [manager, "--config", config],
+                   "EnvironmentVariables": {"KOALA_FAULT_FILE": fault},
+                   "RunAtLoad": False, "KeepAlive": False, "AbandonProcessGroup": True,
+                   "ProcessType": "Interactive", "StandardErrorPath": log, "StandardOutPath": log}, handle)
+PY
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+LOADED=1
+launchctl kickstart "$SERVICE"
+
+python3 "$SCRIPT_DIR/s04a1_driver.py" "$RUN/manager.json" "$LABEL" "$EVIDENCE" "$RUN/identity" \
+  "$SCRIPT_DIR/fixtures/s04a1-points.json" "$@" 2>&1 | tee "$EVIDENCE/driver.txt"
+sqlite3 "$STATE_ROOT/state.sqlite3" ".backup '$EVIDENCE/state.sqlite3'" 2>>"$EVIDENCE/driver.txt" || true
+cleanup; trap - EXIT INT TERM
+python3 "$SCRIPT_DIR/validate_s04a1.py" "$EVIDENCE" | tee "$EVIDENCE/validation.txt"
+grep -q "^RESULT: PASS" "$EVIDENCE/validation.txt"

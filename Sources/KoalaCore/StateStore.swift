@@ -1271,8 +1271,13 @@ public actor StateStore {
             from: [.degraded], to: .running)
     }
 
+    /// `recovering`: S04A1. A manager that stopped between launching a
+    /// worker and binding its identity left the run unbound; recovery binds
+    /// the identity from the runtime's spawn record, in `Starting`, or in
+    /// `TerminationUnknown` (where an older manager left such a run).
     public func bindRunProcessIdentity(
-        runID: String, ownerInstanceID: String, pid: Int32, startIdentity: String
+        runID: String, ownerInstanceID: String, pid: Int32, startIdentity: String,
+        recovering: Bool = false
     ) throws -> RunSnapshot {
         try requireNonempty([runID, ownerInstanceID, startIdentity])
         guard pid > 0 else {
@@ -1281,7 +1286,7 @@ public actor StateStore {
         try database.transaction {
             _ = try requireLiveRun(
                 runID: runID, ownerInstanceID: ownerInstanceID,
-                states: [.starting])
+                states: recovering ? [.starting, .terminationUnknown] : [.starting])
             guard let row = try database.rows(
                 "SELECT owner_pid,owner_start_identity FROM runs WHERE id=?;",
                 [.text(runID)]).first else {
@@ -2349,7 +2354,8 @@ public actor StateStore {
         let canonical = try events.map { event in
             (event, try CanonicalJSON.objectString(event.metadata))
         }
-        return try database.transaction {
+        var recordedResult = false
+        let ingested = try database.transaction {
             guard var highWater = try database.rows(
                 "SELECT last_ingested_sequence FROM runs WHERE id=?;", [.text(runID)])
                 .first?.integer("last_ingested_sequence") else {
@@ -2381,6 +2387,7 @@ public actor StateStore {
                 try applyExecutionEvent(
                     runID: runID, type: event.type, metadata: metadata,
                     receivedAt: event.receivedAt)
+                if event.type == "execution-result" { recordedResult = true }
                 highWater = event.sequence
             }
             try database.execute(
@@ -2388,6 +2395,8 @@ public actor StateStore {
                 [.integer(highWater), .text(runID)])
             return highWater
         }
+        if recordedResult { FaultPoints.hit("exec.finished") }  // S04A1: committed
+        return ingested
     }
 
     public func beginExecution(
@@ -3923,6 +3932,7 @@ public actor StateStore {
 
     private func crashIfRequested(_ point: StoreFaultPoint) {
         if testing.faultPoint == point { Darwin._exit(86) }
+        FaultPoints.hit("store." + point.rawValue)  // S04A1: the real daemon's test builds
     }
 
     private static func migrate(

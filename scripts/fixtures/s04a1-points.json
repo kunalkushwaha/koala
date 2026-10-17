@@ -1,0 +1,88 @@
+{
+ "schemaVersion": 1,
+ "task": "S04A1",
+ "process": "koala-manager",
+ "cases": [
+  {
+   "point": "store.afterCreateRowsBeforeCommit",
+   "scenario": "create"
+  },
+  {
+   "point": "store.afterCreateCommit",
+   "scenario": "create"
+  },
+  {
+   "point": "start.admitted",
+   "scenario": "start"
+  },
+  {
+   "point": "start.network-recorded",
+   "scenario": "start"
+  },
+  {
+   "point": "start.launched",
+   "scenario": "start"
+  },
+  {
+   "point": "start.identity-bound",
+   "scenario": "start"
+  },
+  {
+   "point": "start.ready",
+   "scenario": "start"
+  },
+  {
+   "point": "stop.begun",
+   "scenario": "stop"
+  },
+  {
+   "point": "stop.worker-stopped",
+   "scenario": "stop"
+  },
+  {
+   "point": "termination.confirmed",
+   "scenario": "stop"
+  },
+  {
+   "point": "store.afterExecutionAcceptanceRowsBeforeCommit",
+   "scenario": "exec"
+  },
+  {
+   "point": "store.afterExecutionAcceptanceCommit",
+   "scenario": "exec",
+   "knownGap": "C14"
+  },
+  {
+   "point": "exec.finished",
+   "scenario": "exec"
+  },
+  {
+   "point": "store.afterJobAcceptanceRowsBeforeCommit",
+   "scenario": "job"
+  },
+  {
+   "point": "store.afterJobAcceptanceCommit",
+   "scenario": "job"
+  },
+  {
+   "point": "job.completed",
+   "scenario": "job"
+  },
+  {
+   "point": "cleanup.reservations-released",
+   "scenario": "cleanup"
+  },
+  {
+   "point": "cleanup.attachments-detached",
+   "scenario": "cleanup"
+  },
+  {
+   "point": "cleanup.disks-deleted",
+   "scenario": "cleanup"
+  },
+  {
+   "point": "cleanup.finished",
+   "scenario": "cleanup"
+  }
+ ]
+}

@@ -41,7 +41,7 @@ private func privateFile(_ url: URL, data: Data = Data()) throws {
 }
 
 private func recoveryFixture(
-    root: URL, runID: String, pid: Int32, start: String
+    root: URL, runID: String, pid: Int32?, start: String?
 ) async throws -> (StateStore, RecoveryRunSnapshot, VMSnapshot, RunSnapshot, VMCurrentSpecSnapshot) {
     let store = try StateStore(root: root.appendingPathComponent("state"))
     let created = "2026-10-03T04:00:00Z"
@@ -96,6 +96,77 @@ private func recoveryFixture(
     #expect(inherited.highWater == 1)
     _ = try inherited.append(kind: "ready", durable: true)
     #expect(inherited.highWater == 2)
+}
+
+// S04A1: a run whose identity was never bound is named by its spawn record,
+// for this run and worker instance only, and only while that process lives.
+@Test func runtimeLookupNamesAnUnboundRunFromItsSpawnRecord() async throws {
+    let root = try privateDirectory("unbound")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let values = try await recoveryFixture(root: root, runID: "run-unbound", pid: nil, start: nil)
+    #expect(values.1.run.ownerPID == nil && values.1.run.ownerStartIdentity == nil)
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    try FileManager.default.createDirectory(
+        at: runtimeRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let layout = try RuntimeLayout(root: runtimeRoot, runID: "run-unbound")
+    try FileManager.default.createDirectory(
+        at: layout.directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    try privateFile(layout.secret, data: Data(repeating: 7, count: 32))
+    try privateFile(layout.journal)
+    try privateFile(layout.lease)
+    let lease = open(layout.lease.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+    defer { if lease >= 0 { _ = flock(lease, LOCK_UN); close(lease) } }
+    #expect(flock(lease, LOCK_EX | LOCK_NB) == 0)
+    func runtime(_ identity: String) throws -> ProductionWorkerRuntime {
+        try ProductionWorkerRuntime(
+            configuration: ProductionWorkerRuntimeConfiguration(
+                runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"), codeIdentifier: "test"),
+            resolver: TestPlanResolver(), verifier: TestVerifier(failure: nil),
+            identityReader: TestIdentityReader(value: identity))
+    }
+    try privateFile(layout.process, data: try JSONEncoder().encode(RuntimeProcessRecord(
+        runID: "run-unbound", workerInstanceID: "worker-1", pid: 4242, processStartIdentity: "10:20")))
+    guard case .found(let handle) = await try runtime("10:20").locate(values.1) else {
+        Issue.record("the spawn record did not name the unbound run's live worker"); return
+    }
+    #expect(handle.pid == 4242 && handle.processStartIdentity == "10:20")
+    // A reused PID (another start identity) while the lease is held stays uncertain.
+    guard case .uncertain = await try runtime("99:99").locate(values.1) else {
+        Issue.record("a reused PID was trusted"); return
+    }
+    // A record for another worker instance is never trusted.
+    try FileManager.default.removeItem(at: layout.process)
+    try privateFile(layout.process, data: try JSONEncoder().encode(RuntimeProcessRecord(
+        runID: "run-unbound", workerInstanceID: "worker-2", pid: 4242, processStartIdentity: "10:20")))
+    guard case .uncertain = await try runtime("10:20").locate(values.1) else {
+        Issue.record("another worker instance's record was trusted"); return
+    }
+}
+
+// S04A1: launch makes the run's directory before it spawns anything, so an
+// unbound run without one was never launched. A bound run without its
+// directory (something else removed it) stays uncertain.
+@Test func anUnboundRunWithoutItsDirectoryWasNeverLaunched() async throws {
+    let root = try privateDirectory("never")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let unbound = try await recoveryFixture(root: root, runID: "run-never", pid: nil, start: nil)
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"), codeIdentifier: "test"),
+        resolver: TestPlanResolver(), verifier: TestVerifier(failure: nil),
+        identityReader: TestIdentityReader(value: "10:20"))
+    guard case .confirmedAbsent(let evidence) = await runtime.locate(unbound.1) else {
+        Issue.record("an unbound run with no directory was not confirmed absent"); return
+    }
+    #expect(String(decoding: evidence, as: UTF8.self).contains("run-directory-absent"))
+
+    let other = try privateDirectory("bound")
+    defer { try? FileManager.default.removeItem(at: other) }
+    let bound = try await recoveryFixture(root: other, runID: "run-bound", pid: 4242, start: "10:20")
+    guard case .uncertain = await runtime.locate(bound.1) else {
+        Issue.record("a bound run without its directory was taken as absent"); return
+    }
 }
 
 @Test func runtimeLookupRequiresLeaseAndExactProcessIdentity() async throws {

@@ -219,6 +219,14 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         do {
             let layout = try RuntimeLayout(
                 root: configuration.runtimeRoot, runID: recovery.run.id)
+            // S04A1: a run whose worker identity was never bound, and which
+            // has no directory, was never launched. A bound run without its
+            // directory stays uncertain: something outside Koala removed it.
+            if recovery.run.ownerPID == nil, recovery.run.ownerStartIdentity == nil,
+               RuntimeFiles.runNeverLaunched(layout) {
+                return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                    source: "run-directory-absent", runID: recovery.run.id))
+            }
             try RuntimeFiles.ensureExistingRun(layout)
             guard try RuntimeFiles.regularFileExists(layout.process) else {
                 if try Self.leaseState(layout.lease) == .available {
@@ -230,12 +238,18 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             }
             let record = try RuntimeFiles.decode(
                 RuntimeProcessRecord.self, from: layout.process, limit: 16 << 10)
+            // S04A1: a manager that stopped between launching the worker and
+            // binding its identity left the run unbound. The spawn record,
+            // written by this runtime for this run and worker instance, names
+            // the process; recovery binds it, and the worker's authenticated
+            // control channel still has to answer.
+            let unbound = recovery.run.ownerPID == nil && recovery.run.ownerStartIdentity == nil
             guard record.schemaVersion == 1,
                   record.runID == recovery.run.id,
                   record.workerInstanceID == recovery.run.ownerInstanceID,
                   record.pid > 0,
-                  record.processStartIdentity == recovery.run.ownerStartIdentity,
-                  record.pid == recovery.run.ownerPID else {
+                  unbound || (record.processStartIdentity == recovery.run.ownerStartIdentity
+                              && record.pid == recovery.run.ownerPID) else {
                 return .uncertain("runtime process record mismatch")
             }
             let current = try identityReader.identity(pid: record.pid)

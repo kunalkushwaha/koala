@@ -14,6 +14,16 @@ enum RuntimeFiles {
         try ensureDirectory(layout.directory, create: false)
     }
 
+    /// S04A1: whether the runtime root is present and this run has no
+    /// directory. Launch makes the run's directory before it spawns anything,
+    /// and removes it only when it spawned nothing (`removeUnlaunched`). An
+    /// unsafe root answers false.
+    static func runNeverLaunched(_ layout: RuntimeLayout) -> Bool {
+        guard (try? ensureDirectory(layout.root, create: false, repair: false)) != nil else { return false }
+        var status = stat()
+        return lstat(layout.directory.path, &status) != 0 && errno == ENOENT
+    }
+
     /// Verifies, without modifying, the directories a worker runs in. The
     /// sandboxed worker may not change its manager's directories.
     static func ensureExistingRun(_ layout: RuntimeLayout) throws {

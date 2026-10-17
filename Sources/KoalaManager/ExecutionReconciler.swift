@@ -43,6 +43,7 @@ public actor ExecutionReconciler {
                         reason: reason, exitCode: status.exitCode,
                         signal: status.signal, observedAt: observedAt,
                         idempotencyExpiresAt: Self.expiry(after: observedAt))))
+                FaultPoints.hit("exec.finished")
             }
         }
         return output

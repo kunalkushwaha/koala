@@ -85,6 +85,7 @@ public actor LifecycleManager {
         defer { material?.clear() }
         _ = try await admission.admitRun(
             request.run, expectedFilesystemDevice: request.expectedFilesystemDevice)
+        FaultPoints.hit("start.admitted")
         let run = try await store.run(id: request.run.id)
         let vm = try await store.vm(id: request.run.vmID)
         // S01B2A: the session is activated (every published listener bound)
@@ -97,6 +98,7 @@ public actor LifecycleManager {
                     try await store.recordRunNetwork(RunNetworkRecord(
                         runID: run.id, policyDigest: attachment.policyDigest,
                         publishedJSON: attachment.publishedJSON, attachedAt: Self.timestamp()))
+                    FaultPoints.hit("start.network-recorded")
                 }
             } catch is CancellationError {
                 await network.close(runID: run.id)
@@ -145,11 +147,13 @@ public actor LifecycleManager {
                 run: run, operationID: request.run.operationID,
                 code: "LAUNCH_OUTCOME_UNKNOWN", detail: String(describing: error))
         }
+        FaultPoints.hit("start.launched")  // a live worker the store can't name yet
         do {
             try validate(handle: handle, run: run, requireProcessMatch: false)
             _ = try await store.bindRunProcessIdentity(
                 runID: run.id, ownerInstanceID: run.ownerInstanceID,
                 pid: handle.pid, startIdentity: handle.processStartIdentity)
+            FaultPoints.hit("start.identity-bound")
             return try await awaitReadiness(
                 vm: vm, run: run, spec: spec, handle: handle,
                 operationID: request.run.operationID)
@@ -342,6 +346,7 @@ public actor LifecycleManager {
         _ = try await store.beginStop(LifecycleOperationRequest(
             id: request.operationID, vmID: request.vmID, runID: request.runID,
             kind: request.kind, createdAt: Self.timestamp()))
+        FaultPoints.hit("stop.begun")
         guard let item = try await store.recoveryInventory().first(where: {
             $0.run.id == request.runID && $0.vm.id == request.vmID
         }) else { throw ManagerError.invalidIdentity("run is not recoverable") }
@@ -375,6 +380,7 @@ public actor LifecycleManager {
                     run: item.run, operationID: operationID,
                     code: "STOP_NOT_CONFIRMED")
             }
+            FaultPoints.hit("stop.worker-stopped")  // stopped, not yet recorded
             return try await confirm(
                 run: item.run, operationID: operationID,
                 evidence: Self.evidence(source: "worker-control", response: response),
@@ -419,10 +425,19 @@ public actor LifecycleManager {
             item: item, operationID: cancelID, knownHandle: knownHandle)
     }
 
-    private func reconcile(_ item: RecoveryRunSnapshot) async throws -> VMSnapshot {
+    private func reconcile(_ found: RecoveryRunSnapshot) async throws -> VMSnapshot {
+        var item = found
         switch await runtime.locate(item) {
         case .found(let handle):
             do {
+                if item.run.ownerPID == nil && item.run.ownerStartIdentity == nil {
+                    // S04A1: launched, but the manager stopped before binding
+                    // the worker's identity; bind the one it was spawned with.
+                    item = item.with(run: try await store.bindRunProcessIdentity(
+                        runID: item.run.id, ownerInstanceID: item.run.ownerInstanceID,
+                        pid: handle.pid, startIdentity: handle.processStartIdentity,
+                        recovering: true))
+                }
                 try validate(handle: handle, run: item.run, requireProcessMatch: true)
                 let response = try await control.status(handle)
                 try await ingest(handle: handle, response: response)
@@ -434,10 +449,13 @@ public actor LifecycleManager {
         case .confirmedAbsent(let evidence):
             let operation = try await reconciliationOperation(for: item)
             let stopped = item.vm.observedState == .stopping
+            // S04A1: a start the manager stopped in before any worker had
+            // its identity bound never had a worker to lose.
+            let interrupted = item.vm.observedState == .starting && item.run.ownerPID == nil
             return try await confirm(
                 run: item.run, operationID: operation.id, evidence: evidence,
                 disposition: stopped ? .stopped : .failed,
-                failureCode: stopped ? nil : "WORKER_LOST",
+                failureCode: stopped ? nil : (interrupted ? "START_INTERRUPTED" : "WORKER_LOST"),
                 markNonterminalExecutionsLost: operation.kind == "pressure-stop")
         case .uncertain(let reason):
             return try await reconcileUncertain(item, detail: reason)
@@ -458,7 +476,10 @@ public actor LifecycleManager {
                 schedulePrimaryMonitor(vmID: item.vm.id, runID: item.run.id)
             }
             return try await store.vm(id: item.vm.id)
-        case (.starting, .starting), (.stopping, .stopping):
+        case (.starting, .starting), (.stopping, .stopping),
+             // S04A1: the stop was recorded, but the manager stopped before
+             // telling the worker; resuming it finishes the stop.
+             (.stopping, .ready), (.stopping, .degraded):
             interrupted.append(item)
             return try await store.vm(id: item.vm.id)
         case (.running, .degraded):
@@ -586,9 +607,11 @@ public actor LifecycleManager {
         handle: ManagedWorkerHandle
     ) async throws -> VMSnapshot {
         guard vm.mode != .environment else {
-            return try await store.markRunReady(
+            let ready = try await store.markRunReady(
                 runID: run.id, ownerInstanceID: run.ownerInstanceID,
                 completedAt: Self.timestamp())
+            FaultPoints.hit("start.ready")
+            return ready
         }
         guard let primary else {
             return try await failPrimaryStart(run: run, handle: handle)
@@ -607,6 +630,7 @@ public actor LifecycleManager {
             let ready = try await store.markRunReady(
                 runID: run.id, ownerInstanceID: run.ownerInstanceID,
                 completedAt: Self.timestamp())
+            FaultPoints.hit("start.ready")
             schedulePrimaryMonitor(vmID: vm.id, runID: run.id)
             return ready
         case .terminal:
@@ -818,6 +842,7 @@ public actor LifecycleManager {
             markNonterminalExecutionsLost:
                 confirmedLoss || markNonterminalExecutionsLost,
             failureReason: failureReason)
+        FaultPoints.hit("termination.confirmed")  // recorded; scratch and network not yet released
         await runFinalizer?(run.id)
         // Termination is durably confirmed; the run's scratch clones and its
         // network session (and so every published listener) are unused.

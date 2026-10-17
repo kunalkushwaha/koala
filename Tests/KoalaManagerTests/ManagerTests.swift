@@ -1067,6 +1067,108 @@ private func settled(_ store: StateStore, _ id: String) async throws -> VMSnapsh
     return try await store.vm(id: id)
 }
 
+/// S04A1: a run whose worker was launched, but whose identity the manager
+/// never bound (it stopped in between).
+private func admitUnbound(_ value: Context, _ id: String) async throws {
+    _ = try await value.store.beginAdmittedRun(RunCreation(
+        id: "run-\(id)", vmID: id, operationID: "start-\(id)",
+        ownerInstanceID: "worker-\(id)", ownerPID: nil,
+        ownerStartIdentity: nil, createdAt: fixedTime,
+        leases: [], reservations: runRequest(id).reservations),
+        capacity: AdmissionCapacity(
+            physicalMemoryBytes: 10_000, memoryReserveBytes: 0,
+            filesystemCapacityBytes: 10_000, filesystemAvailableBytes: 9_000,
+            diskReserveBytes: 0))
+}
+
+// S04A1: recovery binds the identity the worker was spawned with, and the
+// boot finishes; nothing is launched again.
+@Test func recoveryBindsAWorkerLaunchedButNotYetBound() async throws {
+    let value = try await context("unbound")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    try await admitUnbound(value, "unbound")
+    #expect(try await value.store.run(id: "run-unbound").ownerPID == nil)
+    _ = await value.manager.recover()
+    let vm = try await settled(value.store, "unbound")
+    #expect(vm.observedState == .running)
+    let run = try await value.store.run(id: "run-unbound")
+    #expect(run.ownerPID == value.handle.pid && run.ownerStartIdentity == value.handle.processStartIdentity)
+    #expect(try await value.store.operation(id: "start-unbound").state == .succeeded)
+    #expect(await value.runtime.launchCount == 0)
+}
+
+// S04A1: an older manager left such a run TerminationUnknown, with its worker
+// still running; the next recovery binds it and reattaches.
+@Test func recoveryHealsAnUnboundRunLeftTerminationUnknown() async throws {
+    let value = try await context("unbound-unknown")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    try await admitUnbound(value, "unbound-unknown")
+    _ = try await value.store.recordTerminationUnknown(
+        runID: "run-unbound-unknown", ownerInstanceID: "worker-unbound-unknown",
+        operationID: "start-unbound-unknown", errorCode: "WORKER_IDENTITY_UNCERTAIN",
+        recordedAt: fixedTime)
+    #expect(try await value.store.vm(id: "unbound-unknown").observedState == .terminationUnknown)
+    _ = await value.manager.recover()
+    #expect(try await value.store.vm(id: "unbound-unknown").observedState == .running)
+    #expect(try await value.store.run(id: "run-unbound-unknown").ownerPID == value.handle.pid)
+}
+
+// S04A1: a start the manager stopped in before any worker existed fails as
+// interrupted, releasing what it held.
+@Test func aStartInterruptedBeforeAnyWorkerFailsAsInterrupted() async throws {
+    let value = try await context("never")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    try await admitUnbound(value, "never")
+    await value.runtime.setLookup(.confirmedAbsent(evidence: Data("{\"source\":\"run-directory-absent\"}".utf8)))
+    _ = await value.manager.recover()
+    let vm = try await value.store.vm(id: "never")
+    #expect(vm.observedState == .failed)
+    #expect(try await value.store.operation(id: "start-never").errorCode == "START_INTERRUPTED")
+    #expect(try await value.store.run(id: "run-never").liveReservationBytes == 0)
+}
+
+// S04A1: the manager recorded a stop, then stopped before telling the
+// worker (still ready); recovery finishes the stop instead of leaving the VM
+// TerminationUnknown with its worker running.
+@Test func recoveryFinishesAStopTheWorkerNeverReceived() async throws {
+    let value = try await context("stop-unsent")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("stop-unsent"), expectedFilesystemDevice: 7))
+    _ = try await value.store.beginStop(LifecycleOperationRequest(
+        id: "stop-stop-unsent", vmID: "stop-unsent", runID: "run-stop-unsent", kind: "stop",
+        createdAt: fixedTime))
+    #expect(try await value.store.vm(id: "stop-unsent").observedState == .stopping)
+    _ = await value.manager.recover()
+    let vm = try await settled(value.store, "stop-unsent")
+    #expect(vm.observedState == .stopped)
+    #expect(try await value.store.operation(id: "stop-stop-unsent").state == .succeeded)
+    #expect(try await value.store.run(id: "run-stop-unsent").liveReservationBytes == 0)
+}
+
+// S04A1: binding outside recovery is still for Starting only.
+@Test func bindingAnIdentityOutsideRecoveryStaysStartingOnly() async throws {
+    let value = try await context("bind-rule")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    try await admitUnbound(value, "bind-rule")
+    _ = try await value.store.recordTerminationUnknown(
+        runID: "run-bind-rule", ownerInstanceID: "worker-bind-rule",
+        operationID: "start-bind-rule", errorCode: "WORKER_IDENTITY_UNCERTAIN", recordedAt: fixedTime)
+    await #expect(throws: StateStoreError.self) {
+        _ = try await value.store.bindRunProcessIdentity(
+            runID: "run-bind-rule", ownerInstanceID: "worker-bind-rule", pid: 4321, startIdentity: "4321:1")
+    }
+    _ = try await value.store.bindRunProcessIdentity(
+        runID: "run-bind-rule", ownerInstanceID: "worker-bind-rule", pid: 4321, startIdentity: "4321:1",
+        recovering: true)
+    // Bound once; another identity is refused even in recovery.
+    await #expect(throws: StateStoreError.self) {
+        _ = try await value.store.bindRunProcessIdentity(
+            runID: "run-bind-rule", ownerInstanceID: "worker-bind-rule", pid: 9999, startIdentity: "9999:1",
+            recovering: true)
+    }
+}
+
 // W07C: a manager that died while a worker booted resumes that boot.
 @Test func recoveryResumesABootStillInProgress() async throws {
     let value = try await context("resume")

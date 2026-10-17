@@ -37,6 +37,10 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         await resolver.reconcileScratch(keeping: runIDs)
     }
 
+    public func journalLocation(runID: String) async -> URL? {
+        try? RuntimeLayout(root: configuration.runtimeRoot, runID: runID).journal
+    }
+
     /// The inherited packet socket of a run with a network session (S01B2A).
     public static let networkPacketDescriptor: Int32 = 12
 
@@ -171,6 +175,14 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 sources.append(inheritedPacket)
                 mapping.append((inheritedPacket, Self.networkPacketDescriptor))
             }
+            // S04A2A: a test build's worker reads its fault file in its run
+            // directory (its sandbox allows nothing else), with any `worker.`
+            // point armed in the manager's handed over.
+            var faultEnvironment: [String] = []
+#if KOALA_FAULT_POINTS
+            faultEnvironment.append("KOALA_FAULT_FILE=" + FaultPoints.handOver(
+                prefix: "worker.", to: layout.directory.path))
+#endif
             // sandbox-exec applies the profile, then execs the worker in place,
             // so the PID, descriptors and ownership are the worker's own.
             let pid = try Self.spawn(
@@ -179,7 +191,8 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                     "-f", layout.sandboxProfile.path, configuration.executable.path,
                     "worker", "--run-dir", layout.directory.path,
                 ],
-                descriptors: mapping, temporaryDirectory: layout.temporaryDirectory)
+                descriptors: mapping, temporaryDirectory: layout.temporaryDirectory,
+                extraEnvironment: faultEnvironment)
             spawned = true
             if secretWrite >= 0 {
                 // The worker holds the read end now; the parent's copies are
@@ -303,7 +316,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
 
     private static func spawn(
         executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
-        temporaryDirectory: URL
+        temporaryDirectory: URL, extraEnvironment: [String] = []
     ) throws -> Int32 {
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
@@ -329,7 +342,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         let environment = [
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
             "TMPDIR=\(temporaryDirectory.path)/",
-        ]
+        ] + extraEnvironment
         var pid: pid_t = 0
         let status = withCStringArray(values) { argv in
             withCStringArray(environment) { envp in

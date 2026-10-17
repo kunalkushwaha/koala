@@ -4,22 +4,26 @@
 # into their own scratch path (no release product ever has fault points). The
 # manager runs under launchd with its own label, dev.koala.s04a1.TAG, so the
 # user's own dev.koala.manager is never touched. A healthy control VM runs
-# through every case. See docs/tasks/S04A1.md.
-#   test-s04a1.sh [POINT...]   (default: every point in the manifest)
+# through every case. See docs/tasks/S04A1.md; S04A2A runs the same harness
+# with its own manifest (worker points, full VMs; scripts/test-s04a2a.sh).
+#   test-s04a1.sh [--manifest FILE] [POINT...]   (default: every case in the manifest)
 #   KOALA_S04A1_BUILD  the SwiftPM scratch path (default .artifacts/s04a/build)
 set -euo pipefail
 umask 077
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+MANIFEST="$SCRIPT_DIR/fixtures/s04a1-points.json"
+if [[ "${1:-}" == "--manifest" ]]; then MANIFEST="$(CDPATH= cd -- "$(dirname -- "$2")" && pwd)/$(basename -- "$2")"; shift 2; fi
+TASK="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["task"].lower())' "$MANIFEST")"
 F02="${KOALA_F02_ARTIFACTS:-$ROOT/.artifacts/f02/runtime}"
 F08="${KOALA_F08_ARTIFACTS:-$ROOT/.artifacts/f08/runtime}"
 TOOLS="${KOALA_GUEST_TOOLS:-$ROOT/.artifacts/guest-tools/62e2810e33b6}"
 TOKEN="$(uuidgen | tr '[:upper:]' '[:lower:]')"; TAG="${TOKEN:0:8}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$TAG"
-EVIDENCE="$ROOT/.artifacts/s04a1/evidence/$STAMP"
+EVIDENCE="$ROOT/.artifacts/$TASK/evidence/$STAMP"
 BUILD="${KOALA_S04A1_BUILD:-$ROOT/.artifacts/s04a/build}"
-RUN="/tmp/koala-s04a1-$TAG"          # short: worker socket paths live under it
-LABEL="dev.koala.s04a1.$TAG"
+RUN="/tmp/koala-$TASK-$TAG"          # short: worker socket paths live under it
+LABEL="dev.koala.$TASK.$TAG"
 SERVICE="gui/$(id -u)/$LABEL"
 PLIST="$RUN/$LABEL.plist"
 if ioreg -r -k AppleClamshellState -d 1 2>/dev/null | grep -q '"AppleClamshellState" = Yes'; then
@@ -27,6 +31,7 @@ if ioreg -r -k AppleClamshellState -d 1 2>/dev/null | grep -q '"AppleClamshellSt
 fi
 mkdir -p "$EVIDENCE" "$RUN"
 chmod 700 "$EVIDENCE" "$RUN"
+cp "$MANIFEST" "$EVIDENCE/manifest.json"
 export CLANG_MODULE_CACHE_PATH="$ROOT/.artifacts/s04a/clang-module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/.artifacts/s04a/swiftpm-module-cache"
 echo "evidence: $EVIDENCE"
@@ -110,7 +115,7 @@ LOADED=1
 launchctl kickstart "$SERVICE"
 
 python3 "$SCRIPT_DIR/s04a1_driver.py" "$RUN/manager.json" "$LABEL" "$EVIDENCE" "$RUN/identity" \
-  "$SCRIPT_DIR/fixtures/s04a1-points.json" "$@" 2>&1 | tee "$EVIDENCE/driver.txt"
+  "$MANIFEST" "$@" 2>&1 | tee "$EVIDENCE/driver.txt"
 sqlite3 "$STATE_ROOT/state.sqlite3" ".backup '$EVIDENCE/state.sqlite3'" 2>>"$EVIDENCE/driver.txt" || true
 cleanup; trap - EXIT INT TERM
 python3 "$SCRIPT_DIR/validate_s04a1.py" "$EVIDENCE" | tee "$EVIDENCE/validation.txt"

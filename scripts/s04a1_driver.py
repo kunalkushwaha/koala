@@ -10,9 +10,22 @@
   5. settled, then a snapshot (API, store, processes, the control VM), then
      the case's VMs removed.
 
+S04A2A adds, from its manifest's `profile`, `expect` and point names:
+  - a `worker.` point is armed in the worker's run directory (or, during a
+    start, handed over by the manager), and its marker is written there;
+    the manager stays up;
+  - `idle-kill`: the worker of an idle VM is killed, only if its PID's start
+    identity is the one the store holds; `manager-restart`: the manager is
+    restarted under the VM;
+  - full VMs (`catalog:fixture-full`);
+  - Virtualization processes, with the VMs whose disks they hold;
+  - after the snapshot, the VM is started again and runs a command.
+
   s04a1_driver.py CONFIG LABEL EVIDENCE IDENTITY_TOOL MANIFEST [POINT...]
 
 Each case is written to EVIDENCE/cases/NN-POINT.json."""
+import base64
+import glob
 import http.client
 import json
 import os
@@ -21,6 +34,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import signal
 import uuid
 from pathlib import Path
 
@@ -37,6 +51,7 @@ MARKERS = os.path.join(RUN, "markers")
 SERVICE = f"gui/{os.getuid()}/{LABEL}"
 IMAGE = {"kind": "oci", "reference": "docker.io/library/alpine:3", "platform": "linux/arm64"}
 RESOURCES = {"vcpus": 1, "memoryMiB": 512, "diskMiB": 1024}
+FULL_IMAGE = {"kind": "catalog", "reference": "fixture-full", "platform": "linux/arm64"}
 os.makedirs(MARKERS, exist_ok=True)
 os.makedirs(os.path.join(EVIDENCE, "cases"), exist_ok=True)
 
@@ -140,9 +155,11 @@ def find_vm(name):
     return [item for item in listing.get("items", []) if item.get("name") == name]
 
 
-def create_vm(name):
-    reply = api("POST", "/v1/vms", {"name": name, "mode": "environment", "image": IMAGE, "resources": RESOURCES},
-                key=str(uuid.uuid4()))
+def create_vm(name, profile="lean"):
+    spec = {"name": name, "mode": "environment", "image": IMAGE, "resources": RESOURCES}
+    if profile == "full":  # the catalog's full runtime: 2 vCPU, 1024 MiB, 8192 MiB
+        spec = {"name": name, "mode": "environment", "image": FULL_IMAGE}
+    reply = api("POST", "/v1/vms", spec, key=str(uuid.uuid4()))
     op = operation((reply.get("body") or {}).get("operationId"))
     vms = find_vm(name)
     return vms[0]["id"] if vms else None, op
@@ -228,6 +245,8 @@ def store(key, vm_ids):
                      f"WHERE vm_id IN ({marks})", vm_ids),
         "cleanup": rows(f"SELECT vm_id, state, checkpoint FROM cleanup_intents WHERE vm_id IN ({marks})", vm_ids),
         "disks": rows(f"SELECT id, kind, vm_id, state, relative_path FROM disks WHERE vm_id IN ({marks})", vm_ids),
+        "operations": rows(f"SELECT id, vm_id, kind, state, error_code FROM operations WHERE vm_id IN ({marks})", vm_ids),
+        "diskOwners": rows("SELECT vm_id, relative_path FROM disks WHERE state <> 'deleted'"),
     }
     for disk in snapshot["disks"]:
         disk["fileExists"] = os.path.exists(os.path.join(STORAGE, disk["relative_path"]))
@@ -249,6 +268,123 @@ def control_check(control):
         wait(finished, 60)
     workers = [p for p in processes() if p.get("kind") == "worker" and p.get("runId") == run_id]
     return {"runId": run_id, "workers": workers, "exec": result}
+
+
+# --- S04A2A: workers, their markers and Virtualization processes -----------
+
+def run_dir(run_id):
+    return os.path.join(RUNTIME_ROOT, run_id)
+
+
+def write_json(path, value):
+    temporary = path + ".tmp"
+    with open(temporary, "w") as handle:
+        json.dump(value, handle)
+    os.replace(temporary, path)
+
+
+def worker_markers():
+    """{run ID: marker} for every worker marker written so far."""
+    found = {}
+    for path in glob.glob(os.path.join(RUNTIME_ROOT, "*", "fault-marker.json")):
+        try:
+            found[os.path.basename(os.path.dirname(path))] = json.load(open(path))
+        except (OSError, ValueError):
+            pass  # being written
+    return found
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def identity_of(pid):
+    out = subprocess.run([IDENTITY, str(pid)], capture_output=True, text=True).stdout.split()
+    return out[1] if len(out) == 2 and out[0] == str(pid) else None
+
+
+def live_run(vm_id):
+    database = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=10)
+    row = database.execute("SELECT id, owner_pid, owner_start_identity FROM runs "
+                           "WHERE vm_id = ? AND termination_confirmed_at IS NULL", (vm_id,)).fetchone()
+    database.close()
+    return {"runId": row[0], "pid": row[1], "identity": row[2]} if row else None
+
+
+def kill_verified(vm_id):
+    """SIGKILL the VM's worker, only if the live PID's start identity is the
+    store's for its run, read just before."""
+    run = live_run(vm_id) or {}
+    pid = run.get("pid")
+    record = dict(run, liveIdentity=identity_of(pid) if pid else None, killed=False)
+    if pid and record["liveIdentity"] and record["liveIdentity"] == run.get("identity"):
+        os.kill(pid, signal.SIGKILL)
+        record["killed"] = True
+    return record
+
+
+def vz_processes():
+    """Every Virtualization VM process, with the VMs whose disks it holds."""
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    pids = [int(line.split()[0]) for line in out.splitlines() if "com.apple.Virtualization.VirtualMachine" in line]
+    database = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=10)
+    # lsof names real paths (/tmp is /private/tmp).
+    storage, run = os.path.realpath(STORAGE), os.path.realpath(RUN)
+    owners = {os.path.join(storage, path): vm for vm, path in
+              database.execute("SELECT vm_id, relative_path FROM disks")}
+    database.close()
+    found = []
+    for pid in pids:
+        names = subprocess.run(["lsof", "-Fn", "-p", str(pid)], capture_output=True, text=True).stdout
+        files = [line[1:] for line in names.splitlines() if line.startswith("n") and line[1:].startswith(run)]
+        found.append({"pid": pid, "files": len(files), "vmIds": sorted({owners[f] for f in files if f in owners})})
+    return found
+
+
+def serial_tail(vm_id, run_id, characters=6000):
+    """The end of a run's serial console, from the log spool (diagnostics)."""
+    if not (vm_id and run_id):
+        return None
+    reply = api("GET", f"/v1/vms/{vm_id}/logs?runId={run_id}&source=serial&limitBytes=1048576")
+    entries = (reply.get("body") or {}).get("entries") if isinstance(reply.get("body"), dict) else None
+    if not isinstance(entries, list):
+        return {"unavailable": str(reply)[:300]}
+    text = b"".join(base64.b64decode(e.get("data", "")) for e in entries if isinstance(e, dict))
+    return text.decode(errors="replace")[-characters:]
+
+
+def again(vm_id, crashed_run=None):
+    """S04A2A: the recovered VM starts again and runs a command. If it
+    doesn't, both runs' consoles are kept for diagnosis."""
+    status, state = vm_state(vm_id)
+    result = {"stateBefore": state}
+    if status == 200 and state in ("Failed", "Stopped"):
+        result["running"] = bool(start_vm(vm_id))
+    else:
+        result["running"] = state == "Running"
+    run_id = current_run(vm_id) if result["running"] else None
+    if result["running"]:
+        reply = api("POST", f"/v1/vms/{vm_id}/executions",
+                    {"runId": run_id, "arguments": ["/bin/true"], "timeoutSeconds": 30}, key=str(uuid.uuid4()))
+        execution_id = (reply.get("body") or {}).get("executionId")
+        view = {}
+        if execution_id:
+            def finished():
+                nonlocal view
+                view = api("GET", f"/v1/executions/{execution_id}").get("body") or {}
+                return view.get("state") in ("completed", "failed")
+            wait(finished, 60)
+        result["exec"] = view
+    if not (result["running"] and (result.get("exec") or {}).get("exitCode") == 0):
+        result["serial"] = {"crashedRun": serial_tail(vm_id, crashed_run),
+                            "newRun": serial_tail(vm_id, run_id)}
+    return result
 
 
 # --- The scenarios ----------------------------------------------------------
@@ -274,23 +410,44 @@ def receipt_field(reply, field):
     return body.get(field) if isinstance(body, dict) else None
 
 
-def run_case(index, point, scenario, control):
+def run_case(index, case, control):
+    point, scenario, profile = case.get("point"), case["scenario"], case.get("profile", "lean")
+    worker_point = bool(point) and point.startswith("worker.")
     name = f"s04a1-{index:02d}"
-    record = {"index": index, "point": point, "scenario": scenario, "name": name, "started": time.time()}
+    record = {"index": index, "point": point, "scenario": scenario, "profile": profile, "name": name,
+              "expect": case.get("expect"), "started": time.time()}
     set_fault(None, "")
     vm_id = run_id = None
-    if scenario in ("start", "stop", "exec"):
-        vm_id, _ = create_vm(name)
+    if scenario in ("start", "stop", "exec", "idle-kill", "manager-restart"):
+        vm_id, _ = create_vm(name, profile)
         record["setupVM"] = vm_id
-        if scenario in ("stop", "exec"):
+        if scenario != "start":
             record["setupRunning"] = bool(start_vm(vm_id))
             run_id = current_run(vm_id)
-    method, path, body = scenario_request(scenario, name, vm_id, run_id)
+    record["managerBefore"] = manager_pid()
+    method = path = body = None
     key = str(uuid.uuid4())
+    if scenario not in ("idle-kill", "manager-restart"):
+        method, path, body = scenario_request(scenario, name, vm_id, run_id)
+        record.update(key=key, request={"method": method, "path": path, "body": body})
+    # Arm the point.
     marker = os.path.join(MARKERS, f"{index:02d}.json")
-    record.update(key=key, request={"method": method, "path": path, "body": body})
-    set_fault(point, marker)
-    record["first"] = first = api(method, path, body, key=key)
+    earlier = set(worker_markers())
+    if worker_point and scenario == "start":
+        set_fault(point, "fault-marker.json")  # the manager hands it to the new run
+    elif worker_point:
+        write_json(os.path.join(run_dir(run_id), "fault.json"), {"point": point, "marker": "fault-marker.json"})
+    elif point:
+        set_fault(point, marker)
+    # Act.
+    if scenario == "idle-kill":
+        record["kill"] = kill_verified(vm_id)
+    elif scenario == "manager-restart":
+        subprocess.run(["launchctl", "kickstart", "-k", SERVICE], capture_output=True)
+        record["managerRestarted"] = bool(wait_api())
+    else:
+        record["first"] = api(method, path, body, key=key)
+    first = record.get("first") or {}
     # Wait for the injected crash. A client would keep asking about its
     # request; that also drives work done on reads (an execution's result).
     nudge = None
@@ -299,33 +456,49 @@ def run_case(index, point, scenario, control):
     elif receipt_field(first, "operationId"):
         nudge = f"/v1/operations/{receipt_field(first, 'operationId')}"
 
-    def crashed():
+    def fired():
         if nudge:
             api("GET", nudge, timeout=5)
+        if worker_point:
+            new = {run: m for run, m in worker_markers().items() if run not in earlier}
+            return bool(new) and all(not alive(m.get("pid", 0)) for m in new.values())
+        if scenario == "idle-kill":
+            return record["kill"]["killed"] and not alive(record["kill"]["pid"])
         return os.path.exists(marker) and manager_pid() is None
-    record["crashed"] = bool(wait(crashed, 240, step=1))
+    record["crashed"] = bool(wait(fired, 240, step=0.5 if worker_point else 1))
     set_fault(None, "")
-    record["marker"] = json.load(open(marker)) if os.path.exists(marker) else None
+    if worker_point:
+        new = {run: m for run, m in worker_markers().items() if run not in earlier}
+        record["markerRuns"] = sorted(new)
+        record["marker"] = next(iter(new.values()), None)
+    elif point:
+        record["marker"] = json.load(open(marker)) if os.path.exists(marker) else None
     record["managerAfterCrash"] = manager_pid()
     if manager_pid() is None:
         record["relaunched"] = bool(relaunch())
     # The same request, the same key.
-    record["replay"] = replay = api(method, path, body, key=key)
+    if method:
+        record["replay"] = api(method, path, body, key=key)
+    replay = record.get("replay") or {}
     op_id = receipt_field(replay, "operationId") or receipt_field(first, "operationId")
     execution_id = receipt_field(replay, "executionId") or receipt_field(first, "executionId")
     record["operation"] = operation(op_id) if op_id else None
     vm_ids = [v for v in [vm_id] if v]
+    expected = (case.get("expect") or {}).get("vm")
     if scenario == "create":
         vm_ids = [v["id"] for v in find_vm(name)]
         record["vmsNamed"] = len(vm_ids)
-    elif scenario in ("start", "stop"):
-        allowed = ("Running", "Stopped", "Failed") if scenario == "start" else ("Stopped",)
-        record["settled"] = bool(wait_state(vm_id, allowed, 300))
     elif scenario == "exec":
         def terminal():
             view = api("GET", f"/v1/executions/{execution_id}").get("body") or {}
             return view if view.get("state") in ("completed", "failed") else None
         record["execution"] = wait(terminal, 180) if execution_id else None
+        if expected:
+            record["settled"] = bool(wait_state(vm_id, (expected,), 120))
+    elif scenario in ("start", "stop", "idle-kill", "manager-restart"):
+        allowed = (expected,) if expected else (
+            ("Running", "Stopped", "Failed") if scenario == "start" else ("Stopped",))
+        record["settled"] = bool(wait_state(vm_id, allowed, 300 if not expected else 120))
     elif scenario in ("job", "cleanup"):
         job_vm = receipt_field(replay, "vmId") or receipt_field(first, "vmId")
         if job_vm:
@@ -336,10 +509,13 @@ def run_case(index, point, scenario, control):
     time.sleep(2)  # let the last checkpoint land before reading the store
     record["store"] = store(key, vm_ids + [control["vm"]])
     record["processes"] = processes()
+    record["vz"] = vz_processes()
     record["control"] = control_check(control)
+    if profile == "full" or case.get("expect"):
+        record["again"] = again(vm_id, run_id or next(iter(record.get("markerRuns") or []), None)) if vm_id else None
     for v in vm_ids:
         remove_vm(v)
-    record["afterCleanup"] = {"processes": processes(), "store": store(key, vm_ids)}
+    record["afterCleanup"] = {"processes": processes(), "store": store(key, vm_ids), "vz": vz_processes()}
     record["ended"] = time.time()
     return record
 
@@ -350,20 +526,36 @@ def main():
     pull = api("POST", "/v1/images/pull", {"reference": IMAGE["reference"]}, key=str(uuid.uuid4()))
     pulled = operation(receipt_field(pull, "operationId"), 900)
     control = {"vm": None}
-    control["vm"], _ = create_vm("s04a1-control")
-    control_running = bool(start_vm(control["vm"]))
-    baseline = control_check(control)
-    json.dump({"pull": pulled, "control": control, "controlRunning": control_running, "baseline": baseline},
+    # Admission can refuse briefly (a memory-pressure warning); retry the
+    # control VM, and stop the run if it never comes up.
+    control_running = False
+    attempts = []
+    for attempt in range(5):
+        if not control["vm"]:
+            control["vm"], created = create_vm("s04a1-control")
+            attempts.append({"create": (created or {}).get("state"), "error": (created or {}).get("errorCode")})
+        if control["vm"]:
+            control_running = bool(start_vm(control["vm"]))
+        if control_running:
+            break
+        time.sleep(15)
+    baseline = control_check(control) if control_running else {"runId": None, "workers": [], "exec": None}
+    json.dump({"pull": pulled, "control": control, "controlRunning": control_running, "baseline": baseline,
+               "controlAttempts": attempts},
               open(os.path.join(EVIDENCE, "setup.json"), "w"), indent=1)
+    if not control_running:
+        print("setup: the control VM did not start; no case was run", flush=True)
+        return
     for index, case in enumerate(manifest["cases"]):
-        if ONLY and case["point"] not in ONLY:
+        if ONLY and case.get("point") not in ONLY and case["scenario"] not in ONLY:
             continue
-        record = run_case(index, case["point"], case["scenario"], control)
+        record = run_case(index, case, control)
         record["knownGap"] = case.get("knownGap")
-        path = os.path.join(EVIDENCE, "cases", f"{index:02d}-{case['point']}.json")
+        label = case.get("point") or case["scenario"]
+        path = os.path.join(EVIDENCE, "cases", f"{index:02d}-{label}.json")
         json.dump(record, open(path, "w"), indent=1, default=str)
-        print(f"{index:02d} {case['point']}: crashed={record['crashed']} relaunched={record.get('relaunched')}",
-              flush=True)
+        print(f"{index:02d} {label} ({case.get('profile', 'lean')}): crashed={record['crashed']} "
+              f"relaunched={record.get('relaunched')}", flush=True)
     final = {"control": control_check(control), "processes": processes()}
     remove_vm(control["vm"])
     final["afterControlRemoved"] = processes()

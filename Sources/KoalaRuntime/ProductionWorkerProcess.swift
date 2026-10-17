@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import KoalaSandboxSupport
 import KoalaWorker
+import KoalaCore
 
 public enum ProductionWorkerProcess {
     /// A production worker runs only inside the exact per-run profile its
@@ -53,6 +54,7 @@ public enum ProductionWorkerProcess {
             throw RuntimeProcessError.process("inherited disk lease unavailable")
         }
         try verifySandbox(bootstrap: bootstrap, layout: layout)
+        FaultPoints.hit("worker.lease-held")  // S04A2A: before the VM exists
         let worker = try ProductionVZWorker(
             bootstrap: bootstrap, plan: plan, journalURL: layout.journal,
             inheritedJournalDescriptor: 6, inheritedSerialDescriptor: 5)

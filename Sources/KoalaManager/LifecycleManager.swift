@@ -252,19 +252,22 @@ public actor LifecycleManager {
     /// Notices workers that died while their VM was idle (W08C). A run whose
     /// worker is confirmed absent is reconciled to Failed (`WORKER_LOST`)
     /// exactly as at startup. An uncertain lookup changes nothing, and a busy
-    /// VM is skipped until its operation ends.
+    /// VM is skipped until its operation ends. S04A2A: a `TerminationUnknown`
+    /// run is checked too (a worker that died while its VM booted leaves one);
+    /// only a confirmed absence, the same evidence startup uses, resolves it.
     @discardableResult
     public func checkLiveness() async -> [String] {
         guard let inventory = try? await store.recoveryInventory() else { return [] }
+        let watched: Set<VMObservedState> = [.running, .degraded, .terminationUnknown]
         var reconciled: [String] = []
-        for item in inventory where [.running, .degraded].contains(item.vm.observedState) {
+        for item in inventory where watched.contains(item.vm.observedState) {
             guard !busyVMs.contains(item.vm.id), (readers[item.vm.id] ?? 0) == 0 else { continue }
             guard case .confirmedAbsent = await runtime.locate(item) else { continue }
             guard (try? enter(item.vm.id)) != nil else { continue }
             defer { leave(item.vm.id) }
             // Re-read under the hold: the run may have changed meanwhile.
             guard let current = try? await store.recoveryInventory().first(where: {
-                $0.run.id == item.run.id && [.running, .degraded].contains($0.vm.observedState)
+                $0.run.id == item.run.id && watched.contains($0.vm.observedState)
             }) else { continue }
             if (try? await reconcile(current)) != nil { reconciled.append(current.vm.id) }
         }
@@ -448,7 +451,8 @@ public actor LifecycleManager {
             }
         case .confirmedAbsent(let evidence):
             let operation = try await reconciliationOperation(for: item)
-            let stopped = item.vm.observedState == .stopping
+            let requestedStop = try await requestedStop(item)
+            let stopped = item.vm.observedState == .stopping || requestedStop != nil
             // S04A1: a start the manager stopped in before any worker had
             // its identity bound never had a worker to lose.
             let interrupted = item.vm.observedState == .starting && item.run.ownerPID == nil
@@ -456,7 +460,7 @@ public actor LifecycleManager {
                 run: item.run, operationID: operation.id, evidence: evidence,
                 disposition: stopped ? .stopped : .failed,
                 failureCode: stopped ? nil : (interrupted ? "START_INTERRUPTED" : "WORKER_LOST"),
-                markNonterminalExecutionsLost: operation.kind == "pressure-stop")
+                markNonterminalExecutionsLost: [operation.kind, requestedStop].contains("pressure-stop"))
         case .uncertain(let reason):
             return try await reconcileUncertain(item, detail: reason)
         }
@@ -509,13 +513,14 @@ public actor LifecycleManager {
             return reattached
         case (_, .stopped):
             let operation = try await reconciliationOperation(for: item)
-            let stopped = item.vm.observedState == .stopping
+            let requestedStop = try await requestedStop(item)
+            let stopped = item.vm.observedState == .stopping || requestedStop != nil
             return try await confirm(
                 run: item.run, operationID: operation.id,
                 evidence: Self.evidence(source: "recovery-control", response: response),
                 disposition: stopped ? .stopped : .failed,
                 failureCode: stopped ? nil : "WORKER_STOPPED_UNEXPECTEDLY",
-                markNonterminalExecutionsLost: operation.kind == "pressure-stop")
+                markNonterminalExecutionsLost: [operation.kind, requestedStop].contains("pressure-stop"))
         default:
             return try await reconcileUncertain(
                 item, detail: "incompatible observed phases")
@@ -773,6 +778,14 @@ public actor LifecycleManager {
         }
     }
 
+    /// S04A2A: the stop requested for a run left `TerminationUnknown` (its
+    /// worker was lost on the way, so the stop failed as unknown), or nil.
+    /// Once the worker is confirmed gone or stopped, that stop is done.
+    private func requestedStop(_ item: RecoveryRunSnapshot) async throws -> String? {
+        guard item.vm.observedState == .terminationUnknown else { return nil }
+        return try await store.requestedStopKind(runID: item.run.id)
+    }
+
     private func reconciliationOperation(
         for item: RecoveryRunSnapshot
     ) async throws -> OperationSnapshot {
@@ -835,6 +848,7 @@ public actor LifecycleManager {
             && failureCode.map {
                 ["WORKER_LOST", "WORKER_STOPPED_UNEXPECTEDLY"].contains($0)
             } == true
+        await ingestEndedJournal(run)
         let vm = try await store.confirmLifecycleTermination(
             runID: run.id, ownerInstanceID: run.ownerInstanceID,
             at: Self.timestamp(), evidence: evidence, operationID: operationID,
@@ -850,6 +864,20 @@ public actor LifecycleManager {
         await network?.close(runID: run.id)
         if vm.mode == .job { await cleanup?.notifyCleanup(vmID: vm.id) }
         return vm
+    }
+
+    /// S04A2A: what the worker journaled before it ended (an execution's
+    /// start or result) is applied before the termination is recorded, so
+    /// only executions still unfinished are marked lost. A journal that
+    /// can't be read or applied leaves that to the termination, as before.
+    private func ingestEndedJournal(_ run: RunSnapshot) async {
+        guard let url = await runtime.journalLocation(runID: run.id),
+              let current = try? await store.run(id: run.id),
+              let records = try? journal.eventsAfterEnd(
+                journal: url, runID: run.id, workerInstanceID: run.ownerInstanceID,
+                after: current.lastIngestedSequence),
+              !records.isEmpty else { return }
+        _ = try? await store.ingestWorkerEvents(runID: run.id, events: records)
     }
 
     private func makeUnknown(

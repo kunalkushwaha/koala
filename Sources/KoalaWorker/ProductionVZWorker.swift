@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import KoalaNetwork
 @preconcurrency import Virtualization
+import KoalaCore
 
 public struct WorkerNetworkAttachment: @unchecked Sendable {
     public let fileHandle: FileHandle
@@ -1034,6 +1035,7 @@ public actor ProductionVZWorker {
             try await binding.bind(streamHub: streamHub)
         }
         try journal.append(kind: "starting", payload: ["profile": plan.profile.rawValue], durable: true)
+        FaultPoints.hit("worker.starting")
         let pipe = Pipe(); serialPipe = pipe
         let ring = serial
         let mirror = serialMirror
@@ -1068,6 +1070,7 @@ public actor ProductionVZWorker {
             await waitForPendingSerialData()
             phase = .ready
             try journal.append(kind: "ready", payload: ["profile": plan.profile.rawValue], durable: true)
+            FaultPoints.hit("worker.ready")
             return observation()
         } catch {
             _ = try? journal.append(kind: "boot-failed", payload: ["error": "\(error)"], durable: true)
@@ -1084,6 +1087,7 @@ public actor ProductionVZWorker {
         }
         phase = .stopping
         _ = try? journal.append(kind: "stopping", payload: ["forced": "\(force)"], durable: true)
+        FaultPoints.hit("worker.stopping")
         await (backend as? any GuestSecretDelivering)?.clearSecrets()
         var usedForce = force
         do {
@@ -1116,6 +1120,7 @@ public actor ProductionVZWorker {
             termination = evidence; phase = confirmed ? .stopped : .terminationUnknown
             if confirmed {
                 _ = try? journal.append(kind: "stopped", payload: ["forced": "\(usedForce)"], durable: true)
+                FaultPoints.hit("worker.stopped")
             } else {
                 _ = try? journal.append(kind: "termination-unknown", payload: ["state": state], durable: true)
             }
@@ -1161,6 +1166,7 @@ public actor ProductionVZWorker {
         helperStatus = .ready
         _ = try? await old.revoke()
         _ = try? journal.append(kind: "network-reattached", payload: [:], durable: true)
+        FaultPoints.hit("worker.network-reattached")
     }
 
     public func observation() -> WorkerObservation {

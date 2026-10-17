@@ -11,14 +11,20 @@ reservations are held exactly while their run is live; the case settled in
 its allowed states with no TerminationUnknown; the store is intact; the
 control VM was untouched. C14: an execution the crash kept from its worker
 fails as start_failed, an exec never stops its VM, and a job's command runs
-once, to exit 0."""
+once, to exit 0.
+
+S04A2A (the evidence's manifest.json, from the run's manifest): a worker
+point crashed its worker while the manager stayed up; an idle kill hit only
+the PID whose start identity the store held; a case's `expect` (VM state,
+failure code, execution) holds; no Virtualization process holds the disks of
+a VM without a live run; and a recovered VM started again and ran a command."""
 import copy
 import glob
 import json
 import os
 import sys
 
-MANIFEST_CASES = 22
+MANIFEST_CASES = 22  # S04A1's, for evidence from before manifest.json was kept
 KNOWN_GAPS = []
 
 
@@ -31,22 +37,39 @@ def case_checks(record, baseline):
     point, scenario = record.get("point"), record.get("scenario")
     store = record.get("store") or {}
     marker = record.get("marker") or {}
+    worker_point = bool(point) and point.startswith("worker.")
+    expect = record.get("expect") or {}
 
-    # 1. Injected at its point, and the manager came back.
-    check(record.get("crashed") and marker.get("point") == point, "the crash was injected at the point",
-          f"crashed={record.get('crashed')} marker={marker}")
-    check(record.get("managerAfterCrash") is None and record.get("relaunched") is True,
-          "the manager was gone, and relaunched", f"{record.get('managerAfterCrash')} {record.get('relaunched')}")
+    # 1. Injected at its point (or killed by identity), and the manager came back.
+    if scenario == "idle-kill":
+        kill = record.get("kill") or {}
+        check(record.get("crashed") and kill.get("killed") and kill.get("identity")
+              and kill.get("liveIdentity") == kill.get("identity"),
+              "the worker killed was the run's, by its start identity", str(kill))
+    else:
+        check(record.get("crashed") and marker.get("point") == point, "the crash was injected at the point",
+              f"crashed={record.get('crashed')} marker={marker}")
+    if worker_point:
+        check(len(record.get("markerRuns") or []) == 1, "one worker crashed", str(record.get("markerRuns")))
+    if scenario == "manager-restart":
+        check(record.get("managerRestarted") is True, "the manager restarted", str(record.get("managerRestarted")))
+    elif worker_point or scenario == "idle-kill":
+        check(record.get("managerAfterCrash") is not None and record.get("managerAfterCrash") == record.get("managerBefore"),
+              "the manager stayed up", f"{record.get('managerBefore')} -> {record.get('managerAfterCrash')}")
+    else:
+        check(record.get("managerAfterCrash") is None and record.get("relaunched") is True,
+              "the manager was gone, and relaunched", f"{record.get('managerAfterCrash')} {record.get('relaunched')}")
 
-    # 2. One of each for the key.
+    # 2. One of each for the key (a case that sent a request).
     replay = record.get("replay") or {}
-    check(replay.get("status") in (200, 201, 202), "the keyed retry was answered", str(replay)[:300])
-    first_op = (record.get("first") or {}).get("body", {}) if isinstance((record.get("first") or {}).get("body"), dict) else {}
-    replay_op = replay.get("body") if isinstance(replay.get("body"), dict) else {}
-    if first_op.get("operationId"):
-        check(replay_op.get("operationId") == first_op["operationId"], "the retry returned the original operation",
-              f"{first_op.get('operationId')} -> {replay_op.get('operationId')}")
-    check(len(store.get("keys", [])) == 1, "exactly one operation for the key", str(store.get("keys")))
+    if record.get("key"):
+        check(replay.get("status") in (200, 201, 202), "the keyed retry was answered", str(replay)[:300])
+        first_op = (record.get("first") or {}).get("body", {}) if isinstance((record.get("first") or {}).get("body"), dict) else {}
+        replay_op = replay.get("body") if isinstance(replay.get("body"), dict) else {}
+        if first_op.get("operationId"):
+            check(replay_op.get("operationId") == first_op["operationId"], "the retry returned the original operation",
+                  f"{first_op.get('operationId')} -> {replay_op.get('operationId')}")
+        check(len(store.get("keys", [])) == 1, "exactly one operation for the key", str(store.get("keys")))
     runs_by_vm = {}
     for run in store.get("runs", []):
         if run.get("termination_confirmed_at") is None:
@@ -101,7 +124,7 @@ def case_checks(record, baseline):
         check(record.get("settled") and all(v.get("observed_state") == "Stopped" for v in case_vms), "the VM is Stopped",
               str(case_vms))
         check(not any(w.get("runId") in case_runs for w in workers), "the stopped VM has no worker", str(workers))
-    if scenario == "exec":
+    if scenario == "exec" and not expect:
         view = record.get("execution") or {}
         if point == "store.afterExecutionAcceptanceCommit":
             # C14: accepted, and the crash came before it was sent.
@@ -127,6 +150,32 @@ def case_checks(record, baseline):
         check(all(c.get("state") == "done" for c in store.get("cleanup", [])), "the cleanup intent is done",
               str(store.get("cleanup")))
 
+    # S04A2A: the expected outcome, Virtualization processes, and a usable VM.
+    if expect.get("vm"):
+        check(case_vms and all(v.get("observed_state") == expect["vm"] for v in case_vms),
+              f"the VM ended {expect['vm']}", str([(v['name'], v['observed_state']) for v in case_vms]))
+    if expect.get("code"):
+        codes = [failure_code(view) for view in (record.get("vmViews") or {}).values()]
+        check(codes and all(code == expect["code"] for code in codes), f"its failure is {expect['code']}", str(codes))
+    if expect.get("execution"):
+        view = record.get("execution") or {}
+        wanted = expect["execution"]
+        check(all(view.get(k) == v for k, v in wanted.items()),
+              f"the execution ended {'/'.join(str(v) for v in wanted.values())}",
+              str({k: view.get(k) for k in ("state", "reason", "exitCode")}))
+    if "vz" in record:
+        live_vms = {run.get("vm_id") for run in store.get("liveRuns", [])}
+        held = [p for p in record.get("vz") or [] if not set(p.get("vmIds") or []) <= live_vms]
+        check(not held, "no Virtualization process holds a VM without a live run", str(held))
+        gone = {v["id"] for v in case_vms}
+        after = [p for p in (record.get("afterCleanup") or {}).get("vz") or [] if set(p.get("vmIds") or []) & gone]
+        check(not after, "no Virtualization process holds the case's disks after its cleanup", str(after))
+    if "again" in record:
+        again = record.get("again") or {}
+        view = again.get("exec") or {}
+        check(again.get("running") and view.get("state") == "completed" and view.get("exitCode") == 0,
+              "the VM started again and ran a command", str(again)[:300])
+
     # 6. The store.
     check(store.get("integrity") == ["ok"] and not store.get("foreignKeys"), "the store is intact",
           f"{store.get('integrity')} {store.get('foreignKeys')}")
@@ -150,12 +199,35 @@ def case_checks(record, baseline):
     return out
 
 
+def failure_code(view):
+    """The VM view's `lastFailure.code`, wherever the view nests it."""
+    body = (view or {}).get("body") or {}
+    for candidate in (body, body.get("vm") or {}):
+        failure = candidate.get("lastFailure") if isinstance(candidate, dict) else None
+        if isinstance(failure, dict):
+            return failure.get("code")
+    return None
+
+
+def excuse(results, gap):
+    """(the results that count, a line per excused check) for a known gap
+    {"task": ..., "checks": [labels]}."""
+    named = set(gap.get("checks") or [])
+    counted, lines = [], []
+    for ok, label, detail in results:
+        if label in named:
+            lines.append(f"({gap.get('task')}) {label}: " + ("reproduced" if not ok else "did not reproduce this run"))
+        else:
+            counted.append((ok, label, detail))
+    return counted, lines
+
+
 def validate(evidence):
     checks = []
     setup = json.load(open(os.path.join(evidence, "setup.json")))
     baseline = setup.get("baseline") or {}
-    checks.append((open(os.path.join(evidence, "manager-has-fault-points.txt")).read().strip() == "1",
-                   "the test manager was built with fault points", ""))
+    count = open(os.path.join(evidence, "manager-has-fault-points.txt")).read().strip()
+    checks.append((count.isdigit() and int(count) >= 1, "the test manager was built with fault points", count))
     checks.append((setup.get("controlRunning") and (baseline.get("exec") or {}).get("exitCode") == 0,
                    "setup: the control VM runs", str(baseline)[:200]))
     cases = sorted(glob.glob(os.path.join(evidence, "cases", "*.json")))
@@ -163,6 +235,15 @@ def validate(evidence):
         record = json.load(open(path))
         results = case_checks(record, baseline)
         gap = record.get("knownGap")
+        if isinstance(gap, dict):
+            # S04A2A: a gap task that excuses named checks only; the others
+            # count. Its checks may pass in some runs (a timing-dependent
+            # defect), which is reported, not failed.
+            label = record.get("point") or record.get("scenario")
+            counted, lines = excuse(results, gap)
+            KNOWN_GAPS.extend(f"{record['index']:02d} {label}: {line}" for line in lines)
+            checks.extend((ok, f"{record['index']:02d} {label}: {name}", detail) for ok, name, detail in counted)
+            continue
         if gap:
             # A recorded gap task: its failures are reported, not counted, and
             # a gap that no longer reproduces fails, so that its task is closed.
@@ -172,8 +253,10 @@ def validate(evidence):
                            "the case now passes: close the gap task and remove knownGap"))
             continue
         for ok, label, detail in results:
-            checks.append((ok, f"{record['index']:02d} {record['point']}: {label}", detail))
-    checks.append((len(cases) == MANIFEST_CASES, f"all {MANIFEST_CASES} manifest cases ran", f"{len(cases)} ran"))
+            checks.append((ok, f"{record['index']:02d} {record.get('point') or record.get('scenario')}: {label}", detail))
+    manifest_path = os.path.join(evidence, "manifest.json")
+    expected_cases = len(json.load(open(manifest_path))["cases"]) if os.path.exists(manifest_path) else MANIFEST_CASES
+    checks.append((len(cases) == expected_cases, f"all {expected_cases} manifest cases ran", f"{len(cases)} ran"))
     final = json.load(open(os.path.join(evidence, "final.json")))
     checks.append(((final.get("control") or {}).get("runId") == baseline.get("runId"),
                    "the control VM kept its run to the end", ""))
@@ -190,7 +273,7 @@ def self_test():
     baseline = {"runId": "r-control", "workers": [{"pid": 10, "identity": "1:1", "runId": "r-control", "kind": "worker"}],
                 "exec": {"state": "completed", "exitCode": 0}}
     good = {
-        "index": 0, "point": "start.launched", "scenario": "start", "crashed": True,
+        "index": 0, "point": "start.launched", "scenario": "start", "crashed": True, "key": "k1",
         "marker": {"point": "start.launched"}, "managerAfterCrash": None, "relaunched": True,
         "first": {"status": 202, "body": {"operationId": "op1"}},
         "replay": {"status": 202, "body": {"operationId": "op1"}}, "settled": True,
@@ -269,7 +352,62 @@ def self_test():
         r["store"].update(executions=[{"kind": "exec", "vm_id": "v1"}]), r["store"]["vms"][0].update(observed_state="Stopped")))
     mutate("case worker left after cleanup", lambda r: r["afterCleanup"]["processes"].append(
         {"pid": 20, "identity": "2:2", "runId": "r1", "kind": "worker"}))
-    count = 19
+    # S04A2A: a worker crashed after journaling a result; an idle worker killed.
+    worker_good = copy.deepcopy(good)
+    worker_good.update(
+        point="worker.execution-result", scenario="exec", marker={"point": "worker.execution-result", "pid": 20},
+        markerRuns=["r1"], managerBefore=5, managerAfterCrash=5, relaunched=None,
+        expect={"vm": "Failed", "code": "WORKER_LOST",
+                "execution": {"state": "completed", "reason": "exited", "exitCode": 0}},
+        execution={"state": "completed", "reason": "exited", "exitCode": 0},
+        vmViews={"v1": {"status": 200, "body": {"vm": {"lastFailure": {"code": "WORKER_LOST"}}}}},
+        vz=[{"pid": 90, "files": 3, "vmIds": ["v-control"]}],
+        again={"running": True, "exec": {"state": "completed", "exitCode": 0}})
+    worker_good["store"].update(
+        executions=[{"kind": "exec", "vm_id": "v1"}],
+        liveRuns=[worker_good["store"]["liveRuns"][0]], runs=[{"id": "r1", "vm_id": "v1", "termination_confirmed_at": "t"}],
+        leases=[{"run_id": "r1", "released_at": "t", "termination_confirmed_at": "t"}],
+        reservations=[{"run_id": "r1", "released_at": "t", "termination_confirmed_at": "t"}])
+    worker_good["store"]["vms"][0].update(observed_state="Failed")
+    worker_good["processes"] = [worker_good["processes"][0]]
+    worker_good["afterCleanup"]["vz"] = [{"pid": 90, "files": 3, "vmIds": ["v-control"]}]
+    idle_good = copy.deepcopy(worker_good)
+    idle_good.update(point=None, scenario="idle-kill", marker=None, markerRuns=None, execution=None,
+                     kill={"runId": "r1", "pid": 20, "identity": "2:2", "liveIdentity": "2:2", "killed": True},
+                     expect={"vm": "Failed", "code": "WORKER_LOST"})
+    idle_good.pop("key")
+    for name, sample in (("worker crash", worker_good), ("idle kill", idle_good)):
+        assert all(ok for ok, _, _ in case_checks(sample, baseline)), (name, [c for c in case_checks(sample, baseline) if not c[0]])
+
+    def mutate_from(sample, name, change):
+        record = copy.deepcopy(sample)
+        change(record)
+        if all(ok for ok, _, _ in case_checks(record, baseline)):
+            failures.append(name)
+    mutate_from(worker_good, "worker point: the manager restarted", lambda r: r.update(managerAfterCrash=6))
+    mutate_from(worker_good, "worker point: two workers crashed", lambda r: r.update(markerRuns=["r1", "r9"]))
+    mutate_from(worker_good, "VM not in its expected state", lambda r: r["store"]["vms"][0].update(observed_state="Stopped"))
+    mutate_from(worker_good, "another failure code", lambda r: r["vmViews"]["v1"]["body"]["vm"]["lastFailure"].update(
+        code="WORKER_CONTROL_UNKNOWN"))
+    mutate_from(worker_good, "journaled result marked lost", lambda r: r.update(
+        execution={"state": "failed", "reason": "lost", "exitCode": None}))
+    mutate_from(worker_good, "Virtualization process holds a dead VM", lambda r: r["vz"].append(
+        {"pid": 91, "files": 2, "vmIds": ["v1"]}))
+    mutate_from(worker_good, "Virtualization process left after cleanup", lambda r: r["afterCleanup"]["vz"].append(
+        {"pid": 91, "files": 2, "vmIds": ["v1"]}))
+    mutate_from(worker_good, "the VM didn't start again", lambda r: r["again"].update(running=False))
+    mutate_from(idle_good, "killed a PID with another identity", lambda r: r["kill"].update(liveIdentity="9:9"))
+    # A per-check known gap excuses only its own check.
+    gap = {"task": "C15", "checks": ["the VM started again and ran a command"]}
+    broken_again = copy.deepcopy(worker_good)
+    broken_again["again"].update(running=False)
+    counted, lines = excuse(case_checks(broken_again, baseline), gap)
+    assert all(ok for ok, _, _ in counted) and lines and "reproduced" in lines[0], lines
+    broken_more = copy.deepcopy(broken_again)
+    broken_more["store"]["vms"][0].update(observed_state="Stopped")
+    if all(ok for ok, _, _ in excuse(case_checks(broken_more, baseline), gap)[0]):
+        failures.append("a known gap excused another check")
+    count = 29
     print(f"self-test: {count - len(failures)} of {count} faults fail a check" + (f"; NOT caught: {failures}" if failures else ""))
     print(f"RESULT: {'PASS' if not failures else 'FAIL'} (self-test)")
     return not failures

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KoalaCore
 
 public enum WorkerExecutionKind: String, Codable, Sendable { case primary, exec }
 public enum WorkerExecutionState: String, Codable, Sendable {
@@ -269,6 +270,7 @@ public actor WorkerExecutionEngine {
                 "executionId": executionID, "requestDigest": requestDigest,
                 "kind": kind.rawValue,
             ], durable: true)
+        FaultPoints.hit("worker.execution-intent")  // S04A2A: before the guest is asked
         let entry = Entry(
             id: executionID, digest: requestDigest, kind: kind, state: .pending,
             reason: nil, exitCode: nil, signal: nil, observedAt: nil)
@@ -471,6 +473,7 @@ public actor WorkerExecutionEngine {
                     "executionId": entry.id, "requestDigest": entry.digest,
                     "observedAt": observedAt,
                 ], durable: true)
+            FaultPoints.hit("worker.execution-started")
             var updated = entry; updated.state = .running; updated.observedAt = observedAt
             entries[entry.id] = updated
             return status(updated)
@@ -507,6 +510,7 @@ public actor WorkerExecutionEngine {
                 "signal": signal.map(String.init) ?? "null",
                 "observedAt": observedAt,
             ], durable: true)
+        FaultPoints.hit("worker.execution-result")  // journaled, not yet answered
         var updated = current; updated.state = state; updated.reason = reason
         updated.exitCode = exitCode; updated.signal = signal; updated.observedAt = observedAt
         updated.startErrno = startErrno

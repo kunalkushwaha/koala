@@ -11,17 +11,24 @@ import Foundation
 /// and the marker doesn't exist, it creates the marker (point, PID, time),
 /// syncs it, and exits at once with `exitStatus`. The marker makes the crash
 /// one-shot (the relaunched process passes the same point), and proves the
-/// crash was injected.
+/// crash was injected. A marker given as a bare file name is beside the
+/// fault file (S04A2A: a sandboxed worker can write only its run directory).
 public enum FaultPoints {
     public static let exitStatus: Int32 = 86
 
     /// The armed point, from a fault file's bytes; nil for an empty or
-    /// malformed file, or one with no point.
-    public static func parse(_ data: Data) -> (point: String, marker: String)? {
+    /// malformed file, or one with no point. A bare file name as the marker
+    /// is resolved in DIRECTORY (the fault file's), and refused without one.
+    public static func parse(
+        _ data: Data, directory: String? = nil
+    ) -> (point: String, marker: String)? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let point = object["point"] as? String, !point.isEmpty,
-              let marker = object["marker"] as? String, marker.hasPrefix("/") else { return nil }
-        return (point, marker)
+              let marker = object["marker"] as? String, !marker.isEmpty else { return nil }
+        if marker.hasPrefix("/") { return (point, marker) }
+        guard let directory, directory.hasPrefix("/"), !marker.contains("/"),
+              marker != ".", marker != ".." else { return nil }
+        return (point, directory + "/" + marker)
     }
 
     /// Creates the marker unless it exists. Returns whether this call created
@@ -43,9 +50,26 @@ public enum FaultPoints {
     /// restarting the process.
     public static func hit(_ point: String) {
         guard let path = ProcessInfo.processInfo.environment["KOALA_FAULT_FILE"],
-              let data = FileManager.default.contents(atPath: path), let armed = parse(data),
+              let data = FileManager.default.contents(atPath: path),
+              let armed = parse(data, directory: (path as NSString).deletingLastPathComponent),
               armed.point == point, claim(marker: armed.marker, point: point) else { return }
         Darwin._exit(exitStatus)
+    }
+
+    /// S04A2A: the fault file for a process spawned with its own DIRECTORY
+    /// (a worker's run directory). A point with PREFIX armed in this
+    /// process's fault file is handed over: written there, with its marker
+    /// beside it. Returns the file's path, for the child's `KOALA_FAULT_FILE`.
+    public static func handOver(prefix: String, to directory: String) -> String {
+        let path = directory + "/fault.json"
+        guard let own = ProcessInfo.processInfo.environment["KOALA_FAULT_FILE"],
+              let data = FileManager.default.contents(atPath: own),
+              let armed = parse(data, directory: (own as NSString).deletingLastPathComponent),
+              armed.point.hasPrefix(prefix),
+              let bytes = try? JSONSerialization.data(
+                withJSONObject: ["point": armed.point, "marker": "fault-marker.json"]) else { return path }
+        FileManager.default.createFile(atPath: path, contents: bytes, attributes: [.posixPermissions: 0o600])
+        return path
     }
 #else
     public static let compiledIn = false

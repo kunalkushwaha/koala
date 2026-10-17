@@ -25,9 +25,23 @@ private func scratch() throws -> URL {
 @Test func theFaultFileNamesOnePointAndAnAbsoluteMarker() {
     #expect(FaultPoints.parse(Data(#"{"point":"start.launched","marker":"/tmp/m"}"#.utf8))! == ("start.launched", "/tmp/m"))
     for bad in [#""#, #"{}"#, #"{"point":"","marker":"/tmp/m"}"#, #"{"point":"x","marker":"relative/m"}"#,
-                #"{"point":"x"}"#, #"["x"]"#, "not json"] {
+                #"{"point":"x"}"#, #"["x"]"#, "not json", #"{"point":"x","marker":"m"}"#] {
         #expect(FaultPoints.parse(Data(bad.utf8)) == nil, "\(bad)")
     }
+}
+
+/// S04A2A: a bare file name as the marker is beside the fault file (a
+/// sandboxed worker writes only its run directory); nothing else relative is.
+@Test func aBareMarkerNameIsBesideTheFaultFile() {
+    let run = "/tmp/koala/rt/run-1"
+    #expect(FaultPoints.parse(Data(#"{"point":"worker.ready","marker":"fault-marker.json"}"#.utf8),
+                              directory: run)! == ("worker.ready", run + "/fault-marker.json"))
+    #expect(FaultPoints.parse(Data(#"{"point":"worker.ready","marker":"/abs/m"}"#.utf8),
+                              directory: run)! == ("worker.ready", "/abs/m"))
+    for marker in ["../m", "sub/m", ".", "..", ""] {
+        #expect(FaultPoints.parse(Data(#"{"point":"x","marker":"\#(marker)"}"#.utf8), directory: run) == nil, "\(marker)")
+    }
+    #expect(FaultPoints.parse(Data(#"{"point":"x","marker":"m"}"#.utf8), directory: "relative") == nil)
 }
 
 @Test func theMarkerMakesACrashOneShot() throws {
@@ -47,13 +61,16 @@ private func scratch() throws -> URL {
     #expect(!FaultPoints.claim(marker: link, point: "stop.begun") && !FileManager.default.fileExists(atPath: target))
 }
 
-/// Every point in `Sources/` is in the harness's manifest, and every manifest
-/// point is in `Sources/` (a store point is a `StoreFaultPoint`).
+/// Every point in `Sources/` is in a harness manifest (S04A1's, S04A2A's), and
+/// every manifest point is in `Sources/` (a store point is a `StoreFaultPoint`).
 @Test func theHarnessManifestMatchesTheSources() throws {
-    let manifest = try #require(try JSONSerialization.jsonObject(
-        with: Data(contentsOf: root.appendingPathComponent("scripts/fixtures/s04a1-points.json"))) as? [String: Any])
-    let points = Set(try #require(manifest["cases"] as? [[String: Any]]).compactMap { $0["point"] as? String })
-    #expect(points.count == 20)
+    var points: Set<String> = []
+    for name in ["s04a1-points.json", "s04a2a-points.json"] {
+        let manifest = try #require(try JSONSerialization.jsonObject(
+            with: Data(contentsOf: root.appendingPathComponent("scripts/fixtures/\(name)"))) as? [String: Any])
+        points.formUnion(try #require(manifest["cases"] as? [[String: Any]]).compactMap { $0["point"] as? String })
+    }
+    #expect(points.count == 29)
     var named: Set<String> = []
     let walker = try #require(FileManager.default.enumerator(atPath: root.appendingPathComponent("Sources").path))
     let pattern = try NSRegularExpression(pattern: #"FaultPoints\.hit\("([a-z][a-z.-]+)"\)"#)

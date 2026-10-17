@@ -14,7 +14,33 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
         guard sequence >= 0, highWater >= sequence, maximumBytes > 0 else {
             throw ManagerError.journal("invalid read boundary")
         }
-        let descriptor = open(handle.journal.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let (output, last) = try records(
+            journal: handle.journal, runID: handle.runID,
+            workerInstanceID: handle.workerInstanceID, after: sequence, through: highWater)
+        guard last == highWater else {
+            throw ManagerError.journal("journal ends before authenticated high-water")
+        }
+        return output
+    }
+
+    public func eventsAfterEnd(
+        journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
+    ) throws -> [WorkerEventInput] {
+        guard sequence >= 0, maximumBytes > 0 else {
+            throw ManagerError.journal("invalid read boundary")
+        }
+        return try records(
+            journal: journal, runID: runID, workerInstanceID: workerInstanceID,
+            after: sequence, through: Int64.max).0
+    }
+
+    /// The complete, contiguous records after SEQUENCE through HIGHWATER, and
+    /// the last sequence read.
+    private func records(
+        journal: URL, runID: String, workerInstanceID: String,
+        after sequence: Int64, through highWater: Int64
+    ) throws -> ([WorkerEventInput], Int64) {
+        let descriptor = open(journal.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { throw ManagerError.journal("open errno \(errno)") }
         defer { close(descriptor) }
         var info = stat()
@@ -47,8 +73,8 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
             let record: WorkerJournalRecord
             do { record = try decoder.decode(WorkerJournalRecord.self, from: Data(line)) }
             catch { throw ManagerError.journal("invalid record") }
-            guard record.schemaVersion == 1, record.runId == handle.runID,
-                  record.workerInstanceId == handle.workerInstanceID,
+            guard record.schemaVersion == 1, record.runId == runID,
+                  record.workerInstanceId == workerInstanceID,
                   record.sequence == expected, record.sequence <= UInt64(Int64.max) else {
                 throw ManagerError.journal("foreign or noncontiguous record")
             }
@@ -61,9 +87,6 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
                     receivedAt: dates.string(from: record.hostTimestamp)))
             }
         }
-        guard expected == UInt64(highWater) + 1 else {
-            throw ManagerError.journal("journal ends before authenticated high-water")
-        }
-        return output
+        return (output, Int64(expected - 1))
     }
 }

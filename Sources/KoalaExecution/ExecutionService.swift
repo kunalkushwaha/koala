@@ -116,19 +116,9 @@ public actor ExecutionService: LocalWebSocketAttaching {
                     guard try await store.primaryExecution(runID: run.id)?.state == .running
                     else { throw ExecutionServiceError.invalidState }
                 }
-                let specSnapshot = try await store.currentSpec(vmID: vm.id)
-                let spec = try ConfigurationParser.validateVMSpec(
-                    Data(specSnapshot.normalizedJSON.utf8)).spec
-                let image = try await metadata.metadata(for: spec)
-                let resolved: WorkerExecutionSpec
-                do {
-                    resolved = try ProcessResolver.additional(
-                        image: image.process, request: input, users: image.users, groups: image.groups,
-                        broker: await brokerEnvironment?(run.id) ?? [:])
-                } catch let error as ProcessResolutionError {
-                    throw ExecutionServiceError.invalidRequest(
-                        ProcessResolver.explain(error, user: input.user ?? image.process.user))
-                } catch { throw ExecutionServiceError.invalidArgument }
+                let resolved = try await Self.resolve(
+                    vm: vm, run: run, input: input, store: store, metadata: metadata,
+                    brokerEnvironment: brokerEnvironment)
                 let canonical = try resolved.canonicalData()
                 let digest = try resolved.digest()
                 let timestamp = Self.timestamp(now)
@@ -182,9 +172,66 @@ public actor ExecutionService: LocalWebSocketAttaching {
         } catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
         catch StateStoreError.invalidState { throw ExecutionServiceError.invalidState }
         catch ManagerError.operationInProgress { throw ExecutionServiceError.conflict }
-        catch is ManagerError { throw ExecutionServiceError.guestUnavailable }
+        catch is ManagerError {
+            // S04A2A: a keyed retry of an execution already accepted gets its
+            // original receipt, even with the VM's worker gone. Only a match
+            // is answered: an ended run's broker environment is gone, so a
+            // mismatch here proves nothing, and keeps the error it had.
+            if let idempotencyKey, let replay = try? await replayAccepted(
+                vmID: vmID, input: input, idempotencyKey: idempotencyKey, now: now) {
+                return replay
+            }
+            throw ExecutionServiceError.guestUnavailable
+        }
         catch is ConfigurationError { throw ExecutionServiceError.invalidArgument }
         catch { throw ExecutionServiceError.resourceExhausted }
+    }
+
+    /// The request as the worker would get it: the image's process, the
+    /// caller's input and the run's broker environment.
+    private static func resolve(
+        vm: VMSnapshot, run: RunSnapshot, input: AdditionalExecutionInput, store: StateStore,
+        metadata: any ImageProcessMetadataProviding,
+        brokerEnvironment: (@Sendable (String) async -> [String: String])?
+    ) async throws -> WorkerExecutionSpec {
+        let specSnapshot = try await store.currentSpec(vmID: vm.id)
+        let spec = try ConfigurationParser.validateVMSpec(
+            Data(specSnapshot.normalizedJSON.utf8)).spec
+        let image = try await metadata.metadata(for: spec)
+        do {
+            return try ProcessResolver.additional(
+                image: image.process, request: input, users: image.users, groups: image.groups,
+                broker: await brokerEnvironment?(run.id) ?? [:])
+        } catch let error as ProcessResolutionError {
+            throw ExecutionServiceError.invalidRequest(
+                ProcessResolver.explain(error, user: input.user ?? image.process.user))
+        } catch { throw ExecutionServiceError.invalidArgument }
+    }
+
+    /// S04A2A: the receipt of an execution this key already accepted, read
+    /// from the store alone (the same digest check), or nil if the key is new.
+    /// A new key is never accepted here: the store refuses it without a
+    /// ready guest channel.
+    private func replayAccepted(
+        vmID: String, input: AdditionalExecutionInput, idempotencyKey: String, now: Date
+    ) async throws -> ExecutionReceipt? {
+        let vm = try await store.vm(id: vmID)
+        let run = try await store.run(id: input.runID)
+        guard run.vmID == vm.id else { return nil }
+        let resolved = try await Self.resolve(
+            vm: vm, run: run, input: input, store: store, metadata: metadata,
+            brokerEnvironment: brokerEnvironment)
+        let accepted = try await store.beginExecution(ExecutionAcceptance(
+            id: UUID().uuidString.lowercased(), vmID: vm.id, runID: run.id,
+            operationID: UUID().uuidString.lowercased(), kind: .exec,
+            canonicalRequest: try resolved.canonicalData(), requestDigest: try resolved.digest(),
+            createdAt: Self.timestamp(now), deadlineAt: nil, readyGuestChannel: false,
+            idempotencyScope: "execution:\(vm.id)", idempotencyKey: idempotencyKey))
+        guard accepted.replayed else { return nil }
+        let current = try await store.execution(id: accepted.execution.id)
+        return ExecutionReceipt(
+            operationId: accepted.operation.id, executionId: current.id,
+            state: current.state.rawValue, replayed: true)
     }
 
     public func cancel(

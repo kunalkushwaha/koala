@@ -3009,18 +3009,33 @@ public actor StateStore {
     /// the reason a failed lifecycle operation recorded, if any. Timestamps
     /// are compared to the second (writers differ in fractional seconds);
     /// within one, the user's `vm.*` operation wins over the inner one.
+    /// S04A2A: within one second, a decided failure (`WORKER_LOST`) comes
+    /// before the uncertainty it resolved (`…_UNKNOWN`, `…_UNCERTAIN`).
     public func latestFailure(vmID: String) throws -> OperationFailureSnapshot? {
         guard let row = try database.rows(
             """
             SELECT id,error_code,result_json,completed_at FROM operations
             WHERE vm_id=? AND state='failed' AND error_code IS NOT NULL
-            ORDER BY substr(completed_at,1,19) DESC, (kind LIKE 'vm.%') DESC, created_at DESC LIMIT 1;
+            ORDER BY substr(completed_at,1,19) DESC,
+                (error_code LIKE '%\\_UNKNOWN' ESCAPE '\\' OR error_code LIKE '%\\_UNCERTAIN' ESCAPE '\\') ASC,
+                (kind LIKE 'vm.%') DESC, created_at DESC LIMIT 1;
             """, [.text(vmID)]).first,
               let id = row.text("id"), let code = row.text("error_code") else { return nil }
         let reason = row.text("result_json")
             .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }?["reason"] as? String
         return OperationFailureSnapshot(
             operationID: id, code: code, reason: reason, completedAt: row.text("completed_at"))
+    }
+
+    /// S04A2A: the kind of the latest stop requested for RUNID (`stop`,
+    /// `pressure-stop`, `execution-enforcement`), whatever its outcome.
+    public func requestedStopKind(runID: String) throws -> String? {
+        try database.rows(
+            """
+            SELECT kind FROM operations WHERE run_id=?
+              AND kind IN ('stop','pressure-stop','execution-enforcement')
+            ORDER BY created_at DESC LIMIT 1;
+            """, [.text(runID)]).first?.text("kind")
     }
 
     public func beginVMDeletion(

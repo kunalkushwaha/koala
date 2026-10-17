@@ -1341,3 +1341,36 @@ private func pendingPrimary(
     #expect(try await coordinator.queryPrimary(vm: vm, run: run, handle: handle) == .running)
     #expect(await worker.counts() == (0, 1))
 }
+
+// MARK: S04A2A: a keyed retry with the VM's worker gone
+
+@Test func aKeyedRetryAfterTheWorkerIsGoneGetsItsReceipt() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker)
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let input = AdditionalExecutionInput(runID: run.id, arguments: ["sleep", "100"])
+    let first = try await service.create(vmID: run.vmID, input: input, idempotencyKey: "kept")
+    // The run ends: no ready worker answers for the VM any more.
+    _ = try await fixture.manager.stop(ManagerStopRequest(
+        vmID: run.vmID, runID: run.id, operationID: "stop-kept"))
+    let retry = try await service.create(vmID: run.vmID, input: input, idempotencyKey: "kept")
+    #expect(retry.replayed && retry.executionId == first.executionId)
+    #expect(retry.operationId == first.operationId)
+    #expect(await worker.counts().0 == 1, "nothing was sent again")
+    // A new key is never accepted without a worker, and a request that
+    // doesn't match the key's is never answered with its receipt (an ended
+    // run's broker environment is gone, so it keeps the unavailable error).
+    await #expect(throws: ExecutionServiceError.guestUnavailable) {
+        try await service.create(vmID: run.vmID, input: input, idempotencyKey: "new")
+    }
+    await #expect(throws: ExecutionServiceError.guestUnavailable) {
+        try await service.create(
+            vmID: run.vmID, input: AdditionalExecutionInput(runID: run.id, arguments: ["/bin/true"]),
+            idempotencyKey: "kept")
+    }
+}

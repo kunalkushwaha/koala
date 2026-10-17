@@ -79,6 +79,11 @@ private actor FakeRuntime: WorkerRuntimeManaging {
     private(set) var reconciledKeeping: [Set<String>] = []
     func releaseRunScratch(runID: String) async { releasedScratch.append(runID) }
     func reconcileScratch(keeping runIDs: Set<String>) async { reconciledKeeping.append(runIDs) }
+
+    /// S04A2A: where the ended run's journal is (the fake journal ignores it).
+    var journalURL: URL?
+    func setJournalURL(_ value: URL?) { journalURL = value }
+    func journalLocation(runID: String) async -> URL? { journalURL }
 }
 
 private actor FakeControl: WorkerControlCommunicating {
@@ -93,7 +98,12 @@ private actor FakeControl: WorkerControlCommunicating {
     /// Responses returned, in order, before `statusResponse`.
     var statusSequence: [WorkerControlResponse] = []
 
+    /// S04A2A: the worker is gone; its control socket refuses.
+    var statusError: (any Error)?
+    func setStatusError(_ value: (any Error)?) { statusError = value }
+
     func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        if let statusError { throw statusError }
         if statusDelayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: statusDelayNanoseconds)
         }
@@ -103,8 +113,13 @@ private actor FakeControl: WorkerControlCommunicating {
 
     func setStatusSequence(_ value: [WorkerControlResponse]) { statusSequence = value }
 
+    /// S04A2A: the worker died while it stopped; the stop's answer is lost.
+    var stopError: (any Error)?
+    func setStopError(_ value: (any Error)?) { stopError = value }
+
     func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
-        stopResponse
+        if let stopError { throw stopError }
+        return stopResponse
     }
 
     func setStatus(_ response: WorkerControlResponse) { statusResponse = response }
@@ -175,10 +190,17 @@ private struct MisclassifiedControl: WorkerControlCommunicating {
 
 private struct FakeJournal: WorkerJournalReading {
     let records: [WorkerEventInput]
+    /// S04A2A: what an ended worker's journal holds past the last answer.
+    var afterEnd: [WorkerEventInput] = []
     func events(
         from handle: ManagedWorkerHandle, after sequence: Int64, through highWater: Int64
     ) throws -> [WorkerEventInput] {
         records.filter { $0.sequence > sequence && $0.sequence <= highWater }
+    }
+    func eventsAfterEnd(
+        journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
+    ) throws -> [WorkerEventInput] {
+        (records + afterEnd).filter { $0.sequence > sequence }
     }
 }
 
@@ -236,7 +258,7 @@ private struct Context {
 private func context(
     _ id: String, status: WorkerControlPhase = .ready,
     statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"],
-    network: (any RunNetworkSessions)? = nil
+    network: (any RunNetworkSessions)? = nil, afterEnd: [WorkerEventInput] = []
 ) async throws -> Context {
     let root = try temporaryRoot(id)
     let store = try StateStore(root: root)
@@ -255,7 +277,7 @@ private func context(
         store: store, root: root, sampler: FixedSampler(), budget: testBudget())
     let manager = LifecycleManager(
         store: store, admission: admission, runtime: runtime, control: control,
-        journal: FakeJournal(records: records(journalKinds)),
+        journal: FakeJournal(records: records(journalKinds), afterEnd: afterEnd),
         configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
         network: network)
     return Context(
@@ -1494,4 +1516,128 @@ private func terminationEvidence(root: URL, runID: String) -> String {
         vmID: "finalizer", runID: "run-finalizer", operationID: "stop-finalizer"))
     #expect(stopped.observedState == .stopped)
     #expect(calls.all == ["run-finalizer"])
+}
+
+
+// MARK: S04A2A: worker loss
+
+// F1: a worker that dies while its VM boots leaves it TerminationUnknown; the
+// live manager resolves it once the worker is confirmed gone, not before.
+@Test func aWorkerLostWhileItsVMBootsIsResolvedWithoutARestart() async throws {
+    let value = try await context("boot-loss")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    await value.control.setStatusError(ManagerError.control("connection refused"))
+    let started = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("boot-loss"), expectedFilesystemDevice: 7))
+    #expect(started.observedState == .terminationUnknown)
+    #expect(await value.manager.checkLiveness().isEmpty, "a worker still found is left alone")
+    await value.runtime.setLookup(.uncertain("probe failed"))
+    #expect(await value.manager.checkLiveness().isEmpty, "uncertainty changes nothing")
+    #expect(try await value.store.vm(id: "boot-loss").observedState == .terminationUnknown)
+    #expect(try await value.store.run(id: "run-boot-loss").liveReservationBytes == 210, "authority is kept")
+    await value.runtime.setLookup(.confirmedAbsent(evidence: Data("{\"test\":\"gone\"}".utf8)))
+    #expect(await value.manager.checkLiveness() == ["boot-loss"])
+    #expect(try await value.store.vm(id: "boot-loss").observedState == .failed)
+    #expect(try await value.store.run(id: "run-boot-loss").liveReservationBytes == 0)
+    #expect(try await value.store.latestFailure(vmID: "boot-loss")?.code == "WORKER_LOST")
+}
+
+private func execRequest(_ argument: String) -> (Data, String) {
+    let request = Data("{\"argv\":[\"\(argument)\"]}".utf8)
+    return (request, SHA256.hash(data: request).map { String(format: "%02x", $0) }.joined())
+}
+
+private func acceptExec(_ value: Context, vmID: String, id: String, argument: String) async throws {
+    let (request, digest) = execRequest(argument)
+    _ = try await value.store.beginExecution(ExecutionAcceptance(
+        id: id, vmID: vmID, runID: "run-\(vmID)", operationID: UUID().uuidString.lowercased(),
+        kind: .exec, canonicalRequest: request, requestDigest: digest,
+        createdAt: fixedTime, readyGuestChannel: true))
+}
+
+private func event(_ sequence: Int64, _ type: String, _ fields: [String: String]) -> WorkerEventInput {
+    WorkerEventInput(
+        sequence: sequence, type: type,
+        metadata: try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]),
+        receivedAt: fixedTime)
+}
+
+// F2: what the worker journaled before it died is applied before its loss is
+// recorded; only what is still unfinished is marked lost.
+@Test func aResultTheLostWorkerJournaledIsKept() async throws {
+    let done = UUID().uuidString.lowercased(), cut = UUID().uuidString.lowercased()
+    let doneDigest = execRequest("/bin/done").1, cutDigest = execRequest("/bin/cut").1
+    // Past the worker's last answer (high-water 2): `done` started and
+    // finished, `cut` was only received.
+    let value = try await context("kept", afterEnd: [
+        event(3, "execution-intent", ["executionId": done, "requestDigest": doneDigest, "kind": "exec"]),
+        event(4, "execution-started", ["executionId": done, "requestDigest": doneDigest, "observedAt": fixedTime]),
+        event(5, "execution-intent", ["executionId": cut, "requestDigest": cutDigest, "kind": "exec"]),
+        event(6, "execution-result", [
+            "executionId": done, "requestDigest": doneDigest, "state": "completed", "reason": "exited",
+            "exitCode": "0", "signal": "null", "observedAt": fixedTime]),
+    ])
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("kept"), expectedFilesystemDevice: 7))
+    try await acceptExec(value, vmID: "kept", id: done, argument: "/bin/done")
+    try await acceptExec(value, vmID: "kept", id: cut, argument: "/bin/cut")
+    await value.runtime.setJournalURL(value.root.appendingPathComponent("journal.jsonl"))
+    await value.runtime.setLookup(.confirmedAbsent(evidence: Data("{\"test\":\"gone\"}".utf8)))
+    #expect(await value.manager.checkLiveness() == ["kept"])
+    let kept = try await value.store.execution(id: done)
+    #expect(kept.state == .completed && kept.reason == .exited && kept.exitCode == 0)
+    let lost = try await value.store.execution(id: cut)
+    #expect(lost.state == .failed && lost.reason == .lost)
+    #expect(try await value.store.run(id: "run-kept").lastIngestedSequence == 6)
+    #expect(try await value.store.latestFailure(vmID: "kept")?.code == "WORKER_LOST")
+}
+
+// F5: a stop whose worker was lost on the way ends Stopped, as asked, once
+// the worker is confirmed gone; and so does one whose worker is found stopped.
+@Test func aStopThatLosesItsWorkerEndsStopped() async throws {
+    let value = try await context("stop-loss")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("stop-loss"), expectedFilesystemDevice: 7))
+    await value.control.setStopError(ManagerError.control("connection reset"))
+    let stopping = try await value.manager.stop(ManagerStopRequest(
+        vmID: "stop-loss", runID: "run-stop-loss", operationID: "stop-stop-loss"))
+    #expect(stopping.observedState == .terminationUnknown)
+    await value.runtime.setLookup(.confirmedAbsent(evidence: Data("{\"test\":\"gone\"}".utf8)))
+    #expect(await value.manager.checkLiveness() == ["stop-loss"])
+    #expect(try await value.store.vm(id: "stop-loss").observedState == .stopped)
+    #expect(try await value.store.run(id: "run-stop-loss").liveReservationBytes == 0)
+
+    let found = try await context("stop-found")
+    defer { try? FileManager.default.removeItem(at: found.root) }
+    _ = try await found.manager.start(ManagerStartRequest(run: runRequest("stop-found"), expectedFilesystemDevice: 7))
+    await found.control.setStopError(ManagerError.control("receive timeout"))
+    _ = try await found.manager.stop(ManagerStopRequest(
+        vmID: "stop-found", runID: "run-stop-found", operationID: "stop-stop-found"))
+    #expect(try await found.store.vm(id: "stop-found").observedState == .terminationUnknown)
+    await found.control.setStatus(response(run: "run-stop-found", worker: "worker-stop-found", phase: .stopped, highWater: 2))
+    _ = await found.manager.recover()
+    #expect(try await found.store.vm(id: "stop-found").observedState == .stopped, "not WORKER_STOPPED_UNEXPECTEDLY")
+}
+
+// F6: within one second, the decided failure is shown, not the uncertainty
+// it resolved, even when the uncertain one is the user's own operation.
+@Test func aDecidedFailureOutranksTheUncertaintyItResolved() async throws {
+    let value = try await context("ranked")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    await value.control.setStatusError(ManagerError.control("connection refused"))
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("ranked"), expectedFilesystemDevice: 7))
+    await value.runtime.setLookup(.confirmedAbsent(evidence: Data("{\"test\":\"gone\"}".utf8)))
+    #expect(await value.manager.checkLiveness() == ["ranked"])
+    // As in the daemon: the failed start is the user's `vm.start`, and the
+    // reconcile finished in the same second.
+    var database: OpaquePointer?
+    #expect(sqlite3_open_v2(value.root.appendingPathComponent("state.sqlite3").path, &database,
+                            SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+    defer { sqlite3_close(database) }
+    let sql = """
+        UPDATE operations SET kind='vm.start', completed_at='2027-01-01T00:00:00.900Z' WHERE id='start-ranked';
+        UPDATE operations SET completed_at='2027-01-01T00:00:00Z' WHERE kind='reconcile' AND vm_id='ranked';
+        """
+    #expect(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
+    #expect(try await value.store.latestFailure(vmID: "ranked")?.code == "WORKER_LOST")
 }

@@ -1,0 +1,180 @@
+{
+ "schemaVersion": 1,
+ "task": "S04A2A",
+ "process": "koala-manager worker",
+ "cases": [
+  {
+   "point": "worker.lease-held",
+   "scenario": "start",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.starting",
+   "scenario": "start",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.ready",
+   "scenario": "start",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.execution-intent",
+   "scenario": "exec",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST",
+    "execution": {
+     "state": "failed",
+     "reason": "lost"
+    }
+   },
+   "knownGap": {
+    "task": "C15",
+    "checks": [
+     "the VM started again and ran a command"
+    ]
+   }
+  },
+  {
+   "point": "worker.execution-started",
+   "scenario": "exec",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST",
+    "execution": {
+     "state": "failed",
+     "reason": "lost"
+    }
+   },
+   "knownGap": {
+    "task": "C15",
+    "checks": [
+     "the VM started again and ran a command"
+    ]
+   }
+  },
+  {
+   "point": "worker.execution-result",
+   "scenario": "exec",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST",
+    "execution": {
+     "state": "completed",
+     "reason": "exited",
+     "exitCode": 0
+    }
+   },
+   "knownGap": {
+    "task": "C15",
+    "checks": [
+     "the VM started again and ran a command"
+    ]
+   }
+  },
+  {
+   "point": "worker.stopping",
+   "scenario": "stop",
+   "profile": "lean",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": "worker.stopped",
+   "scenario": "stop",
+   "profile": "lean",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": "worker.network-reattached",
+   "scenario": "manager-restart",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": null,
+   "scenario": "idle-kill",
+   "profile": "lean",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.ready",
+   "scenario": "start",
+   "profile": "full",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.execution-started",
+   "scenario": "exec",
+   "profile": "full",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST",
+    "execution": {
+     "state": "failed",
+     "reason": "lost"
+    }
+   }
+  },
+  {
+   "point": "worker.stopping",
+   "scenario": "stop",
+   "profile": "full",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": null,
+   "scenario": "idle-kill",
+   "profile": "full",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "start.launched",
+   "scenario": "start",
+   "profile": "full"
+  },
+  {
+   "point": "start.ready",
+   "scenario": "start",
+   "profile": "full"
+  },
+  {
+   "point": "stop.begun",
+   "scenario": "stop",
+   "profile": "full"
+  }
+ ]
+}

@@ -166,11 +166,15 @@ public protocol WorkerRuntimeManaging: Sendable {
     func releaseRunScratch(runID: String) async
     /// Removes scratch of every run not in `keeping` (the unterminated runs).
     func reconcileScratch(keeping runIDs: Set<String>) async
+    /// S04A2A: where a run's worker journal is, to read it after the worker
+    /// has ended; nil if this runtime has none.
+    func journalLocation(runID: String) async -> URL?
 }
 
 extension WorkerRuntimeManaging {
     public func releaseRunScratch(runID: String) async {}
     public func reconcileScratch(keeping runIDs: Set<String>) async {}
+    public func journalLocation(runID: String) async -> URL? { nil }
 }
 
 public protocol WorkerControlCommunicating: Sendable {
@@ -227,6 +231,18 @@ public protocol WorkerJournalReading: Sendable {
     func events(
         from handle: ManagedWorkerHandle, after sequence: Int64, through highWater: Int64
     ) throws -> [WorkerEventInput]
+    /// S04A2A: the records of a run whose worker has ended, after SEQUENCE,
+    /// to the journal's last complete record. No worker can vouch for a
+    /// high-water any more, so a torn final line is left out.
+    func eventsAfterEnd(
+        journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
+    ) throws -> [WorkerEventInput]
+}
+
+extension WorkerJournalReading {
+    public func eventsAfterEnd(
+        journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
+    ) throws -> [WorkerEventInput] { [] }
 }
 
 public enum PrimaryExecutionOutcome: Equatable, Sendable {

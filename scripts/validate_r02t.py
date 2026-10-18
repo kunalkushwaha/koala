@@ -89,7 +89,7 @@ try:
     listed = json.loads(out("list-after") or "null")
 except ValueError:
     listed = None
-vms = listed if isinstance(listed, list) else (listed or {}).get("vms") if isinstance(listed, dict) else None
+vms = listed.get("items") if isinstance(listed, dict) else None
 check(ok("list-after") and vms == [], "no VM is left", out("list-after")[:200])
 check(read("user-records-before.txt") == read("user-records-after.txt") != "",
       "the user's own cli-transfers folder is untouched")

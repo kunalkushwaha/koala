@@ -104,7 +104,12 @@ echo "r02t-$TOKEN" >"$EVIDENCE/marker-expected.txt"
 
 # --- lean: a job still runs.
 kcase lean-job -- run --image docker.io/library/alpine:3 -- uname -m
-kcase list-after -- list --json
+# The job's VM is removed after its command ends; wait for that (2 minutes at most).
+for _ in $(seq 1 40); do
+  kcase list-after -- list --json
+  grep -q '"items" *: *\[ *\]' "$EVIDENCE/cases/list-after.out" && break
+  sleep 3
+done
 kcase purge -- system uninstall --root "$INSTALL" --purge --yes --stop-vms --json
 INSTALLED=""
 

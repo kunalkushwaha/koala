@@ -8,9 +8,11 @@ Apple silicon Macs. Its security work is not complete:
   - the secret-free host broker: API keys stay on your Mac, and a VM gets
     only the requests a policy allows (S03);
   - `koala-net`, the per-VM network policy helper, and `koala-broker` run
-    in the App Sandbox.
-- Not done: endurance and crash qualification, and the density checks (S04,
-  R03).
+    in the App Sandbox;
+  - crash testing: the manager, each VM's process and every helper were
+    crashed at chosen points, and recover (S04A1, S04A2).
+- Not done: endurance, storage and memory pressure, and the density checks
+  (S04, R03).
 
 Use it with workloads and on machines you trust.
 @CHANGES@
@@ -19,11 +21,12 @@ Use it with workloads and on machines you trust.
 - The `koala` CLI, the per-user manager, the network helper, the image
   extractor and the credential broker, for Apple silicon Macs with macOS 26
   or later.
-- The **lean** and **full** runtimes, which `koala system install`
-  downloads from `@RUNTIME_REFERENCE@` (about 330 MB, once for each new
-  runtime) and verifies against the release key below. The full runtime is
-  the catalog entry `ubuntu-24.04`: Ubuntu 24.04 with systemd and Docker
-  Engine inside the VM.
+- The **lean** and **full** runtimes. `koala system install` downloads
+  them once for each new runtime (about 330 MB), from
+  `@RUNTIME_REFERENCE@`
+  and verifies them against the release key below. The full runtime is the
+  catalog entry `ubuntu-24.04`: Ubuntu 24.04 with systemd and Docker Engine
+  inside the VM.
 
 ## Install
 

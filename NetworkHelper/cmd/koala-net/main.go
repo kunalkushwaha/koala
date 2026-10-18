@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/koala-vm/koala/networkhelper/internal/contract"
+	"github.com/koala-vm/koala/networkhelper/internal/faults"
 	"github.com/koala-vm/koala/networkhelper/internal/policy"
 	"github.com/koala-vm/koala/networkhelper/internal/session"
 )
@@ -101,6 +102,7 @@ func runProduction(packetFD, lifecycleFD int) error {
 		_ = packet.Close()
 		return err
 	}
+	faults.Hit("net.activation-read")
 	events := contract.NewEventWriter(lifecycle, activation.RunID, activation.RouteRevision)
 	networkSession, err := session.New(compiled, packet, events, nil)
 	if err != nil {
@@ -108,6 +110,7 @@ func runProduction(packetFD, lifecycleFD int) error {
 		reportStartFailure(events, err)
 		return err
 	}
+	faults.Hit("net.listeners-bound")
 	if len(activation.Brokers) > 0 {
 		// B01A2: the koala-broker channel, inherited as FD 5.
 		channel, err := brokerChannel()

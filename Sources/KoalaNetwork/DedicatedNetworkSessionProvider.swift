@@ -481,7 +481,22 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             var argv = arguments.map { strdup($0) as UnsafeMutablePointer<CChar>? }; argv.append(nil)
             defer { argv.compactMap { $0 }.forEach { free($0) } }
             var pid: pid_t = 0
+#if KOALA_FAULT_POINTS
+            // S04A2B3a: the sandboxed helper reads no file; it is handed its
+            // point, and the marker is claimed now (the manager learns of
+            // the loss from the lifecycle EOF, not the exit status).
+            let armed = FaultPoints.armedForChild(prefix: "net.")
+            var environment: [UnsafeMutablePointer<CChar>?] = []
+            var entry = environ
+            while let value = entry.pointee { environment.append(strdup(value)); entry += 1 }
+            if let armed { environment.append(strdup("KOALA_FAULT_POINT=" + armed.point)) }
+            environment.append(nil)
+            defer { environment.compactMap { $0 }.forEach { free($0) } }
+            let result = posix_spawn(&pid, helper.path, &actions, &attributes, &argv, &environment)
+            if result == 0, let armed { _ = FaultPoints.claim(marker: armed.marker, point: armed.point, pid: pid) }
+#else
             let result = posix_spawn(&pid, helper.path, &actions, &attributes, &argv, environ)
+#endif
             guard result == 0 else { throw NetworkProviderError.system("posix_spawn helper", result) }
             close(packet[1]); packet[1] = -1
             close(lifecycle[1]); lifecycle[1] = -1

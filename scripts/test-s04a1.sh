@@ -80,7 +80,9 @@ PLIST
 codesign --force --sign - --timestamp=none --identifier dev.koala.image-extractor \
   --entitlements "$ROOT/Configuration/koala-image-extractor.entitlements" "$APP"
 GOFLAGS=-mod=readonly GOCACHE="$ROOT/.artifacts/portable/go-cache" GOMODCACHE="$ROOT/.artifacts/portable/go-mod" \
-  go -C "$ROOT/NetworkHelper" build -trimpath -ldflags '-s -w' -o "$RUN/koala-net" ./cmd/koala-net
+  go -C "$ROOT/NetworkHelper" build -tags koalafaults -trimpath -ldflags '-s -w' -o "$RUN/koala-net" ./cmd/koala-net
+# S04A2B3a: koala-net's points exist only with -tags koalafaults (release passes none).
+strings "$RUN/koala-net" | grep -c KOALA_FAULT_POINT >"$EVIDENCE/net-has-fault-points.txt" || true
 bash "$ROOT/scripts/koala-net-app.sh" "$RUN/koala-net" "$RUN/KoalaNet.app" >>"$EVIDENCE/build.txt" 2>&1
 python3 "$ROOT/scripts/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" >/dev/null
 docker build --platform linux/arm64 --provenance=false --target subreaper-builder \

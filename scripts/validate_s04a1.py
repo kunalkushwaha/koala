@@ -28,6 +28,14 @@ an orphaned extractor exited within 3 s of its parent, and not before; the
 real `koala image pull --wait` exited 1 with one line naming the code and its
 reason (wrapped within 100 columns), and waited through a manager restart.
 
+S04A2B3a (`net` cases): the manager handed the point to the case VM's
+koala-net, which crashed there (its own diagnostics line); a loss before
+`ready` failed the start with NETWORK_UNAVAILABLE and left no run, worker,
+Virtualization process or listener; a loss after it left the VM Degraded
+(NETWORK_HELPER_LOST), its port free and its commands running; recovery (a
+stop and start, or a manager restart) served the port again; no helper was
+left a zombie or without its run; the control VM's port still served.
+
 S04A2B2 (`cp-*` cases): the real `koala cp` never hung; a helper that died
 was reported in one line (the code, what was not changed, what to do)
 within 30 s, or, after publishing, the copy completed; the server's record
@@ -89,6 +97,10 @@ def case_checks(record, baseline):
         return out
     if scenario.startswith("cp-"):
         transfer_checks(record, expect, check)
+        tail(record, baseline, check)
+        return out
+    if scenario == "net":
+        net_checks(record, expect, check)
         tail(record, baseline, check)
         return out
     if scenario == "extractor-orphan":
@@ -286,6 +298,51 @@ def image_checks(record, operation, expect, check):
           "a VM made from it started and read its file", str(again)[:300])
 
 
+def net_checks(record, expect, check):
+    """S04A2B3a: one koala-net case."""
+    point = record.get("point")
+    marker = record.get("marker") or {}
+    loss = record.get("afterLoss") or {}
+    check(marker.get("point") == point and marker.get("pid"), "the manager handed the point to the helper",
+          str(marker))
+    check(any(f"fault point {point}" in line for line in record.get("helperLines") or []),
+          "the helper crashed at the point (its own log says so)", str(record.get("helperLines")))
+    if record.get("trigger") == "connect":
+        check((record.get("before") or {}).get("running"), "the VM was running before the crash",
+              str(record.get("before")))
+    events = loss.get("events") or ""
+    failed = loss.get("state") == "Failed"
+    degraded = loss.get("state") == "Degraded" and "NETWORK_HELPER_LOST" in events
+    outcome = expect.get("outcome")
+    if outcome == "start-failed" or (outcome == "either" and failed):
+        check(failed and failure_code(loss.get("view")) == "NETWORK_UNAVAILABLE",
+              "the start failed with NETWORK_UNAVAILABLE",
+              f"{loss.get('state')} {failure_code(loss.get('view'))}")
+        check(not loss.get("liveRun") and not loss.get("workers") and not loss.get("vz"),
+              "no run, worker or Virtualization process was left",
+              f"{loss.get('liveRun')} {loss.get('workers')} {loss.get('vz')}")
+    else:
+        check(degraded, "the VM went Degraded with NETWORK_HELPER_LOST",
+              f"{loss.get('state')} lost={'NETWORK_HELPER_LOST' in events}")
+        execution = loss.get("exec") or {}
+        check(execution.get("state") == "completed" and execution.get("exitCode") == 0,
+              "the VM still ran a command", str(execution)[:200])
+    check(loss.get("listening") is False, "its published port was released", str(loss.get("listening")))
+    check(record.get("zombies") == [] and record.get("zombiesAfter") == [], "no helper was left a zombie",
+          f"{record.get('zombies')} {record.get('zombiesAfter')}")
+    recovered = record.get("recovered") or {}
+    how = "the relaunched manager rebuilt it" if record.get("then") == "restart-manager" else "a stop and start"
+    check(recovered.get("running") and recovered.get("serves"), f"its port served again ({how})", str(recovered))
+    helpers = record.get("helpers") or {}
+    check(helpers.get("count") == helpers.get("running"), "one helper per running VM, no more", str(helpers))
+    check(record.get("controlServes") is True, "the control VM still served its port", str(record.get("controlServes")))
+    if record.get("then") == "restart-manager":
+        check(record.get("managerRestarted") is True, "the manager restarted", str(record.get("managerRestarted")))
+    else:
+        check(record.get("managerAfterCrash") is not None and record.get("managerAfterCrash") == record.get("managerBefore"),
+              "the manager stayed up", f"{record.get('managerBefore')} -> {record.get('managerAfterCrash')}")
+
+
 def transfer_checks(record, expect, check):
     """S04A2B2: one `koala cp` case."""
     cp = record.get("cp") or {}
@@ -432,6 +489,10 @@ def validate(evidence):
             continue
         for ok, label, detail in results:
             checks.append((ok, f"{record['index']:02d} {record.get('point') or record.get('scenario')}: {label}", detail))
+    if any(c.get("scenario") == "net" for c in manifest.get("cases", [])):  # S04A2B3a
+        path = os.path.join(evidence, "net-has-fault-points.txt")
+        count = open(path).read().strip() if os.path.exists(path) else ""
+        checks.append((count.isdigit() and int(count) >= 1, "the test koala-net was built with fault points", count))
     if any(c.get("scenario", "").startswith("cp-") for c in manifest.get("cases", [])):  # S04A2B2
         path = os.path.join(evidence, "transfer-helper-has-faults.txt")
         count = open(path).read().strip() if os.path.exists(path) else ""
@@ -717,7 +778,38 @@ def self_test():
     mutate_from(pull_kept, "a line past 100 columns", lambda r: r["cp"].update(stderr="x" * 101 + "\n"))
     mutate_from(push_good, "the user's own records touched", lambda r: r.update(userRecordsUnchanged=False))
     mutate_from(pull_done, "the CLI used another records folder", lambda r: r.update(isolatedRecords=False))
-    count = 66
+    # S04A2B3a: koala-net cases.
+    net_failed = {"index": 0, "point": "net.listeners-bound", "scenario": "net", "trigger": "start",
+                  "expect": {"outcome": "start-failed"}, "marker": {"point": "net.listeners-bound", "pid": 9},
+                  "helperLines": ["koala-net: fault point net.listeners-bound"],
+                  "afterLoss": {"state": "Failed", "listening": False, "events": "",
+                                "view": {"status": 200, "body": {"vm": {"lastFailure": {"code": "NETWORK_UNAVAILABLE"}}}},
+                                "liveRun": None, "workers": [], "vz": []},
+                  "zombies": [], "zombiesAfter": [], "recovered": {"running": True, "serves": True},
+                  "helpers": {"running": 2, "count": 2}, "controlServes": True,
+                  "managerBefore": 5, "managerAfterCrash": 5,
+                  "store": copy.deepcopy(pull_good["store"]), "control": copy.deepcopy(good["control"])}
+    net_lost = copy.deepcopy(net_failed)
+    net_lost.update(point="net.published-accepted", trigger="connect", expect={"outcome": "degraded"},
+                    marker={"point": "net.published-accepted", "pid": 9},
+                    helperLines=["koala-net: fault point net.published-accepted"], before={"running": True})
+    net_lost["afterLoss"].update(state="Degraded", events="vm.degraded error=NETWORK_HELPER_LOST",
+                                 exec={"state": "completed", "exitCode": 0})
+    for name, sample in (("net start failed", net_failed), ("net lost", net_lost)):
+        assert all(ok for ok, _, _ in case_checks(sample, baseline)), (name, [c for c in case_checks(sample, baseline) if not c[0]])
+    mutate_from(net_failed, "the helper never crashed", lambda r: r.update(helperLines=[]))
+    mutate_from(net_failed, "another failure code", lambda r: r["afterLoss"]["view"]["body"]["vm"]["lastFailure"].update(
+        code="WORKER_LOST"))
+    mutate_from(net_failed, "a worker left after a failed start", lambda r: r["afterLoss"].update(workers=[{"pid": 3}]))
+    mutate_from(net_failed, "the port still bound", lambda r: r["afterLoss"].update(listening=True))
+    mutate_from(net_failed, "a zombie helper", lambda r: r.update(zombies=["77 1 Z koala-net"]))
+    mutate_from(net_failed, "the port never served again", lambda r: r["recovered"].update(serves=False))
+    mutate_from(net_failed, "a stray helper", lambda r: r["helpers"].update(count=3))
+    mutate_from(net_failed, "the control VM stopped serving", lambda r: r.update(controlServes=False))
+    mutate_from(net_lost, "not Degraded after the loss", lambda r: r["afterLoss"].update(state="Running"))
+    mutate_from(net_lost, "no NETWORK_HELPER_LOST event", lambda r: r["afterLoss"].update(events=""))
+    mutate_from(net_lost, "the VM stopped running commands", lambda r: r["afterLoss"]["exec"].update(exitCode=None))
+    count = 77
     print(f"self-test: {count - len(failures)} of {count} faults fail a check" + (f"; NOT caught: {failures}" if failures else ""))
     print(f"RESULT: {'PASS' if not failures else 'FAIL'} (self-test)")
     return not failures

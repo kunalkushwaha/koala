@@ -1,0 +1,49 @@
+{
+ "schemaVersion": 1,
+ "task": "S04A2B3a",
+ "process": "koala-net (handed its point by koala-manager)",
+ "registry": "fixture",
+ "cases": [
+  {
+   "point": "net.activation-read",
+   "scenario": "net",
+   "trigger": "start",
+   "expect": {
+    "outcome": "start-failed"
+   }
+  },
+  {
+   "point": "net.listeners-bound",
+   "scenario": "net",
+   "trigger": "start",
+   "expect": {
+    "outcome": "start-failed"
+   }
+  },
+  {
+   "point": "net.ready",
+   "scenario": "net",
+   "trigger": "start",
+   "expect": {
+    "outcome": "either"
+   }
+  },
+  {
+   "point": "net.published-accepted",
+   "scenario": "net",
+   "trigger": "connect",
+   "expect": {
+    "outcome": "degraded"
+   }
+  },
+  {
+   "point": "net.published-accepted",
+   "scenario": "net",
+   "trigger": "connect",
+   "then": "restart-manager",
+   "expect": {
+    "outcome": "degraded"
+   }
+  }
+ ]
+}

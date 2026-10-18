@@ -44,6 +44,15 @@ at a point, or the CLI itself is killed after its first progress line
 it took, the server's record, the destination and any staging on both sides,
 the CLI's records, and helper processes.
 
+S04A2B3a adds `net` cases: a VM publishing 127.0.0.1:P to busybox httpd on
+8080 (and, in such a manifest, the control VM too). A `net.` point is handed
+by the manager to that VM's koala-net, at start or (`trigger: connect`) when
+a host connection reaches P. Recorded: the start's outcome, the VM's state
+and events, the helper's own diagnostics line, whether P still listens,
+whether the VM still runs a command, recovery (a stop and start, or a
+manager restart: `then: restart-manager`), zombie or stray helpers, and
+whether the control VM still serves its port.
+
   s04a1_driver.py CONFIG LABEL EVIDENCE IDENTITY_TOOL MANIFEST [POINT...]
 
 Each case is written to EVIDENCE/cases/NN-POINT.json."""
@@ -762,6 +771,181 @@ def transfer_case(index, case, record, control):
     return record
 
 
+# --- S04A2B3a: koala-net ------------------------------------------------------
+
+HTTPD = (f"b={BUSYBOX}; $b mkdir -p /tmp/www && echo koala-net-ok > /tmp/www/index.html && "
+         f"$b httpd -p 8080 -h /tmp/www")
+
+
+def free_port():
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
+
+def network_spec(port):
+    return {"internet": False, "allow": [],
+            "publish": [{"protocol": "tcp", "hostAddress": "127.0.0.1", "hostPort": port, "guestPort": 8080}]}
+
+
+def listening(port):
+    """Whether anything accepts on 127.0.0.1:PORT."""
+    probe = socket.socket()
+    probe.settimeout(2)
+    try:
+        probe.connect(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def serves(port, timeout=30):
+    """Whether 127.0.0.1:PORT answers with the guest's page."""
+    def once():
+        try:
+            probe = socket.create_connection(("127.0.0.1", port), timeout=3)
+            probe.sendall(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n")
+            data = b""
+            while True:
+                chunk = probe.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            probe.close()
+            return b"koala-net-ok" in data
+        except OSError:
+            return False
+    return bool(wait(once, timeout, step=1))
+
+
+def raw_get(path, timeout=5):
+    """What a GET returns within TIMEOUT (the events stream stays open)."""
+    try:
+        connection = UnixConnection(SOCKET, timeout)
+        connection.request("GET", path)
+        response = connection.getresponse()
+        data = b""
+        try:
+            while True:
+                chunk = response.read1(65536)
+                if not chunk:
+                    break
+                data += chunk
+        except (socket.timeout, TimeoutError):
+            pass
+        connection.close()
+        return data.decode(errors="replace")
+    except Exception as error:
+        return f"error: {error}"
+
+
+def zombies():
+    """Zombie children of this run's manager (a helper never reaped)."""
+    manager = manager_pid()
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,comm="], capture_output=True, text=True).stdout
+    found = []
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) == 4 and manager and int(parts[1]) == manager and "Z" in parts[2]:
+            found.append(line.strip())
+    return found
+
+
+def helper_lines(point):
+    """The helper's own diagnostics lines naming POINT."""
+    pattern = os.path.join(config["stateRoot"], "network-diagnostics", "*.stderr.log")
+    found = []
+    for path in glob.glob(pattern):
+        try:
+            for line in open(path, errors="replace"):
+                if f"fault point {point}" in line:
+                    found.append(line.strip())
+        except OSError:
+            pass
+    return found
+
+
+def start_and_serve(vm_id, port):
+    running = bool(start_vm(vm_id))
+    if running:
+        run_exec(vm_id, [BUSYBOX, "sh", "-c", HTTPD])
+    return {"running": running, "serves": running and serves(port)}
+
+
+def net_case(index, case, record, control):
+    point = case["point"]
+    trigger, then = case.get("trigger", "start"), case.get("then")
+    port = free_port()
+    record.update(port=port, managerBefore=manager_pid(), trigger=trigger, then=then)
+    reply = api("POST", "/v1/vms", {"name": record["name"], "mode": "environment", "image": IMAGE,
+                                    "resources": RESOURCES, "network": network_spec(port)}, key=str(uuid.uuid4()))
+    record["create"] = operation(receipt_field(reply, "operationId"))
+    found = find_vm(record["name"])
+    vm_id = found[0]["id"] if found else None
+    record["setupVM"] = vm_id
+    marker = os.path.join(MARKERS, f"{index:02d}.json")
+    if trigger == "start":
+        set_fault(point, marker)
+        reply = api("POST", f"/v1/vms/{vm_id}/start", {}, key=str(uuid.uuid4()))
+        record["start"] = operation(receipt_field(reply, "operationId"), 180)
+        set_fault(None, "")
+        wait_state(vm_id, ("Running", "Failed", "Degraded", "Stopped"), 60)
+        # `net.ready` may race the confinement check: let a late loss land.
+        time.sleep(6)
+    else:
+        # The point is handed over when the helper is spawned, so it is armed
+        # before the start; the first accepted connection then crashes it
+        # (a probe of the port beforehand would be that connection).
+        set_fault(point, marker)
+        running = bool(start_vm(vm_id))
+        set_fault(None, "")
+        if running:
+            run_exec(vm_id, [BUSYBOX, "sh", "-c", HTTPD])
+        record["before"] = {"running": running}
+        record["connected"] = listening(port)
+        record["degradedSeen"] = bool(wait(lambda: vm_state(vm_id)[1] == "Degraded", 30))
+        set_fault(None, "")
+    record["marker"] = json.load(open(marker)) if os.path.exists(marker) else None
+    record["helperLines"] = helper_lines(point)
+    record["afterLoss"] = {"state": vm_state(vm_id)[1], "view": vm_view(vm_id), "listening": listening(port),
+                           "events": raw_get(f"/v1/events?vmId={vm_id}")[-4000:]}
+    if record["afterLoss"]["state"] in ("Running", "Degraded"):
+        record["afterLoss"]["exec"] = run_exec(vm_id, TRUE)
+    record["afterLoss"]["liveRun"] = live_run(vm_id)
+    record["afterLoss"]["workers"] = [p for p in processes() if p.get("kind") == "worker"
+                                      and p.get("runId") != current_run(control["vm"])]
+    record["afterLoss"]["vz"] = [v for v in vz_processes() if vm_id in (v.get("vmIds") or [])]
+    record["zombies"] = zombies()
+    record["managerAfterCrash"] = manager_pid()
+    if then == "restart-manager":
+        subprocess.run(["launchctl", "kickstart", "-k", SERVICE], capture_output=True)
+        record["managerRestarted"] = bool(wait_api())
+        record["recovered"] = {"running": bool(wait_state(vm_id, ("Running",), 60))}
+        record["recovered"]["serves"] = record["recovered"]["running"] and serves(port)
+    else:
+        if vm_state(vm_id)[1] in ("Running", "Degraded"):
+            reply = api("POST", f"/v1/vms/{vm_id}/stop", {}, key=str(uuid.uuid4()))
+            operation(receipt_field(reply, "operationId"), 120)
+            wait_state(vm_id, ("Stopped", "Failed"), 60)
+        record["recovered"] = start_and_serve(vm_id, port)
+    live = {row["vm_id"] for row in store("", [vm_id, control["vm"]])["liveRuns"]}
+    states = {v: vm_state(v)[1] for v in live}
+    record["helpers"] = {"running": sum(1 for s in states.values() if s == "Running"),
+                         "count": sum(1 for p in processes() if p.get("kind") == "network-helper")}
+    record["zombiesAfter"] = zombies()
+    record["controlServes"] = serves(control["port"]) if control.get("port") else None
+    record["store"] = store("", [vm_id, control["vm"]])
+    record["processes"] = processes()
+    record["control"] = control_check(control)
+    remove_vm(vm_id)
+    record["ended"] = time.time()
+    return record
+
+
 # --- The scenarios ----------------------------------------------------------
 
 def scenario_request(scenario, name, vm_id, run_id, image=None):
@@ -800,6 +984,8 @@ def run_case(index, case, control):
         return cli_case(index, point, record, control)
     if scenario.startswith("cp-"):
         return transfer_case(index, case, record, control)
+    if scenario == "net":
+        return net_case(index, case, record, control)
     if scenario == "extractor-orphan":
         record["orphan"] = orphan_check()
         record["store"] = store("", [control["vm"]])
@@ -937,13 +1123,27 @@ def main():
     # run if it never comes up.
     control_running = False
     attempts = []
+    net_manifest = any(c["scenario"] == "net" for c in manifest["cases"])
+    if net_manifest:  # S04A2B3a: the control VM serves a published port too
+        control["port"] = free_port()
     for attempt in range(10):
         if not control["vm"]:
-            control["vm"], created = create_vm("s04a1-control")
+            if net_manifest:
+                reply = api("POST", "/v1/vms", {"name": "s04a1-control", "mode": "environment", "image": IMAGE,
+                                                "resources": RESOURCES, "network": network_spec(control["port"])},
+                            key=str(uuid.uuid4()))
+                created = operation(receipt_field(reply, "operationId"))
+                found = find_vm("s04a1-control")
+                control["vm"] = found[0]["id"] if found else None
+            else:
+                control["vm"], created = create_vm("s04a1-control")
             attempts.append({"create": (created or {}).get("state"), "error": (created or {}).get("errorCode")})
         if control["vm"]:
             control_running = bool(start_vm(control["vm"]))
         if control_running:
+            if net_manifest:
+                run_exec(control["vm"], [BUSYBOX, "sh", "-c", HTTPD])
+                control["serves"] = serves(control["port"])
             break
         time.sleep(30)
     baseline = control_check(control) if control_running else {"runId": None, "workers": [], "exec": None}

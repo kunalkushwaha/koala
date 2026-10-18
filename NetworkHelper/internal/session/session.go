@@ -16,6 +16,7 @@ import (
 
 	"github.com/containers/gvisor-tap-vsock/pkg/tap"
 	"github.com/containers/gvisor-tap-vsock/pkg/types"
+	"github.com/koala-vm/koala/networkhelper/internal/faults"
 	"github.com/koala-vm/koala/networkhelper/internal/policy"
 	mdns "github.com/miekg/dns"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -172,6 +173,7 @@ func (s *Session) Run(control io.Reader) error {
 	}
 	s.events.emit("ready", map[string]any{"vmID": s.policy.VMID, "runID": s.policy.RunID,
 		"policyDigest": s.policy.Digest(), "routeRevision": s.policy.RouteRevision, "published": reports})
+	faults.Hit("net.ready")
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/koala-vm/koala/networkhelper/internal/faults"
 	"github.com/koala-vm/koala/networkhelper/internal/policy"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -224,6 +225,7 @@ func (s *Session) serveTCP(listener *published) {
 			}
 			return
 		}
+		faults.Hit("net.published-accepted")
 		if !s.beginDial() {
 			_ = client.Close()
 			s.events.emit("flow-denied", s.inboundEvent(listener, map[string]any{"reason": "pending-dial-limit"}))

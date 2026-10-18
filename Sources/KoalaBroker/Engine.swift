@@ -244,11 +244,13 @@ public final class BrokerEngine: @unchecked Sendable {
               let op = message["op"] as? String else { return ["ok": false, "code": "bad_message"] }
         switch op {
         case "attach":
+            if message["reattach"] as? Bool != true { BrokerFault.hit("broker.attach") }
             guard let channel = passed else { return ["ok": false, "code": "channel_required"] }
             let reply = attach(message, channel: channel)
             if reply["ok"] as? Bool == true { passed = nil }  // now owned by the run
             return reply
         case "detach":
+            BrokerFault.hit("broker.detach")
             guard let vm = message["vm"] as? String, let run = message["run"] as? String else {
                 return ["ok": false, "code": "bad_message"]
             }
@@ -325,6 +327,12 @@ public final class BrokerEngine: @unchecked Sendable {
             }
         case "status":
             return ["ok": true, "runs": lock.withLock { runs.values.map(status) }]
+#if KOALA_FAULT_POINTS
+        case "KOALA_FAULT_POINT":  // named so the release gate finds it
+            guard let point = message["point"] as? String else { return ["ok": false, "code": "bad_message"] }
+            BrokerFault.arm(point)
+            return ["ok": true]
+#endif
         default:
             return ["ok": false, "code": "unknown_op"]
         }
@@ -472,6 +480,7 @@ public final class BrokerEngine: @unchecked Sendable {
     // MARK: One guest connection
 
     private func handle(_ connection: Connection, _ attached: AttachedRun, _ state: GrantState) {
+        BrokerFault.hit("broker.request")
         let started = now()
         let fd = connection.fd
         func refuse(_ refusal: Refusal, method: String? = nil, rule: String? = nil, bytes: Int = 0) {
@@ -794,4 +803,24 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         if let tail = guardian.finish(), !tail.isEmpty { _ = write(chunk(tail)) }
         _ = write(lastChunk)
     }
+}
+
+/// S04A2B3b: crash points, in test builds only. The broker reads no files (its
+/// sandbox allows the network only), so its supervisor delivers an armed
+/// point over the control channel; the broker then exits at it.
+enum BrokerFault {
+#if KOALA_FAULT_POINTS
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var armed: String?
+
+    static func arm(_ point: String) { lock.withLock { armed = point } }
+
+    static func hit(_ point: String) {
+        guard lock.withLock({ armed }) == point else { return }
+        FileHandle.standardError.write(Data("koala-broker: fault point \(point)\n".utf8))
+        Darwin._exit(86)
+    }
+#else
+    @inline(__always) static func hit(_ point: String) {}
+#endif
 }

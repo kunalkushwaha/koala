@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import KoalaBroker
+import KoalaCore
 import KoalaSandboxSupport
 
 // B01A2b: the manager's side of koala-broker. One App-Sandboxed broker per
@@ -117,7 +118,18 @@ public actor BrokerSupervisor {
     /// Attaches a run's broker grants. On success the manager holds the
     /// broker end; the returned helper end goes to koala-net.
     public func attach(vmID: String, runID: String, grants: [NetworkBrokerGrant]) throws -> BrokerAttachment {
+        do {
+            return try attachOnce(vmID: vmID, runID: runID, grants: grants)
+        } catch BrokerHostError.unavailable where pid == 0 {
+            // S04A2B3b: the broker died during the attach; a fresh one is
+            // tried once. A refusal is an answer and is never retried.
+            return try attachOnce(vmID: vmID, runID: runID, grants: grants)
+        }
+    }
+
+    private func attachOnce(vmID: String, runID: String, grants: [NetworkBrokerGrant]) throws -> BrokerAttachment {
         try ensureRunning()
+        deliverFault()
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0 else {
             throw BrokerHostError.unavailable("channel socketpair (\(errno))")
@@ -158,6 +170,7 @@ public actor BrokerSupervisor {
     public func detach(runID: String) {
         unattached.remove(runID)
         guard let live = runs.removeValue(forKey: runID) else { return }
+        deliverFault()
         if pid > 0 { _ = try? request(["op": "detach", "vm": live.vm, "run": live.run]) }
         close(live.brokerEnd)
     }
@@ -173,9 +186,10 @@ public actor BrokerSupervisor {
     public func check(now: Date = Date()) -> [String] {
         if pid > 0 {
             var status: Int32 = 0
-            if waitpid(pid, &status, WNOHANG) == pid { markDead() }
+            if waitpid(pid, &status, WNOHANG) == pid { markDead(reaped: true) }
         }
         if pid > 0 {
+            deliverFault()
             // A running broker: retry any run it refused earlier.
             return reattach(unattached.sorted())
         }
@@ -250,6 +264,7 @@ public actor BrokerSupervisor {
     /// Passes a control request through (status, disable, enable, reload).
     public func passthrough(_ message: [String: Any]) throws -> [String: Any] {
         try ensureRunning()
+        deliverFault()
         return try request(message)
     }
 
@@ -271,18 +286,52 @@ public actor BrokerSupervisor {
         }
     }
 
+    // MARK: Faults (test builds only)
+
+#if KOALA_FAULT_POINTS
+    private var faultDeliveredTo: pid_t = 0
+
+    /// S04A2B3b: the broker reads no files, so a `broker.` point armed in the
+    /// manager's fault file is delivered over the control channel, once per
+    /// broker process, and its marker claimed with that process's PID.
+    private func deliverFault() {
+        guard pid > 0, faultDeliveredTo != pid,
+              let armed = FaultPoints.armedForChild(prefix: "broker."),
+              (try? request(["op": "KOALA_FAULT_POINT", "point": armed.point]))?["ok"] as? Bool == true else { return }
+        faultDeliveredTo = pid
+        _ = FaultPoints.claim(marker: armed.marker, point: armed.point, pid: pid)
+    }
+#else
+    @inline(__always) private func deliverFault() {}
+#endif
+
     // MARK: Process
 
     private func ensureRunning() throws {
         if pid > 0 {
             var status: Int32 = 0
-            if waitpid(pid, &status, WNOHANG) == pid { markDead() } else { return }
+            if waitpid(pid, &status, WNOHANG) == pid { markDead(reaped: true) } else { return }
         }
         try start()
+        // S04A2B3b: a broker started while runs are live is a restart; they
+        // are attached again, as check() does, or they would stay unserved.
+        if !runs.isEmpty {
+            restarts += 1
+            _ = reattach(runs.keys.sorted())
+        }
     }
 
-    private func markDead() {
+    private func markDead(reaped: Bool = false) {
         if control >= 0 { close(control); control = -1 }
+        // S04A2B3b: a broker whose control failed can't be used; it is ended
+        // and reaped, never left a zombie.
+        if pid > 0, !reaped {
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == 0 {
+                _ = Darwin.kill(pid, SIGKILL)
+                while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            }
+        }
         pid = 0
         failures += 1
         nextStart = Date().addingTimeInterval(min(30, pow(2, Double(min(failures, 5)) - 1)))

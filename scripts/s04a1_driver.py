@@ -53,6 +53,14 @@ whether the VM still runs a command, recovery (a stop and start, or a
 manager restart: `then: restart-manager`), zombie or stray helpers, and
 whether the control VM still serves its port.
 
+S04A2B3b adds `broker` cases (the manifest's control VM and case VMs are
+granted the policy `s04a-none`, auth scheme none, upstream B01A1's echo): a
+`broker.` point is delivered by the supervisor to the running broker, then
+triggered by a granted VM's start, a guest call (and, `call-then-credential`,
+a credential check at once, which restarts the broker first), or its stop. Recorded: the broker's own line, whether
+guest calls work again and how soon (the case VM's and the control VM's),
+zombie and stray brokers.
+
   s04a1_driver.py CONFIG LABEL EVIDENCE IDENTITY_TOOL MANIFEST [POINT...]
 
 Each case is written to EVIDENCE/cases/NN-POINT.json."""
@@ -946,6 +954,95 @@ def net_case(index, case, record, control):
     return record
 
 
+# --- S04A2B3b: koala-broker ---------------------------------------------------
+
+BROKER_POLICY = "s04a-none"
+BROKER_LOG = os.path.join(config["stateRoot"], "broker", "broker.stderr.log")
+
+
+def broker_network():
+    return {"internet": False, "publish": [],
+            "allow": [{"kind": "broker", "name": "openai", "policy": BROKER_POLICY}]}
+
+
+def broker_call(vm_id, marker):
+    """A guest call through the broker; true only if the upstream's echo of
+    MARKER came back."""
+    script = (f"b={BUSYBOX}; $b wget -q -T 8 -O - --header 'Content-Type: application/json' "
+              f"--post-data '{{\"model\":\"model-a\",\"marker\":\"{marker}\"}}' "
+              f"http://openai.broker.koala.internal/v1/chat/completions | $b grep -q 'echo:{marker}'")
+    return run_exec(vm_id, [BUSYBOX, "sh", "-c", script]).get("exitCode") == 0
+
+
+def calls_recover(vm_id, marker, timeout=20):
+    """Seconds until a guest call works again, or None."""
+    started = time.time()
+    if wait(lambda: broker_call(vm_id, marker), timeout, step=1):
+        return round(time.time() - started, 1)
+    return None
+
+
+def brokers():
+    return [p for p in processes() if "KoalaBroker.app" in p.get("command", "")]
+
+
+def broker_lines(point):
+    try:
+        return [line.strip() for line in open(BROKER_LOG, errors="replace") if f"fault point {point}" in line]
+    except OSError:
+        return []
+
+
+def broker_case(index, case, record, control):
+    point, trigger = case["point"], case["trigger"]
+    record.update(managerBefore=manager_pid(), trigger=trigger)
+    reply = api("POST", "/v1/vms", {"name": record["name"], "mode": "environment", "image": IMAGE,
+                                    "resources": RESOURCES, "network": broker_network()}, key=str(uuid.uuid4()))
+    record["create"] = operation(receipt_field(reply, "operationId"))
+    found = find_vm(record["name"])
+    vm_id = found[0]["id"] if found else None
+    record["setupVM"] = vm_id
+    marker = os.path.join(MARKERS, f"{index:02d}.json")
+    if trigger == "start":
+        # The supervisor delivers the point before the attach.
+        set_fault(point, marker)
+        record["started"] = bool(start_vm(vm_id))
+        set_fault(None, "")
+        record["state"] = vm_state(vm_id)[1]
+        record["recovered"] = calls_recover(vm_id, "after") if record["started"] else None
+    else:
+        record["started"] = bool(start_vm(vm_id))
+        record["before"] = broker_call(vm_id, "before")
+        set_fault(point, marker)
+        record["delivered"] = raw_get("/v1/broker/status")[:200]  # hands the point to the running broker
+        set_fault(None, "")
+        if trigger == "stop":
+            reply = api("POST", f"/v1/vms/{vm_id}/stop", {}, key=str(uuid.uuid4()))
+            record["stop"] = operation(receipt_field(reply, "operationId"), 120)
+            record["state"] = vm_state(vm_id)[1]
+        else:
+            record["crashCall"] = broker_call(vm_id, "crash")
+            if trigger == "call-then-credential":
+                # A credential check restarts a dead broker at once, before the
+                # supervisor's own check does (the status route doesn't). It
+                # only asks whether a made-up name exists: no Keychain item.
+                record["credentialAfter"] = raw_get("/v1/broker/credentials/s04a-probe-missing")[:200]
+            record["state"] = vm_state(vm_id)[1]
+            record["recovered"] = calls_recover(vm_id, "after")
+    record["marker"] = json.load(open(marker)) if os.path.exists(marker) else None
+    record["brokerLines"] = broker_lines(point)
+    record["controlRecovered"] = calls_recover(control["vm"], f"control{index}")
+    record["zombies"] = zombies()
+    record["brokers"] = [p["pid"] for p in brokers()]
+    record["managerAfterCrash"] = manager_pid()
+    record["store"] = store("", [vm_id, control["vm"]])
+    record["processes"] = processes()
+    record["control"] = control_check(control)
+    remove_vm(vm_id)
+    record["ended"] = time.time()
+    return record
+
+
 # --- The scenarios ----------------------------------------------------------
 
 def scenario_request(scenario, name, vm_id, run_id, image=None):
@@ -986,6 +1083,8 @@ def run_case(index, case, control):
         return transfer_case(index, case, record, control)
     if scenario == "net":
         return net_case(index, case, record, control)
+    if scenario == "broker":
+        return broker_case(index, case, record, control)
     if scenario == "extractor-orphan":
         record["orphan"] = orphan_check()
         record["store"] = store("", [control["vm"]])
@@ -1124,13 +1223,15 @@ def main():
     control_running = False
     attempts = []
     net_manifest = any(c["scenario"] == "net" for c in manifest["cases"])
+    broker_manifest = any(c["scenario"] == "broker" for c in manifest["cases"])
     if net_manifest:  # S04A2B3a: the control VM serves a published port too
         control["port"] = free_port()
     for attempt in range(10):
         if not control["vm"]:
-            if net_manifest:
+            if net_manifest or broker_manifest:  # S04A2B3b: or is granted the broker
+                network = network_spec(control["port"]) if net_manifest else broker_network()
                 reply = api("POST", "/v1/vms", {"name": "s04a1-control", "mode": "environment", "image": IMAGE,
-                                                "resources": RESOURCES, "network": network_spec(control["port"])},
+                                                "resources": RESOURCES, "network": network},
                             key=str(uuid.uuid4()))
                 created = operation(receipt_field(reply, "operationId"))
                 found = find_vm("s04a1-control")
@@ -1144,6 +1245,8 @@ def main():
             if net_manifest:
                 run_exec(control["vm"], [BUSYBOX, "sh", "-c", HTTPD])
                 control["serves"] = serves(control["port"])
+            if broker_manifest:
+                control["brokerCalls"] = calls_recover(control["vm"], "setup", 30) is not None
             break
         time.sleep(30)
     baseline = control_check(control) if control_running else {"runId": None, "workers": [], "exec": None}

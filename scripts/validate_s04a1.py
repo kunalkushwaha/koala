@@ -36,6 +36,12 @@ Virtualization process or listener; a loss after it left the VM Degraded
 stop and start, or a manager restart) served the port again; no helper was
 left a zombie or without its run; the control VM's port still served.
 
+S04A2B3b (`broker` cases): the supervisor delivered the point to the broker,
+which crashed there (its own log line); a granted VM's start still
+succeeded; guest calls (the case VM's and the control VM's) worked again
+within 20 s, also when a credential call restarted the broker first; a stopped
+VM ended Stopped; no broker zombie, and at most one broker.
+
 S04A2B2 (`cp-*` cases): the real `koala cp` never hung; a helper that died
 was reported in one line (the code, what was not changed, what to do)
 within 30 s, or, after publishing, the copy completed; the server's record
@@ -101,6 +107,10 @@ def case_checks(record, baseline):
         return out
     if scenario == "net":
         net_checks(record, expect, check)
+        tail(record, baseline, check)
+        return out
+    if scenario == "broker":
+        broker_checks(record, check)
         tail(record, baseline, check)
         return out
     if scenario == "extractor-orphan":
@@ -298,6 +308,31 @@ def image_checks(record, operation, expect, check):
           "a VM made from it started and read its file", str(again)[:300])
 
 
+def broker_checks(record, check):
+    """S04A2B3b: one koala-broker case."""
+    point, trigger = record.get("point"), record.get("trigger")
+    marker = record.get("marker") or {}
+    check(marker.get("point") == point and marker.get("pid"), "the supervisor delivered the point to the broker",
+          str(marker))
+    check(any(f"fault point {point}" in line for line in record.get("brokerLines") or []),
+          "the broker crashed at the point (its own log says so)", str(record.get("brokerLines")))
+    if trigger == "stop":
+        check(record.get("state") == "Stopped", "the VM stopped", str(record.get("state")))
+    else:
+        check(record.get("started") and record.get("state") == "Running", "the granted VM was running",
+              f"{record.get('started')} {record.get('state')}")
+        recovered = record.get("recovered")
+        check(recovered is not None and recovered <= 20, "its guest calls worked again within 20 s",
+              f"{recovered} s")
+    control_recovered = record.get("controlRecovered")
+    check(control_recovered is not None and control_recovered <= 20,
+          "the control VM's guest calls worked again within 20 s", f"{control_recovered} s")
+    check(record.get("zombies") == [], "no broker was left a zombie", str(record.get("zombies")))
+    check(len(record.get("brokers") or []) <= 1, "at most one broker runs", str(record.get("brokers")))
+    check(record.get("managerAfterCrash") is not None and record.get("managerAfterCrash") == record.get("managerBefore"),
+          "the manager stayed up", f"{record.get('managerBefore')} -> {record.get('managerAfterCrash')}")
+
+
 def net_checks(record, expect, check):
     """S04A2B3a: one koala-net case."""
     point = record.get("point")
@@ -489,6 +524,12 @@ def validate(evidence):
             continue
         for ok, label, detail in results:
             checks.append((ok, f"{record['index']:02d} {record.get('point') or record.get('scenario')}: {label}", detail))
+    if any(c.get("scenario") == "broker" for c in manifest.get("cases", [])):  # S04A2B3b
+        path = os.path.join(evidence, "broker-has-fault-points.txt")
+        count = open(path).read().strip() if os.path.exists(path) else ""
+        checks.append((count.isdigit() and int(count) >= 1, "the test koala-broker was built with fault points", count))
+        checks.append(((setup.get("control") or {}).get("brokerCalls") is True,
+                       "setup: the control VM's guest calls reach the upstream", str(setup.get("control"))[:200]))
     if any(c.get("scenario") == "net" for c in manifest.get("cases", [])):  # S04A2B3a
         path = os.path.join(evidence, "net-has-fault-points.txt")
         count = open(path).read().strip() if os.path.exists(path) else ""
@@ -809,7 +850,29 @@ def self_test():
     mutate_from(net_lost, "not Degraded after the loss", lambda r: r["afterLoss"].update(state="Running"))
     mutate_from(net_lost, "no NETWORK_HELPER_LOST event", lambda r: r["afterLoss"].update(events=""))
     mutate_from(net_lost, "the VM stopped running commands", lambda r: r["afterLoss"]["exec"].update(exitCode=None))
-    count = 77
+    # S04A2B3b: koala-broker cases.
+    broker_good = {"index": 0, "point": "broker.request", "scenario": "broker", "trigger": "call-then-credential",
+                   "marker": {"point": "broker.request", "pid": 44},
+                   "brokerLines": ["koala-broker: fault point broker.request"], "started": True, "state": "Running",
+                   "recovered": 2.5, "controlRecovered": 0.4, "zombies": [], "brokers": [45],
+                   "managerBefore": 5, "managerAfterCrash": 5,
+                   "store": copy.deepcopy(pull_good["store"]), "control": copy.deepcopy(good["control"])}
+    broker_stop = copy.deepcopy(broker_good)
+    broker_stop.update(point="broker.detach", trigger="stop", state="Stopped", recovered=None,
+                       marker={"point": "broker.detach", "pid": 44},
+                       brokerLines=["koala-broker: fault point broker.detach"])
+    for name, sample in (("broker request", broker_good), ("broker detach", broker_stop)):
+        assert all(ok for ok, _, _ in case_checks(sample, baseline)), (name, [c for c in case_checks(sample, baseline) if not c[0]])
+    mutate_from(broker_good, "the point never reached the broker", lambda r: r.update(marker=None))
+    mutate_from(broker_good, "the broker never crashed", lambda r: r.update(brokerLines=[]))
+    mutate_from(broker_good, "calls never came back (runs not re-attached)", lambda r: r.update(recovered=None))
+    mutate_from(broker_good, "calls came back too slowly", lambda r: r.update(recovered=45))
+    mutate_from(broker_good, "the control VM's calls never came back", lambda r: r.update(controlRecovered=None))
+    mutate_from(broker_good, "a zombie broker", lambda r: r.update(zombies=["44 5 Z koala-broker"]))
+    mutate_from(broker_good, "two brokers", lambda r: r.update(brokers=[45, 46]))
+    mutate_from(broker_good, "the start failed", lambda r: r.update(trigger="start", started=False, state="Failed"))
+    mutate_from(broker_stop, "the VM didn't stop", lambda r: r.update(state="Running"))
+    count = 86
     print(f"self-test: {count - len(failures)} of {count} faults fail a check" + (f"; NOT caught: {failures}" if failures else ""))
     print(f"RESULT: {'PASS' if not failures else 'FAIL'} (self-test)")
     return not failures

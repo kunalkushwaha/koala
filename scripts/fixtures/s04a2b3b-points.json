@@ -1,0 +1,28 @@
+{
+ "schemaVersion": 1,
+ "task": "S04A2B3b",
+ "process": "koala-broker (its point delivered by the manager's supervisor)",
+ "registry": "fixture",
+ "cases": [
+  {
+   "point": "broker.attach",
+   "scenario": "broker",
+   "trigger": "start"
+  },
+  {
+   "point": "broker.request",
+   "scenario": "broker",
+   "trigger": "call"
+  },
+  {
+   "point": "broker.request",
+   "scenario": "broker",
+   "trigger": "call-then-credential"
+  },
+  {
+   "point": "broker.detach",
+   "scenario": "broker",
+   "trigger": "stop"
+  }
+ ]
+}

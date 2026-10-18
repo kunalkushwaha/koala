@@ -53,7 +53,7 @@ trap cleanup EXIT INT TERM
   git -C "$ROOT" status --short; pmset -g batt | head -2; } >"$EVIDENCE/toolchain.txt" 2>&1
 
 # --- Build, with fault points: the manager, the fixture that prepares it, the extractor.
-for product in koala-manager koala-job-volume-success-fixture koala-image-extractor koala; do
+for product in koala-manager koala-job-volume-success-fixture koala-image-extractor koala koala-broker; do
   swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
     -c release --product "$product" -Xswiftc -DKOALA_FAULT_POINTS 2>&1 | tail -1 >>"$EVIDENCE/build.txt"
 done
@@ -123,6 +123,23 @@ chmod 700 "$RUN/koala-transfer-faults"
 strings "$RUN/koala-transfer-faults" | grep -c KOALA_TRANSFER_FAULT >"$EVIDENCE/transfer-helper-has-faults.txt" || true
 export KOALA_S04A_TRANSFER_HELPER="$RUN/koala-transfer-faults"
 
+# --- S04A2B3b: for a manifest with broker cases, the fault-built koala-broker
+# in its App Sandbox bundle, and B01A1's TLS upstream (no Keychain: the
+# policy's auth scheme is none).
+BROKER_APP=""
+if python3 -c 'import json,sys;sys.exit(0 if any(c.get("scenario")=="broker" for c in json.load(open(sys.argv[1]))["cases"]) else 1)' "$MANIFEST"; then
+  cp "$REL/koala-broker" "$RUN/koala-broker"
+  bash "$ROOT/scripts/koala-broker-app.sh" "$RUN/koala-broker" "$RUN/KoalaBroker.app"
+  BROKER_APP="$RUN/KoalaBroker.app/Contents/MacOS/koala-broker"
+  strings "$BROKER_APP" | grep -c KOALA_FAULT_POINT >"$EVIDENCE/broker-has-fault-points.txt" || true
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUN/up-key.pem" -out "$RUN/up-cert.pem" \
+    -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+  UP_PIN="$(openssl x509 -in "$RUN/up-cert.pem" -outform der | shasum -a 256 | awk '{print $1}')"
+  python3 "$SCRIPT_DIR/b01a1_upstream.py" "$RUN/up-cert.pem" "$RUN/up-key.pem" "$RUN/upstream.port" \
+    "$EVIDENCE/upstream-capture.jsonl" >"$EVIDENCE/upstream.log" 2>&1 &
+  for _ in $(seq 50); do [[ -s "$RUN/upstream.port" ]] && break; sleep 0.1; done
+fi
+
 # --- The manager's roots and config, with the network helper.
 PREPARE=("$FIXTURE")
 [[ -z "$LEAN_SBIN" ]] || PREPARE=(env KOALA_FIXTURE_LEAN_SBIN="$LEAN_SBIN" "$FIXTURE")
@@ -137,8 +154,30 @@ else:
     c.pop("registryLeafSHA256", None)
 json.dump(c, open(sys.argv[1], "w"), indent=2, sort_keys=True)
 PY
-cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 STATE_ROOT="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["stateRoot"])' "$RUN/manager.json")"
+if [[ -n "$BROKER_APP" ]]; then  # S04A2B3b: the broker and its one policy
+  python3 - "$RUN/manager.json" "$BROKER_APP" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); c["brokerHelper"] = sys.argv[2]
+json.dump(c, open(sys.argv[1], "w"), indent=2, sort_keys=True)
+PY
+  mkdir -p -m 700 "$STATE_ROOT/broker/policies"
+  python3 - "$STATE_ROOT/broker/policies/s04a-none.json" "https://127.0.0.1:$(cat "$RUN/upstream.port")" "$UP_PIN" <<'PY'
+import json, os, sys
+path, origin, pin = sys.argv[1:4]
+policy = {"version": 1, "name": "s04a-none", "upstream": {"origin": origin, "tlsPinSHA256": pin},
+  "auth": {"scheme": "none"},
+  "rules": [{"method": "POST", "path": "/v1/chat/completions"}],
+  "requestHeaders": ["content-type", "accept"], "responseHeaders": ["content-type"],
+  "body": {"maxKiB": 64, "contentTypes": ["application/json"], "fieldAllow": {"model": ["model-a"]}},
+  "perVM": {"requestsPerMinute": 600, "concurrency": 4, "responseMiB": 4, "timeoutSeconds": 30, "idleSeconds": 10},
+  "guestEnvironment": {}}
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, json.dumps(policy, indent=1).encode()); os.close(fd)
+PY
+  cp "$STATE_ROOT/broker/policies/s04a-none.json" "$EVIDENCE/broker-policy.json"
+fi
+cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 
 # --- Its own launchd job, with the fault file.
 echo '{}' >"$RUN/fault.json"

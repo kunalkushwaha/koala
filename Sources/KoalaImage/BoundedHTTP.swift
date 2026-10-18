@@ -58,7 +58,11 @@ public enum BoundedHTTP {
     ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw BoundedHTTPError.noResponse }
-        if let length = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init), length > maximumBytes {
+        // R02T: a HEAD reply has no body; its Content-Length is the resource's
+        // size (a registry's answer to "does this blob exist?"). The bytes
+        // that do arrive are still counted against the limit.
+        if request.httpMethod?.uppercased() != "HEAD",
+           let length = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init), length > maximumBytes {
             throw BoundedHTTPError.tooLarge
         }
         return (bytes, http)

@@ -93,6 +93,23 @@ private func messageOf(_ body: () async throws -> Void) async -> String {
     #expect(ReleaseRegistryFake.bytesSent(name) < 8 << 20, "sent \(ReleaseRegistryFake.bytesSent(name))")
 }
 
+/// R02T: a registry answers HEAD for an existing blob with the blob's size as
+/// Content-Length and no body. Publishing over existing blobs (the lean
+/// runtime's 32 MiB chunks) must find them, not refuse the reply as too large.
+@Test func anExistingBlobLargerThanTheResponseLimitIsFound() async throws {
+    let name = host()
+    let present = "sha256:" + String(repeating: "1", count: 64)
+    ReleaseRegistryFake.install(name) { request in
+        guard request.httpMethod == "HEAD" else { return .data(200, ["Content-Length": "\(32 << 20)"], Data()) }
+        return request.url?.path.hasSuffix(present) == true
+            ? .data(200, ["Content-Length": "\(32 << 20)"], Data()) : .data(404, [:], Data())
+    }
+    #expect(try await client(name).blobExists(present))
+    #expect(try await client(name).blobExists("sha256:" + String(repeating: "2", count: 64)) == false)
+    // A body-bearing reply that declares more than the limit is still refused.
+    await #expect(throws: (any Error).self) { _ = try await client(name).manifest("latest") }
+}
+
 @Test func anOversizedReleaseManifestIsNotReadToTheEnd() async throws {
     let name = host()
     ReleaseRegistryFake.install(name) { _ in .stream(200, pieces: 1024) }

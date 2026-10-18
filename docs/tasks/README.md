@@ -269,7 +269,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [R02B](R02B.md) | Release archive, Homebrew formula and release notes (preview; Complete) | [R02A](R02A.md) |
 | [R02C](R02C.md) | Publish the preview and test a clean install (attended; needs approval) | [R02A](R02A.md), [R02B](R02B.md) |
 | [R02D](R02D.md) | Purge deletes the keychain items the manager created (gap found in R02C) | [R02A](R02A.md) |
-| [R02E](R02E.md) | Clean-account install test on another Mac (split from R02C; attended). The user reported preview.5 working on another laptop (2026-10-14); the script's evidence is still to come | [R02C](R02C.md) |
+| [R02E](R02E.md) | Clean-account install test on another Mac (split from R02C; attended). The user reported preview.5 working on another laptop (2026-10-14), and a clean install working on a fresh Mac (2026-10-18); the script's evidence is still to come | [R02C](R02C.md) |
 | [R02F](R02F.md) | Publish the user guide with the releases | [R02C](R02C.md) |
 | [R02G](R02G.md) | Publish 0.1.0-preview.2 with the decoder fixes | [S02A2](S02A2.md), [R02C](R02C.md), [R02F](R02F.md) |
 | [R02H](R02H.md) | Publish 0.1.0-preview.3 (help, aliases, input hardening) | [C13](C13.md), [C13A](C13A.md), [S02A](S02A.md), [R02G](R02G.md) |

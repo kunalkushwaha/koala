@@ -196,8 +196,10 @@ private struct Rig {
         }
     }
 
-    func server(maximumStreams: Int = 8) -> FileTransferServer {
-        FileTransferServer(store: store, channels: opener(), maximumStreams: maximumStreams)
+    func server(maximumStreams: Int = 8,
+                detachedGrace: Duration = FileTransferStreamAttacher.defaultDetachedGrace) -> FileTransferServer {
+        FileTransferServer(store: store, channels: opener(), maximumStreams: maximumStreams,
+                           detachedGrace: detachedGrace)
     }
 
     func body(_ direction: String) -> Data {
@@ -560,4 +562,40 @@ private func drain(_ session: any LocalWebSocketSession) async throws -> [[Strin
     await backend.setRecord(Data("v1 committed sha256:\(digest)\n".utf8))
     _ = try await rig.service(secret: Data(repeating: 9, count: 32)).recoverInterrupted()
     #expect(try await service.status(id: forged).state == .failed)
+}
+
+// S04A2B2: a to-guest stream whose client never comes back.
+@Test func aDetachedPushEndsAfterItsGraceUnlessReattached() async throws {
+    let rig = try await Rig(backend: AgentBackend()); defer { rig.remove() }
+    let server = rig.server(detachedGrace: .milliseconds(300))
+    let frames = tree()
+    // Left: abandoned once the grace passes.
+    let left = try await server.service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                               idempotencyKey: nil).transfer.id
+    let first = try session(await server.streams.attach(streamRequest(left, runID: rig.runID)))
+    _ = try await first.attached()
+    for frame in frames.prefix(3) { try await send(frame, to: first) }
+    await first.detach()
+    #expect(try await server.service.status(id: left).state == .streaming)
+    try await Task.sleep(for: .milliseconds(900))
+    let ended = try await server.service.status(id: left)
+    #expect(ended.state == .failed && ended.errorCode == "TRANSFER_CHANNEL_LOST", "\(ended.state)")
+
+    // Reattached within the grace: it continues and completes.
+    let back = try await server.service.create(vmID: rig.vmID, body: rig.body("to-guest"),
+                                               idempotencyKey: nil).transfer.id
+    let one = try session(await server.streams.attach(streamRequest(back, runID: rig.runID)))
+    _ = try await one.attached()
+    for frame in frames.prefix(3) { try await send(frame, to: one) }
+    await one.detach()
+    let two = try session(await server.streams.attach(streamRequest(back, runID: rig.runID)))
+    _ = try await two.attached()
+    try await Task.sleep(for: .milliseconds(900))
+    #expect(try await server.service.status(id: back).state == .streaming)
+    for frame in frames.dropFirst(3) { try await send(frame, to: two) }
+    _ = try await drain(two)
+    #expect(try await server.service.status(id: back).state == .completed)
+    await two.detach()
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(try await server.service.status(id: back).state == .completed)
 }

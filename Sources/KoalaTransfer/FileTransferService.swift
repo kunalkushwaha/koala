@@ -174,6 +174,15 @@ public actor FileTransferService {
         await fail(id: id, code: code)
     }
 
+    /// S04A2B2: a to-guest transfer whose client left mid-stream and never
+    /// reattached (a new `koala cp` is a new transfer). One still `streaming`
+    /// fails, which closes the guest's channel so its agent removes its
+    /// staging; a `committing` one settles with the receiver as before.
+    public func abandonDetached(id: String) async {
+        guard let record = try? await store.fileTransfer(id: id), record.state == .streaming else { return }
+        await fail(id: id, code: "TRANSFER_CHANNEL_LOST")
+    }
+
     /// Startup recovery: in-flight streams cannot outlive the manager process.
     @discardableResult
     ///

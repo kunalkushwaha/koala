@@ -26,7 +26,14 @@ extractor is left, and the failed image isn't listed; a crash expected to
 leave files did; the image pulled again and a VM made from it read its file;
 an orphaned extractor exited within 3 s of its parent, and not before; the
 real `koala image pull --wait` exited 1 with one line naming the code and its
-reason (wrapped within 100 columns), and waited through a manager restart."""
+reason (wrapped within 100 columns), and waited through a manager restart.
+
+S04A2B2 (`cp-*` cases): the real `koala cp` never hung; a helper that died
+was reported in one line (the code, what was not changed, what to do)
+within 30 s, or, after publishing, the copy completed; the server's record
+ended as expected; no helper process, staging tree (VM or host) or CLI
+record was left; the destination is unchanged, absent or exact as
+expected; a push copied exactly when run again; the manager stayed up."""
 import copy
 import glob
 import json
@@ -78,6 +85,10 @@ def case_checks(record, baseline):
               f"exit={cli.get('exit')} stdout={cli.get('stdout')!r}")
         check(lines and all(len(line) <= 100 for line in lines), "its lines are within 100 columns",
               str([len(line) for line in lines]))
+        tail(record, baseline, check)
+        return out
+    if scenario.startswith("cp-"):
+        transfer_checks(record, expect, check)
         tail(record, baseline, check)
         return out
     if scenario == "extractor-orphan":
@@ -275,6 +286,71 @@ def image_checks(record, operation, expect, check):
           "a VM made from it started and read its file", str(again)[:300])
 
 
+def transfer_checks(record, expect, check):
+    """S04A2B2: one `koala cp` case."""
+    cp = record.get("cp") or {}
+    ledger = record.get("ledger") or {}
+    push = record.get("scenario") in ("cp-push", "cp-kill-push")
+    lines = (cp.get("stderr") or "").splitlines()
+    check(record.get("setupRunning"), "the case's VM ran", str(record.get("setupRunning")))
+    check(cp.get("transferId") and not cp.get("hung"), "koala cp started a transfer and never hung",
+          f"hung={cp.get('hung')} seconds={cp.get('seconds')} transfer={cp.get('transferId')}")
+    outcome = expect.get("cli")
+    if outcome == "helper-failed":
+        start = next((i for i, line in enumerate(lines) if line.startswith("koala: the copy failed")), None)
+        logical = ""
+        if start is not None:
+            logical = lines[start] + "".join(" " + l.strip() for l in lines[start + 1:] if l.startswith("  "))
+        unchanged = "nothing in the VM was changed" if push else "the host destination was not changed"
+        check(cp.get("exit") == 1 and logical.startswith(
+                  "koala: the copy failed: TRANSFER_HELPER_FAILED (host): the transfer helper stopped (signal 9); ")
+              and unchanged in logical and logical.endswith("; run the command again"),
+              "koala cp said the helper stopped, what didn't change, and what to do",
+              f"exit={cp.get('exit')} {logical!r}")
+        check((cp.get("seconds") or 999) <= 30, "it failed within 30 s", f"{cp.get('seconds')} s")
+    elif outcome == "completed":
+        check(cp.get("exit") == 0
+              and "koala: the transfer helper stopped after publishing; the copy is complete" in lines,
+              "koala cp completed, and said the helper stopped after publishing",
+              f"exit={cp.get('exit')} stderr={cp.get('stderr')!r}")
+    elif outcome == "killed":
+        check(cp.get("killed"), "the CLI was killed after its first progress line", str(cp.get("killed")))
+    check(all(len(line) <= 100 for line in lines), "its lines are within 100 columns",
+          str([len(line) for line in lines if len(line) > 100]))
+    wanted = expect.get("ledger") or {}
+    check(wanted and all(ledger.get(k) == v for k, v in wanted.items()),
+          f"the server's record ended {'/'.join(wanted.values())}",
+          str({k: ledger.get(k) for k in ("state", "errorCode")}))
+    check(record.get("helpersAfter") == [], "no helper process is left", str(record.get("helpersAfter")))
+    if push:
+        guest = record.get("guest") or {}
+        check(guest and not guest.get("staging"), "no staging tree is left in the VM", str(guest))
+        if expect.get("guest") == "absent":
+            check(guest and not guest.get("exists"), "nothing was published in the VM", str(guest))
+        if expect.get("again"):
+            again = record.get("again") or {}
+            check(again.get("exit") == 0 and record.get("againMatches"), "pushing again copied the tree exactly",
+                  f"exit={again.get('exit')} matches={record.get('againMatches')}")
+    else:
+        host = record.get("host") or {}
+        check(host.get("staging") == [], "no staging tree is left on the host", str(host.get("staging")))
+        check(host.get("records") == [], "the CLI left no record for the transfer", str(host.get("records")))
+        if expect.get("host") == "unchanged":
+            check("tree" in host and host.get("tree") == record.get("before"), "the host destination is as it was",
+                  f"{host.get('tree')} vs {record.get('before')}")
+        elif expect.get("host") == "exact":
+            check(record.get("hostMatches"), "the host destination holds the VM's tree exactly",
+                  str(host.get("tree"))[:300])
+    check(record.get("managerAfterCrash") is not None and record.get("managerAfterCrash") == record.get("managerBefore"),
+          "the manager stayed up", f"{record.get('managerBefore')} -> {record.get('managerAfterCrash')}")
+    # The run's CLI kept its records in the run, never in the user's own folder.
+    check(record.get("userRecordsUnchanged") is True, "the user's own cli-transfers folder was not touched",
+          str(record.get("userRecordsUnchanged")))
+    if not push:
+        check(record.get("isolatedRecords") is True, "the CLI kept its records in the run's own folder",
+              str(record.get("isolatedRecords")))
+
+
 def tail(record, baseline, check):
     """The store, and the control VM."""
     store = record.get("store") or {}
@@ -356,6 +432,10 @@ def validate(evidence):
             continue
         for ok, label, detail in results:
             checks.append((ok, f"{record['index']:02d} {record.get('point') or record.get('scenario')}: {label}", detail))
+    if any(c.get("scenario", "").startswith("cp-") for c in manifest.get("cases", [])):  # S04A2B2
+        path = os.path.join(evidence, "transfer-helper-has-faults.txt")
+        count = open(path).read().strip() if os.path.exists(path) else ""
+        checks.append((count.isdigit() and int(count) >= 1, "the test transfer helper was built with faults", count))
     expected_cases = len(manifest["cases"]) if manifest else MANIFEST_CASES
     checks.append((len(cases) == expected_cases, f"all {expected_cases} manifest cases ran", f"{len(cases)} ran"))
     final_path = os.path.join(evidence, "final.json")
@@ -584,7 +664,60 @@ def self_test():
     wrapped["cli"]["stdout"] = ("failed 6c376bcc-e41d-4753-9066-ee42f32f3826 IMAGE_PULL_INTERRUPTED: the manager "
                                 "restarted during the\n  pull; run the command again\n")
     assert all(ok for ok, _, _ in case_checks(wrapped, baseline)), [c for c in case_checks(wrapped, baseline) if not c[0]]
-    count = 50
+    # S04A2B2: koala cp cases.
+    store_ok = copy.deepcopy(pull_good["store"])
+    push_reason = ("koala: the copy failed: TRANSFER_HELPER_FAILED (host): the transfer helper stopped (signal 9);\n"
+                   "  nothing in the VM was changed; run the command again\n")
+    push_good = {"index": 14, "point": "send-hashed", "scenario": "cp-push", "setupRunning": True,
+                 "managerBefore": 5, "managerAfterCrash": 5,
+                 "expect": {"cli": "helper-failed", "ledger": {"state": "cancelled", "errorCode": "TRANSFER_CANCELLED"},
+                            "guest": "absent", "again": True},
+                 "cp": {"exit": 1, "seconds": 3.1, "hung": False, "transferId": "t1",
+                        "stderr": "transfer t1\n" + push_reason},
+                 "ledger": {"state": "cancelled", "errorCode": "TRANSFER_CANCELLED"}, "helpersAfter": [],
+                 "guest": {"exists": False, "staging": False}, "again": {"exit": 0}, "againMatches": True,
+                 "userRecordsUnchanged": True,
+                 "store": store_ok, "control": copy.deepcopy(good["control"])}
+    tree = {"a": "file:1", "sub": "dir", "sub/b": "file:2"}
+    pull_done = {"index": 15, "point": "after-publish", "scenario": "cp-pull", "setupRunning": True,
+                 "managerBefore": 5, "managerAfterCrash": 5,
+                 "expect": {"cli": "completed", "ledger": {"state": "completed"}, "host": "exact"},
+                 "cp": {"exit": 0, "seconds": 2.0, "hung": False, "transferId": "t2", "stderr":
+                        "transfer t2\nkoala: the transfer helper stopped after publishing; the copy is complete\n"},
+                 "ledger": {"state": "completed"}, "helpersAfter": [], "before": None,
+                 "host": {"tree": tree, "staging": [], "records": []}, "hostMatches": True,
+                 "userRecordsUnchanged": True, "isolatedRecords": True,
+                 "store": store_ok, "control": copy.deepcopy(good["control"])}
+    pull_kept = copy.deepcopy(pull_done)
+    pull_kept.update(point="after-prepare", expect={"cli": "helper-failed", "host": "unchanged",
+                                                    "ledger": {"state": "cancelled", "errorCode": "TRANSFER_CANCELLED"}},
+                     cp={"exit": 1, "seconds": 2.0, "hung": False, "transferId": "t3", "stderr":
+                         "transfer t3\nkoala: the copy failed: TRANSFER_HELPER_FAILED (host): the transfer helper "
+                         "stopped (signal 9);\n  the host destination was not changed; run the command again\n"},
+                     ledger={"state": "cancelled", "errorCode": "TRANSFER_CANCELLED"},
+                     host={"tree": None, "staging": [], "records": []}, hostMatches=False)
+    for name, sample in (("push helper died", push_good), ("pull completed by recovery", pull_done),
+                         ("pull helper died", pull_kept)):
+        assert all(ok for ok, _, _ in case_checks(sample, baseline)), (name, [c for c in case_checks(sample, baseline) if not c[0]])
+    mutate_from(push_good, "koala cp hung", lambda r: r["cp"].update(hung=True, exit=-9))
+    mutate_from(push_good, "koala cp reported the old code", lambda r: r["cp"].update(
+        stderr="transfer t1\nkoala: the copy failed: TRANSFER_CANCELLED\n"))
+    mutate_from(push_good, "koala cp took minutes to fail", lambda r: r["cp"].update(seconds=95))
+    mutate_from(push_good, "staging left in the VM", lambda r: r["guest"].update(staging=True))
+    mutate_from(push_good, "published in the VM", lambda r: r["guest"].update(exists=True))
+    mutate_from(push_good, "pushing again failed", lambda r: r.update(againMatches=False))
+    mutate_from(push_good, "a helper left running", lambda r: r.update(helpersAfter=["123 koala-transfer send"]))
+    mutate_from(pull_done, "a published copy reported as failed", lambda r: r["cp"].update(exit=1))
+    mutate_from(pull_done, "the server's record cancelled", lambda r: r.update(
+        ledger={"state": "cancelled", "errorCode": "TRANSFER_CANCELLED"}))
+    mutate_from(pull_done, "the destination is wrong", lambda r: r.update(hostMatches=False))
+    mutate_from(pull_kept, "host staging left", lambda r: r["host"].update(staging=[".koala-transfer-t3"]))
+    mutate_from(pull_kept, "a CLI record left", lambda r: r["host"].update(records=["t3.prepared"]))
+    mutate_from(pull_kept, "the destination changed", lambda r: r["host"].update(tree={"a": "file:9"}))
+    mutate_from(pull_kept, "a line past 100 columns", lambda r: r["cp"].update(stderr="x" * 101 + "\n"))
+    mutate_from(push_good, "the user's own records touched", lambda r: r.update(userRecordsUnchanged=False))
+    mutate_from(pull_done, "the CLI used another records folder", lambda r: r.update(isolatedRecords=False))
+    count = 66
     print(f"self-test: {count - len(failures)} of {count} faults fail a check" + (f"; NOT caught: {failures}" if failures else ""))
     print(f"RESULT: {'PASS' if not failures else 'FAIL'} (self-test)")
     return not failures

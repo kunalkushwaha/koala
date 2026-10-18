@@ -8,7 +8,12 @@ public enum OperationText {
     public static func finished(state: String, id: String, code: String?, reason: String?) -> [String] {
         var first = "\(TerminalText.escape(state)) \(TerminalText.escape(id))"
         if let code { first += " \(TerminalText.escape(code))" }
-        guard let reason, !reason.isEmpty else { return [first] }
-        return CLIHelp.wrap(TerminalText.escape(reason), first: first + ": ", indent: 2, width: width)
+        return line(first, reason: reason)
+    }
+
+    /// HEAD (already escaped), then `: REASON` (escaped here), wrapped the same way.
+    public static func line(_ head: String, reason: String?) -> [String] {
+        guard let reason, !reason.isEmpty else { return [head] }
+        return CLIHelp.wrap(TerminalText.escape(reason), first: head + ": ", indent: 2, width: width)
     }
 }

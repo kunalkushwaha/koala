@@ -1,0 +1,113 @@
+{
+ "schemaVersion": 1,
+ "task": "S04A2B2",
+ "process": "koala-transfer (the CLI's helper, KOALA_TRANSFER_FAULT); koala cp itself",
+ "registry": "fixture",
+ "cases": [
+  {
+   "point": "send-hashed",
+   "scenario": "cp-push",
+   "expect": {
+    "cli": "helper-failed",
+    "ledger": {
+     "state": "cancelled",
+     "errorCode": "TRANSFER_CANCELLED"
+    },
+    "guest": "absent",
+    "again": true
+   }
+  },
+  {
+   "point": "entry-created",
+   "scenario": "cp-pull",
+   "expect": {
+    "cli": "helper-failed",
+    "ledger": {
+     "state": "cancelled",
+     "errorCode": "TRANSFER_CANCELLED"
+    },
+    "host": "unchanged"
+   }
+  },
+  {
+   "point": "content-written",
+   "scenario": "cp-pull",
+   "expect": {
+    "cli": "helper-failed",
+    "ledger": {
+     "state": "cancelled",
+     "errorCode": "TRANSFER_CANCELLED"
+    },
+    "host": "unchanged"
+   }
+  },
+  {
+   "point": "after-prepare",
+   "scenario": "cp-pull",
+   "expect": {
+    "cli": "helper-failed",
+    "ledger": {
+     "state": "cancelled",
+     "errorCode": "TRANSFER_CANCELLED"
+    },
+    "host": "unchanged"
+   }
+  },
+  {
+   "point": "after-publish",
+   "scenario": "cp-pull",
+   "expect": {
+    "cli": "completed",
+    "ledger": {
+     "state": "completed"
+    },
+    "host": "exact"
+   }
+  },
+  {
+   "point": "after-record",
+   "scenario": "cp-pull",
+   "expect": {
+    "cli": "completed",
+    "ledger": {
+     "state": "completed"
+    },
+    "host": "exact"
+   }
+  },
+  {
+   "point": "after-publish",
+   "scenario": "cp-pull",
+   "expect": {
+    "cli": "completed",
+    "ledger": {
+     "state": "completed"
+    },
+    "host": "exact",
+    "replace": true
+   }
+  },
+  {
+   "scenario": "cp-kill-push",
+   "expect": {
+    "cli": "killed",
+    "ledger": {
+     "state": "failed",
+     "errorCode": "TRANSFER_CHANNEL_LOST"
+    },
+    "guest": "absent"
+   }
+  },
+  {
+   "scenario": "cp-kill-pull",
+   "expect": {
+    "cli": "killed",
+    "ledger": {
+     "state": "failed",
+     "errorCode": "TRANSFER_CHANNEL_LOST"
+    },
+    "host": "unchanged"
+   }
+  }
+ ]
+}

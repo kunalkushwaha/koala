@@ -129,6 +129,8 @@ usually after a manager restart. Stop and start it. See
 | `TRANSFER_INVALID_PATH` | A path in the copy is not usable, for example the copied entry is itself a symlink. |
 | `TRANSFER_INVALID_ENTRY` | The tree contains something `cp` refuses: a hard link, a device file, a FIFO or a symlink that leads outside the tree. |
 | `TRANSFER_BUDGET` | The copy exceeds 100,000 entries or 16 GiB. |
+| `TRANSFER_HELPER_FAILED` (host) | Koala's file-copy helper on your Mac stopped during the copy. The message says what didn't change: nothing in the VM, or the host destination. Run the command again. |
+| `TRANSFER_CHANNEL_LOST` | The copy's connection ended, for example `koala cp` was closed mid-copy. A copy into a VM whose `koala cp` ended is stopped after 2 minutes, and nothing is published. Run the command again. |
 
 ### Internal failures
 

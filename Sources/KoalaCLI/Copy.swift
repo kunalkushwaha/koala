@@ -10,8 +10,9 @@ import KoalaTransferHost
 
 enum CopyOutcome: Sendable {
     case completed
-    /// A `TRANSFER_*` or API code; `local` when the host helper refused.
-    case failed(code: String, local: Bool)
+    /// A `TRANSFER_*` or API code; `local` when the host side failed. A
+    /// reason says what happened and what to do (S04A2B2).
+    case failed(code: String, local: Bool, reason: String? = nil)
 }
 
 extension Runner {
@@ -64,10 +65,13 @@ extension Runner {
         guard let created = try await submitOnce({ try await client.createFileTransfer(vmID: id, body: body, idempotencyKey: $0) }),
               let transferID = created["transferId"] as? String else { return 3 }
         say("transfer \(TerminalText.escape(transferID))")
+        let safe = SafeHostTransfer(helper: helper, stateDirectory: CopySession.stateDirectory)
+        // S04A2B2: commit records earlier CLIs left (each a finished pull's).
+        safe.sweepCommitted()
         let session = CopySession(
-            client: client, transferID: transferID, runID: runID,
-            safe: SafeHostTransfer(helper: helper, stateDirectory: CopySession.stateDirectory),
+            client: client, transferID: transferID, runID: runID, safe: safe,
             hostPath: hostPath, replacement: replacement, limits: limits)
+        defer { safe.forget(transferID: transferID) }
         let outcome: CopyOutcome? = await withTaskGroup(of: CopyOutcome?.self) { group in
             group.addTask { await session.run(toGuest: sides.toGuest) }
             group.addTask {
@@ -89,12 +93,16 @@ extension Runner {
         let view = (try? await client.fileTransfer(id: transferID)) ?? [:]
         switch outcome {
         case .completed:
-            say("copied \(view["acknowledgedEntries"] ?? "-") entries, \(view["acknowledgedBytes"] ?? "-") bytes " +
-                "(\(TerminalText.escape("\(view["manifestDigest"] ?? "-")")))")
+            // S04A2B2: the digest on its own line keeps both within 100 columns.
+            say("copied \(view["acknowledgedEntries"] ?? "-") entries, \(view["acknowledgedBytes"] ?? "-") bytes")
+            say("  manifest \(TerminalText.escape("\(view["manifestDigest"] ?? "-")"))")
             if command.json { emit(jsonText(view)) }
             return 0
-        case .failed(let code, let local):
-            say("koala: the copy failed: \(TerminalText.escape(code))\(local ? " (host)" : "")")
+        case .failed(let code, let local, let reason):
+            for line in OperationText.line(
+                "koala: the copy failed: \(TerminalText.escape(code))\(local ? " (host)" : "")", reason: reason) {
+                say(line)
+            }
             if command.json { emit(jsonText(view)) }
             return 1
         }
@@ -134,6 +142,16 @@ final class CopySession: @unchecked Sendable {
             return try await toGuest ? push() : pull()
         } catch is CancellationError {
             return nil
+        } catch SafeHostTransferError.helperFailed(let how) {
+            // S04A2B2: the host helper died. Nothing it was writing was kept
+            // (a pull's helper that had published completed instead).
+            if Task.isCancelled { return nil }
+            _ = try? await client.cancelFileTransfer(id: transferID)
+            await abandon()
+            return .failed(code: "TRANSFER_HELPER_FAILED", local: true, reason:
+                "the transfer helper stopped (\(how)); "
+                + (toGuest ? "nothing in the VM was changed" : "the host destination was not changed")
+                + "; run the command again")
         } catch {
             if Task.isCancelled { return nil }
             // The host side failed: end the server's transfer too, then report it.
@@ -241,6 +259,9 @@ final class CopySession: @unchecked Sendable {
             report(frame)
             if let data = try reply.encodedMetadata() { try await stream.sendText(data) }
             if case .manifestAck = reply {
+                if sink.completedByRecovery {
+                    say("koala: the transfer helper stopped after publishing; the copy is complete")
+                }
                 if let end = try await awaitEnd(stream) { return end }
                 return await ledgerOutcome(fallback: "TRANSFER_CHANNEL_LOST")
             }

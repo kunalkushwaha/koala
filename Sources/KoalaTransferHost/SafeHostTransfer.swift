@@ -57,7 +57,7 @@ public struct SafeHostTransfer: Sendable {
         let state = try preparedStateDirectory()
         let canonical = try Self.canonicalDestination(destination)
         return try HostTransferSink(
-            helper: helper, destination: canonical, transferID: transferID,
+            helper: helper, destination: canonical, transferID: transferID, state: state,
             arguments: ["receive", canonical, replacement.rawValue, transferID]
                 + Self.limitArguments(limits) + [state])
     }
@@ -72,9 +72,21 @@ public struct SafeHostTransfer: Sendable {
     }
 
     static func abort(helper: URL, destination: String, transferID: String) throws {
+        try run(helper: helper, ["abort", destination, transferID])
+    }
+
+    /// S04A2B2: after a receiving helper died, settles what it left. The
+    /// helper's `recover` records the commit iff its prepared tree is at the
+    /// destination, then removes the staging tree and the intent record; a
+    /// published destination is never removed.
+    static func recover(helper: URL, destination: String, transferID: String, state: String) throws {
+        try run(helper: helper, ["recover", destination, transferID, state])
+    }
+
+    private static func run(helper: URL, _ arguments: [String]) throws {
         let process = Process()
         process.executableURL = helper
-        process.arguments = ["abort", destination, transferID]
+        process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -83,8 +95,54 @@ public struct SafeHostTransfer: Sendable {
         try process.run()
         exited.wait()
         guard process.terminationStatus == 0 else {
-            throw SafeHostTransferError.helperFailed("abort exited \(process.terminationStatus)")
+            throw SafeHostTransferError.helperFailed("\(arguments[0]) exited \(process.terminationStatus)")
         }
+    }
+
+    /// S04A2B2: the manifest digest a receive recorded as committed for
+    /// TRANSFER_ID (`v1 committed sha256:HEX`), or nil.
+    static func committedDigest(state: String, transferID: String) -> String? {
+        guard validID(transferID),
+              let data = FileManager.default.contents(atPath: state + "/\(transferID).committed"),
+              data.count <= 128, let text = String(data: data, encoding: .utf8) else { return nil }
+        let prefix = "v1 committed sha256:"
+        guard text.hasPrefix(prefix), text.hasSuffix("\n") else { return nil }
+        let hex = text.dropFirst(prefix.count).dropLast()
+        guard hex.count == 64, hex.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else {
+            return nil
+        }
+        return "sha256:" + hex
+    }
+
+    /// S04A2B2: removes TRANSFER_ID's commit record (and write temporaries)
+    /// once its CLI has decided the transfer; IDs are never reused and a
+    /// pull never resumes. A `.prepared` record is left for `recover`.
+    public func forget(transferID: String) {
+        guard Self.validID(transferID) else { return }
+        for name in ["\(transferID).committed", "\(transferID).committed.tmp", "\(transferID).prepared.tmp"] {
+            _ = unlink(stateDirectory.appendingPathComponent(name).path)
+        }
+    }
+
+    /// S04A2B2: removes `<UUID>.committed` records older than AGE, which
+    /// earlier CLIs left (each is a finished pull's). Returns how many.
+    @discardableResult
+    public func sweepCommitted(olderThan age: TimeInterval = 86_400, now: Date = Date()) -> Int {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: stateDirectory.path) else { return 0 }
+        var removed = 0
+        for name in names where name.hasSuffix(".committed") && Self.validID(String(name.dropLast(10))) {
+            let path = stateDirectory.appendingPathComponent(name).path
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > age,
+                  unlink(path) == 0 else { continue }
+            removed += 1
+        }
+        return removed
+    }
+
+    static func validID(_ id: String) -> Bool {
+        UUID(uuidString: id)?.uuidString.lowercased() == id
     }
 
     private func preparedStateDirectory() throws -> String {
@@ -104,15 +162,22 @@ public struct SafeHostTransfer: Sendable {
         return AsyncThrowingStream { continuation in
             let reader = Thread {
                 do {
+                    var manifest = false
                     while let body = try helper.readFrame() {
                         let frame = try TransferAgentCodec.decode(body)
                         if case .error(let code) = frame {
                             throw SafeHostTransferError.refused(code)
                         }
                         continuation.yield(frame)
-                        if case .manifest = frame { break }
+                        if case .manifest = frame { manifest = true; break }
                     }
+                    // S04A2B2: output that ends before the manifest is the
+                    // helper dying, never the end of the tree.
+                    guard manifest else { throw SafeHostTransferError.helperFailed("no manifest") }
                     continuation.finish()
+                } catch SafeHostTransferError.helperFailed {
+                    helper.terminate()
+                    continuation.finish(throwing: SafeHostTransferError.helperFailed(helper.ending))
                 } catch {
                     continuation.finish(throwing: error)
                 }
@@ -132,14 +197,21 @@ public final class HostTransferSink: @unchecked Sendable {
     private let helperURL: URL
     private let destination: String
     private let transferID: String
+    private let state: String
+    private let lock = NSLock()
+    private var recovered = false
 
-    fileprivate init(helper: URL, destination: String, transferID: String,
+    fileprivate init(helper: URL, destination: String, transferID: String, state: String,
                      arguments: [String]) throws {
         self.helper = try HelperProcess(helper: helper, arguments: arguments)
         helperURL = helper; self.destination = destination; self.transferID = transferID
+        self.state = state
     }
 
     var helperPID: Int32 { helper.pid }
+
+    /// S04A2B2: the helper died after publishing, and `recover` confirmed it.
+    public var completedByRecovery: Bool { lock.withLock { recovered } }
 
     /// Delivers one frame and returns the helper's reply: an acknowledgement,
     /// or the manifest acknowledgement once the tree is published.
@@ -156,8 +228,14 @@ public final class HostTransferSink: @unchecked Sendable {
                 return try TransferAgentCodec.decode(data)
             }
         } catch {
-            await finish(published: false)
-            throw (error as? SafeHostTransferError) ?? .helperFailed("\(error)")
+            // S04A2B2: the helper died or its pipe broke. Its intent record
+            // decides whether the tree was published before it did; if so,
+            // the commit is acknowledged as the helper would have.
+            if let digest = await settle() {
+                lock.withLock { recovered = true }
+                return .manifestAck(digest: digest)
+            }
+            throw SafeHostTransferError.helperFailed(helper.ending)
         }
         if case .error(let code) = reply {
             await finish(published: false)
@@ -179,15 +257,21 @@ public final class HostTransferSink: @unchecked Sendable {
     }
 
     private func finish(published: Bool) async {
-        let (helper, url, destination, id) = (self.helper, helperURL, self.destination, transferID)
-        _ = try? await Self.blocking { () -> Bool in
+        if !published { _ = await settle() }
+        else { let helper = self.helper; _ = try? await Self.blocking { helper.terminate(); return true } }
+    }
+
+    /// Reaps the helper, then lets `recover` settle what it left (a helper
+    /// that exited on its own already cleaned up; this covers one killed or
+    /// wedged before it could). The digest if the commit is recorded.
+    private func settle() async -> String? {
+        let (helper, url, destination, id, state) = (self.helper, helperURL, self.destination, transferID, self.state)
+        let digest = try? await Self.blocking { () -> String? in
             helper.terminate()
-            // A helper that exited on its own already cleaned up; this covers
-            // one that was killed or wedged before it could.
-            if !published { try? SafeHostTransfer.abort(helper: url, destination: destination,
-                                                         transferID: id) }
-            return true
+            try? SafeHostTransfer.recover(helper: url, destination: destination, transferID: id, state: state)
+            return SafeHostTransfer.committedDigest(state: state, transferID: id)
         }
+        return digest ?? nil
     }
 
     private static func blocking<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
@@ -212,6 +296,13 @@ final class HelperProcess: @unchecked Sendable {
     private let exited = DispatchSemaphore(value: 0)
 
     var pid: Int32 { process.processIdentifier }
+
+    /// S04A2B2: how the helper ended (`signal N`, `exit status N`), once it has.
+    var ending: String {
+        guard !process.isRunning else { return "still running" }
+        return process.terminationReason == .uncaughtSignal
+            ? "signal \(process.terminationStatus)" : "exit status \(process.terminationStatus)"
+    }
 
     init(helper: URL, arguments: [String]) throws {
         signal(SIGPIPE, SIG_IGN) // a write after the helper exits must fail, not kill

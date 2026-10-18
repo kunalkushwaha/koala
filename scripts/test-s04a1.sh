@@ -88,6 +88,13 @@ docker build --platform linux/arm64 --provenance=false --target subreaper-builde
 docker rm -f "koala-s04a1-$TAG" >/dev/null 2>&1 || true
 docker create --name "koala-s04a1-$TAG" koala-s04a1-guest-builder >/dev/null
 docker cp "koala-s04a1-$TAG:/koala-exec-status" "$RUN/helper"
+# S04A2B2: a manifest with `koala cp` cases needs the guest's transfer agent
+# in the lean runtime (as W09A2B's harness puts it); others keep their runtime.
+LEAN_SBIN=""
+if python3 -c 'import json,sys;sys.exit(0 if any(c.get("scenario","").startswith("cp-") for c in json.load(open(sys.argv[1]))["cases"]) else 1)' "$MANIFEST"; then
+  mkdir -p "$RUN/agents"; docker cp "koala-s04a1-$TAG:/koala-transfer" "$RUN/agents/koala-transfer"
+  LEAN_SBIN="$RUN/agents/koala-transfer"
+fi
 docker rm -f "koala-s04a1-$TAG" >/dev/null
 "$SCRIPT_DIR/prepare-f08.sh" >"$EVIDENCE/prepare-f08.txt" 2>&1
 swiftc -O -o "$RUN/identity" "$SCRIPT_DIR/fixtures/s04a1-identity.swift" 2>>"$EVIDENCE/build.txt"
@@ -107,9 +114,17 @@ if [[ "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("reg
   echo "registry: $KOALA_S04A_REGISTRY (pinned)"
 fi
 export KOALA_S04A_EXTRACTOR="$APP/Contents/MacOS/koala-image-extractor" KOALA_S04A_CLI="$RUN/koala"
+# S04A2B2: the host transfer helper with its own crash points, for `koala cp
+# --transfer-helper` (owned by the user, in a 0700 directory).
+cc -O2 -DKOALA_TRANSFER_FAULTS -o "$RUN/koala-transfer-faults" "$ROOT/Experiments/F08/Guest/koala-transfer.c"
+chmod 700 "$RUN/koala-transfer-faults"
+strings "$RUN/koala-transfer-faults" | grep -c KOALA_TRANSFER_FAULT >"$EVIDENCE/transfer-helper-has-faults.txt" || true
+export KOALA_S04A_TRANSFER_HELPER="$RUN/koala-transfer-faults"
 
 # --- The manager's roots and config, with the network helper.
-"$FIXTURE" prepare-manager "$RUN/roots" "$F02" "$F08" "$TOOLS/busybox" "$RUN/helper" "$FIXTURE" \
+PREPARE=("$FIXTURE")
+[[ -z "$LEAN_SBIN" ]] || PREPARE=(env KOALA_FIXTURE_LEAN_SBIN="$LEAN_SBIN" "$FIXTURE")
+"${PREPARE[@]}" prepare-manager "$RUN/roots" "$F02" "$F08" "$TOOLS/busybox" "$RUN/helper" "$FIXTURE" \
   "$RUN/rt" "$RUN/manager.json" "$RUN/sock/manager.sock" "$APP/Contents/MacOS/koala-image-extractor"
 python3 - "$RUN/manager.json" "$RUN/KoalaNet.app/Contents/MacOS/koala-net" "$PIN" <<'PY'
 import json, sys

@@ -260,3 +260,128 @@ private func copy(_ area: Area, from source: String, to destination: String,
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: area.root.path).filter { $0.hasPrefix(".koala-transfer-") }
     #expect(leftovers.isEmpty)
 }
+
+// MARK: S04A2B2: a helper that dies at its own points
+
+/// The helper built with `-DKOALA_TRANSFER_FAULTS`, and a wrapper per point
+/// that arms it for that run only (the test process's environment is shared).
+private enum FaultHelper {
+    static let url: URL = {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Experiments/F08/Guest/koala-transfer.c")
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koala-transfer-faults-\(getpid())-\(UUID().uuidString.prefix(8))")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        process.arguments = ["-O2", "-DKOALA_TRANSFER_FAULTS", "-o", output.path, source.path]
+        try! process.run(); process.waitUntilExit()
+        precondition(process.terminationStatus == 0, "fault helper build failed")
+        return output
+    }()
+
+    static func killed(at point: String, in area: Area) throws -> SafeHostTransfer {
+        let wrapper = area.root.appendingPathComponent("helper-\(point)")
+        try Data("#!/bin/sh\nKOALA_TRANSFER_FAULT=\(point) exec '\(url.path)' \"$@\"\n".utf8).write(to: wrapper)
+        chmod(wrapper.path, 0o700)
+        return SafeHostTransfer(helper: wrapper, stateDirectory: area.root.appendingPathComponent("state"))
+    }
+}
+
+/// Sends SOURCE through a healthy helper into SINK; the last reply.
+private func deliver(_ area: Area, _ source: String, into sink: HostTransferSink) async throws -> TransferFrame? {
+    var last: TransferFrame?
+    for try await frame in try area.transfer.send(from: source, limits: limits,
+                                                  transferID: UUID().uuidString.lowercased()) {
+        last = try await sink.accept(frame)
+    }
+    return last
+}
+
+private func stateFiles(_ area: Area) -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: area.path("state"))) ?? []).sorted()
+}
+
+private func stagingTrees(_ area: Area) -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: area.root.path)) ?? [])
+        .filter { $0.hasPrefix(".koala-transfer-") }
+}
+
+@Test func aSendHelperThatDiesBetweenFramesFailsTheStream() async throws {
+    let area = try Area(); defer { area.remove() }
+    let source = try makeSource(area)
+    let dying = try FaultHelper.killed(at: "send-hashed", in: area)
+    var frames = 0
+    await #expect(throws: SafeHostTransferError.helperFailed("signal 9")) {
+        for try await _ in try dying.send(from: source, limits: limits,
+                                          transferID: UUID().uuidString.lowercased()) { frames += 1 }
+    }
+    #expect(frames > 0)  // it died after some frames, at a frame boundary
+}
+
+@Test func aReceiveHelperThatDiesAfterPublishingCompletesTheCopy() async throws {
+    for replacing in [false, true] {
+        let area = try Area(); defer { area.remove() }
+        let source = try makeSource(area)
+        if replacing {
+            try FileManager.default.createDirectory(atPath: area.path("dest"), withIntermediateDirectories: false)
+            try Data("old".utf8).write(to: URL(fileURLWithPath: area.path("dest/old")))
+        }
+        for point in ["after-publish", "after-record"] {
+            let id = UUID().uuidString.lowercased()
+            let destination = area.path("dest-\(point)")
+            if replacing { try FileManager.default.copyItem(atPath: area.path("dest"), toPath: destination) }
+            let sink = try FaultHelper.killed(at: point, in: area).receive(
+                into: destination, replacement: replacing ? .replace : .failIfExists, limits: limits, transferID: id)
+            let reply = try await deliver(area, source, into: sink)
+            guard case .manifestAck(let digest)? = reply else {
+                Issue.record("\(point): \(String(describing: reply))"); continue
+            }
+            #expect(sink.completedByRecovery, "\(point)")
+            #expect(digest.hasPrefix("sha256:") && describe(destination) == describe(source), "\(point)")
+            #expect(stagingTrees(area).isEmpty, "\(point): \(stagingTrees(area))")
+            #expect(stateFiles(area) == ["\(id).committed"], "\(point): \(stateFiles(area))")
+            area.transfer.forget(transferID: id)
+            #expect(stateFiles(area).isEmpty)
+        }
+    }
+}
+
+@Test func aReceiveHelperThatDiesBeforePublishingLeavesTheDestination() async throws {
+    let area = try Area(); defer { area.remove() }
+    let source = try makeSource(area)
+    try FileManager.default.createDirectory(atPath: area.path("kept"), withIntermediateDirectories: false)
+    try Data("old".utf8).write(to: URL(fileURLWithPath: area.path("kept/old")))
+    let kept = describe(area.path("kept"))
+    for point in ["entry-created", "content-written", "after-prepare"] {
+        for (name, replacement) in [("fresh", FileTransferReplacement.failIfExists), ("kept", .replace)] {
+            let id = UUID().uuidString.lowercased()
+            let sink = try FaultHelper.killed(at: point, in: area).receive(
+                into: area.path(name), replacement: replacement, limits: limits, transferID: id)
+            await #expect(throws: SafeHostTransferError.helperFailed("signal 9"), "\(point) \(name)") {
+                _ = try await deliver(area, source, into: sink)
+            }
+            #expect(!sink.completedByRecovery)
+            #expect(!FileManager.default.fileExists(atPath: area.path("fresh")), "\(point)")
+            #expect(describe(area.path("kept")) == kept, "\(point)")
+            #expect(stagingTrees(area).isEmpty && stateFiles(area).isEmpty,
+                    "\(point) \(name): \(stagingTrees(area)) \(stateFiles(area))")
+        }
+    }
+}
+
+@Test func oldCommitRecordsAreSweptAndOthersKept() throws {
+    let area = try Area(); defer { area.remove() }
+    let state = area.path("state")
+    try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+    let (old, fresh) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+    for name in ["\(old).committed", "\(fresh).committed", "\(old).prepared", "notes.committed"] {
+        try Data("v1\n".utf8).write(to: URL(fileURLWithPath: state + "/" + name))
+    }
+    let twoDaysAgo = Date().addingTimeInterval(-2 * 86_400)
+    for name in ["\(old).committed", "\(old).prepared", "notes.committed"] {
+        try FileManager.default.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: state + "/" + name)
+    }
+    #expect(area.transfer.sweepCommitted() == 1)
+    #expect(stateFiles(area) == ["\(fresh).committed", "\(old).prepared", "notes.committed"].sorted())
+}

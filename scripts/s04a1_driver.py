@@ -36,20 +36,31 @@ S04A2B1 adds, with KOALA_S04A_REGISTRY (an offline registry; its
   - `cli-pull` (KOALA_S04A_CLI): the real `koala image pull --wait`, as a
     person runs it, through the crash; what it prints is kept.
 
+S04A2B2 adds `koala cp` cases (KOALA_S04A_TRANSFER_HELPER, a fault build of
+koala-transfer): the real CLI, with the run's own HOME, copies into (`cp-push`)
+or out of (`cp-pull`) a busybox VM while KOALA_TRANSFER_FAULT kills its helper
+at a point, or the CLI itself is killed after its first progress line
+(`cp-kill-push`, `cp-kill-pull`). Recorded: what the CLI printed and how long
+it took, the server's record, the destination and any staging on both sides,
+the CLI's records, and helper processes.
+
   s04a1_driver.py CONFIG LABEL EVIDENCE IDENTITY_TOOL MANIFEST [POINT...]
 
 Each case is written to EVIDENCE/cases/NN-POINT.json."""
 import base64
 import glob
+import hashlib
 import http.client
 import json
 import os
+import pwd
 import socket
 import sqlite3
 import subprocess
 import sys
 import time
 import signal
+import threading
 import uuid
 from pathlib import Path
 
@@ -68,6 +79,13 @@ IMAGE = {"kind": "oci", "reference": "docker.io/library/alpine:3", "platform": "
 REGISTRY = os.environ.get("KOALA_S04A_REGISTRY")
 EXTRACTOR = os.environ.get("KOALA_S04A_EXTRACTOR")
 CLI = os.environ.get("KOALA_S04A_CLI")
+TRANSFER_HELPER = os.environ.get("KOALA_S04A_TRANSFER_HELPER")
+CLI_HOME = os.path.join(RUN, "cli-home")
+CLI_RECORDS = os.path.join(CLI_HOME, "Library/Application Support/Koala/cli-transfers")
+# The user's own records, which a run must never touch. Foundation finds the
+# home directory from the account, not $HOME (CFFIXED_USER_HOME overrides it).
+USER_RECORDS = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "Library/Application Support/Koala/cli-transfers")
+BUSYBOX = "/bin/busybox"
 ARTIFACTS = config["artifactRoot"]
 if REGISTRY:  # S04A2B1: offline; busybox has no /bin/true
     IMAGE = {"kind": "oci", "reference": f"{REGISTRY}/tools/busybox:v1", "platform": "linux/arm64"}
@@ -554,6 +572,196 @@ def cli_case(index, point, record, control):
     return record
 
 
+# --- S04A2B2: koala cp and its host helper ----------------------------------
+
+def tree_digest(path):
+    """{relative path: kind and sha256} for a host tree, without following links."""
+    if not os.path.lexists(path):
+        return None
+    result = {}
+    for root, dirs, files in os.walk(path):
+        for name in sorted(dirs + files):
+            full = os.path.join(root, name)
+            relative = os.path.relpath(full, path)
+            if os.path.islink(full):
+                result[relative] = "link"
+            elif os.path.isdir(full):
+                result[relative] = "dir"
+            else:
+                with open(full, "rb") as handle:
+                    result[relative] = "file:" + hashlib.sha256(handle.read()).hexdigest()
+    return result
+
+
+def numbers(count):
+    return "".join(f"{i}\n" for i in range(1, count + 1)).encode()
+
+
+def host_source(index, big=False):
+    """A host tree for a push: two files (and a large one to kill the CLI in)."""
+    source = os.path.join(RUN, f"push-src-{index:02d}")
+    os.makedirs(os.path.join(source, "sub"), exist_ok=True)
+    with open(os.path.join(source, "a"), "wb") as handle:
+        handle.write(numbers(50000))
+    with open(os.path.join(source, "sub", "b"), "wb") as handle:
+        handle.write(numbers(999))
+    if big:
+        with open(os.path.join(source, "big"), "wb") as handle:
+            for _ in range(256):
+                handle.write(os.urandom(1 << 20))
+    return source
+
+
+GUEST_TREE = (f"b={BUSYBOX}; $b mkdir -p /tmp/pull-src/sub && $b seq 1 50000 > /tmp/pull-src/a && "
+              f"$b seq 1 999 > /tmp/pull-src/sub/b")
+
+
+def guest_matches(vm_id, path, source):
+    """The VM's PATH holds SOURCE's two files exactly (sha256 in the guest)."""
+    want_a = hashlib.sha256(open(os.path.join(source, "a"), "rb").read()).hexdigest()
+    want_b = hashlib.sha256(open(os.path.join(source, "sub", "b"), "rb").read()).hexdigest()
+    script = (f"b={BUSYBOX}; [ \"$($b sha256sum {path}/a | $b cut -d' ' -f1)\" = {want_a} ] && "
+              f"[ \"$($b sha256sum {path}/sub/b | $b cut -d' ' -f1)\" = {want_b} ]")
+    return run_exec(vm_id, [BUSYBOX, "sh", "-c", script]).get("exitCode") == 0
+
+
+def guest_state(vm_id, path):
+    """Whether PATH exists in the VM, and whether any staging tree is beside it."""
+    parent = os.path.dirname(path)
+    exists = run_exec(vm_id, [BUSYBOX, "test", "-e", path]).get("exitCode") == 0
+    staging = run_exec(vm_id, [BUSYBOX, "sh", "-c",
+                               f"b={BUSYBOX}; $b ls -a {parent} | $b grep -q '^.koala-transfer-'"]).get("exitCode") == 0
+    return {"exists": exists, "staging": staging}
+
+
+def host_state(path, transfer_id):
+    parent = os.path.dirname(path)
+    records = sorted(n for n in (os.listdir(CLI_RECORDS) if os.path.isdir(CLI_RECORDS) else [])
+                     if transfer_id and n.startswith(transfer_id))
+    return {"tree": tree_digest(path),
+            "staging": sorted(n for n in os.listdir(parent) if n.startswith(".koala-transfer-")),
+            "records": records}
+
+
+def helpers_alive():
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    return [line.strip() for line in out.splitlines() if TRANSFER_HELPER and TRANSFER_HELPER in line]
+
+
+def run_cp(arguments, fault=None, kill_after_progress=False, timeout=120):
+    """The real `koala cp`, as a person runs it; killed if still running at
+    TIMEOUT (a hang), or with SIGKILL after its first progress line."""
+    environment = {"HOME": CLI_HOME, "CFFIXED_USER_HOME": CLI_HOME, "PATH": "/usr/bin:/bin"}
+    if fault:
+        environment["KOALA_TRANSFER_FAULT"] = fault
+    argv = [CLI, "--socket", SOCKET, "cp", "--transfer-helper", TRANSFER_HELPER] + arguments
+    started = time.time()
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+    lines, outputs, killed = [], [], {"value": False}
+
+    def read_errors():
+        for line in process.stderr:
+            lines.append(line)
+            if kill_after_progress and line.startswith("progress") and not killed["value"]:
+                killed["value"] = True
+                process.kill()  # this Popen's own child: its identity is certain
+
+    def read_output():
+        outputs.append(process.stdout.read())
+    # Both streams on threads, so a CLI that never ends is cut off at TIMEOUT.
+    readers = [threading.Thread(target=read_errors, daemon=True), threading.Thread(target=read_output, daemon=True)]
+    for reader in readers:
+        reader.start()
+    try:
+        process.wait(timeout=timeout)
+        hung = False
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        hung = True
+    for reader in readers:
+        reader.join(5)
+    out = "".join(outputs)
+    stderr = "".join(lines)
+    transfer = next((line.split()[1] for line in lines if line.startswith("transfer ")), None)
+    return {"argv": ["koala"] + argv[1:], "fault": fault, "exit": process.returncode, "stdout": out,
+            "stderr": stderr, "seconds": round(time.time() - started, 2), "hung": hung,
+            "killed": killed["value"], "transferId": transfer}
+
+
+def ledger(transfer_id, timeout=10):
+    """The server's record of the transfer once terminal (or the last view)."""
+    last = {}
+
+    def terminal():
+        nonlocal last
+        last = api("GET", f"/v1/file-transfers/{transfer_id}").get("body") or {}
+        return isinstance(last, dict) and last.get("state") in ("completed", "failed", "cancelled")
+    if transfer_id:
+        wait(terminal, timeout)
+    return last
+
+
+def user_records():
+    """{name: mtime} in the user's own cli-transfers (None if absent)."""
+    if not os.path.isdir(USER_RECORDS):
+        return None
+    return {n: os.lstat(os.path.join(USER_RECORDS, n)).st_mtime for n in sorted(os.listdir(USER_RECORDS))}
+
+
+def transfer_case(index, case, record, control):
+    scenario, point, expect = case["scenario"], case.get("point"), case.get("expect") or {}
+    record["managerBefore"] = manager_pid()
+    user_before = user_records()
+    vm_id, _ = create_vm(record["name"])
+    record["setupVM"] = vm_id
+    record["setupRunning"] = bool(start_vm(vm_id))
+    push = scenario in ("cp-push", "cp-kill-push")
+    kill = scenario.startswith("cp-kill")
+    if push:
+        source = host_source(index, big=kill)
+        guest_path = f"/tmp/push-{index:02d}"
+        record["cp"] = run_cp([source, f"{vm_id}:{guest_path}"], fault=point, kill_after_progress=kill)
+    else:
+        record["guestTree"] = run_exec(vm_id, [BUSYBOX, "sh", "-c", GUEST_TREE + (
+            f" && $b dd if=/dev/zero of=/tmp/pull-src/big bs=1048576 count=256 2>/dev/null" if kill else "")])
+        destination = os.path.join(RUN, f"pull-dest-{index:02d}")
+        arguments = []
+        if expect.get("replace"):
+            os.makedirs(destination, exist_ok=True)
+            with open(os.path.join(destination, "old"), "w") as handle:
+                handle.write("old\n")
+            arguments = ["--replace"]
+        record["before"] = tree_digest(destination)
+        record["cp"] = run_cp(arguments + [f"{vm_id}:/tmp/pull-src", destination], fault=point,
+                              kill_after_progress=kill)
+    transfer_id = record["cp"].get("transferId")
+    # A push whose CLI died ends after the server's grace period (120 s).
+    record["ledger"] = ledger(transfer_id, timeout=200 if kill and push else 15)
+    wait(lambda: not helpers_alive(), 10, step=0.2)
+    record["helpersAfter"] = helpers_alive()
+    if push:
+        record["guest"] = guest_state(vm_id, guest_path)
+        record["guestMatches"] = guest_matches(vm_id, guest_path, source) if record["guest"]["exists"] else False
+        if expect.get("again"):
+            record["again"] = run_cp([source, f"{vm_id}:{guest_path}"])
+            record["againMatches"] = guest_matches(vm_id, guest_path, source)
+    else:
+        record["host"] = host_state(destination, transfer_id)
+        expected = {"a": "file:" + hashlib.sha256(numbers(50000)).hexdigest(), "sub": "dir",
+                    "sub/b": "file:" + hashlib.sha256(numbers(999)).hexdigest()}
+        record["hostMatches"] = {k: v for k, v in (record["host"]["tree"] or {}).items() if k != "big"} == expected
+    record["managerAfterCrash"] = manager_pid()
+    record["userRecordsUnchanged"] = user_records() == user_before
+    record["isolatedRecords"] = os.path.isdir(CLI_RECORDS)
+    record["store"] = store("", [vm_id, control["vm"]])
+    record["processes"] = processes()
+    record["control"] = control_check(control)
+    remove_vm(vm_id)
+    record["ended"] = time.time()
+    return record
+
+
 # --- The scenarios ----------------------------------------------------------
 
 def scenario_request(scenario, name, vm_id, run_id, image=None):
@@ -590,6 +798,8 @@ def run_case(index, case, control):
     set_fault(None, "")
     if scenario == "cli-pull":
         return cli_case(index, point, record, control)
+    if scenario.startswith("cp-"):
+        return transfer_case(index, case, record, control)
     if scenario == "extractor-orphan":
         record["orphan"] = orphan_check()
         record["store"] = store("", [control["vm"]])

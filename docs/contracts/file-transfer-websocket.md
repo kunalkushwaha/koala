@@ -98,9 +98,12 @@ from exactly there; any other offset fails the transfer with
 - A malformed or out-of-order frame fails the transfer durably
   (`TRANSFER_PROTOCOL`, `TRANSFER_OFFSET`, `TRANSFER_CHECKSUM`, …). The error
   is reported on the stream.
-- On a to-guest disconnect, the transfer is kept for a resuming reattach. On
-  a from-guest disconnect, the transfer fails with `TRANSFER_CHANNEL_LOST`;
-  v1 has no from-guest resume.
+- On a to-guest disconnect, the transfer is kept for a resuming reattach. If
+  no stream attaches within 120 s and the transfer is still `streaming`, it
+  fails with `TRANSFER_CHANNEL_LOST` and the guest removes its staging
+  (S04A2B2); a `committing` one settles with the guest. On a from-guest
+  disconnect, the transfer fails with `TRANSFER_CHANNEL_LOST`; v1 has no
+  from-guest resume.
 - The server holds at most one attachment per transfer and 8 transfer streams
   in total, independent of execution streams.
 

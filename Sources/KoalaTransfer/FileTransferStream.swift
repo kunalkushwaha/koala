@@ -206,13 +206,19 @@ final class FromGuestStreamSession: LocalWebSocketSession, @unchecked Sendable {
 /// number of streams per server, independent of execution streams.
 public actor FileTransferStreamAttacher: LocalWebSocketAttaching {
     public static let defaultMaximumStreams = 8
+    /// S04A2B2: twice the CLI's reattach window (60 s).
+    public static let defaultDetachedGrace: Duration = .seconds(120)
 
     private let service: FileTransferService
     private let maximumStreams: Int
+    private let detachedGrace: Duration
     private var active: Set<String> = []
+    /// Attachments per transfer, so a grace check knows whether one came back.
+    private var generations: [String: Int] = [:]
 
-    public init(service: FileTransferService, maximumStreams: Int = defaultMaximumStreams) {
-        self.service = service; self.maximumStreams = maximumStreams
+    public init(service: FileTransferService, maximumStreams: Int = defaultMaximumStreams,
+                detachedGrace: Duration = defaultDetachedGrace) {
+        self.service = service; self.maximumStreams = maximumStreams; self.detachedGrace = detachedGrace
     }
 
     public func attach(_ request: APIRequest) async -> LocalWebSocketAttachResult {
@@ -249,8 +255,14 @@ public actor FileTransferStreamAttacher: LocalWebSocketAttaching {
             switch record.direction {
             case .toGuest:
                 let resume = try await service.openToGuest(id: id, runID: runID)
+                generations[id, default: 0] += 1
+                let generation = generations[id] ?? 0
+                let detached: @Sendable () async -> Void = { [weak self] in
+                    await self?.release(id)
+                    await self?.expireUnlessReattached(id, generation: generation)
+                }
                 return .accepted(ToGuestStreamSession(
-                    service: service, record: record, resume: resume, release: release))
+                    service: service, record: record, resume: resume, release: detached))
             case .fromGuest:
                 try await service.openFromGuest(id: id, runID: runID)
                 return .accepted(FromGuestStreamSession(
@@ -263,6 +275,24 @@ public actor FileTransferStreamAttacher: LocalWebSocketAttaching {
     }
 
     private func release(_ id: String) { active.remove(id) }
+
+    /// S04A2B2: after a to-guest stream detaches, waits the grace period; if
+    /// no stream attached since, the transfer is abandoned (only one still
+    /// `streaming`; a finished one is untouched).
+    private func expireUnlessReattached(_ id: String, generation: Int) {
+        let (service, grace) = (service, detachedGrace)
+        Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard let self, await self.stillDetached(id, generation: generation) else { return }
+            await service.abandonDetached(id: id)
+        }
+    }
+
+    private func stillDetached(_ id: String, generation: Int) -> Bool {
+        guard !active.contains(id), generations[id] == generation else { return false }
+        generations[id] = nil
+        return true
+    }
 
     static func failure(_ status: Int, _ code: String, _ request: APIRequest)
         -> LocalWebSocketAttachResult {
@@ -282,10 +312,12 @@ public struct FileTransferServer: Sendable {
 
     public init(store: StateStore, channels: any TransferChannelOpening,
                 retentionSeconds: TimeInterval = 86_400,
-                maximumStreams: Int = FileTransferStreamAttacher.defaultMaximumStreams) {
+                maximumStreams: Int = FileTransferStreamAttacher.defaultMaximumStreams,
+                detachedGrace: Duration = FileTransferStreamAttacher.defaultDetachedGrace) {
         service = FileTransferService(store: store, channels: channels,
                                       retentionSeconds: retentionSeconds)
-        streams = FileTransferStreamAttacher(service: service, maximumStreams: maximumStreams)
+        streams = FileTransferStreamAttacher(service: service, maximumStreams: maximumStreams,
+                                             detachedGrace: detachedGrace)
         routes = FileTransferRoutes.routes(service: service)
     }
 

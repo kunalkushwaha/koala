@@ -7,7 +7,7 @@ usage:
   koala-runtime key create --key-id ID [--keychain PATH]
   koala-runtime key public --key-id ID [--keychain PATH]
   koala-runtime bundle --runtime-build DIR --version V --key-id ID --output DIR
-                       [--profiles lean|lean,full] [--keychain PATH] [--repo DIR]
+                       [--profiles lean|lean,full] [--lean-control FILE] [--keychain PATH] [--repo DIR]
   koala-runtime verify --release DIR --trust FILE
   koala-runtime import --release DIR --trust FILE --artifact-root DIR --state-root DIR
   koala-runtime publish --release DIR --trust FILE --repository REGISTRY/REPO --tag TAG
@@ -63,7 +63,8 @@ func run() async throws {
         try printJSON([keyID: key.publicKey.rawRepresentation.base64EncodedString()])
     case ("bundle", _):
         let values = try options(arguments.dropFirst(), allowed: [
-            "--runtime-build", "--version", "--key-id", "--output", "--keychain", "--repo", "--profiles"])
+            "--runtime-build", "--version", "--key-id", "--output", "--keychain", "--repo", "--profiles",
+            "--lean-control"])
         let profiles = values["--profiles"] ?? "lean,full"
         guard ["lean", "lean,full"].contains(profiles) else { throw ReleaseError.invalid("--profiles is lean or lean,full") }
         let keyID = try required(values, "--key-id")
@@ -76,7 +77,8 @@ func run() async throws {
             output: URL(fileURLWithPath: try required(values, "--output")),
             leanTranscript: transcripts.appendingPathComponent("lean/transcript.jsonl"),
             fullTranscript: transcripts.appendingPathComponent("full/transcript.jsonl"),
-            includeFull: profiles == "lean,full"), key: key)
+            includeFull: profiles == "lean,full",
+            leanControl: values["--lean-control"].map { URL(fileURLWithPath: $0) }), key: key)
         try printJSON([
             "version": index.version, "keyId": index.keyId,
             "runtimes": index.runtimes.mapValues { ["digest": $0.digest, "family": $0.family] },

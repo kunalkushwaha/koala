@@ -19,10 +19,11 @@ Use it with workloads and on machines you trust.
 - The `koala` CLI, the per-user manager, the network helper, the image
   extractor and the credential broker, for Apple silicon Macs with macOS 26
   or later.
-- The **lean** runtime, which `koala system install` downloads from
-  `@RUNTIME_REFERENCE@` and verifies against the release key below.
-- The **full** profile (systemd and Docker inside the VM) is **not** included
-  in this preview.
+- The **lean** and **full** runtimes, which `koala system install`
+  downloads from `@RUNTIME_REFERENCE@` (about 330 MB, once for each new
+  runtime) and verifies against the release key below. The full runtime is
+  the catalog entry `ubuntu-24.04`: Ubuntu 24.04 with systemd and Docker
+  Engine inside the VM.
 
 ## Install
 

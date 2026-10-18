@@ -73,6 +73,50 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     return (release, [keyID: publicKey.rawRepresentation])
 }
 
+/// R02T: a release made with a given lean control filesystem keeps one lean
+/// digest across bundlings, and its control blob is that file byte for byte.
+/// A fresh control filesystem gives another digest.
+@Test func aGivenLeanControlKeepsTheLeanDigestAcrossBundlings() throws {
+    let root = try temporaryDirectory("lean-control"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let store = try ReleaseKeychain(path: keychain.path)
+    let publicKey = try store.create(keyID: "r02t-test")
+    let key = try store.signingKey(keyID: "r02t-test")
+    let trust = ["r02t-test": publicKey.rawRepresentation]
+    let build = try runtimeBuild(in: root)
+    try write("lean transcript", root.appendingPathComponent("lean.jsonl"))
+    try write("full transcript", root.appendingPathComponent("full.jsonl"))
+    let control = root.appendingPathComponent("published-control.ext4")
+    try write("the published lean control filesystem", control)
+
+    func bundle(_ name: String, control: URL?) throws -> (URL, VerifiedRelease) {
+        let release = root.appendingPathComponent(name)
+        _ = try ReleaseBuilder.build(ReleaseInputs(
+            runtimeBuild: build, version: "0.1.0-test", keyID: "r02t-test", output: release,
+            leanTranscript: root.appendingPathComponent("lean.jsonl"),
+            fullTranscript: root.appendingPathComponent("full.jsonl"),
+            catalogResources: CatalogResources(vcpus: 2, memoryMiB: 1024, diskMiB: 256),
+            leanControl: control), key: key)
+        return (release, try ReleaseVerifier.verify(release, trust: trust))
+    }
+    let (first, a) = try bundle("first", control: control)
+    let (second, b) = try bundle("second", control: control)
+    #expect(a.leanDigest == b.leanDigest)
+    let lean = "bundles/sha256/\(a.leanDigest.dropFirst(7))"
+    #expect(try Data(contentsOf: first.appendingPathComponent("\(lean)/manifest.json"))
+        == Data(contentsOf: second.appendingPathComponent("\(lean)/manifest.json")))
+    let hex = SHA256.hash(data: try Data(contentsOf: control)).map { String(format: "%02x", $0) }.joined()
+    let blob = first.appendingPathComponent("\(lean)/blobs/sha256/\(hex)")
+    #expect(try Data(contentsOf: blob) == Data(contentsOf: control))
+    #expect(a.fullDigest != nil && a.catalogDigest != nil, "the full runtime is still bundled")
+
+    let (_, fresh) = try bundle("fresh", control: nil)
+    #expect(fresh.leanDigest != a.leanDigest)
+    #expect(throws: ReleaseError.self, "a missing control file is refused") {
+        _ = try bundle("missing", control: root.appendingPathComponent("absent.ext4"))
+    }
+}
+
 @Test func releaseKeyIsCreatedOnceAndOnlyInTheKeychain() throws {
     let root = try temporaryDirectory("key"); defer { try? FileManager.default.removeItem(at: root) }
     let keychain = try TestKeychain(root)

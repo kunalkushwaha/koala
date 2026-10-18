@@ -38,12 +38,16 @@ public struct ReleaseInputs {
     public let catalogResources: CatalogResources
     /// `lean` always; `full` adds the full runtime and the catalog entry.
     public let includeFull: Bool
+    /// R02T: an existing lean control filesystem, used as is. A fresh one
+    /// gets a random UUID and the build time, and so a new lean digest; a
+    /// published one keeps the published digest.
+    public let leanControl: URL?
 
     public init(runtimeBuild: URL, version: String, keyID: String, output: URL,
                 leanTranscript: URL, fullTranscript: URL,
                 catalogResources: CatalogResources = ReleaseConstants.catalogResources,
-                includeFull: Bool = true) {
-        self.includeFull = includeFull
+                includeFull: Bool = true, leanControl: URL? = nil) {
+        self.includeFull = includeFull; self.leanControl = leanControl
         self.runtimeBuild = runtimeBuild; self.version = version; self.keyID = keyID
         self.output = output; self.leanTranscript = leanTranscript; self.fullTranscript = fullTranscript
         self.catalogResources = catalogResources
@@ -86,8 +90,16 @@ public enum ReleaseBuilder {
             try ReleaseFiles.directory(output.appendingPathComponent(path))
         }
         let staging = output.appendingPathComponent(".staging")
-        let leanControl = staging.appendingPathComponent("lean-control.ext4")
-        try makeLeanControl(at: leanControl, tools: build.appendingPathComponent("guest-tools"))
+        let leanControl: URL
+        if let given = inputs.leanControl?.standardizedFileURL {
+            guard (try? given.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+                throw ReleaseError.invalid("lean control \(given.path) is not a regular file")
+            }
+            leanControl = given
+        } else {
+            leanControl = staging.appendingPathComponent("lean-control.ext4")
+            try makeLeanControl(at: leanControl, tools: build.appendingPathComponent("guest-tools"))
+        }
 
         let lean = try publishBundle(
             in: output, family: .lean, builder: ReleaseConstants.leanBuilder,

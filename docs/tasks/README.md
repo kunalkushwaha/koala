@@ -283,7 +283,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [R02P](R02P.md) | Publish 0.1.0-preview.8: connects that wait (S01G), the gVisor upgrade (S01F), the Groq fix (D08); a new installed-release check with a preview.7 control (Complete 2026-10-16) | [R02O](R02O.md), [S01F](S01F.md), [S01G](S01G.md), [D08](D08.md) |
 | [R03](R03.md) | Performance and density acceptance | [R02](R02.md), [S04](S04.md) |
 | [R04](R04.md) | v0.1 acceptance and release review | [R03](R03.md), [S03](S03.md) |
-| [R05](R05.md) | Source code for the GPL parts of the published runtimes (kernels, busybox, the locked Ubuntu packages). Before v0.1, by the user's decision (2026-10-18) (Brief) | [R01B](R01B.md), [R02T](R02T.md) |
+| [R05](R05.md) | Source code for the GPL parts of the published runtimes (kernels, busybox, the locked Ubuntu packages). Before v0.1, by the user's decision (2026-10-18). To live in a separate public repository (agreed 2026-10-19); the rest deferred (Brief) | [R01B](R01B.md), [R02T](R02T.md) |
 
 ## Agent track (user, 2026-10-09)
 

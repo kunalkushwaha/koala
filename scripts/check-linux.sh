@@ -17,6 +17,8 @@ MISSING=()
 for i in "${!HEADERS[@]}"; do
   [ -e "/usr/include/${HEADERS[$i]}" ] || MISSING+=("${PACKAGES[$i]}")
 done
+# python3 runs a test stand-in (KoalaNetworkTests' broker, L01B4).
+command -v python3 >/dev/null || MISSING+=(python3)
 if [ "${#MISSING[@]}" -gt 0 ]; then
   [ "$(id -u)" = 0 ] || { echo "check-linux: install ${MISSING[*]}" >&2; exit 1; }
   apt-get update -qq && apt-get install -y -qq "${MISSING[@]}" >/dev/null

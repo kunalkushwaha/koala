@@ -444,3 +444,72 @@ private func spawnShell(_ script: String, inherit: [Int32]) throws -> (result: I
         #expect(isFloatNumber(try #require(object[key] as? NSNumber)), "\(key)")
     }
 }
+
+#if !canImport(Darwin)
+/// Runs `script` with bash (dash cannot redirect to a descriptor above 9)
+/// through `spawnMapped`; returns the result.
+private func spawnMappedShell(
+    _ script: String, map: [(source: Int32, target: Int32)]
+) -> (result: Int32, status: Int32) {
+    let words: [String] = ["/bin/bash", "-c", script]
+    let argv: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [strdup("PATH=/usr/bin:/bin"), nil]
+    defer { for value in argv + envp where value != nil { free(value) } }
+    var pid: pid_t = 0
+    let result = spawnMapped("/bin/bash", argv, envp, map: map, pid: &pid)
+    guard result == 0 else { return (result, -1) }
+    var status: Int32 = 0
+    while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+    return (result, status)
+}
+
+private func contents(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+
+/// L01B4: as posix_spawn's adddup2 with POSIX_SPAWN_CLOEXEC_DEFAULT: the
+/// child has exactly the targets, each the right file, and nothing else.
+@Test func spawnMappedPlacesEachSourceAtItsTarget() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let listing = directory.appendingPathComponent("listing"), three = directory.appendingPathComponent("three")
+    let a = LibC.open(listing.path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+    let b = LibC.open(three.path, O_WRONLY | O_CREAT, 0o600)      // no O_CLOEXEC
+    let leaked = LibC.open(directory.path, O_RDONLY | O_DIRECTORY)  // no O_CLOEXEC, unmapped
+    let null = LibC.open("/dev/null", O_RDWR | O_CLOEXEC)
+    defer { LibC.close(a); LibC.close(b); LibC.close(leaked); LibC.close(null) }
+    let run = spawnMappedShell("ls /proc/$$/fd >&1; printf three >&3",
+                               map: [(null, 0), (a, 1), (null, 2), (b, 3)])
+    #expect(run.result == 0 && run.status == 0)
+    #expect(Set(contents(listing).split(separator: "\n").map(String.init)) == ["0", "1", "2", "3"],
+            "child descriptors: \(contents(listing))")
+    #expect(contents(three) == "three")
+}
+
+/// Two sources that trade places both arrive (a source that is another
+/// pair's target is never overwritten first).
+@Test func spawnMappedSwapsWithoutClobbering() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let first = directory.appendingPathComponent("first"), second = directory.appendingPathComponent("second")
+    // Open two files, then swap their numbers in the child.
+    let x = LibC.open(first.path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+    let y = LibC.open(second.path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+    defer { LibC.close(x); LibC.close(y) }
+    #expect(x >= 3 && y >= 3)
+    let run = spawnMappedShell("printf to-x >&\(y); printf to-y >&\(x)", map: [(x, y), (y, x)])
+    #expect(run.result == 0 && run.status == 0)
+    #expect(contents(first) == "to-x" && contents(second) == "to-y")
+}
+
+@Test func spawnMappedRefusesBadMaps() throws {
+    let null = LibC.open("/dev/null", O_RDWR | O_CLOEXEC)
+    defer { LibC.close(null) }
+    #expect(spawnMappedShell("exit 0", map: [(null, 3), (null, 3)]).result == EINVAL)
+    #expect(spawnMappedShell("exit 0", map: [(null, -1)]).result == EINVAL)
+    #expect(spawnMappedShell("exit 0", map: Array(repeating: (null, 3), count: 65)).result == EINVAL)
+    #expect(spawnMappedShell("exit 0", map: [(-1, 3)]).result == EINVAL)
+    var pid: pid_t = 0
+    let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/nonexistent/koala-net"), nil]
+    defer { free(argv[0]) }
+    #expect(spawnMapped("/nonexistent/koala-net", argv, [nil], map: [(null, 0)], pid: &pid) == ENOENT)
+}
+#endif

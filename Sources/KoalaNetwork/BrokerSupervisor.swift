@@ -1,8 +1,10 @@
-import Darwin
 import Foundation
 import KoalaBroker
 import KoalaCore
+import KoalaSystem
+#if canImport(Darwin)
 import KoalaSandboxSupport
+#endif
 
 // B01A2b: the manager's side of koala-broker. One App-Sandboxed broker per
 // manager, started on first use. The manager keeps the broker end of every
@@ -62,9 +64,14 @@ public enum BrokerConfinement {
     ]
 
     @Sendable public static func verify(pid: pid_t) throws {
+        #if canImport(Darwin)
         let signing = try NetworkHelperConfinement.signing(pid: pid)
         try check(identifier: signing.identifier, entitlements: signing.entitlements,
                   sandboxed: koala_sandbox_is_sandboxed(pid) == 1)
+        #else
+        // L01B4: no confinement check on Linux yet (L04): the broker is refused.
+        throw refused(NetworkHelperConfinement.unavailableReason)
+        #endif
     }
 
     static func check(identifier observed: String?, entitlements: [String: Any], sandboxed: Bool) throws {
@@ -93,6 +100,16 @@ public actor BrokerSupervisor {
     }
 
     public nonisolated let configuration: BrokerHostConfiguration
+    /// The broker channel's socket type, as koala-net expects it
+    /// (`contract.BrokerChannelSocketType`): a Linux datagram pair never
+    /// reports the peer's close to a blocked read (L01A amendment 3).
+    static let channelSocketType: Int32 = {
+        #if canImport(Darwin)
+        LibC.datagramSocket
+        #else
+        LibC.sequencedPacketSocket
+        #endif
+    }()
     private let verify: @Sendable (pid_t) throws -> Void
     private var pid: pid_t = 0
     private var control: Int32 = -1
@@ -131,13 +148,15 @@ public actor BrokerSupervisor {
         try ensureRunning()
         deliverFault()
         var pair: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0 else {
+        guard socketpair(AF_UNIX, Self.channelSocketType, 0, &pair) == 0 else {
             throw BrokerHostError.unavailable("channel socketpair (\(errno))")
         }
         for descriptor in pair {
             _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+            #if canImport(Darwin)
             var one: Int32 = 1
             setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #endif
         }
         let grantObjects: [[String: Any]] = grants.map { grant in
             var object: [String: Any] = ["name": grant.name, "policy": grant.policy]
@@ -281,7 +300,7 @@ public actor BrokerSupervisor {
         if pid > 0 {
             var status: Int32 = 0
             for _ in 0..<40 where waitpid(pid, &status, WNOHANG) == 0 { usleep(50_000) }
-            if waitpid(pid, &status, WNOHANG) == 0 { _ = Darwin.kill(pid, SIGKILL); _ = waitpid(pid, &status, 0) }
+            if waitpid(pid, &status, WNOHANG) == 0 { _ = kill(pid, SIGKILL); _ = waitpid(pid, &status, 0) }
             pid = 0
         }
     }
@@ -328,7 +347,7 @@ public actor BrokerSupervisor {
         if pid > 0, !reaped {
             var status: Int32 = 0
             if waitpid(pid, &status, WNOHANG) == 0 {
-                _ = Darwin.kill(pid, SIGKILL)
+                _ = kill(pid, SIGKILL)
                 while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
             }
         }
@@ -348,10 +367,12 @@ public actor BrokerSupervisor {
             atPath: (configuration.audit as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         var pair: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw BrokerHostError.unavailable("control socketpair") }
+        guard socketpair(AF_UNIX, LibC.streamSocket, 0, &pair) == 0 else { throw BrokerHostError.unavailable("control socketpair") }
         pair.forEach { _ = fcntl($0, F_SETFD, FD_CLOEXEC) }
+        #if canImport(Darwin)
         var noPipe: Int32 = 1
         setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
+        #endif  // L01B4: Linux sends pass MSG_NOSIGNAL (writeNoSignal)
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -366,15 +387,18 @@ public actor BrokerSupervisor {
             close(pair[0])
             throw BrokerHostError.unavailable("open broker files (\(errno))")
         }
+        let map: [(source: Int32, target: Int32)] = [(null, 0), (null, 1), (stderr, 2), (pair[1], 3), (audit, 4)]
+        #if canImport(Darwin)
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
         posix_spawn_file_actions_init(&actions)
         posix_spawnattr_init(&attributes)
         defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
-        for (source, target) in [(null, Int32(0)), (null, 1), (stderr, 2), (pair[1], 3), (audit, 4)] {
+        for (source, target) in map {
             posix_spawn_file_actions_adddup2(&actions, source, target)
         }
+        #endif
         let arguments = [helper, "--audit-fd", "4"]
         var argv = arguments.map { strdup($0) as UnsafeMutablePointer<CChar>? }; argv.append(nil)
         defer { argv.compactMap { $0 }.forEach { free($0) } }
@@ -383,7 +407,12 @@ public actor BrokerSupervisor {
         var envp: [UnsafeMutablePointer<CChar>?] = [strdup("HOME=" + home), nil]
         defer { envp.compactMap { $0 }.forEach { free($0) } }
         var child: pid_t = 0
+        #if canImport(Darwin)
         let result = posix_spawn(&child, helper, &actions, &attributes, &argv, &envp)
+        #else
+        // L01B4: the same descriptor map, with every other descriptor closed.
+        let result = spawnMapped(helper, argv, envp, map: map, pid: &child)
+        #endif
         guard result == 0 else {
             close(pair[0])
             throw BrokerHostError.unavailable("posix_spawn koala-broker (\(result))")

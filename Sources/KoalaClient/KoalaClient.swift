@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 @preconcurrency import NIOCore
 @preconcurrency import NIOHTTP1
@@ -8,13 +8,11 @@ import Foundation
 // parsing and rendering stay in the CLI; this is the SDK boundary.
 
 public enum KoalaPaths {
-    /// `<DARWIN_USER_TEMP_DIR>/koala/manager.sock`: a short, user-private
-    /// runtime path (docs/design.md). The manager listens here.
+    /// `<DARWIN_USER_TEMP_DIR>/koala/manager.sock` (on Linux
+    /// `$XDG_RUNTIME_DIR/koala/manager.sock`): a short, user-private runtime
+    /// path (docs/design.md, docs/linux-host.md). The manager listens here.
     public static var defaultSocket: URL {
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
-        let base = length > 0 && length <= buffer.count
-            ? String(cString: buffer) : NSTemporaryDirectory()
+        let base = userRuntimeDirectory() ?? NSTemporaryDirectory()
         return URL(fileURLWithPath: base, isDirectory: true)
             .appendingPathComponent("koala", isDirectory: true)
             .appendingPathComponent("manager.sock")

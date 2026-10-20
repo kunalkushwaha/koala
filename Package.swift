@@ -206,7 +206,8 @@ let package = Package(
         .target(
             name: "KoalaStorage",
             dependencies: [
-                "KoalaAPI", "KoalaCore",
+                "KoalaAPI", "KoalaCore", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ]
@@ -267,6 +268,8 @@ let package = Package(
         .target(
             name: "KoalaClient",
             dependencies: [
+                "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
@@ -518,7 +521,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaClientTests",
-            dependencies: ["KoalaClient", "KoalaAPI", "KoalaConfiguration"]
+            dependencies: ["KoalaSystem", "KoalaClient", "KoalaAPI", "KoalaConfiguration"]
         ),
         .testTarget(
             name: "KoalaAPITests",
@@ -553,7 +556,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaStorageTests",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaStorage"]
+            dependencies: ["KoalaSystem", "KoalaAPI", "KoalaCore", "KoalaStorage", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaNetworkTests",
@@ -572,7 +575,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaResourcesTests",
-            dependencies: ["KoalaCore", "KoalaResources"]
+            dependencies: ["KoalaSystem", "KoalaCore", "KoalaResources"]
         ),
         .testTarget(
             name: "KoalaLifecycleStateTests",
@@ -623,7 +626,22 @@ let linuxPortedTargets: Set<String> = [
     "KoalaRuntimeBundle", "KoalaRuntimeBundleTests",
     "KoalaRuntimeUpdate", "KoalaRuntimeUpdateTests",
     "KoalaTransferHost",
+    // L01B1
+    "KoalaStorage", "KoalaStorageTests",
+    "KoalaResources", "KoalaResourcesTests",
+    "KoalaSecrets",
+    "KoalaClient", "KoalaClientTests",
 ]
+// L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
+// samplers) do not exist on Linux; their Linux adapters are L06.
+let linuxExcludedSources: [String: [String]] = [
+    "KoalaResources": ["DarwinResourceSampler.swift", "MemoryPressureMonitor.swift"],
+    "KoalaSecrets": ["KeychainNamedSecretStore.swift"],
+    "KoalaClient": ["KoalaServiceController.swift"],
+]
+for target in package.targets {
+    target.exclude += linuxExcludedSources[target.name] ?? []
+}
 package.targets.append(
     .systemLibrary(
         name: "SQLite3", path: "Sources/SQLite3Linux", pkgConfig: "sqlite3",

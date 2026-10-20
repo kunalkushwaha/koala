@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 /// W09A3: reads a registry password or secret value from stdin or from a
@@ -22,7 +22,7 @@ public enum SecretInput {
         var chunk = [UInt8](repeating: 0, count: 4096)
         defer { wipe(&chunk) }
         while true {
-            let count = chunk.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let count = chunk.withUnsafeMutableBytes { LibC.read(descriptor, $0.baseAddress, $0.count) }
             if count < 0 {
                 if errno == EINTR { continue }
                 wipe(&value)
@@ -60,9 +60,9 @@ public enum SecretInput {
         guard tcsetattr(tty, TCSAFLUSH, &quiet) == 0 else { throw Failure.noTerminal }
         defer {
             _ = tcsetattr(tty, TCSAFLUSH, &saved)
-            _ = "\n".withCString { Darwin.write(tty, $0, 1) }
+            _ = "\n".withCString { LibC.write(tty, $0, 1) }
         }
-        _ = text.withCString { Darwin.write(tty, $0, strlen($0)) }
+        _ = text.withCString { LibC.write(tty, $0, strlen($0)) }
         var value = [UInt8]()
         value.reserveCapacity(maximumBytes)
         var byte: UInt8 = 0
@@ -72,7 +72,7 @@ public enum SecretInput {
             if cancelled() { wipe(&value); throw Failure.interrupted }
             if ready < 0 && errno == EINTR { continue }
             if ready <= 0 { continue }
-            let count = Darwin.read(tty, &byte, 1)
+            let count = LibC.read(tty, &byte, 1)
             if count < 0 && errno == EINTR { continue }
             if count <= 0 || byte == 0x0a { break }
             guard value.count < maximumBytes else { wipe(&value); byte = 0; throw Failure.tooLarge }
@@ -86,7 +86,7 @@ public enum SecretInput {
     /// Overwrites the bytes before releasing them.
     public static func wipe(_ value: inout [UInt8]) {
         value.withUnsafeMutableBytes { buffer in
-            if let base = buffer.baseAddress { _ = memset_s(base, buffer.count, 0, buffer.count) }
+            if let base = buffer.baseAddress { secureZero(base, buffer.count) }
         }
         value.removeAll()
     }

@@ -1,5 +1,5 @@
 import ContainerizationEXT4
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 import SystemPackage
@@ -84,7 +84,7 @@ enum DiskFilesystem {
             throw StorageError.identityMismatch("logical capacity")
         }
         return DiskFileMetrics(
-            fileIdentity: identity(fileInfo), filesystemUUID: try filesystemUUID(url),
+            fileIdentity: try identity(fileInfo, descriptor: descriptor), filesystemUUID: try filesystemUUID(url),
             logicalBytes: logical, allocatedBytes: Int64(fileInfo.st_blocks) * 512)
     }
 
@@ -110,7 +110,7 @@ enum DiskFilesystem {
         var value = stat()
         guard fstat(descriptor, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
               value.st_uid == geteuid(), Int64(value.st_size) == disk.capacityBytes,
-              identity(value) == disk.fileIdentity else {
+              (try? identity(value, descriptor: descriptor)) == disk.fileIdentity else {
             close(descriptor); throw StorageError.identityMismatch(disk.id)
         }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
@@ -159,8 +159,14 @@ enum DiskFilesystem {
         return true
     }
 
-    static func identity(_ value: stat) -> String {
-        "v1:\(value.st_dev):\(value.st_ino):\(value.st_birthtimespec.tv_sec):\(value.st_birthtimespec.tv_nsec)"
+    /// L01B1: on Linux the birth time comes from `statx`; a file system that
+    /// does not record one is refused rather than identified by device and
+    /// inode alone, because Linux reuses inode numbers at once.
+    static func identity(_ value: stat, descriptor: Int32) throws -> String {
+        guard let born = birthTime(descriptor, value) else {
+            throw StorageError.unsupportedFilesystem("file birth time")
+        }
+        return "v1:\(value.st_dev):\(value.st_ino):\(born.seconds):\(born.nanoseconds)"
     }
 
     static func mapped(_ error: Error, _ operation: String) -> StorageError {

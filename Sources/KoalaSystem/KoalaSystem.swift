@@ -47,6 +47,14 @@ public enum LibC {
     }
 
     public static func exit(_ status: Int32) -> Never { hostExit(status) }
+
+    public static func socket(_ domain: Int32, _ type: Int32, _ protocolNumber: Int32) -> Int32 {
+        hostSocket(domain, type, protocolNumber)
+    }
+
+    public static func symlink(_ target: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>) -> Int32 {
+        hostSymlink(target, path)
+    }
 }
 
 /// The peer's credentials on a connected Unix socket, as at connect time:
@@ -126,6 +134,143 @@ public func replacementStamp(_ status: stat) -> Int64? {
     #endif
 }
 
+/// Renames a path, failing with `EEXIST` if the destination exists
+/// (`RENAME_EXCL` on Darwin, `RENAME_NOREPLACE` on Linux). Returns 0, or -1
+/// with errno set.
+public func renameNoReplace(_ source: String, _ destination: String) -> Int32 {
+    koala_rename_no_replace(source, destination)
+}
+
+/// Creates `destination` as a copy-on-write clone of `source`: `clonefile` on
+/// Darwin, `FICLONE` on Linux (destination created exclusively, mode 0600).
+/// A file system that cannot clone fails with `ENOTSUP` or `EXDEV` and leaves
+/// no destination. Returns 0, or -1 with errno set (L01B1).
+public func cloneFile(_ source: String, _ destination: String) -> Int32 {
+    #if canImport(Darwin)
+    clonefile(source, destination, 0)
+    #else
+    let input = open(source, O_RDONLY | O_CLOEXEC)
+    guard input >= 0 else { return -1 }
+    let result = inDirectory(of: destination) { koala_clone_at(input, $0, $1) }
+    return closeKeepingErrno(input, result)
+    #endif
+}
+
+/// Creates `name` in the open `directory` as a clone of the open `source`
+/// (`fclonefileat` on Darwin). Same results as `cloneFile(_:_:)`.
+public func cloneFile(_ source: Int32, intoDirectory directory: Int32, named name: String) -> Int32 {
+    #if canImport(Darwin)
+    fclonefileat(source, directory, name, 0)
+    #else
+    koala_clone_at(source, directory, name)
+    #endif
+}
+
+/// Copies `source` to `destination`, keeping holes: `copyfile` with
+/// `COPYFILE_ALL | COPYFILE_DATA_SPARSE` on Darwin. On Linux the destination
+/// is created exclusively with mode 0600 and removed again on any failure.
+/// Returns 0, or -1 with errno set (L01B1).
+public func sparseCopy(_ source: String, _ destination: String) -> Int32 {
+    #if canImport(Darwin)
+    copyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL | COPYFILE_DATA_SPARSE))
+    #else
+    let input = open(source, O_RDONLY | O_CLOEXEC)
+    guard input >= 0 else { return -1 }
+    let output = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard output >= 0 else { return closeKeepingErrno(input, -1) }
+    let result = closeKeepingErrno(output, koala_sparse_copy(input, output))
+    if result != 0 {
+        let failure = errno
+        unlink(destination)
+        errno = failure
+    }
+    return closeKeepingErrno(input, result)
+    #endif
+}
+
+/// Copies the open `input` into the open, empty `output`, keeping holes
+/// (`fcopyfile` on Darwin). Returns 0, or -1 with errno set; the caller owns
+/// and removes `output` (L01B1).
+public func sparseCopy(_ input: Int32, _ output: Int32) -> Int32 {
+    #if canImport(Darwin)
+    fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_ALL | COPYFILE_DATA_SPARSE))
+    #else
+    koala_sparse_copy(input, output)
+    #endif
+}
+
+/// The birth time of the open file `descriptor`, whose `fstat` is `status`:
+/// `st_birthtimespec` on Darwin, `statx` on Linux. Nil when the file system
+/// does not record one, or on error (L01B1).
+public func birthTime(_ descriptor: Int32, _ status: stat) -> (seconds: Int, nanoseconds: Int)? {
+    #if canImport(Darwin)
+    (Int(status.st_birthtimespec.tv_sec), Int(status.st_birthtimespec.tv_nsec))
+    #else
+    var seconds: Int64 = 0
+    var nanoseconds = 0
+    guard koala_birth_time(descriptor, &seconds, &nanoseconds) == 0 else { return nil }
+    return (Int(seconds), nanoseconds)
+    #endif
+}
+
+/// A file's modification time (L01B1).
+public func modificationTime(_ status: stat) -> (seconds: Int, nanoseconds: Int) {
+    #if canImport(Darwin)
+    (Int(status.st_mtimespec.tv_sec), Int(status.st_mtimespec.tv_nsec))
+    #else
+    (Int(status.st_mtim.tv_sec), Int(status.st_mtim.tv_nsec))
+    #endif
+}
+
+#if !canImport(Darwin)
+/// Closes `descriptor` and returns `result`, leaving errno as it was, since
+/// callers decide on a fallback from errno.
+private func closeKeepingErrno(_ descriptor: Int32, _ result: Int32) -> Int32 {
+    let saved = errno
+    close(descriptor)
+    errno = saved
+    return result
+}
+
+/// Runs `body` with the open parent directory of `path` and its last
+/// component; -1 with errno set if the directory cannot be opened.
+private func inDirectory(of path: String, _ body: (Int32, String) -> Int32) -> Int32 {
+    let url = URL(fileURLWithPath: path)
+    let directory = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard directory >= 0 else { return -1 }
+    let result = body(directory, url.lastPathComponent)
+    let failure = errno
+    close(directory)
+    errno = failure
+    return result
+}
+#endif
+
+/// Overwrites `count` bytes at `buffer` with zeros in a way the compiler
+/// cannot remove: `memset_s` on Darwin, `explicit_bzero` on Linux (L01B1).
+public func secureZero(_ buffer: UnsafeMutableRawPointer, _ count: Int) {
+    #if canImport(Darwin)
+    _ = memset_s(buffer, count, 0, count)
+    #else
+    koala_secure_zero(buffer, count)
+    #endif
+}
+
+/// The user's private directory for runtime files such as sockets:
+/// `confstr(_CS_DARWIN_USER_TEMP_DIR)` on Darwin, `$XDG_RUNTIME_DIR` on Linux
+/// (docs/linux-host.md). Nil when the host provides none (L01B1).
+public func userRuntimeDirectory() -> String? {
+    #if canImport(Darwin)
+    var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+    return length > 0 && length <= buffer.count ? String(cString: buffer) : nil
+    #else
+    guard let value = ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"],
+          value.hasPrefix("/") else { return nil }
+    return value
+    #endif
+}
+
 /// Whole seconds of a file's modification time.
 public func modificationSeconds(_ status: stat) -> Int {
     #if canImport(Darwin)
@@ -163,3 +308,9 @@ private func hostConnect(
     connect(descriptor, address, length)
 }
 private func hostExit(_ status: Int32) -> Never { _exit(status) }
+private func hostSocket(_ domain: Int32, _ type: Int32, _ protocolNumber: Int32) -> Int32 {
+    socket(domain, type, protocolNumber)
+}
+private func hostSymlink(_ target: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>) -> Int32 {
+    symlink(target, path)
+}

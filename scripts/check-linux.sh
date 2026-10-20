@@ -8,9 +8,17 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 BUILD="${KOALA_LINUX_BUILD:-$ROOT/.build-linux}"
 [ "$(uname -s)" = Linux ] || { echo "check-linux: requires Linux" >&2; exit 1; }
 
-if [ ! -e /usr/include/sqlite3.h ]; then
-  [ "$(id -u)" = 0 ] || { echo "check-linux: install libsqlite3-dev" >&2; exit 1; }
-  apt-get update -qq && apt-get install -y -qq libsqlite3-dev >/dev/null
+# libsqlite3-dev for KoalaCore; the others for containerization's
+# ContainerizationArchive (L01B1), as its own Linux CI installs them.
+PACKAGES=(libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev)
+HEADERS=(sqlite3.h archive.h bzlib.h lzma.h openssl/ssl.h)
+MISSING=()
+for i in "${!HEADERS[@]}"; do
+  [ -e "/usr/include/${HEADERS[$i]}" ] || MISSING+=("${PACKAGES[$i]}")
+done
+if [ "${#MISSING[@]}" -gt 0 ]; then
+  [ "$(id -u)" = 0 ] || { echo "check-linux: install ${MISSING[*]}" >&2; exit 1; }
+  apt-get update -qq && apt-get install -y -qq "${MISSING[@]}" >/dev/null
 fi
 
 cd "$ROOT"

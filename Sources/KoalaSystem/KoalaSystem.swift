@@ -70,7 +70,7 @@ public func descriptorPath(_ descriptor: Int32) -> String? {
     let length = readlink("/proc/self/fd/\(descriptor)", &buffer, buffer.count - 1)
     guard length > 0, length < buffer.count - 1 else { return nil }
     buffer[length] = 0
-    let path = String(cString: buffer)
+    let path = buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
     return path.hasPrefix("/") ? path : nil
     #endif
 }

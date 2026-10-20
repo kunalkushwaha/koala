@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @_spi(Testing) @testable import KoalaWorker
@@ -293,6 +293,8 @@ private actor AbsentBackend: VirtualMachineBackend {
     #expect(await worker.observation().helperStatus == .stopped)
 }
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func backendRejectsDuplicateDiskRolesBeforeVZConstruction() async throws {
     let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
     let duplicate = WorkerLaunchPlan(
@@ -308,7 +310,10 @@ private actor AbsentBackend: VirtualMachineBackend {
             plan: duplicate, serialOutput: pipe.fileHandleForWriting, network: nil)
     }
 }
+#endif
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func productionExecutionMappingIsStructuredBoundedAndSignalSafe() throws {
     let observed = "2027-01-01T00:00:01.000Z"
     let id = "11111111-1111-4111-8111-111111111111"
@@ -361,7 +366,10 @@ private actor AbsentBackend: VirtualMachineBackend {
     #expect(terminal.terminal && terminal.stderr == nil)
     #expect(terminal.arguments[5] == "1" && terminal.arguments[6] == id)
 }
+#endif
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func backendRejectsAliasedOrIncompleteControlFilesystemBeforeVZ() async throws {
     let root = try temporary("control-root")
     let directory = root.deletingLastPathComponent()
@@ -401,7 +409,10 @@ private actor AbsentBackend: VirtualMachineBackend {
             plan: incomplete, serialOutput: pipe.fileHandleForWriting, network: nil)
     }
 }
+#endif
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func backendRejectsFileIdentityReplacementBeforeVZConstruction() async throws {
     let kernel = try temporary("identity-kernel")
     let initial = kernel.deletingLastPathComponent().appendingPathComponent("identity-init")
@@ -433,6 +444,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         Issue.record("identity replacement returned the wrong error: \(error)")
     }
 }
+#endif
 
 @Test func volumeLaunchPlanVersionAndPreflightRejectReservedOverlapAndAliases() async throws {
     let directory = try temporary("volume-plan").deletingLastPathComponent()
@@ -472,6 +484,8 @@ private actor AbsentBackend: VirtualMachineBackend {
         WorkerLaunchPlan.self, from: JSONEncoder().encode(versioned)) == versioned)
     #expect(plan().schemaVersion == 2 && plan().volumeFilesystems == nil)
 
+    // L01C1: the preflight below is the VZ backend's (macOS-only; Linux: L07).
+    #if canImport(Virtualization)
     let pipe = Pipe()
     for invalid in [
         try launch([volume(first, "/run/koala-control/cache")]),
@@ -486,15 +500,21 @@ private actor AbsentBackend: VirtualMachineBackend {
                 plan: invalid, serialOutput: pipe.fileHandleForWriting, network: nil)
         }
     }
+    #endif
 }
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func volumeMountDestinationReachesRequestedWorkloadRoot() {
     #expect(ContainerizationVZBackend.volumeMountDestination(
         profile: .lean, destination: "/data") == "/data")
     #expect(ContainerizationVZBackend.volumeMountDestination(
         profile: .full, destination: "/data") == "/host/data")
 }
+#endif
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func secretEnvironmentReachesTheHelperEnvironmentNeverArgv() throws {
     let id = "22222222-2222-4222-8222-222222222222"
     let spec = WorkerExecutionSpec(argv: ["/bin/true"], environment: ["A": "plain"])
@@ -516,6 +536,8 @@ private actor AbsentBackend: VirtualMachineBackend {
 // run that answered the manager's 500 ms status polls for about an hour
 // refused every later request, including stop. Nonces now carry their issue
 // time and are remembered only within the replay window.
+#endif
+
 private final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var value = Date(timeIntervalSince1970: 1_800_000_000)
@@ -575,7 +597,7 @@ private final class TestClock: @unchecked Sendable {
             proof: proof ?? client.proof(operation: operation, nonce: nonce)))
     }
     var datagram: [Int32] = [0, 0], stream: [Int32] = [0, 0]
-    #expect(socketpair(AF_UNIX, SOCK_DGRAM, 0, &datagram) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, &stream) == 0)
+    #expect(socketpair(AF_UNIX, LibC.datagramSocket, 0, &datagram) == 0 && socketpair(AF_UNIX, LibC.streamSocket, 0, &stream) == 0)
     defer { (datagram + stream).forEach { close($0) } }
     // Any other operation with a descriptor is refused.
     await #expect(throws: WorkerError.authenticationFailed) {
@@ -602,3 +624,38 @@ private final class TestClock: @unchecked Sendable {
     }
     _ = await worker.stop(force: true)
 }
+
+// MARK: L01C1: the control socket's owner check, and Linux's missing backend
+
+/// Only a peer with the expected UID is accepted (getpeereid on Darwin,
+/// SO_PEERCRED on Linux).
+@Test func controlSocketAcceptsOnlyTheOwnersUID() async throws {
+    let path = try temporary("owner.sock")
+    defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+    let listener = try WorkerControlServer.makeOwnerOnlyListener(at: path)
+    defer { LibC.close(listener) }
+    let owner = try WorkerControlServer.connect(to: path)
+    let accepted = try await WorkerControlServer.acceptOwner(listener: listener, expectedUID: geteuid())
+    LibC.close(accepted); LibC.close(owner)
+    let stranger = try WorkerControlServer.connect(to: path)
+    defer { LibC.close(stranger) }
+    await #expect(throws: WorkerError.authenticationFailed) {
+        _ = try await WorkerControlServer.acceptOwner(listener: listener, expectedUID: geteuid() &+ 1)
+    }
+}
+
+#if !canImport(Virtualization)
+/// On Linux there is no VM backend until L07: every operation refuses with
+/// one line, and a worker built with the default backend cannot boot.
+@Test func linuxDefaultBackendRefusesEveryOperation() async throws {
+    let backend = defaultVirtualMachineBackend()
+    #expect(backend is UnavailableVirtualMachineBackend)
+    let refusal = WorkerError.backend("no virtual machine backend on this host yet")
+    let null = FileHandle.nullDevice
+    await #expect(throws: refusal) { try await backend.boot(plan: plan(), serialOutput: null, network: nil) }
+    await #expect(throws: refusal) { try await backend.verifyReadiness(profile: .lean, timeoutSeconds: 1) }
+    await #expect(throws: refusal) { try await backend.gracefulStop(profile: .lean, timeoutSeconds: 1) }
+    await #expect(throws: refusal) { try await backend.forceStop() }
+    await #expect(throws: refusal) { _ = try await backend.observedState() }
+}
+#endif

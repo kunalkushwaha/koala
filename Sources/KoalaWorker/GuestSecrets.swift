@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -57,7 +57,7 @@ public final class GuestSecretMaterial: @unchecked Sendable, CustomStringConvert
         lock.withLock {
             for value in values {
                 if let base = value.baseAddress {
-                    memset_s(base, value.count, 0, value.count)
+                    secureZero(base, value.count)
                     _ = munlock(base, max(value.count, 1))
                 }
                 value.deallocate()
@@ -201,7 +201,7 @@ public enum GuestSecretBundleCodec {
     /// Overwrites a buffer that held secret bytes.
     public static func zero(_ buffer: inout [UInt8]) {
         buffer.withUnsafeMutableBytes { raw in
-            if let base = raw.baseAddress { memset_s(base, raw.count, 0, raw.count) }
+            if let base = raw.baseAddress { secureZero(base, raw.count) }
         }
     }
 
@@ -273,7 +273,7 @@ public enum GuestSecretInput {
             if ready < 0, errno == EINTR { continue }
             guard ready >= 0 else { throw GuestSecretBundleError.invalid("poll") }
             if ready == 0 { continue }
-            let count = chunk.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let count = chunk.withUnsafeMutableBytes { LibC.read(descriptor, $0.baseAddress, $0.count) }
             if count < 0, errno == EINTR || errno == EAGAIN { continue }
             guard count >= 0 else { throw GuestSecretBundleError.invalid("read") }
             if count == 0 { break }

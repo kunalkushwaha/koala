@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import KoalaWorker
@@ -19,15 +19,14 @@ private func attachResponse() throws -> WorkerStreamAttachResponse {
 /// answers the first command with `frames` and never acknowledges it.
 private func floodedPoll(_ frames: [Data]) async throws -> String {
     var pair: [Int32] = [-1, -1]
-    #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
-    var on: Int32 = 1
-    _ = setsockopt(pair[1], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    #expect(socketpair(AF_UNIX, LibC.streamSocket, 0, &pair) == 0)
+    _ = setNoSigPipe(pair[1])
     let worker = pair[1]
     let session = UnixWorkerStreamSession(descriptor: pair[0], response: try attachResponse())
     let thread = Thread {
         _ = try? WorkerControlServer.readFrame(worker)
         for frame in frames { if (try? WorkerControlServer.writeFrame(frame, to: worker)) == nil { break } }
-        Darwin.close(worker)
+        LibC.close(worker)
     }
     thread.start()
     do { _ = try await session.poll(); return "no error" } catch { return "\(error)" }

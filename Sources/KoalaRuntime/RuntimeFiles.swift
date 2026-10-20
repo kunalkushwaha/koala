@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 enum RuntimeFiles {
@@ -169,7 +169,7 @@ enum RuntimeFiles {
             guard let base = bytes.baseAddress else { return }
             var offset = 0
             while offset < bytes.count {
-                let count = Darwin.write(
+                let count = LibC.write(
                     descriptor, base.advanced(by: offset), bytes.count - offset)
                 if count < 0 {
                     if errno == EINTR { continue }

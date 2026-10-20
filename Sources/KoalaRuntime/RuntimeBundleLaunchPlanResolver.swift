@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaManager
@@ -296,8 +296,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         guard fstat(descriptor, &after) == 0,
               before.st_dev == after.st_dev, before.st_ino == after.st_ino,
               before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              modificationTime(before) == modificationTime(after),
               "sha256:" + hash.finalize().map({ String(format: "%02x", $0) }).joined()
                 == artifact.digest else {
             throw RuntimeProcessError.invalidConfiguration("prepared image changed")
@@ -362,7 +361,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     ) throws -> (path: String, identity: WorkerFileIdentity) {
         try ensureScratchDirectory(directory)
         let destination = directory.appendingPathComponent("runtime-root.ext4")
-        guard clonefile(artifact.url.path, destination.path, 0) == 0,
+        guard cloneFile(artifact.url.path, destination.path) == 0,
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)
@@ -394,7 +393,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     ) throws -> URL {
         try ensureScratchDirectory(directory)
         let destination = directory.appendingPathComponent("control-writable.ext4")
-        guard clonefile(template.url.path, destination.path, 0) == 0,
+        guard cloneFile(template.url.path, destination.path) == 0,
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)
@@ -411,7 +410,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             throw RuntimeProcessError.unsafeRuntimePath("workload scratch directory")
         }
         let destination = directory.appendingPathComponent("workload-root.ext4")
-        guard clonefile(source, destination.path, 0) == 0,
+        guard cloneFile(source, destination.path) == 0,
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)

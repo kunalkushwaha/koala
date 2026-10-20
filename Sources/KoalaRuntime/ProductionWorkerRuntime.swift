@@ -1,9 +1,11 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaManager
 import KoalaWorker
+#if canImport(Security)
 import Security
+#endif
 
 public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     private let configuration: ProductionWorkerRuntimeConfiguration
@@ -14,8 +16,8 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     public init(
         configuration: ProductionWorkerRuntimeConfiguration,
         resolver: any WorkerLaunchPlanResolving,
-        verifier: any WorkerExecutableVerifying = SecurityWorkerExecutableVerifier(),
-        identityReader: any WorkerProcessIdentityReading = DarwinWorkerProcessIdentityReader()
+        verifier: any WorkerExecutableVerifying = defaultWorkerExecutableVerifier(),
+        identityReader: any WorkerProcessIdentityReading = defaultWorkerProcessIdentityReader()
     ) throws {
         guard configuration.runtimeRoot.path.hasPrefix("/"),
               configuration.executable.path.hasPrefix("/"),
@@ -92,7 +94,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 sources.append(ends[0]); secretWrite = ends[1]
                 guard fcntl(ends[0], F_SETFD, FD_CLOEXEC) == 0,
                       fcntl(ends[1], F_SETFD, FD_CLOEXEC) == 0,
-                      fcntl(ends[1], F_SETNOSIGPIPE, 1) == 0 else {
+                      Self.setPipeNoSigPipe(ends[1]) else {
                     throw RuntimeProcessError.process("configure secret pipe")
                 }
                 secretRead = ends[0]
@@ -120,10 +122,15 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             var planData = try encoder.encode(plan); planData.append(0x0a)
             var bootstrapData = try encoder.encode(bootstrap); bootstrapData.append(0x0a)
             var secret = Data(count: 32)
+            #if canImport(Security)
             let randomStatus = secret.withUnsafeMutableBytes {
                 SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
             }
-            guard randomStatus == errSecSuccess else {
+            let random = randomStatus == errSecSuccess
+            #else
+            let random = secret.withUnsafeMutableBytes { secureRandom($0) }
+            #endif
+            guard random else {
                 throw RuntimeProcessError.process("secure random unavailable")
             }
             try RuntimeFiles.writeNew(planData, to: layout.plan)
@@ -314,10 +321,25 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
 
     static let sandboxExec = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
 
-    private static func spawn(
+    /// Darwin: `F_SETNOSIGPIPE` on the secret pipe's write end. Linux has no
+    /// per-pipe form; every Koala executable ignores `SIGPIPE` there (L01C4).
+    private static func setPipeNoSigPipe(_ descriptor: Int32) -> Bool {
+        #if canImport(Darwin)
+        fcntl(descriptor, F_SETNOSIGPIPE, 1) == 0
+        #else
+        true
+        #endif
+    }
+
+    static func spawn(
         executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
         temporaryDirectory: URL, extraEnvironment: [String] = []
     ) throws -> Int32 {
+        #if !canImport(Darwin)
+        // L01C2: no worker confinement on Linux yet (L04): nothing is spawned,
+        // and the run is definitely not started, as after a failed spawn.
+        throw RuntimeProcessError.process(workerConfinementUnavailable)
+        #else
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
         guard posix_spawn_file_actions_init(&actions) == 0,
@@ -353,6 +375,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             throw RuntimeProcessError.process("posix_spawn status \(status)")
         }
         return pid
+        #endif
     }
 
     private static func withCStringArray<T>(
@@ -430,7 +453,7 @@ enum GuestSecretWriter {
         init(_ bytes: [UInt8]) { self.bytes = bytes }
         var count: Int { bytes.count }
         func write(_ descriptor: Int32, from offset: Int) -> Int {
-            bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
+            bytes.withUnsafeBytes { LibC.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
         }
         func clear() { GuestSecretBundleCodec.zero(&bytes) }
     }

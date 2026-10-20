@@ -29,6 +29,8 @@ import Testing
     #expect(first.continuousNanoseconds >= first.absoluteNanoseconds)
 }
 
+// L01C2: registers a real IOKit observer (macOS-only; Linux: L06).
+#if canImport(Darwin)
 @Test func hostPowerObserverRegistersIdempotentlyAndStops() throws {
     let observer = HostPowerObserver { _ in }
     try observer.start()
@@ -38,6 +40,7 @@ import Testing
     try observer.start()
     observer.stop()
 }
+#endif
 
 @Test func hostResumeDetectorReportsOnlySleepGrowthAboveThreshold() {
     var detector = HostResumeDetector(thresholdNanoseconds: 1_000_000_000)

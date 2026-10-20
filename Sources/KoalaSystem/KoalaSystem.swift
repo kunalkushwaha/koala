@@ -167,6 +167,24 @@ public func writeNoSignal(_ descriptor: Int32, _ buffer: UnsafeRawPointer?, _ co
     #endif
 }
 
+#if !canImport(Darwin)
+/// L01C2: fills `buffer` from the kernel's CSPRNG (`getrandom(2)`), the
+/// Linux counterpart of Darwin's `SecRandomCopyBytes`. False on failure.
+public func secureRandom(_ buffer: UnsafeMutableRawBufferPointer) -> Bool {
+    guard let base = buffer.baseAddress else { return buffer.isEmpty }
+    var filled = 0
+    while filled < buffer.count {
+        let count = koala_getrandom(base + filled, UInt(buffer.count - filled))
+        if count < 0 {
+            if errno == EINTR { continue }
+            return false
+        }
+        filled += Int(count)
+    }
+    return true
+}
+#endif
+
 /// Keeps writes to a socket whose peer is gone from raising `SIGPIPE`.
 /// Darwin: sets `SO_NOSIGPIPE`. Linux has no per-socket option: writes made
 /// with `writeNoSignal` or `sendNoSignalFlags` are covered, and every Koala

@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import KoalaCore
@@ -87,7 +87,7 @@ public struct WorkerTransferChannelOpener: TransferChannelOpening {
                                        socklen_t(MemoryLayout<timeval>.size))
                         continuation.resume(returning: descriptor)
                     } catch {
-                        Darwin.close(descriptor)
+                        LibC.close(descriptor)
                         throw error
                     }
                 } catch {
@@ -132,5 +132,5 @@ final class WorkerTransferChannel: TransferChannel, @unchecked Sendable {
     /// can still be blocked on it.
     func close() async { await link.close() }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { LibC.close(descriptor) }
 }

@@ -16,6 +16,7 @@
 #include <linux/fs.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -57,6 +58,10 @@ int koala_rename_no_replace(const char *from, const char *to) {
 }
 
 #if defined(__linux__)
+long koala_getrandom(void *buffer, unsigned long count) {
+    return (long)getrandom(buffer, count, 0);
+}
+
 void koala_secure_zero(void *buffer, size_t count) {
     explicit_bzero(buffer, count);
 }

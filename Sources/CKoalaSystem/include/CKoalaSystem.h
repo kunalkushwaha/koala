@@ -15,6 +15,14 @@ int koala_rename_exchange(const char *from, const char *to);
 int koala_rename_no_replace(const char *from, const char *to);
 
 #if defined(__linux__)
+/// L01B2: starts `path` with exactly descriptors 1 (`stdout_fd`), 2
+/// (`stderr_fd`) and the `count` descriptors in `inherit` (each at least 3,
+/// no duplicates) open. Every other descriptor, 0 included, is closed in the
+/// child whatever its flags. Returns 0 with `*pid` set, or an errno value
+/// (the child, if any, has been reaped).
+int koala_spawn(const char *path, char *const argv[], char *const envp[],
+                const int *inherit, int count, int stdout_fd, int stderr_fd, pid_t *pid);
+
 /// L01B1: overwrites `count` bytes at `buffer` with zeros in a way the
 /// compiler cannot remove (explicit_bzero).
 void koala_secure_zero(void *buffer, size_t count);

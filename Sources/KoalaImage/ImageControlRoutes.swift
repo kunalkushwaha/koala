@@ -200,6 +200,7 @@ public enum ImageControlRoutes {
         case .filesystem: return "INTERNAL"
         case .preparationTimeout: return "PREPARATION_TIMEOUT"
         case .extractorFailed: return "IMAGE_PREPARATION_FAILED"
+        case .unsupportedCapability: return "UNSUPPORTED_CAPABILITY"
         }
     }
 
@@ -217,6 +218,7 @@ public enum ImageControlRoutes {
         case "RESOURCE_EXHAUSTED": status = 413
         case "UPLOAD_EXPIRED": status = 410
         case "INTERNAL": status = 500
+        case "UNSUPPORTED_CAPABILITY": status = 501
         default: status = 400
         }
         return .failure(

@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -81,6 +81,7 @@ public struct ExtractorClient: Sendable {
         executable: URL, arguments: [String],
         descriptors: [Int32], stdout: Int32, stderr: Int32, timeoutSeconds: Int
     ) throws -> Int32 {
+#if canImport(Darwin)
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
         guard posix_spawn_file_actions_init(&actions) == 0 else {
@@ -103,6 +104,7 @@ public struct ExtractorClient: Sendable {
               posix_spawn_file_actions_adddup2(&actions, stderr, 2) == 0 else {
             throw ImageError.filesystem("map extractor diagnostics")
         }
+#endif
         var argv = ([executable.path] + arguments).map { strdup($0) }
         argv.append(nil)
         defer { for value in argv where value != nil { free(value) } }
@@ -115,8 +117,16 @@ public struct ExtractorClient: Sendable {
         environment.append(nil)
         defer { for value in environment where value != nil { free(value) } }
         var pid: pid_t = 0
+#if canImport(Darwin)
         let spawned = posix_spawn(
             &pid, executable.path, &actions, &attributes, &argv, &environment)
+#else
+        // L01B2: the same descriptor policy as POSIX_SPAWN_CLOEXEC_DEFAULT
+        // plus addinherit_np: only the listed descriptors and 1, 2.
+        let spawned = spawnInheritingOnly(
+            executable.path, argv, environment, inherit: Array(Set(descriptors)),
+            stdout: stdout, stderr: stderr, pid: &pid)
+#endif
         guard spawned == 0 else { throw ImageError.filesystem("spawn extractor") }
         FaultPoints.hit("image.extracting")
         var status: Int32 = 0

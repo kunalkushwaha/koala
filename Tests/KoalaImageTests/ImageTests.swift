@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 import Testing
 import KoalaAPI
@@ -152,6 +152,8 @@ private func validateTar(
     #expect(throws: CredentialStoreError.notFound) { try memory.load(id: first.registryId) }
 }
 
+// L01B2: the Keychain exists only on macOS (Linux secret store: L06).
+#if canImport(Darwin)
 @Test func keychainStoresSecretWithNonsecretMetadata() throws {
     let root = try temporaryRoot("keychain")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -166,6 +168,8 @@ private func validateTar(
     #expect(try store.delete(id: expected.id))
     #expect(throws: CredentialStoreError.notFound) { try store.load(id: expected.id) }
 }
+
+#endif
 
 @Test func contentPublicationCoalescesAndRejectsCorruption() async throws {
     let root = try temporaryRoot("content")
@@ -365,3 +369,37 @@ private let basePasswd = "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000::/home/
     // A leading "./" is the same path.
     #expect(try userFiles([[TarFixtureEntry("./etc/passwd", body: Data(basePasswd.utf8))]])?.passwd == basePasswd)
 }
+
+#if !canImport(Darwin)
+/// L01B2: on Linux no registry request is made, pinned or not, until L06's
+/// transport: Linux URLSession can neither pin nor stream under a limit.
+@Test func linuxRegistryAccessRefusesPinnedOrNot() async throws {
+    let refusal = ImageError.unsupportedCapability("registry access")
+    let reference = try OCIReference.parse("registry.example/app:1")
+    let descriptor = OCIDescriptor(
+        mediaType: OCIMediaType.manifest, digest: "sha256:" + String(repeating: "0", count: 64), size: 1)
+    let root = try temporaryRoot("linux-registry")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let output = root.appendingPathComponent("blob")
+    for client in [RegistryHTTPClient(), RegistryHTTPClient(pinnedLeafSHA256: String(repeating: "a", count: 64))] {
+        await #expect(throws: refusal) {
+            _ = try await client.fetchManifest(
+                reference: reference, selector: "1", credential: nil, maximumBytes: 1024)
+        }
+        await #expect(throws: refusal) {
+            try await client.fetchBlob(
+                reference: reference, descriptor: descriptor, credential: nil, to: output, maximumBytes: 1)
+        }
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+    }
+    // A pull reaches the same refusal, and the API names it.
+    let state = try StateStore(root: root.appendingPathComponent("state"))
+    let content = try ContentStore(root: root.appendingPathComponent("images"), state: state)
+    let images = ImagePullService(
+        http: RegistryHTTPClient(), content: content,
+        credentials: CredentialUploadService(store: MemoryCredentials()))
+    await #expect(throws: refusal) { _ = try await images.pull(reference: "registry.example/app:1") }
+    #expect(ImageControlRoutes.errorCode(refusal) == "UNSUPPORTED_CAPABILITY")
+    #expect(refusal.description == "registry access is not supported on this host yet")
+}
+#endif

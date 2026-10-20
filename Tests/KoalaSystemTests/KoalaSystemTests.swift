@@ -360,3 +360,75 @@ private func instant(_ text: String) -> Date { ISO8601DateFormatter().date(from:
     #expect(tzdataAbbreviation("Copy", at: instant("2099-01-13T08:26:15Z"), zoneinfo: directory.path) == nil)
 }
 #endif
+
+#if !canImport(Darwin)
+/// Runs `script` with /bin/sh through `spawnInheritingOnly`; returns the
+/// spawn result and what the child wrote to its stdout.
+private func spawnShell(_ script: String, inherit: [Int32]) throws -> (result: Int32, output: String) {
+    var pipeFDs: [Int32] = [-1, -1]
+    #expect(pipe(&pipeFDs) == 0)  // no O_CLOEXEC: the read end must still not leak
+    let null = LibC.open("/dev/null", O_RDWR | O_CLOEXEC)
+    #expect(null >= 0)
+    let words: [String] = ["/bin/sh", "-c", script]
+    let argv: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [strdup("PATH=/usr/bin:/bin"), nil]
+    defer { for value in argv + envp where value != nil { free(value) } }
+    var pid: pid_t = 0
+    let result = spawnInheritingOnly(
+        "/bin/sh", argv, envp, inherit: inherit, stdout: pipeFDs[1], stderr: null, pid: &pid)
+    LibC.close(pipeFDs[1]); LibC.close(null)
+    defer { LibC.close(pipeFDs[0]) }
+    guard result == 0 else { return (result, "") }
+    var output = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+    while true {
+        let count = LibC.read(pipeFDs[0], &buffer, buffer.count)
+        if count <= 0 { break }
+        output.append(contentsOf: buffer[0..<count])
+    }
+    var status: Int32 = 0
+    while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+    return (result, String(decoding: output, as: UTF8.self))
+}
+
+/// L01B2: as POSIX_SPAWN_CLOEXEC_DEFAULT does on Darwin, the child gets only
+/// 1, 2 and the listed descriptors, even ones the parent opened without
+/// O_CLOEXEC, and a listed descriptor marked close-on-exec still arrives.
+@Test func spawnPassesOnlyTheListedDescriptors() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("file")
+    try Data("x".utf8).write(to: file)
+    let leaked = LibC.open(file.path, O_RDONLY)                // no O_CLOEXEC
+    let listed = LibC.open(file.path, O_RDONLY | O_CLOEXEC)    // close-on-exec, but listed
+    #expect(leaked >= 3 && listed >= 3)
+    defer { LibC.close(leaked); LibC.close(listed) }
+    let run = try spawnShell("ls /proc/$$/fd", inherit: [listed])
+    #expect(run.result == 0)
+    let open = Set(run.output.split(separator: "\n").map(String.init))
+    #expect(open == ["1", "2", String(listed)], "child descriptors: \(run.output)")
+}
+
+@Test func spawnReportsAMissingExecutable() {
+    let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/nonexistent/koala-helper"), nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+    defer { free(argv[0]) }
+    var pid: pid_t = 0
+    #expect(spawnInheritingOnly("/nonexistent/koala-helper", argv, envp, inherit: [],
+                                stdout: 1, stderr: 2, pid: &pid) == ENOENT)
+    #expect(pid == 0)
+}
+
+@Test func spawnRefusesLowDuplicateOrUnterminatedLists() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let descriptor = LibC.open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    defer { LibC.close(descriptor) }
+    #expect(try spawnShell("exit 0", inherit: [1]).result == EINVAL)
+    #expect(try spawnShell("exit 0", inherit: [descriptor, descriptor]).result == EINVAL)
+    var pid: pid_t = 0
+    let unterminated: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/true")]
+    defer { free(unterminated[0]) }
+    #expect(spawnInheritingOnly("/bin/true", unterminated, [nil], inherit: [],
+                                stdout: 1, stderr: 2, pid: &pid) == EINVAL)
+}
+#endif

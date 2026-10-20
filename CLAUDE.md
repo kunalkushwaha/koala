@@ -4,12 +4,13 @@
 
 ## Branches: Linux work stays on `dev/linux`
 
-User decision, 2026-10-20 ([ADR 0006](docs/decisions/0006-linux-host.md)).
+User decision, 2026-10-20 (ADR 0006, `docs/decisions/0006-linux-host.md` on
+`dev/linux`).
 macOS security testing continues on `main`, so Linux support is kept apart
 until it is proven.
 
 - **All Linux host work goes to `dev/linux`, never to `main`.** That covers
-  ADR 0006, [linux-host.md](docs/linux-host.md), phase L tasks (L01–L09), and
+  ADR 0006, `docs/linux-host.md`, phase L tasks (L01–L09), and
   any portability, Cloud Hypervisor, Landlock/seccomp, systemd or Linux
   packaging change.
 - **One branch and one pull request per task,** branched from `dev/linux` and

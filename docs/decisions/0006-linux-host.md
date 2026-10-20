@@ -2,13 +2,14 @@
 
 ## Status
 
-**Proposed** on 2026-10-20, not yet accepted. It changes approved scope
-(R01, R18, R26, R31), so it needs the user's explicit acceptance. The open
-decisions are listed at the end. Until it is accepted, the
-[Linux host design](../linux-host.md) and the
-[phase L task records](../tasks/README.md#6--linux-host-proposed-adr-0006)
-are planning briefs only, and nothing in this record changes the v0.1 macOS
-release, its gates or its security claims.
+**Accepted** by the user on 2026-10-20 (user, 2026-10-20: "Okay start", in reply to the proposals), with decisions D1–D7 as
+proposed in the table at the end. The requirement changes below apply on the
+`dev/linux` branch and reach `main` only when `dev/linux` merges (see Branch).
+Per D1, L01 may start now; L02 onward run after v0.1's remaining tasks
+(S04, R03, R04). Nothing here changes the v0.1 macOS release, its gates or
+its security claims. The [Linux host design](../linux-host.md) holds the
+mechanism and the [phase L task records](../tasks/README.md#6--linux-host-adr-0006)
+the work.
 
 **Branch (user, 2026-10-20).** While macOS security testing continues, all
 Linux work lives on the long-lived branch `dev/linux`, not on `main`. Each
@@ -49,7 +50,7 @@ suites unchanged.
   gvisor-tap-vsock), has no darwin build tags, and its packet contract is one
   Ethernet frame per datagram.
 
-## Decision (proposed)
+## Decision
 
 1. **Koala becomes one product on two host platforms.** The common layer is
    Koala's existing Swift code: CLI, `/v1` API, VM spec, state store, jobs,
@@ -87,7 +88,7 @@ suites unchanged.
    rootless networking, confinement) on a real KVM host before any production
    code depends on them, as phase 1 did for macOS.
 
-## Requirement changes (if accepted)
+## Requirement changes
 
 | ID | Today | Proposed |
 | --- | --- | --- |
@@ -132,9 +133,12 @@ gain a Linux equivalent in the [Linux host design](../linux-host.md).
 | Rewrite the common layer in Go | Discards Koala's reviewed core, API and tests. Swift compiles natively on Linux, and swift-nio's primary platform is Linux. |
 | nftables on a host bridge as the network boundary | Needs root, differs from macOS, and is not the reviewed `koala-net` policy engine. Acceptable only as defence in depth. |
 
-## Open decisions for the user
+## Decisions D1–D7
 
-| # | Decision | Proposal |
+Accepted as proposed (user, 2026-10-20: "Okay start", in reply to the proposals). D4 and D5 are confirmed
+or revisited with measurements in L03 and L06.
+
+| # | Decision | Accepted |
 | --- | --- | --- |
 | D1 | Accept the scope change above, and when phase L runs relative to v0.1 (S04, R03, R04). | Accept. Run phase L **after** v0.1's remaining tasks, except L01 (portability, no behavior change), which may run now. |
 | D2 | First Linux architecture. | x86_64 first (the user's AMD hosts), ARM64 Linux second. |

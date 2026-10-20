@@ -612,12 +612,12 @@ The first GPU integration may use an existing local inference service or a dedic
 
 ### Linux hosts
 
-Proposed in [ADR 0006](decisions/0006-linux-host.md), not accepted. Linux
-hosts would run the same common layer, with KVM through Cloud Hypervisor
+Accepted in [ADR 0006](decisions/0006-linux-host.md) on 2026-10-20, on the
+`dev/linux` branch. Linux hosts run the same common layer, with KVM through Cloud Hypervisor
 behind `VirtualMachineBackend`, `koala-net` as the network boundary, and
 Landlock plus seccomp as the per-run confinement. The mechanism is in the
-[Linux host design](linux-host.md). Nothing in this document's v0.1 scope
-changes unless the ADR is accepted.
+[Linux host design](linux-host.md). This document's v0.1 scope and gates do
+not change.
 
 ### SDKs and compatibility
 

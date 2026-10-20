@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @testable import KoalaAPI
@@ -68,14 +68,14 @@ private struct TestWebSocketAttacher: LocalWebSocketAttaching {
 }
 
 private func connectUnix(_ path: String) throws -> Int32 {
-    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    let descriptor = socket(AF_UNIX, LibC.streamSocket, 0)
     guard descriptor >= 0 else { throw POSIXError(.ENOTSOCK) }
     var timeout = timeval(tv_sec: 2, tv_usec: 0)
     _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
         socklen_t(MemoryLayout.size(ofValue: timeout)))
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
-    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    setSocketAddressLength(&address)
     let bytes = Array(path.utf8)
     withUnsafeMutablePointer(to: &address.sun_path) { pointer in
         pointer.withMemoryRebound(to: UInt8.self, capacity: 104) { target in
@@ -85,10 +85,10 @@ private func connectUnix(_ path: String) throws -> Int32 {
     }
     let result = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            LibC.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
         }
     }
-    guard result == 0 else { Darwin.close(descriptor); throw POSIXError(.ECONNREFUSED) }
+    guard result == 0 else { LibC.close(descriptor); throw POSIXError(.ECONNREFUSED) }
     return descriptor
 }
 
@@ -96,7 +96,7 @@ private func sendAll(_ bytes: [UInt8], _ descriptor: Int32) throws {
     var offset = 0
     while offset < bytes.count {
         let count = bytes.withUnsafeBytes {
-            Darwin.write(descriptor, $0.baseAddress!.advanced(by: offset), bytes.count - offset)
+            LibC.write(descriptor, $0.baseAddress!.advanced(by: offset), bytes.count - offset)
         }
         guard count > 0 else { throw POSIXError(.EIO) }
         offset += count
@@ -107,7 +107,7 @@ private func readUntil(_ marker: [UInt8], _ descriptor: Int32) throws -> [UInt8]
     var result: [UInt8] = []
     var byte: UInt8 = 0
     while result.count < 70_000 {
-        guard Darwin.read(descriptor, &byte, 1) == 1 else { throw POSIXError(.EIO) }
+        guard LibC.read(descriptor, &byte, 1) == 1 else { throw POSIXError(.EIO) }
         result.append(byte)
         if result.suffix(marker.count).elementsEqual(marker) { return result }
     }
@@ -119,7 +119,7 @@ private func readExactly(_ count: Int, _ descriptor: Int32) throws -> [UInt8] {
     var offset = 0
     while offset < count {
         let received = result.withUnsafeMutableBytes {
-            Darwin.read(descriptor, $0.baseAddress!.advanced(by: offset), count - offset)
+            LibC.read(descriptor, $0.baseAddress!.advanced(by: offset), count - offset)
         }
         guard received > 0 else { throw POSIXError(.EIO) }
         offset += received
@@ -204,7 +204,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
         }
         #expect(response.hasPrefix("HTTP/1.1 400"))
         #expect(!response.contains("101 Switching Protocols"))
-        Darwin.close(descriptor)
+        LibC.close(descriptor)
     }
 }
 
@@ -224,7 +224,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     try sendAll(maskedFrame(opcode: 9, payload: [7, 8, 9]), descriptor)
     let pong = try readServerFrame(descriptor)
     #expect(pong == (10, [7, 8, 9]))
-    Darwin.close(descriptor)
+    LibC.close(descriptor)
 
     descriptor = try connectUnix(socketURL.path)
     _ = try handshake(descriptor, query: "runId=run-1&write=true")
@@ -233,7 +233,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     let maskClose = try readServerFrame(descriptor)
     #expect(maskClose.0 == 8)
     #expect(maskClose.1 == [3, 234])
-    Darwin.close(descriptor)
+    LibC.close(descriptor)
 
     descriptor = try connectUnix(socketURL.path)
     _ = try handshake(descriptor, query: "runId=run-1&write=true")
@@ -244,7 +244,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     let sizeClose = try readServerFrame(descriptor)
     #expect(sizeClose.0 == 8)
     #expect(sizeClose.1 == [3, 241])
-    Darwin.close(descriptor)
+    LibC.close(descriptor)
 }
 
 @Test func slowWebSocketReaderIsDetachedAfterDeadline() async throws {
@@ -257,7 +257,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     try server.start()
     defer { server.stop(); try? FileManager.default.removeItem(at: root) }
     let descriptor = try connectUnix(socketURL.path)
-    defer { Darwin.close(descriptor) }
+    defer { LibC.close(descriptor) }
     let receiveBytes = 1024
     _ = withUnsafePointer(to: receiveBytes) {
         setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, $0,
@@ -292,7 +292,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
         try await Task.sleep(for: .milliseconds(2))
     }
     #expect(await state.started)
-    Darwin.close(descriptor)
+    LibC.close(descriptor)
     try await Task.sleep(for: .milliseconds(250))
     #expect(await session.detachedCount == 1)
 }
@@ -307,12 +307,12 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     try server.start()
     defer { try? FileManager.default.removeItem(at: root) }
     let descriptor = try connectUnix(socketURL.path)
-    defer { Darwin.close(descriptor) }
+    defer { LibC.close(descriptor) }
     _ = try handshake(descriptor, query: "runId=run-1&write=true")
     _ = try readServerFrame(descriptor)
     server.stop()
     var byte: UInt8 = 0
-    #expect(Darwin.read(descriptor, &byte, 1) == 0)
+    #expect(LibC.read(descriptor, &byte, 1) == 0)
     for _ in 0..<100 {
         if await session.detachedCount == 1 { break }
         try await Task.sleep(for: .milliseconds(2))
@@ -330,7 +330,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     try server.start()
     defer { server.stop(); try? FileManager.default.removeItem(at: root) }
     let descriptor = try connectUnix(socketURL.path)
-    defer { Darwin.close(descriptor) }
+    defer { LibC.close(descriptor) }
     let response = try handshake(descriptor, query: "runId=run-1&write=true")
     #expect(response.hasPrefix("HTTP/1.1 101"))
     let attached = try readServerFrame(descriptor)
@@ -356,7 +356,7 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     try server.start()
     defer { server.stop(); try? FileManager.default.removeItem(at: root) }
     let descriptor = try connectUnix(socketURL.path)
-    defer { Darwin.close(descriptor) }
+    defer { LibC.close(descriptor) }
     let response = try handshake(descriptor, query: "runId=old&write=true")
     #expect(response.hasPrefix("HTTP/1.1 409"))
     #expect(!response.contains("101 Switching Protocols"))
@@ -381,10 +381,10 @@ private func handshake(_ descriptor: Int32, query: String) throws -> String {
     let protocolClose = try readServerFrame(first)
     #expect(protocolClose.0 == 8)
     #expect(protocolClose.1 == [3, 234])
-    Darwin.close(first)
+    LibC.close(first)
 
     first = try connectUnix(socketURL.path)
-    defer { Darwin.close(first) }
+    defer { LibC.close(first) }
     let response = try handshake(first, query: "runId=run-1&write=true")
     #expect(response.hasPrefix("HTTP/1.1 101"))
     _ = try readServerFrame(first)
@@ -450,7 +450,7 @@ private func transferHandshake(_ descriptor: Int32, path: String) throws -> Stri
     try server.start()
     defer { server.stop(); try? FileManager.default.removeItem(at: root) }
     let descriptor = try connectUnix(socketURL.path)
-    defer { Darwin.close(descriptor) }
+    defer { LibC.close(descriptor) }
     #expect(try transferHandshake(descriptor, path: "/v1/file-transfers/t1/stream?runId=r")
         .hasPrefix("HTTP/1.1 101"))
     _ = try readServerFrame(descriptor)
@@ -483,17 +483,17 @@ private func transferHandshake(_ descriptor: Int32, path: String) throws -> Stri
     try sendAll(maskedFrame(opcode: 2, payload: [UInt8](repeating: 0, count: 65_553)), descriptor)
     let sizeClose = try readServerFrame(descriptor)
     #expect(sizeClose.0 == 8 && sizeClose.1 == [3, 241], "only the frame over the session limit closes")
-    Darwin.close(descriptor)
+    LibC.close(descriptor)
 
     descriptor = try connectUnix(socketURL.path)
     let refused = try transferHandshake(descriptor, path: "/v1/executions/e1/attach?runId=r&write=false")
     #expect(refused.hasPrefix("HTTP/1.1 404"), "no attacher is routed for executions here")
-    Darwin.close(descriptor)
+    LibC.close(descriptor)
 
     descriptor = try connectUnix(socketURL.path)
     let other = try transferHandshake(descriptor, path: "/v1/file-transfers/t1/download")
     #expect(!other.hasPrefix("HTTP/1.1 101"), "only the stream path upgrades")
-    Darwin.close(descriptor)
+    LibC.close(descriptor)
 }
 
 private actor SlowSession: LocalWebSocketSession {
@@ -541,7 +541,7 @@ private struct SlowAttacher: LocalWebSocketAttaching {
         try server.start()
         defer { server.stop(); try? FileManager.default.removeItem(at: root) }
         let descriptor = try connectUnix(socketURL.path)
-        defer { Darwin.close(descriptor) }
+        defer { LibC.close(descriptor) }
         _ = try transferHandshake(descriptor, path: "/v1/file-transfers/t1/stream?runId=r")
         _ = try readServerFrame(descriptor)
         var burst: [UInt8] = []

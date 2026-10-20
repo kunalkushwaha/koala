@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 public enum ConfigurationFileLoader {
@@ -57,7 +57,7 @@ public enum ConfigurationFileLoader {
         output.reserveCapacity(Int(status.st_size))
         var buffer = [UInt8](repeating: 0, count: 16_384)
         while true {
-            let amount = Darwin.read(descriptor, &buffer, buffer.count)
+            let amount = LibC.read(descriptor, &buffer, buffer.count)
             if amount == 0 { break }
             guard amount > 0 else {
                 if errno == EINTR { continue }

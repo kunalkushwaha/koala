@@ -54,8 +54,8 @@ type Broker struct {
 	GuestAddress string `json:"guestAddress"`
 }
 
-// BrokerChannelFD is the inherited datagram channel to koala-broker, present
-// exactly when the activation has brokers.
+// BrokerChannelFD is the inherited channel to koala-broker, of type
+// BrokerChannelSocketType, present exactly when the activation has brokers.
 const BrokerChannelFD = 5
 
 type Quotas struct {

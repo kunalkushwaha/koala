@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 /// Allocation measured inside a writable share. Shares are outside managed-disk
@@ -30,7 +30,7 @@ public enum ShareAllocationScanner {
         guard root >= 0 else { throw ShareAllocationError.rootUnavailable(record.sourcePath) }
         var status = stat()
         guard fstat(root, &status) == 0,
-              UInt64(UInt32(bitPattern: status.st_dev)) == record.device,
+              deviceNumber(status.st_dev) == record.device,
               status.st_ino == record.inode else {
             close(root)
             throw ShareAllocationError.rootUnavailable(record.sourcePath)

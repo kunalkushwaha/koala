@@ -128,14 +128,15 @@ func brokerChannel() (*net.UnixConn, error) {
 	// Check the descriptor before wrapping it: if the manager did not pass
 	// FD 5, that number may belong to the Go runtime itself (its kqueue is
 	// typically the first free descriptor), and wrapping or closing it would
-	// break the process. Only an AF_UNIX datagram socket is accepted.
+	// break the process. Only an AF_UNIX socket of the contract's type is
+	// accepted.
 	fd := contract.BrokerChannelFD
 	var stat syscall.Stat_t
 	if err := syscall.Fstat(fd, &stat); err != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
 		return nil, fmt.Errorf("broker channel descriptor %d is not a socket", fd)
 	}
-	if kind, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE); err != nil || kind != syscall.SOCK_DGRAM {
-		return nil, fmt.Errorf("broker channel descriptor %d is not a datagram socket", fd)
+	if kind, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE); err != nil || kind != contract.BrokerChannelSocketType {
+		return nil, fmt.Errorf("broker channel descriptor %d is not the broker channel's socket type", fd)
 	}
 	if name, err := syscall.Getsockname(fd); err != nil {
 		return nil, fmt.Errorf("broker channel descriptor %d: %v", fd, err)

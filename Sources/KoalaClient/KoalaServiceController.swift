@@ -5,17 +5,6 @@ import Security
 // W07B3B: control of the one installed manager job. Installation and
 // removal of the job are R02's; this only verifies and signals it.
 
-public enum ServiceControlError: Error, Equatable, Sendable {
-    case notInstalled(String)
-    case untrusted(String)
-    case launchd(String)
-}
-
-public struct KoalaServiceInstallation: Equatable, Sendable {
-    public let executable: String
-    public let configuration: String
-}
-
 public struct KoalaServiceController: Sendable {
     public static let label = "dev.koala.manager"
     public static let codeIdentifier = "dev.koala.manager"

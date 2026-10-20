@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaImage
@@ -49,6 +49,7 @@ private struct Envelope: Codable {
 
 @main struct Main {
     static func main() async {
+        ignoreSigPipe()  // L01C4: Linux has no SO_NOSIGPIPE
         exitWhenOrphaned()
         do {
             guard CommandLine.arguments.count == 4,

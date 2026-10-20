@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaClient
 
@@ -286,7 +286,7 @@ struct AttachLoop {
         var written = 0
         let bytes = [UInt8](data) + [0x0a]
         while written < bytes.count {
-            let count = bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress!.advanced(by: written), bytes.count - written) }
+            let count = bytes.withUnsafeBytes { LibC.write(descriptor, $0.baseAddress!.advanced(by: written), bytes.count - written) }
             guard count > 0 else { unlink(temporary.path); throw POSIXError(.EIO) }
             written += count
         }
@@ -302,7 +302,7 @@ struct AttachLoop {
         var offset = 0
         let bytes = [UInt8](data)
         while offset < bytes.count {
-            let count = bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress!.advanced(by: offset), bytes.count - offset) }
+            let count = bytes.withUnsafeBytes { LibC.write(descriptor, $0.baseAddress!.advanced(by: offset), bytes.count - offset) }
             if count > 0 { offset += count; continue }
             if count < 0 && errno == EINTR { continue }
             return false
@@ -312,7 +312,7 @@ struct AttachLoop {
 
     static func size() -> (columns: Int, rows: Int) {
         var window = winsize()
-        guard ioctl(1, TIOCGWINSZ, &window) == 0 else { return (80, 24) }
+        guard ioctl(1, UInt(TIOCGWINSZ), &window) == 0 else { return (80, 24) }  // L01C4: Int32 in Glibc
         return (max(1, min(Int(window.ws_col), 4096)), max(1, min(Int(window.ws_row), 4096)))
     }
 
@@ -323,7 +323,7 @@ struct AttachLoop {
             var escape = DetachEscape()
             var buffer = [UInt8](repeating: 0, count: ExecutionAttachment.maximumStdinFrameBytes)
             while !shared.detachRequested {
-                let count = buffer.withUnsafeMutableBytes { Darwin.read(0, $0.baseAddress, $0.count) }
+                let count = buffer.withUnsafeMutableBytes { LibC.read(0, $0.baseAddress, $0.count) }
                 if count < 0 && errno == EINTR { continue }
                 if count <= 0 {
                     // Host input ended: EOF is the user's explicit end of input.

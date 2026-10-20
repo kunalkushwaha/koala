@@ -185,6 +185,28 @@ public func secureRandom(_ buffer: UnsafeMutableRawBufferPointer) -> Bool {
 }
 #endif
 
+/// L01C4: every Koala executable calls this first. On Linux it ignores
+/// `SIGPIPE` process-wide, so a write to a departed peer fails with `EPIPE`
+/// (sockets have no `SO_NOSIGPIPE` there, and `FileHandle` and pipe writes
+/// take no per-call flag). On Darwin it does nothing: sockets carry
+/// `SO_NOSIGPIPE` and pipes `F_SETNOSIGPIPE`, as before.
+public func ignoreSigPipe() {
+    #if !canImport(Darwin)
+    signal(SIGPIPE, SIG_IGN)
+    #endif
+}
+
+/// L01C4: flushes standard output: `fflush(stdout)` on Darwin; on Linux
+/// `fflush(nil)` (every output stream), because Glibc's `stdout` is a
+/// mutable global that Swift 6's concurrency checking refuses.
+public func flushStandardOutput() {
+    #if canImport(Darwin)
+    fflush(stdout)
+    #else
+    fflush(nil)
+    #endif
+}
+
 /// Keeps writes to a socket whose peer is gone from raising `SIGPIPE`.
 /// Darwin: sets `SO_NOSIGPIPE`. Linux has no per-socket option: writes made
 /// with `writeNoSignal` or `sendNoSignalFlags` are covered, and every Koala

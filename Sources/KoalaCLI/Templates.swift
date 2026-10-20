@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaBroker
 import KoalaClient
@@ -516,15 +516,15 @@ extension Runner {
         let tty = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC)
         guard tty >= 0 else { return .noTerminal }
         defer { close(tty) }
-        _ = question.withCString { Darwin.write(tty, $0, strlen($0)) }
+        _ = question.withCString { LibC.write(tty, $0, strlen($0)) }
         var answer = [UInt8](), byte: UInt8 = 0
         // Polled, as the key prompt is, so Ctrl-C answers no at once.
         while answer.count < 16 {
             var poller = pollfd(fd: tty, events: Int16(POLLIN), revents: 0)
             let ready = poll(&poller, 1, 100)
-            if interrupt.raised { _ = "\n".withCString { Darwin.write(tty, $0, 1) }; return .no }
+            if interrupt.raised { _ = "\n".withCString { LibC.write(tty, $0, 1) }; return .no }
             if ready <= 0 { continue }
-            let count = Darwin.read(tty, &byte, 1)
+            let count = LibC.read(tty, &byte, 1)
             if count < 0 && errno == EINTR { continue }
             if count <= 0 || byte == 0x0a { break }
             answer.append(byte)

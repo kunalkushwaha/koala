@@ -3,7 +3,7 @@
 //
 //   koala-broker [--policies DIR] (--audit FILE | --audit-fd N) [--keychain PATH]
 
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaBroker
 
@@ -31,9 +31,14 @@ guard fstat(3, &control) == 0, control.st_mode & S_IFMT == S_IFSOCK else {
 _ = fcntl(3, F_SETFD, FD_CLOEXEC)
 signal(SIGPIPE, SIG_IGN)
 var files = rlimit()
-if getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < 4096 {
+#if canImport(Darwin)
+let openFiles = RLIMIT_NOFILE
+#else
+let openFiles = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)  // L01C4: an enum in Glibc
+#endif
+if getrlimit(openFiles, &files) == 0 && files.rlim_cur < 4096 {
     files.rlim_cur = min(4096, files.rlim_max)
-    setrlimit(RLIMIT_NOFILE, &files)
+    setrlimit(openFiles, &files)
 }
 do {
     let audit = try auditFD.map { try BrokerAudit(descriptor: $0) } ?? BrokerAudit(path: options["--audit"]!)

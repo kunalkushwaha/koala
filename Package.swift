@@ -6,8 +6,10 @@ import PackageDescription
 // library takes that name there; macOS keeps the SDK's module.
 #if os(Linux)
 let linuxSQLite: [Target.Dependency] = ["SQLite3"]
+let linuxZlib: [Target.Dependency] = ["zlib"]
 #else
 let linuxSQLite: [Target.Dependency] = []
+let linuxZlib: [Target.Dependency] = []
 #endif
 
 let package = Package(
@@ -196,11 +198,12 @@ let package = Package(
         .target(
             name: "KoalaImage",
             dependencies: [
-                "KoalaAPI", "KoalaCore",
+                "KoalaAPI", "KoalaCore", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "ContainerizationArchive", package: "containerization"),
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
-            ],
+            ] + linuxZlib,
             linkerSettings: [.linkedFramework("Security"), .linkedLibrary("z")]
         ),
         .target(
@@ -551,7 +554,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaImageTests",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage"],
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage", .product(name: "Crypto", package: "swift-crypto")],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(
@@ -631,6 +634,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaResources", "KoalaResourcesTests",
     "KoalaSecrets",
     "KoalaClient", "KoalaClientTests",
+    // L01B2
+    "KoalaImage", "KoalaImageTests", "KoalaSecretsTests", "zlib",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -638,6 +643,9 @@ let linuxExcludedSources: [String: [String]] = [
     "KoalaResources": ["DarwinResourceSampler.swift", "MemoryPressureMonitor.swift"],
     "KoalaSecrets": ["KeychainNamedSecretStore.swift"],
     "KoalaClient": ["KoalaServiceController.swift"],
+    // L01B2: the Keychain store, and the URLSession streaming that Linux
+    // Foundation lacks (registry access refuses on Linux until L06).
+    "KoalaImage": ["KeychainCredentialStore.swift", "BoundedHTTP.swift"],
 ]
 for target in package.targets {
     target.exclude += linuxExcludedSources[target.name] ?? []
@@ -646,6 +654,10 @@ package.targets.append(
     .systemLibrary(
         name: "SQLite3", path: "Sources/SQLite3Linux", pkgConfig: "sqlite3",
         providers: [.apt(["libsqlite3-dev"])]))
+package.targets.append(
+    .systemLibrary(
+        name: "zlib", path: "Sources/ZlibLinux", pkgConfig: "zlib",
+        providers: [.apt(["zlib1g-dev"])]))
 package.targets = package.targets.filter { linuxPortedTargets.contains($0.name) }
 // Library products carry their target's name; an executable product joins by
 // adding its product name here when its targets are ported.

@@ -1,3 +1,6 @@
+// L01B2: these script the URLSession registry transport, which exists only on
+// macOS; Linux registry access refuses until L06 (AsyncHTTPClient).
+#if canImport(Darwin)
 import Foundation
 import Testing
 @_spi(Testing) @testable import KoalaImage
@@ -158,3 +161,4 @@ private func scriptedClient() -> RegistryHTTPClient {
         }
     }
 }
+#endif

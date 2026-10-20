@@ -223,6 +223,27 @@ public func modificationTime(_ status: stat) -> (seconds: Int, nanoseconds: Int)
 }
 
 #if !canImport(Darwin)
+/// L01B2: starts `path` with exactly 1 (`stdout`), 2 (`stderr`) and
+/// `inherit` open, as Darwin's `posix_spawn` does with
+/// `POSIX_SPAWN_CLOEXEC_DEFAULT` and `addinherit_np`: every other descriptor,
+/// 0 included, is closed in the child (`close_range`) whatever its flags.
+/// `argv` and `envp` are nil-terminated. Returns 0 with `pid` set, or an
+/// errno value; `EINVAL` for a listed descriptor below 3 or a duplicate.
+public func spawnInheritingOnly(
+    _ path: String, _ argv: [UnsafeMutablePointer<CChar>?], _ envp: [UnsafeMutablePointer<CChar>?],
+    inherit: [Int32], stdout: Int32, stderr: Int32, pid: inout pid_t
+) -> Int32 {
+    guard argv.last == .some(nil), envp.last == .some(nil) else { return EINVAL }
+    return argv.withUnsafeBufferPointer { arguments in
+        envp.withUnsafeBufferPointer { environment in
+            inherit.withUnsafeBufferPointer { descriptors in
+                koala_spawn(path, arguments.baseAddress, environment.baseAddress,
+                            descriptors.baseAddress, Int32(descriptors.count), stdout, stderr, &pid)
+            }
+        }
+    }
+}
+
 /// Closes `descriptor` and returns `result`, leaving errno as it was, since
 /// callers decide on a fallback from errno.
 private func closeKeepingErrno(_ descriptor: Int32, _ result: Int32) -> Int32 {

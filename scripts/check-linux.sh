@@ -8,10 +8,11 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 BUILD="${KOALA_LINUX_BUILD:-$ROOT/.build-linux}"
 [ "$(uname -s)" = Linux ] || { echo "check-linux: requires Linux" >&2; exit 1; }
 
-# libsqlite3-dev for KoalaCore; the others for containerization's
-# ContainerizationArchive (L01B1), as its own Linux CI installs them.
-PACKAGES=(libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev)
-HEADERS=(sqlite3.h archive.h bzlib.h lzma.h openssl/ssl.h)
+# libsqlite3-dev for KoalaCore; zlib1g-dev for KoalaImage (L01B2); the others
+# for containerization's ContainerizationArchive (L01B1), as its own Linux CI
+# installs them.
+PACKAGES=(libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev)
+HEADERS=(sqlite3.h archive.h bzlib.h lzma.h openssl/ssl.h zlib.h)
 MISSING=()
 for i in "${!HEADERS[@]}"; do
   [ -e "/usr/include/${HEADERS[$i]}" ] || MISSING+=("${PACKAGES[$i]}")

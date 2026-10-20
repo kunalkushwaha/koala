@@ -1,7 +1,9 @@
 import Foundation
 import KoalaAPI
 @_spi(Testing) import KoalaImage
+#if canImport(Security)
 import Security
+#endif
 import Testing
 @_spi(Testing) @testable import KoalaSecrets
 
@@ -48,6 +50,8 @@ private func body(_ response: APIResponse) throws -> [String: Any] {
     try #require(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
 }
 
+// L01B2: the Keychain exists only on macOS (Linux secret store: L06).
+#if canImport(Darwin)
 private func temporaryKeychain(_ label: String) throws -> TemporaryKeychain {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
         "koala-w06a-\(label)-\(UUID().uuidString)")
@@ -55,6 +59,7 @@ private func temporaryKeychain(_ label: String) throws -> TemporaryKeychain {
     let url = root.appendingPathComponent("test.keychain-db")
     return try TemporaryKeychain(url: url, password: "koala-w06a-tests")
 }
+#endif
 
 @Test func serviceValidatesNamesSizesAndCreatesNewVersions() async throws {
     let store = MemoryStore()
@@ -142,6 +147,8 @@ private func temporaryKeychain(_ label: String) throws -> TemporaryKeychain {
         method: "GET", path: "/v1/secrets/build-token")).status == 404)
 }
 
+// L01B2: the Keychain exists only on macOS (Linux secret store: L06).
+#if canImport(Darwin)
 @Test func keychainPersistsAtomicMetadataAndSeparatesRegistryCredentials() async throws {
     let keychain = try temporaryKeychain("persistence")
     let namedStore = KeychainNamedSecretStore(keychain: keychain.reference)
@@ -169,6 +176,8 @@ private func temporaryKeychain(_ label: String) throws -> TemporaryKeychain {
     #expect(try registryStore.load(id: "shared-name").secret == Data("registry-value".utf8))
 }
 
+#endif
+
 @Test func concurrentReplacementsResolveToACompleteVersionAndValue() async throws {
     let store = MemoryStore()
     let versions = VersionSequence()
@@ -187,6 +196,8 @@ private func temporaryKeychain(_ label: String) throws -> TemporaryKeychain {
     #expect(UUID(uuidString: final.metadata.version) != nil)
 }
 
+// L01B2: the Keychain exists only on macOS (Linux secret store: L06).
+#if canImport(Darwin)
 @Test func keychainStoreRejectsInconsistentCallerMetadata() throws {
     let keychain = try temporaryKeychain("invalid-metadata")
     let store = KeychainNamedSecretStore(keychain: keychain.reference)
@@ -196,6 +207,8 @@ private func temporaryKeychain(_ label: String) throws -> TemporaryKeychain {
         value: Data([1]))
     #expect(throws: NamedSecretError.invalidMetadata) { try store.replace(malformed) }
 }
+
+#endif
 
 @Test func keychainDenialMapsToFixedErrorWithoutSecretMaterial() async throws {
     let store = MemoryStore()

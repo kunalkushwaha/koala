@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 import Testing
 import KoalaCore
@@ -10,6 +10,9 @@ import KoalaCore
 /// A registry whose responses can stream a large body in 64 KiB pieces,
 /// without Content-Length, recording how much was sent before the client
 /// stopped reading. Each test uses its own host.
+// L01B2: URLSession streaming exists only on macOS; Linux registry access
+// refuses until L06 (AsyncHTTPClient).
+#if canImport(Darwin)
 final class StreamingRegistry: URLProtocol, @unchecked Sendable {
     enum Reply: Sendable {
         case data(Int, [String: String], Data)
@@ -111,6 +114,8 @@ private func uniqueHost() -> String { "reg-\(UUID().uuidString.prefix(8).lowerca
     }
 }
 
+#endif
+
 @Test func challengesAreBoundedAndRealOnesStillParse() throws {
     for real in ["Bearer realm=\"https://ghcr.io/token\",service=\"ghcr.io\",scope=\"repository:a/b:pull\"",
                  "Bearer realm=\"https://auth.docker.io/token\",service=\"registry.docker.io\"",
@@ -125,6 +130,9 @@ private func uniqueHost() -> String { "reg-\(UUID().uuidString.prefix(8).lowerca
     #expect(throws: Never.self) { _ = try RegistryChallenge.parse(sixteen) }
 }
 
+// L01B2: URLSession streaming exists only on macOS; Linux registry access
+// refuses until L06 (AsyncHTTPClient).
+#if canImport(Darwin)
 private final class NoCredentials: RegistryCredentialStore, @unchecked Sendable {
     func store(_ credential: RegistryCredential) throws {}
     func load(id: String) throws -> RegistryCredential { throw CredentialStoreError.notFound }
@@ -173,3 +181,4 @@ private func pullImage(configBytes: Int) async throws -> (ResolvedImage, Int) {
     await #expect(throws: ImageError.responseTooLarge) { _ = try await pullImage(configBytes: (4 << 20) + 1) }
     #expect(ImagePullLimits().configBytes == 4 << 20)
 }
+#endif

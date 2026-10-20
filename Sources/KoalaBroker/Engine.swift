@@ -1,7 +1,12 @@
-import CryptoKit
-import Darwin
+import Crypto
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import KoalaSystem
+#if canImport(Security)
 import Security
+#endif
 
 // MARK: - Audit
 
@@ -148,21 +153,21 @@ final class Connection: @unchecked Sendable {
     func cancel(_ status: Int, _ code: String) {
         let pending = lock.withLock { () -> URLSessionTask? in
             if cancelReason == nil { cancelReason = (status, code) }
-            if task == nil && !closed { shutdown(fd, SHUT_RD) }
+            if task == nil && !closed { shutdown(fd, Int32(SHUT_RD)) }
             return task
         }
         pending?.cancel()
     }
 
     /// Cuts the guest connection mid-response (both directions).
-    func cutOff() { lock.withLock { if !closed { shutdown(fd, SHUT_RDWR) } } }
+    func cutOff() { lock.withLock { if !closed { shutdown(fd, Int32(SHUT_RDWR)) } } }
 
     /// Closes the guest descriptor exactly once.
     func close() {
         lock.withLock {
             guard !closed else { return }
             closed = true
-            Darwin.close(fd)
+            LibC.close(fd)
         }
     }
 }
@@ -392,7 +397,7 @@ public final class BrokerEngine: @unchecked Sendable {
             return Array(attached.live.values)
         }
         live.forEach { $0.cancel(503, "revoked") }
-        shutdown(attached.channel, SHUT_RDWR)
+        shutdown(attached.channel, Int32(SHUT_RDWR))
         let started = now()
         while now() - started < 2, attached.lock.withLock({ !attached.live.isEmpty }) { usleep(20_000) }
         audit.record(["event": "detach", "vm": attached.vm, "run": attached.run, "reason": reason, "cancelled": live.count,
@@ -594,6 +599,13 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     }
 
     func run() -> Result {
+        #if !canImport(Darwin)
+        // L01B3: Linux URLSession cannot pin an upstream (no server-trust
+        // challenge), so no upstream request is made until the AsyncHTTPClient
+        // transport (L06). Unpinned upstreams are refused too: one rule.
+        return Result(status: 501, outcome: "unsupported_host",
+                      bytes: write(errorResponse(501, "unsupported_host")), upstreamMs: nil)
+        #else
         guard var components = URLComponents(string: policy.origin.text) else {
             return Result(status: 502, outcome: "upstream_error", bytes: write(errorResponse(502, "upstream_error")), upstreamMs: nil)
         }
@@ -659,6 +671,7 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         queue.waitUntilAllOperationsAreFinished()
         return Result(status: finalStatus, outcome: outcome, bytes: sent,
                       upstreamMs: Int(((firstByteAt ?? now()) - startedAt) * 1000))
+        #endif
     }
 
     private func write(_ bytes: [UInt8]) -> Int {
@@ -689,6 +702,7 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         completionHandler(nil)  // never followed; the 3xx is reported below
     }
 
+#if canImport(Security)
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -703,6 +717,7 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         completionHandler(digest == pin ? .useCredential : .cancelAuthenticationChallenge,
                           digest == pin ? URLCredential(trust: trust) : nil)
     }
+#endif
 
     /// Non-streaming responses up to this size are scanned whole before any
     /// byte is sent, so an echo becomes a clean 502. Larger ones stream
@@ -818,7 +833,7 @@ enum BrokerFault {
     static func hit(_ point: String) {
         guard lock.withLock({ armed }) == point else { return }
         FileHandle.standardError.write(Data("koala-broker: fault point \(point)\n".utf8))
-        Darwin._exit(86)
+        LibC.exit(86)
     }
 #else
     @inline(__always) static func hit(_ point: String) {}

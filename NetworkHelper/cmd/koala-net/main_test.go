@@ -118,7 +118,11 @@ func (h *helperProcess) ready(t *testing.T) []map[string]any {
 
 func lsofOwns(t *testing.T, pid, port int) bool {
 	t.Helper()
-	output, _ := exec.Command("/usr/sbin/lsof", "-nP", "-a", "-p", fmt.Sprint(pid),
+	path, err := exec.LookPath("lsof") // /usr/sbin on macOS, /usr/bin on Linux
+	if err != nil {
+		t.Fatalf("lsof: %v", err)
+	}
+	output, _ := exec.Command(path, "-nP", "-a", "-p", fmt.Sprint(pid),
 		fmt.Sprintf("-i:%d", port)).CombinedOutput()
 	return strings.Contains(string(output), fmt.Sprintf(":%d", port))
 }

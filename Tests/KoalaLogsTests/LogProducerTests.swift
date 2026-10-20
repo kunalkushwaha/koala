@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import Testing
 @_spi(Testing) @testable import KoalaCore

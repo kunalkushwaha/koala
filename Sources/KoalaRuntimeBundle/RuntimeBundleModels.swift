@@ -129,11 +129,15 @@ public struct RuntimeFileIdentity: Codable, Equatable, Sendable {
     public let device: UInt64
     public let inode: UInt64
     public let sizeBytes: Int64
+    /// The inode change time where the host reuses inode numbers at once
+    /// (Linux); nil on Darwin, whose identities are unchanged (L01A).
+    public let changeNanoseconds: Int64?
 
-    public init(device: UInt64, inode: UInt64, sizeBytes: Int64) {
+    public init(device: UInt64, inode: UInt64, sizeBytes: Int64, changeNanoseconds: Int64? = nil) {
         self.device = device
         self.inode = inode
         self.sizeBytes = sizeBytes
+        self.changeNanoseconds = changeNanoseconds
     }
 }
 

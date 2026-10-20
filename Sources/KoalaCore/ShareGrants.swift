@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 /// A requested host-directory share, as normalized by the VM spec.
@@ -103,7 +103,7 @@ public final class OpenedShareGrant: @unchecked Sendable {
         lock.withLock {
             guard !closed else { return }
             closed = true
-            Darwin.close(descriptor)
+            LibC.close(descriptor)
         }
     }
 
@@ -168,7 +168,7 @@ public enum ShareGrantAuthorizer {
         _ share: ShareGrantRequest, userID: uid_t, authorizedAt: String
     ) throws -> OpenedShareGrant {
         let source = share.source
-        let descriptor = Darwin.open(source, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = LibC.open(source, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
             let failure = errno
             var link = stat()
@@ -209,20 +209,18 @@ public enum ShareGrantAuthorizer {
             return OpenedShareGrant(
                 record: ShareGrantRecord(
                     sourcePath: source, destination: share.destination,
-                    readOnly: share.readOnly, device: UInt64(UInt32(bitPattern: status.st_dev)),
-                    inode: status.st_ino, ownerUID: status.st_uid,
+                    readOnly: share.readOnly, device: deviceNumber(status.st_dev),
+                    inode: UInt64(status.st_ino), ownerUID: status.st_uid,
                     mode: UInt16(status.st_mode), authorizedAt: authorizedAt),
                 descriptor: descriptor)
         } catch {
-            Darwin.close(descriptor)
+            LibC.close(descriptor)
             throw error
         }
     }
 
     static func canonicalPath(_ descriptor: Int32) -> String? {
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(descriptor, F_GETPATH, &buffer) == 0 else { return nil }
-        return String(cString: buffer)
+        descriptorPath(descriptor)
     }
 
     /// Resolves a Koala root to its on-disk path, or its nearest existing
@@ -231,9 +229,9 @@ public enum ShareGrantAuthorizer {
         var existing = root.standardizedFileURL
         var suffix: [String] = []
         while true {
-            let descriptor = Darwin.open(existing.path, O_RDONLY | O_CLOEXEC)
+            let descriptor = LibC.open(existing.path, O_RDONLY | O_CLOEXEC)
             if descriptor >= 0 {
-                defer { Darwin.close(descriptor) }
+                defer { LibC.close(descriptor) }
                 if let path = canonicalPath(descriptor) {
                     return suffix.reversed().reduce(path) { $0 + "/" + $1 }
                 }

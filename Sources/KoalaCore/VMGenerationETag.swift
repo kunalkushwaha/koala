@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 
 /// The entity tag of a VM's spec generation, shared by inspect, spec

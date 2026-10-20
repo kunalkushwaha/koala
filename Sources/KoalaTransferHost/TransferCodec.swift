@@ -1,6 +1,7 @@
-import CryptoKit
+import Crypto
 import Foundation
 import KoalaCore
+import KoalaSystem
 
 public enum TransferError: Error, Equatable, Sendable, CustomStringConvertible {
     case invalidPath(String)
@@ -237,7 +238,7 @@ public enum TransferFrame: Equatable, Sendable {
         }
         func integer(_ key: String) throws -> Int64 {
             guard let number = object[key] as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  !isBooleanNumber(number),
                   let value = Int64(exactly: number.doubleValue), value >= 0,
                   number.doubleValue == Double(value) else {
                 throw TransferError.invalidFrame("\(kind).\(key)")
@@ -257,7 +258,7 @@ public enum TransferFrame: Equatable, Sendable {
                   let path = value["path"] as? String,
                   let type = (value["type"] as? String).flatMap(TransferEntryType.init),
                   let modeNumber = value["mode"] as? NSNumber,
-                  CFGetTypeID(modeNumber) != CFBooleanGetTypeID() else {
+                  !isBooleanNumber(modeNumber) else {
                 throw TransferError.invalidFrame("entry fields")
             }
             let allowed: Set<String> = switch type {
@@ -271,7 +272,7 @@ public enum TransferFrame: Equatable, Sendable {
             var size: Int64?
             if let number = value["size"] {
                 guard let number = number as? NSNumber,
-                      CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      !isBooleanNumber(number),
                       let exact = Int64(exactly: number.doubleValue),
                       Double(exact) == number.doubleValue else {
                     throw TransferError.invalidFrame("entry size")

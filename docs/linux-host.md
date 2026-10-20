@@ -1,8 +1,8 @@
 # Linux host design
 
-Status: **Proposed** with [ADR 0006](decisions/0006-linux-host.md) on
-2026-10-20. This is a planning design, not evidence. Nothing here has been
-built or run on Linux. The [phase L tasks](tasks/README.md#6--linux-host-proposed-adr-0006)
+Status: **Accepted** with [ADR 0006](decisions/0006-linux-host.md) on
+2026-10-20. This is a design, not evidence. Nothing here has been
+built or run on Linux. The [phase L tasks](tasks/README.md#6--linux-host-adr-0006)
 turn each part into a tested, verified result.
 
 ## Goal

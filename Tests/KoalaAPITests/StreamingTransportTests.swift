@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import NIOCore
 import Testing
@@ -27,7 +27,7 @@ private final class CountingStream: APIResponseStream, @unchecked Sendable {
 }
 
 private func connect(_ path: String, receiveTimeout: Int = 2) throws -> Int32 {
-    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    let descriptor = socket(AF_UNIX, LibC.streamSocket, 0)
     var timeout = timeval(tv_sec: receiveTimeout, tv_usec: 0)
     _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     // A tiny receive buffer makes a stalled reader stall the writer quickly.
@@ -35,7 +35,7 @@ private func connect(_ path: String, receiveTimeout: Int = 2) throws -> Int32 {
     _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &small, socklen_t(MemoryLayout<Int32>.size))
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
-    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    setSocketAddressLength(&address)
     withUnsafeMutablePointer(to: &address.sun_path) { pointer in
         pointer.withMemoryRebound(to: UInt8.self, capacity: 104) { target in
             target.initialize(repeating: 0, count: 104)
@@ -44,7 +44,7 @@ private func connect(_ path: String, receiveTimeout: Int = 2) throws -> Int32 {
     }
     let result = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            LibC.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
         }
     }
     guard result == 0 else { close(descriptor); throw POSIXError(.ECONNREFUSED) }

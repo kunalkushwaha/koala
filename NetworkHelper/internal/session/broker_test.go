@@ -8,13 +8,15 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/koala-vm/koala/networkhelper/internal/contract"
 )
 
 // fakeBroker is the koala-broker end of the channel: it receives one
 // datagram with a passed socket and optionally acknowledges it.
 func channelPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, contract.BrokerChannelSocketType, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

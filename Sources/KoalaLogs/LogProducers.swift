@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -85,7 +85,7 @@ public actor SerialLogIngestor {
     }
 
     private func read(_ url: URL, from offset: Int64, limit: Int) -> (Data, Int64)? {
-        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let descriptor = LibC.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else {
             if errno == ELOOP { anomalies += 1 }   // a symlink is never followed
             return nil

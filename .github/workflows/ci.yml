@@ -18,6 +18,16 @@ jobs:
           cache-dependency-path: NetworkHelper/go.mod
       - run: scripts/check-portable.sh
 
+  # L01A (ADR 0006): build and unit tests only. Nothing here boots a VM, so
+  # this job is never evidence of Linux VM behavior.
+  linux-swift:
+    name: linux-swift (build and unit tests only, no VM evidence)
+    runs-on: ubuntu-24.04
+    container: swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: scripts/check-linux.sh
+
   macos-26-arm64-integration:
     runs-on: [self-hosted, macOS, ARM64, koala-integration]
     steps:

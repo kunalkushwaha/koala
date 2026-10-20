@@ -1,5 +1,5 @@
-import Darwin
-import CryptoKit
+import KoalaSystem
+import Crypto
 import Foundation
 
 public actor StateStore {
@@ -3946,7 +3946,7 @@ public actor StateStore {
     }
 
     private func crashIfRequested(_ point: StoreFaultPoint) {
-        if testing.faultPoint == point { Darwin._exit(86) }
+        if testing.faultPoint == point { LibC.exit(86) }
         FaultPoints.hit("store." + point.rawValue)  // S04A1: the real daemon's test builds
     }
 
@@ -4001,7 +4001,7 @@ public actor StateStore {
                 .joined(separator: "\n")
             try database.transaction {
                 try database.executeScript(migration)
-                if testing.faultPoint == .afterMigrationDDLBeforeCommit { Darwin._exit(86) }
+                if testing.faultPoint == .afterMigrationDDLBeforeCommit { LibC.exit(86) }
                 try database.executeScript("PRAGMA user_version = \(next);")
             }
             current = next

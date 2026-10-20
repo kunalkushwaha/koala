@@ -2,6 +2,14 @@
 
 import PackageDescription
 
+// L01A (ADR 0006): Linux has no SQLite3 module of its own, so the system
+// library takes that name there; macOS keeps the SDK's module.
+#if os(Linux)
+let linuxSQLite: [Target.Dependency] = ["SQLite3"]
+#else
+let linuxSQLite: [Target.Dependency] = []
+#endif
+
 let package = Package(
     name: "Koala",
     platforms: [.macOS(.v26)],
@@ -117,21 +125,28 @@ let package = Package(
         .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.103.0"),
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
+        // L01A: the resolved transitive version; Crypto re-exports CryptoKit on Apple platforms.
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.2"),
     ],
     targets: [
+        // L01A: host calls that differ between Darwin and Linux.
+        .target(name: "CKoalaSystem"),
+        .target(name: "KoalaSystem", dependencies: ["CKoalaSystem"]),
+        .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem"]),
         .target(
             name: "KoalaCore",
+            dependencies: ["KoalaSystem", .product(name: "Crypto", package: "swift-crypto")] + linuxSQLite,
             // R02K: the migrations are compiled in (StateMigrations.swift,
             // generated from these files), so no binary needs a resource bundle.
             exclude: ["Resources"]
         ),
         .target(
             name: "KoalaLogs",
-            dependencies: ["KoalaAPI", "KoalaCore"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaLogsTests",
-            dependencies: ["KoalaLogs", "KoalaCore", "KoalaAPI"]
+            dependencies: ["KoalaLogs", "KoalaCore", "KoalaAPI", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .executableTarget(
             name: "KoalaLogSpoolFixture",
@@ -140,7 +155,7 @@ let package = Package(
         .target(
             name: "KoalaAPI",
             dependencies: [
-                "KoalaCore",
+                "KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
@@ -149,11 +164,11 @@ let package = Package(
         ),
         .target(
             name: "KoalaConfiguration",
-            dependencies: ["KoalaCore"]
+            dependencies: ["KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .target(
             name: "KoalaRuntimeBundle",
-            dependencies: ["KoalaCore"]
+            dependencies: ["KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .target(
             name: "KoalaRelease",
@@ -199,7 +214,7 @@ let package = Package(
         .target(name: "KoalaSandboxSupport"),
         .target(
             name: "KoalaTransferHost",
-            dependencies: ["KoalaCore"]
+            dependencies: ["KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .target(
             name: "KoalaTransfer",
@@ -274,7 +289,7 @@ let package = Package(
         ),
         .target(
             name: "KoalaRuntimeUpdate",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .target(
             name: "KoalaExecution",
@@ -499,7 +514,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaCoreTests",
-            dependencies: ["KoalaCore"]
+            dependencies: ["KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaClientTests",
@@ -507,11 +522,11 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaAPITests",
-            dependencies: ["KoalaAPI", "KoalaCore"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaConfigurationTests",
-            dependencies: ["KoalaConfiguration", "KoalaCore"]
+            dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaInstallTests",
@@ -524,7 +539,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaRuntimeBundleTests",
-            dependencies: ["KoalaCore", "KoalaRuntimeBundle"]
+            dependencies: ["KoalaCore", "KoalaRuntimeBundle", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaSecretsTests",
@@ -576,7 +591,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaRuntimeUpdateTests",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaRuntimeUpdate"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaExecutionTests",
@@ -594,3 +609,27 @@ let package = Package(
         ),
     ]
 )
+
+#if os(Linux)
+// L01 (ADR 0006): on Linux the package holds only the ported targets, so an
+// unported module is a build error rather than a runtime stub. Each L01 child
+// extends this list.
+let linuxPortedTargets: Set<String> = [
+    "CKoalaSystem", "KoalaSystem", "KoalaSystemTests", "SQLite3",
+    "KoalaCore", "KoalaCoreTests",
+    "KoalaAPI", "KoalaAPITests",
+    "KoalaLogs", "KoalaLogsTests",
+    "KoalaConfiguration", "KoalaConfigurationTests",
+    "KoalaRuntimeBundle", "KoalaRuntimeBundleTests",
+    "KoalaRuntimeUpdate", "KoalaRuntimeUpdateTests",
+    "KoalaTransferHost",
+]
+package.targets.append(
+    .systemLibrary(
+        name: "SQLite3", path: "Sources/SQLite3Linux", pkgConfig: "sqlite3",
+        providers: [.apt(["libsqlite3-dev"])]))
+package.targets = package.targets.filter { linuxPortedTargets.contains($0.name) }
+// Library products carry their target's name; an executable product joins by
+// adding its product name here when its targets are ported.
+package.products = package.products.filter { linuxPortedTargets.contains($0.name) }
+#endif

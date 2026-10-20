@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 @_spi(Testing) import KoalaCore
 import SQLite3
@@ -77,8 +77,8 @@ private func revalidationError(_ records: [ShareGrantRecord]) -> ShareGrantError
     #expect(records.count == 1)
     let record = try #require(records.first)
     #expect(record.sourcePath == source.path && record.destination == "/work")
-    #expect(!record.readOnly && record.inode == status.st_ino)
-    #expect(record.device == UInt64(UInt32(bitPattern: status.st_dev)))
+    #expect(!record.readOnly && record.inode == UInt64(status.st_ino))
+    #expect(record.device == deviceNumber(status.st_dev))
     #expect(record.ownerUID == getuid() && record.mode & 0o777 == 0o755)
     let view = ShareGrantView(record)
     #expect(view.access == "RW" && view.diskAccounting == "excluded")

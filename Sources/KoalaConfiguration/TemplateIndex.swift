@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -278,7 +278,7 @@ public struct TemplateMirror: Sendable {
         }
         if try present() {
             // Atomic: the old cache ends up in `staging`, which is removed.
-            guard renamex_np(staging.path, directory.path, UInt32(RENAME_SWAP)) == 0 else {
+            guard exchangePaths(staging.path, directory.path) == 0 else {
                 throw failure("cannot replace \(directory.path): errno \(errno)")
             }
         } else {
@@ -340,7 +340,7 @@ public struct TemplateMirror: Sendable {
         try data.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
-                let written = Darwin.write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
+                let written = LibC.write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
                 guard written > 0 else { throw failure("cannot write \(url.path): errno \(errno)") }
                 offset += written
             }

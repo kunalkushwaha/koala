@@ -51,7 +51,7 @@ func socketOptions(reuseAddress int) func(string, string, syscall.RawConn) error
 			if failure = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, reuseAddress); failure != nil {
 				return
 			}
-			failure = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEPORT, 0)
+			failure = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, soReusePort, 0)
 		}); err != nil {
 			return err
 		}
@@ -86,10 +86,12 @@ var localAddresses = func(v6 bool) ([]netip.Addr, error) {
 }
 
 // bindTCP binds with address reuse but refuses to share the port with an
-// existing listener. A specific address holds a wildcard probe while it
-// binds, so an existing wildcard listener is detected rather than shadowed.
-// A wildcard holds probes on every local address, so an existing specific
+// existing listener. Where the host allows the two forms to coexist
+// (shadowProbes), a specific address holds a wildcard probe while it binds, so
+// an existing wildcard listener is detected rather than shadowed, and a
+// wildcard holds probes on every local address, so an existing specific
 // listener is detected rather than left shadowing part of the publication.
+// Linux refuses such overlaps itself.
 func bindTCP(network string, address netip.Addr, port uint16) (net.Listener, error) {
 	config := net.ListenConfig{Control: reusable}
 	listen := func(target netip.Addr, port uint16) (net.Listener, error) {
@@ -103,7 +105,14 @@ func bindTCP(network string, address netip.Addr, port uint16) (net.Listener, err
 		if err != nil {
 			return nil, err
 		}
+		if err := afterExclusiveBind(probe); err != nil {
+			_ = probe.Close()
+			return nil, err
+		}
 		return probe, nil
+	}
+	if !shadowProbes {
+		return listen(address, port)
 	}
 	var probes []net.Listener
 	defer func() {

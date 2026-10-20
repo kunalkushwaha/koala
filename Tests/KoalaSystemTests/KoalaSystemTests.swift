@@ -526,3 +526,19 @@ private func contents(_ url: URL) -> String { (try? String(contentsOf: url, enco
     #expect(large.filter { $0 == 0 }.count < 1 << 14)
 }
 #endif
+
+#if !canImport(Darwin)
+/// L01C4: every Linux executable ignores SIGPIPE, so a write to a departed
+/// reader fails with EPIPE instead of killing the process (this test process
+/// would die here otherwise).
+@Test func ignoreSigPipeTurnsABrokenPipeIntoEPIPE() {
+    ignoreSigPipe()
+    var ends: [Int32] = [-1, -1]
+    #expect(pipe(&ends) == 0)
+    LibC.close(ends[0])
+    defer { LibC.close(ends[1]) }
+    var byte: UInt8 = 1
+    #expect(LibC.write(ends[1], &byte, 1) == -1)
+    #expect(errno == EPIPE)
+}
+#endif

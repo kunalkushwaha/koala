@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaClient
 import KoalaInstall
@@ -45,10 +45,10 @@ struct CLIManagerControl: ManagerControl {
         var command = runner.command
         command.stopVMs = stopVMs; command.json = false; command.timeoutSeconds = 300
         // The drain's progress goes to stderr: `--json` keeps stdout to its one document.
-        fflush(stdout)
+        flushStandardOutput()
         let saved = dup(STDOUT_FILENO)
         dup2(STDERR_FILENO, STDOUT_FILENO)
-        defer { fflush(stdout); dup2(saved, STDOUT_FILENO); close(saved) }
+        defer { flushStandardOutput(); dup2(saved, STDOUT_FILENO); close(saved) }
         do {
             let code = try await Runner(command: command, client: runner.client).systemStop()
             return code == 0 ? .stopped : .failed("system stop exited \(code)")

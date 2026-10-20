@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaClient
 import KoalaConfiguration
@@ -834,6 +834,7 @@ struct Runner {
 @main
 struct KoalaCommand {
     static func main() async {
+        ignoreSigPipe()  // L01C4: Linux has no SO_NOSIGPIPE
         let source = installInterruptHandler()
         if Array(CommandLine.arguments.dropFirst()) == ["--version"] {
             emit("koala \(installedVersion())"); exit(0)

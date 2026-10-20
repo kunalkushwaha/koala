@@ -10,6 +10,13 @@ decisions are listed at the end. Until it is accepted, the
 are planning briefs only, and nothing in this record changes the v0.1 macOS
 release, its gates or its security claims.
 
+**Branch (user, 2026-10-20).** While macOS security testing continues, all
+Linux work lives on the long-lived branch `dev/linux`, not on `main`. Each
+phase L task is a branch and pull request into `dev/linux`. `main` is merged
+into `dev/linux` regularly so macOS fixes reach it. `dev/linux` merges into
+`main` only once it passes: the L08 parity gate on Linux, with the macOS
+suites unchanged.
+
 ## Context
 
 - **Koala is macOS-only by requirement.** R01 names Apple's Virtualization

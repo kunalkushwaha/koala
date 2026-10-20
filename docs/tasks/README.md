@@ -331,6 +331,10 @@ holds the mechanism. Accepting it changes R01, R18, R26 and R31 and needs the
 user's decisions D1–D7. Until then these are planning briefs: no design gate
 has passed, and they do not change v0.1's scope or gates.
 
+All phase L work happens on the branch `dev/linux` (user, 2026-10-20), through
+pull requests into it, and merges into `main` only after L08 passes with the
+macOS suites unchanged.
+
 | Task | Outcome | Depends on |
 | --- | --- | --- |
 | [L01](L01.md) | Linux build and portability layer (no behavior change on macOS) | None |

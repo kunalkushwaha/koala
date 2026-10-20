@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 @testable import KoalaInstall
 import Testing
@@ -206,6 +206,8 @@ private struct Fixture {
     }
 }
 
+// L01C3: the launchd installer flow (macOS-only; the systemd installer is L06).
+#if canImport(Darwin)
 @Test func freshInstallStagesSignsAndStarts() async throws {
     let fixture = try Fixture("fresh"); defer { try? FileManager.default.removeItem(at: fixture.root) }
     let payload = try makePayload(fixture.root, version: "1.0.0")
@@ -409,3 +411,23 @@ private struct Fixture {
     #expect(!FileManager.default.fileExists(atPath: fixture.layout.root.path))
     #expect(fixture.tools.keychainSawRoot == [true, true], "the keychain is purged before the data root")
 }
+#endif
+
+#if !canImport(Darwin)
+/// L01C3: on Linux, install and uninstall refuse with one line before touching
+/// anything (the systemd installer is L06).
+@Test func linuxInstallAndUninstallRefuseAndChangeNothing() async throws {
+    let fixture = try Fixture("linux-refusal")
+    let payload = try makePayload(fixture.root, version: "1.0.0")
+    let before = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted()
+    let refusal = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet")
+    await #expect(throws: refusal) {
+        _ = try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
+    }
+    await #expect(throws: refusal) {
+        _ = try await fixture.installer.uninstall(stopVMs: true, purge: true, confirmed: true)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted() == before)
+    #expect(fixture.tools.calls.isEmpty && fixture.tools.pulls == 0, "no host tool was run")
+}
+#endif

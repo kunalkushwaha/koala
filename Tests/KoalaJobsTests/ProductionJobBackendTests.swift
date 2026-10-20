@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 import KoalaConfiguration
 @_spi(Testing) import KoalaCore

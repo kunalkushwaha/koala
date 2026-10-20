@@ -249,7 +249,8 @@ let package = Package(
         .target(
             name: "KoalaWorker",
             dependencies: [
-                "KoalaAPI", "KoalaCore", "KoalaNetwork",
+                "KoalaAPI", "KoalaCore", "KoalaNetwork", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Containerization", package: "containerization"),
                 .product(name: "ContainerizationExtras", package: "containerization"),
             ],
@@ -261,7 +262,7 @@ let package = Package(
         ),
         .target(
             name: "KoalaManager",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaResources", "KoalaWorker"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaResources", "KoalaSystem", "KoalaWorker"]
         ),
         .target(
             name: "KoalaRuntime",
@@ -580,7 +581,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaWorkerTests",
-            dependencies: ["KoalaWorker"]
+            dependencies: ["KoalaSystem", "KoalaWorker"]
         ),
         .testTarget(
             // S02A1: decoder fuzz targets, corpus replay and campaigns.
@@ -599,7 +600,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaManagerTests",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaManager", "KoalaWorker"]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaManager", "KoalaSystem", "KoalaWorker"]
         ),
         .testTarget(
             name: "KoalaRuntimeTests",
@@ -653,6 +654,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaBroker", "KoalaBrokerTests",
     // L01B4
     "KoalaNetwork", "KoalaNetworkTests",
+    // L01C1
+    "KoalaWorker", "KoalaWorkerTests", "KoalaManager", "KoalaManagerTests",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -667,6 +670,8 @@ let linuxExcludedSources: [String: [String]] = [
     "KoalaBroker": ["BrokerCredentialKeychain.swift"],
     // L01B4: Darwin route parsing and the PF_ROUTE/IOKit monitor (Linux: L06).
     "KoalaNetwork": ["HostRoutesDarwin.swift", "HostRouteMonitor.swift"],
+    // L01C1: the VZ backend (Linux: Cloud Hypervisor, L07).
+    "KoalaWorker": ["ContainerizationVZBackend.swift"],
 ]
 // L01B4: macOS-only targets that a ported target names; only these are
 // dropped, so any other unported dependency is still a build error.

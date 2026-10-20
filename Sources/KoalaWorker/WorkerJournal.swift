@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 public struct WorkerJournalRecord: Codable, Equatable, Sendable {
@@ -129,7 +129,7 @@ public final class WorkerJournal: @unchecked Sendable {
             try data.withUnsafeBytes { raw in
                 var offset = 0
                 while offset < raw.count {
-                    let count = Darwin.write(
+                    let count = LibC.write(
                         descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
                     if count < 0 {
                         if errno == EINTR { continue }

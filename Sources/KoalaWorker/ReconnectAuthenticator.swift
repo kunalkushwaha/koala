@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 
 public final class ReconnectAuthenticator: @unchecked Sendable {

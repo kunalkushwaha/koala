@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 
@@ -66,7 +66,7 @@ public actor WorkerControlEndpoint {
         var address = sockaddr_storage()
         var addressLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
         return fstat(descriptor, &status) == 0 && status.st_mode & S_IFMT == S_IFSOCK
-            && getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM
+            && getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == LibC.datagramSocket
             && withUnsafeMutablePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(descriptor, $0, &addressLength) }
             } == 0 && Int32(address.ss_family) == AF_UNIX
@@ -86,7 +86,7 @@ public final class WorkerControlServer: @unchecked Sendable {
         var socketType: Int32 = 0
         var typeLength = socklen_t(MemoryLayout.size(ofValue: socketType))
         guard getsockopt(inheritedListener, SOL_SOCKET, SO_TYPE, &socketType, &typeLength) == 0,
-              socketType == SOCK_STREAM else {
+              socketType == LibC.streamSocket else {
             throw WorkerError.invalidBootstrap("control listener is not a stream socket")
         }
         self.listener = inheritedListener; self.expectedUID = expectedUID
@@ -122,18 +122,16 @@ public final class WorkerControlServer: @unchecked Sendable {
         guard errno == ENOENT else {
             throw WorkerError.backend("inspect control socket path: errno \(errno)")
         }
-        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        let descriptor = socket(AF_UNIX, LibC.streamSocket, 0)
         guard descriptor >= 0 else { throw posix("create control socket") }
         do {
-            var noSignal: Int32 = 1
-            guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
-                             socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0 else {
+            guard setNoSigPipe(descriptor) == 0 else {
                 throw posix("configure control socket")
             }
             var address = try unixAddress(url.path)
             let result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    LibC.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             }
             guard result == 0 else { throw posix("bind control socket") }
@@ -150,13 +148,11 @@ public final class WorkerControlServer: @unchecked Sendable {
     }
 
     public static func connect(to url: URL, receiveTimeoutSeconds: Int = 5) throws -> Int32 {
-        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        let descriptor = socket(AF_UNIX, LibC.streamSocket, 0)
         guard descriptor >= 0 else { throw posix("create control client") }
         do {
-            var noSignal: Int32 = 1
             var timeout = timeval(tv_sec: receiveTimeoutSeconds, tv_usec: 0)
-            guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
-                             socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0,
+            guard setNoSigPipe(descriptor) == 0,
                   setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                              socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
                   setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout,
@@ -166,7 +162,7 @@ public final class WorkerControlServer: @unchecked Sendable {
             var address = try unixAddress(url.path)
             let result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    LibC.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             }
             guard result == 0 else { throw posix("connect control client") }
@@ -194,13 +190,13 @@ public final class WorkerControlServer: @unchecked Sendable {
             message.msg_iov = withUnsafeMutablePointer(to: &vector) { $0 }
             message.msg_iovlen = 1
             message.msg_control = control
-            message.msg_controllen = socklen_t(space)
+            message.msg_controllen = .init(space)
             let cmsg = control.assumingMemoryBound(to: cmsghdr.self)
-            cmsg.pointee.cmsg_len = socklen_t(cmsgLength(MemoryLayout<Int32>.size))
+            cmsg.pointee.cmsg_len = .init(cmsgLength(MemoryLayout<Int32>.size))
             cmsg.pointee.cmsg_level = SOL_SOCKET
-            cmsg.pointee.cmsg_type = SCM_RIGHTS
+            cmsg.pointee.cmsg_type = Int32(SCM_RIGHTS)
             control.advanced(by: cmsgLength(0)).storeBytes(of: passing, as: Int32.self)
-            return withUnsafePointer(to: &message) { sendmsg(descriptor, $0, 0) }
+            return withUnsafePointer(to: &message) { sendmsg(descriptor, $0, sendNoSignalFlags) }
         }
         guard sent == header.count else { throw posix("send control frame descriptor") }
         try writeAll(request, to: descriptor)
@@ -226,7 +222,7 @@ public final class WorkerControlServer: @unchecked Sendable {
                 message.msg_iov = withUnsafeMutablePointer(to: &vector) { $0 }
                 message.msg_iovlen = 1
                 message.msg_control = control
-                message.msg_controllen = socklen_t(space)
+                message.msg_controllen = .init(space)
                 let count = recvmsg(descriptor, &message, 0)
                 controlLength = count >= 0 ? Int(message.msg_controllen) : 0
                 flags = message.msg_flags
@@ -247,7 +243,7 @@ public final class WorkerControlServer: @unchecked Sendable {
             offset += cmsgSpace(length - cmsgLength(0))
         }
         do {
-            guard received > 0, flags & MSG_CTRUNC == 0 else { throw WorkerError.authenticationFailed }
+            guard received > 0, flags & Int32(MSG_CTRUNC) == 0 else { throw WorkerError.authenticationFailed }
             var bytes = Data(header[0..<received])
             if received < 4 { bytes.append(try readExactly(4 - received, from: descriptor)) }
             let count = bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
@@ -263,7 +259,7 @@ public final class WorkerControlServer: @unchecked Sendable {
         try data.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
-                let written = Darwin.write(descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
+                let written = writeNoSignal(descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
                 if written < 0 {
                     if errno == EINTR { continue }
                     throw posix("write control frame")
@@ -273,7 +269,10 @@ public final class WorkerControlServer: @unchecked Sendable {
         }
     }
 
-    private static func cmsgAlign(_ length: Int) -> Int { (length + 3) & ~3 }
+    /// L01C1: `CMSG_ALIGN`, 4 on Darwin and `sizeof(size_t)` on Linux.
+    private static func cmsgAlign(_ length: Int) -> Int {
+        (length + controlMessageAlignment - 1) & ~(controlMessageAlignment - 1)
+    }
     private static func cmsgLength(_ length: Int) -> Int { cmsgAlign(MemoryLayout<cmsghdr>.size) + length }
     private static func cmsgSpace(_ length: Int) -> Int { cmsgAlign(MemoryLayout<cmsghdr>.size) + cmsgAlign(length) }
 
@@ -281,19 +280,16 @@ public final class WorkerControlServer: @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let connection = Darwin.accept(listener, nil, nil)
+                    let connection = LibC.accept(listener, nil, nil)
                     guard connection >= 0 else { throw Self.posix("accept owner connection") }
-                    var peerUID: uid_t = 0; var peerGID: gid_t = 0
-                    guard getpeereid(connection, &peerUID, &peerGID) == 0,
-                          peerUID == expectedUID else {
+                    // L01C1: getpeereid on Darwin, SO_PEERCRED on Linux.
+                    guard let peer = peerCredentials(connection), peer.uid == expectedUID else {
                         close(connection); throw WorkerError.authenticationFailed
                     }
                     // Set explicitly rather than relying on inheritance from the
                     // listener: a write to a departed peer must fail, not kill the worker.
-                    var noSignal: Int32 = 1
                     var timeout = timeval(tv_sec: 5, tv_usec: 0)
-                    guard setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
-                                     socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0,
+                    guard setNoSigPipe(connection) == 0,
                           setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                                      socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
                           setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout,
@@ -323,7 +319,7 @@ public final class WorkerControlServer: @unchecked Sendable {
         try framed.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
-                let written = Darwin.write(
+                let written = writeNoSignal(
                     descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
                 if written < 0 {
                     if errno == EINTR { continue }
@@ -338,7 +334,7 @@ public final class WorkerControlServer: @unchecked Sendable {
         var data = Data(count: count); var offset = 0
         try data.withUnsafeMutableBytes { raw in
             while offset < count {
-                let received = Darwin.read(
+                let received = LibC.read(
                     descriptor, raw.baseAddress!.advanced(by: offset), count - offset)
                 if received < 0 {
                     if errno == EINTR { continue }
@@ -358,7 +354,7 @@ public final class WorkerControlServer: @unchecked Sendable {
             throw WorkerError.invalidPlan("control socket path length")
         }
         var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        setSocketAddressLength(&address)
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
             pointer.withMemoryRebound(to: UInt8.self, capacity: capacity) { target in
                 target.initialize(repeating: 0, count: capacity)

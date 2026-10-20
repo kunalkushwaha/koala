@@ -1,5 +1,5 @@
-import Darwin
-import CryptoKit
+import KoalaSystem
+import Crypto
 import Foundation
 import SQLite3
 import KoalaCore
@@ -713,7 +713,7 @@ private func readExactly(_ count: Int, descriptor: Int32) throws -> Data {
     var data = Data(count: count); var offset = 0
     try data.withUnsafeMutableBytes { raw in
         while offset < count {
-            let received = Darwin.read(
+            let received = LibC.read(
                 descriptor, raw.baseAddress!.advanced(by: offset), count - offset)
             guard received > 0 else { throw ManagerError.control("test server read") }
             offset += received
@@ -737,7 +737,7 @@ private func writeFrame(_ data: Data, descriptor: Int32) throws {
     try frame.withUnsafeBytes { raw in
         var offset = 0
         while offset < raw.count {
-            let written = Darwin.write(
+            let written = LibC.write(
                 descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
             guard written > 0 else { throw ManagerError.control("test server write") }
             offset += written
@@ -750,7 +750,7 @@ private func serveControlResponse(
     phase: WorkerControlPhase = .ready, delaySeconds: UInt32 = 0
 ) async throws {
     try await Task.detached {
-        let connection = Darwin.accept(listener, nil, nil)
+        let connection = LibC.accept(listener, nil, nil)
         guard connection >= 0 else { throw ManagerError.control("test accept") }
         defer { close(connection) }
         let request = try JSONDecoder().decode(

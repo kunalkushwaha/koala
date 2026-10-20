@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @_spi(Testing) @testable import KoalaWorker
@@ -16,10 +16,12 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
     var status = stat()
     guard lstat(url.path, &status) == 0 else { throw POSIXError(.ENOENT) }
     return WorkerShareDirectory(
-        path: url.path, device: UInt64(UInt32(bitPattern: status.st_dev)),
-        inode: status.st_ino, destination: destination, readOnly: true)
+        path: url.path, device: deviceNumber(status.st_dev),
+        inode: UInt64(status.st_ino), destination: destination, readOnly: true)
 }
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func workerAcceptsOnlyTheAuthorizedShareIdentity() throws {
     let root = try canonicalTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -45,6 +47,7 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
     try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
     #expect(throws: WorkerError.self) { try ContainerizationVZBackend.verifyShare(authorized) }
 }
+#endif
 
 @Test func plansWithSharesUseSchemaFour() {
     let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
@@ -67,6 +70,8 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
     #expect(plan(shares: [], volumes: []).shareDirectories == nil)
 }
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func shellReadScriptReproducesTextExactly() throws {
     let root = try canonicalTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -95,3 +100,5 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
     try missing.run(); missing.waitUntilExit()
     #expect(missing.terminationStatus != 0)
 }
+#endif
+

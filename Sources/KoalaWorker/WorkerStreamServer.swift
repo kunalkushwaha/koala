@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 
@@ -251,7 +251,7 @@ public final class WorkerStreamServer: @unchecked Sendable {
         var socketType: Int32 = 0
         var typeLength = socklen_t(MemoryLayout.size(ofValue: socketType))
         guard getsockopt(inheritedListener, SOL_SOCKET, SO_TYPE, &socketType, &typeLength) == 0,
-              socketType == SOCK_STREAM else {
+              socketType == LibC.streamSocket else {
             throw WorkerError.invalidBootstrap("stream listener is not a stream socket")
         }
         self.listener = inheritedListener; self.expectedUID = expectedUID

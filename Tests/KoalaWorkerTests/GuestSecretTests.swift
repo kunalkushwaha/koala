@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @testable import KoalaWorker
@@ -88,7 +88,7 @@ private func bundle(_ entries: [[UInt8]], count: Int? = nil) -> [UInt8] {
 private func fileIdentity(_ descriptor: Int32) -> [UInt64]? {
     var status = stat()
     guard fstat(descriptor, &status) == 0 else { return nil }
-    return [UInt64(UInt32(bitPattern: status.st_dev)), UInt64(status.st_ino)]
+    return [deviceNumber(status.st_dev), UInt64(status.st_ino)]
 }
 
 private func pipeWith(_ bytes: [UInt8]?, close writer: Bool = true) -> (Int32, Int32) {

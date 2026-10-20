@@ -53,6 +53,18 @@ public enum LibC {
 
     public static func exit(_ status: Int32) -> Never { hostExit(status) }
 
+    public static func bind(
+        _ descriptor: Int32, _ address: UnsafePointer<sockaddr>?, _ length: socklen_t
+    ) -> Int32 {
+        hostBind(descriptor, address, length)
+    }
+
+    public static func accept(
+        _ descriptor: Int32, _ address: UnsafeMutablePointer<sockaddr>?, _ length: UnsafeMutablePointer<socklen_t>?
+    ) -> Int32 {
+        hostAccept(descriptor, address, length)
+    }
+
     public static func socket(_ domain: Int32, _ type: Int32, _ protocolNumber: Int32) -> Int32 {
         hostSocket(domain, type, protocolNumber)
     }
@@ -152,6 +164,20 @@ public func writeNoSignal(_ descriptor: Int32, _ buffer: UnsafeRawPointer?, _ co
     let sent = send(descriptor, buffer, count, Int32(MSG_NOSIGNAL))
     if sent < 0 && errno == ENOTSOCK { return write(descriptor, buffer, count) }
     return sent
+    #endif
+}
+
+/// Keeps writes to a socket whose peer is gone from raising `SIGPIPE`.
+/// Darwin: sets `SO_NOSIGPIPE`. Linux has no per-socket option: writes made
+/// with `writeNoSignal` or `sendNoSignalFlags` are covered, and every Koala
+/// executable ignores `SIGPIPE` process-wide on Linux (L01C4), which covers
+/// `FileHandle` writes too. Returns 0, or -1 with errno set (L01C1).
+public func setNoSigPipe(_ descriptor: Int32) -> Int32 {
+    #if canImport(Darwin)
+    var one: Int32 = 1
+    return setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    #else
+    return 0
     #endif
 }
 
@@ -405,6 +431,14 @@ private func hostConnect(
     connect(descriptor, address, length)
 }
 private func hostExit(_ status: Int32) -> Never { _exit(status) }
+private func hostBind(_ descriptor: Int32, _ address: UnsafePointer<sockaddr>?, _ length: socklen_t) -> Int32 {
+    bind(descriptor, address, length)
+}
+private func hostAccept(
+    _ descriptor: Int32, _ address: UnsafeMutablePointer<sockaddr>?, _ length: UnsafeMutablePointer<socklen_t>?
+) -> Int32 {
+    accept(descriptor, address, length)
+}
 private func hostSocket(_ domain: Int32, _ type: Int32, _ protocolNumber: Int32) -> Int32 {
     socket(domain, type, protocolNumber)
 }

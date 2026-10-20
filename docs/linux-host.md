@@ -1,0 +1,245 @@
+# Linux host design
+
+Status: **Proposed** with [ADR 0006](decisions/0006-linux-host.md) on
+2026-10-20. This is a planning design, not evidence. Nothing here has been
+built or run on Linux. The [phase L tasks](tasks/README.md#6--linux-host-proposed-adr-0006)
+turn each part into a tested, verified result.
+
+## Goal
+
+Run Koala on Linux with the same CLI, `/v1` API, VM spec, policy templates,
+broker and security claims as on macOS. The things that differ are the parts
+the host has to provide: the hypervisor, the process sandbox, the service
+manager, the secret store and the file system calls.
+
+## Layers
+
+```
+┌──────────────────────────── common (one code base) ───────────────────────────┐
+│ CLI · /v1 API · VM spec · state store · jobs, exec, logs, cp · image pipeline │
+│ runtime bundles · broker and policy templates · admission                     │
+├──────────────────────────────── protocol seams ───────────────────────────────┤
+│ VirtualMachineBackend · NetworkSessionProvider · WorkerConfinement (new)      │
+│ InstallTools / ManagerControl · NamedSecretStoring · RegistryCredentialStore  │
+│ BrokerCredentialStoring (new) · HostResourceSampling · WorkerProcessIdentity  │
+│ WorkerExecutableVerifying · DiskCloning (new) · HostEventObserving (new)      │
+├────────────── macOS adapters ──────────────┬────────── Linux adapters ────────┤
+│ VZ via VZVirtualMachineManager             │ KVM via CHVirtualMachineManager  │
+│ Seatbelt per run + App Sandbox helpers     │ Landlock + seccomp + cgroup leaf │
+│ launchd LaunchAgent                        │ systemd --user unit              │
+│ login Keychain                             │ encrypted file / Secret Service  │
+│ APFS clonefile, F_FULLFSYNC                │ FICLONE, copy_file_range, fsync  │
+│ PF_ROUTE, IOKit power                      │ rtnetlink, logind PrepareForSleep│
+│ code signature checks                      │ pinned SHA-256 executable checks │
+├────────────────────────────────────────────┴──────────────────────────────────┤
+│ shared: koala-net (Go, gVisor netstack), vminitd, guest tools, koala-transfer │
+│ runtime bundles: one per (architecture, device profile), one trust root       │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Process model on Linux
+
+| macOS process | Linux process | Notes |
+| --- | --- | --- |
+| `koala-manager` (launchd LaunchAgent) | `koala-manager` (systemd `--user` unit `koala-manager.service`) | Same API socket, `0600`, peer UID checked with `SO_PEERCRED` instead of `getpeereid`. |
+| Worker: `koala-manager worker`, owns the `VZVirtualMachine`, under `sandbox-exec` | Worker: `koala-manager worker`, drives one `cloud-hypervisor` child over its REST-on-UDS API | Both the worker and `cloud-hypervisor` are confined per run. `cloud-hypervisor` handles guest device input, so its confinement is the stricter one. |
+| (inside VZ's XPC service) | `virtiofsd`, one per share | Started only when the VM has shares, confined to that share. |
+| `koala-net` (App Sandbox, `KoalaNet.app`) | `koala-net` (Landlock + seccomp) | Same binary source and policy engine. |
+| `koala-image-extractor` (App Sandbox, no network) | `koala-image-extractor` (Landlock, seccomp, no network) | |
+| `koala-broker` (App Sandbox, Keychain) | `koala-broker` (Landlock, seccomp, its own secret store) | |
+| `koala-transfer` | `koala-transfer` | `koala-transfer.c` already has `#ifdef __linux__` branches. |
+
+The supervision tree, run directories, inherited descriptors and the bootstrap
+handshake stay the same. Linux has no `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the
+spawn helper closes every descriptor except the listed ones with
+`close_range(…, CLOSE_RANGE_CLOEXEC)` before `exec`.
+
+## Where Koala depends on macOS
+
+From a code inventory on 2026-10-20 (line numbers at commit `161e58b`):
+
+- **No platform guards anywhere.** There is no `#if os(...)` or `canImport`
+  in `Sources/`. The only `#if` lines are `KOALA_FAULT_POINTS` and
+  `arch(arm64)`.
+- **Absent APIs.** The code never uses os_log, XPC, NSWorkspace,
+  SystemConfiguration, Network.framework or kqueue.
+- **CryptoKit** appears in about 40 files. swift-crypto's `Crypto` offers the
+  same API on Linux.
+
+| Area | macOS code | Seam today | Linux adapter |
+| --- | --- | --- | --- |
+| VM | `ContainerizationVZBackend` (`Sources/KoalaWorker/ProductionVZWorker.swift:122`), `WorkerVMM` (:76-92), balloon and command line via `WorkerDeviceExtension` (:53-74), static guest network (:94-120) | `VirtualMachineBackend` (:42-51) and capability protocols (`NetworkReattaching`, `GuestExecutionBackend`, `GuestTransferBackend`, `GuestSecretDelivering`) | `CHBackend` using `CHVirtualMachineManager`; balloon and command line go into the Cloud Hypervisor config. |
+| Worker validation | Fixed checks for `seatbelt-per-run`, `linux/arm64` and the adapter commit (`ProductionVZWorker.swift:1200, 1222, 1230`) | none | Checked against the host's expected values, not literals. |
+| Worker spawn | `/usr/bin/sandbox-exec` + `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT` (`Sources/KoalaRuntime/ProductionWorkerRuntime.swift:188-195, 315-356`), `F_SETNOSIGPIPE` (:95) | none | New `WorkerConfinement` seam (see below); `close_range`; `MSG_NOSIGNAL`. |
+| Process identity | `proc_pidinfo` (`ProcessIdentity.swift:5-20`) | `WorkerProcessIdentityReading` (`RuntimeModels.swift:97`) | `/proc/<pid>/stat` start time plus a pidfd. |
+| Executable verification | `SecStaticCode` (`ProcessIdentity.swift:23-61`) | `WorkerExecutableVerifying` | SHA-256 of the installed executable against the package manifest. |
+| Sandbox | Seatbelt profile (`WorkerSandboxProfile.swift:26-101`), private `sandbox_check` (`KoalaSandboxSupport`), manifest mechanism (`RuntimeManifestParser.swift:160-169`) | none | Landlock + seccomp + cgroup; self-check from `/proc/self/status` plus a refused probe. |
+| Network | `DedicatedNetworkSessionProvider`: `socketpair(AF_UNIX, SOCK_DGRAM)` packets, spawns `koala-net` with fds 3-5 (:430-500); confinement check via code signature (`NetworkHelperConfinement.swift:20-54`) | `NetworkSessionProvider` (`NetworkModels.swift:239-255`) | Same provider; the attachment from Cloud Hypervisor to `koala-net` is L03's decision (see Networking). |
+| Routes and sleep | `PF_ROUTE`, `sysctl NET_RT_DUMP` (`HostRoutes.swift:81-190`), IOKit power (`HostRouteMonitor.swift:169-221`) | none | New `HostEventObserving` seam: rtnetlink and logind `PrepareForSleep`. |
+| Resources | `DarwinResourceSampler`, `DarwinMemoryPressureMonitor` | `HostResourceSampling` (`ResourceModels.swift:148`) | `/proc/meminfo`, cgroup v2 `memory.current`, PSI `/proc/pressure/memory`. |
+| Storage | `clonefile` / `copyfile(COPYFILE_DATA_SPARSE)` (`DiskStorageService.swift:458-535`), `renamex_np` (:155, 380, 431), `st_birthtimespec`, `F_FULLFSYNC` (`LogSpool.swift:399`) | none | New `DiskCloning` seam: `ioctl(FICLONE)`, else `copy_file_range` with `SEEK_DATA`/`SEEK_HOLE`; `renameat2(RENAME_NOREPLACE)`; `statx` birth time; `fsync`. |
+| Secrets | `KeychainNamedSecretStore`, `KeychainCredentialStore` | `NamedSecretStoring` (`NamedSecret.swift:40`), `RegistryCredentialStore` (`CredentialStore.swift:30`) | Linux secret store (decision D5). |
+| Broker | `BrokerCredential` uses `SecKeychainOpen`/`SecItem*` directly (`EchoGuard.swift:50-120`); `SecKey` RSA (`GitHubApp.swift:37-101`); `SecTrust` pinning (`Engine.swift:699` and three other sites) | none | New `BrokerCredentialStoring` seam; swift-crypto `_RSA`; pinning through NIOSSL / AsyncHTTPClient. |
+| Install | `~/Library/...` paths, plist, `launchctl`, ad-hoc `codesign` (`Installer.swift:22-31, 294-420`); `KoalaServiceController` calls `launchctl` directly | `InstallTools` / `ManagerControl` (`Installer.swift:48, 66`); none in the client | systemd `--user` unit, `systemctl --user`, XDG paths; service controller moves behind `ManagerControl`. |
+| HTTP streaming | `URLSession.AsyncBytes` (`BoundedHTTP.swift:58`) | none | AsyncHTTPClient, which FoundationNetworking cannot replace for trust challenges. |
+| libc | About 70 files `import Darwin` for sockets, `stat`, `flock`, `posix_spawn` | none | A small `KoalaSystem` module re-exporting Glibc or Darwin with shims for `getpeereid`, `SO_NOSIGPIPE`, `F_GETPATH`, `st_*timespec`, `renamex_np`. |
+
+| Module | Linux status |
+| --- | --- |
+| KoalaCore, KoalaAPI, KoalaConfiguration, KoalaLogs, KoalaManager, KoalaExecution, KoalaJobs, KoalaTransfer, KoalaTransferHost, KoalaCLI | libc shim and swift-crypto only |
+| KoalaRuntimeBundle, KoalaStorage | libc shim plus host-specific constants and calls |
+| KoalaWorker, KoalaRuntime, KoalaNetwork, KoalaResources, KoalaSecrets, KoalaImage, KoalaBroker, KoalaInstall, KoalaClient | Linux adapter behind a seam |
+| KoalaRelease, KoalaSandboxSupport, KoalaHarness | macOS-only; excluded from the Linux build |
+| NetworkHelper (Go), `koala-transfer.c`, ContainerizationEXT4 and Archive | portable as they are |
+
+## VM backend
+
+- **Upstream.** `CHVirtualMachineManager` in the pinned containerization
+  starts one `cloud-hypervisor` per VM and drives it through the
+  `CloudHypervisor` Swift package over its REST-on-UDS API.
+- **Devices.** virtio-blk for every ext4 disk, virtio-fs with one `virtiofsd`
+  per share, virtio-net, hybrid vsock to `vminitd` on port 1024, serial to the
+  boot log, and the balloon.
+- **The guest side does not change.** The guest contract is the same
+  `vminitd` protocol, so the guest protocol, the lean and full profiles,
+  OverlayFS and the full profile's systemd and Docker behave as on macOS.
+- **Device profile 2.** The new identity is
+  `device-profile: 2 (cloud-hypervisor)`. It differs from profile 1 (VZ) in
+  device enumeration, the kernel command line and the console device. Bundles
+  name their profile, and the worker refuses a mismatch.
+- **Upstream test gap.** Containerization runs only the cross-platform subset
+  of its integration suite on Linux. L02 therefore proves boot, exec, stop,
+  balloon, shares and Docker on a real KVM host before any production code
+  depends on it.
+
+## Networking
+
+The policy engine does not change: `koala-net` with gVisor netstack, one
+helper per VM, immutable session policy, host-derived identity and broker
+grants. What changes is how guest frames reach it. Containerization expects a
+TAP device that already exists, and creating one needs `CAP_NET_ADMIN`.
+
+| Option | How | Privilege | Risk |
+| --- | --- | --- | --- |
+| A. vhost-user-net backend in `koala-net` | Cloud Hypervisor connects to a Unix socket owned by `koala-net`, which serves the virtio-net queues from shared memory | None | Needs a vhost-user implementation in Go and a new `CHInterface` conformance; most code, cleanest result. |
+| B. Namespaced TAP passed by descriptor | A short-lived helper in a new user and network namespace creates a TAP, passes the descriptor to Cloud Hypervisor; a second TAP in the same namespace, bridged inside it, is passed to `koala-net` | Unprivileged user namespaces | Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so this needs a shipped profile. The namespace's kernel stack sits in the packet path. |
+| C. Pre-created user-owned TAP | `ip tuntap add mode tap user $USER` once at install, as root; `koala-net` and Cloud Hypervisor share it through a namespace with no route out | One documented `sudo` step | Breaks the macOS "never sudo" property; device count fixed at install. |
+
+**Order of preference:** A, then B, then C. C is used only if the user
+accepts D4. With any option, a VM's only route to anything is `koala-net`.
+Each VM gets a fresh network namespace with no interface except the one
+`koala-net` serves, so a mistake in TAP plumbing fails closed (no
+connectivity) rather than open (host network).
+
+L03 also re-runs the F06 and S01 network policy suites unchanged against the
+chosen attachment. The policy tests are the acceptance gate, not the plumbing.
+
+## Confinement
+
+Every process that parses guest-controlled input runs inside a per-run
+confinement that it verifies before it reads any guest input. Those processes
+are `cloud-hypervisor`, `virtiofsd`, `koala-net`, the extractor and the
+broker.
+
+**Mechanisms:**
+
+- **Filesystem (Landlock).** Read-only access to the kernel and read-only
+  disks; read-write access to this run's writable disks, run directory and
+  granted shares; `/dev/kvm`, `/dev/net/tun` only if option C is chosen.
+  Nothing else in `$HOME`, so another VM's disks and the secret store are
+  unreachable.
+- **Network (Landlock TCP rules on kernel 6.7+ and an empty network
+  namespace).** No outbound network for `cloud-hypervisor`, `virtiofsd` and
+  the worker. Only `koala-net` and the broker reach the host network.
+- **Syscalls (seccomp).** An allow-list per process, plus `no_new_privs`.
+  Cloud Hypervisor's own built-in seccomp filters stay enabled as an extra
+  layer.
+- **Resources (cgroup v2).** One leaf per run under the user's systemd slice,
+  with memory, PID and CPU limits. This is accounting and containment, not the
+  security boundary.
+
+**Self-check.** The confined process reads `/proc/self/status` (`Seccomp: 2`,
+`NoNewPrivs: 1`) and confirms its Landlock domain by trying a probe it must
+be refused, such as opening the manager's state database. Any
+failure stops it before reading guest input.
+
+**Manifest.** The runtime manifest's `workerMechanism` becomes a per-OS
+value:
+
+- macOS accepts only `seatbelt-per-run`;
+- Linux accepts only `landlock-seccomp-per-run`;
+- a bundle for the wrong host is refused.
+
+**Escape test.** L04 includes a test that simulates an escape: it runs a
+payload inside the confined `cloud-hypervisor` and `virtiofsd` that tries to
+read `~/.ssh`, the secret store and another VM's disk, and to connect out.
+Every attempt must fail.
+
+## Storage
+
+- **Same disk format.** Disks stay raw sparse ext4 built by
+  `ContainerizationEXT4`, the same format on both platforms.
+- **Cloning.** Writable disks and staged copies clone with `ioctl(FICLONE)`
+  on btrfs and XFS. On ext4 and other file systems they fall back to a
+  sparse-preserving copy (`copy_file_range` with `SEEK_DATA`/`SEEK_HOLE`).
+  `system info` reports which path the data directory uses, because density
+  differs.
+- **Disk identity** uses `statx` birth time where the file system records it,
+  otherwise device, inode and size, as the existing `WorkerFileIdentity`
+  already does.
+
+## Installation and layout
+
+| | macOS | Linux |
+| --- | --- | --- |
+| Data | `~/Library/Application Support/Koala/` | `$XDG_DATA_HOME/koala/` (default `~/.local/share/koala/`) |
+| Runtime sockets | `~/.koala/run` | `$XDG_RUNTIME_DIR/koala/` |
+| Service | `~/Library/LaunchAgents/dev.koala.manager.plist`, `launchctl bootstrap gui/<uid>` | `~/.config/systemd/user/koala-manager.service`, `systemctl --user enable --now` |
+| Preflight | arm64, macOS 26 | Host baseline (D3), read and write access to `/dev/kvm`, cgroup v2 delegation, Landlock ABI, and the chosen network option's requirements |
+| Past logout | Out of scope for v0.1 | Out of scope; `loginctl enable-linger` is documented, not enabled by Koala |
+| Distribution | Homebrew tap, darwin-arm64 tarball | Tarball first (`linux-amd64`), then `.deb`; includes pinned `cloud-hypervisor` and `virtiofsd` (D6) |
+
+`koala system install` reports each failed preflight check in one line with
+the command that fixes it, such as adding the user to the `kvm` group. It
+never runs a privileged step itself.
+
+## Runtime bundles
+
+- **Build.** `build-runtime.sh` gains a Linux path. The same pinned Linux
+  6.18.5 source, built with containerization's `config-x86_64` plus the
+  full-profile options F08 required (`CONFIG_BRIDGE_NETFILTER` and the rest
+  of the F08 list), produces `vmlinuz-x86_64`.
+- **Bundle identities:**
+  - `lean/x86_64-chv`
+  - `full/x86_64-chv`
+  - `full/arm64-vz` (today's)
+  - later `*/arm64-chv`
+- **Unchanged parts.** The guest tools, `vminitd`, the package lock and the
+  provenance and license records are produced the same way.
+- **Signing.** All bundles are signed under the existing trust root. The
+  manifest parser accepts `linux/amd64` and device profile 2 only on a Linux
+  host.
+
+## Validation
+
+**Unit tests run on Linux from L01.** These prove the code builds and the
+logic holds, nothing about VMs.
+
+**Every gate that claims VM behavior runs on a KVM host.** L02 records which
+runner or machine that is. A Linux CI job that only builds or runs unit tests
+is labelled as such and never counts as VM evidence.
+
+**Parity gate.** L08 runs the existing suites on Linux unchanged, and records
+any difference as a finding, not as a skipped test:
+
+- the W09 CLI journeys;
+- the S01 and S02 network and malicious-guest suites;
+- the S03 broker example;
+- the C09 and C10 lifecycle and recovery suites.
+
+## Outside this design
+
+- Agent-layer features from Kagebox (spend budgets, egress profiles,
+  time-boxed approvals, memory backup): a separate ADR after L08 (D7).
+- GPU delegation on Linux, snapshots, and cross-architecture emulation.
+- Windows hosts.

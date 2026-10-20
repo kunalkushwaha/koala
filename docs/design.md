@@ -610,6 +610,15 @@ Reserve a host-service capability model whose grants name service identity, oper
 
 The first GPU integration may use an existing local inference service or a dedicated broker, subject to a later workload decision. Model weights can be shared read-only by the service while per-request state and quotas remain isolated. GPU execution occurs outside the VM boundary and needs its own validation and cancellation model. A snapshot/clone must drop in-flight GPU work and reauthorize service access. No GPU component is shipped in v0.1.
 
+### Linux hosts
+
+Proposed in [ADR 0006](decisions/0006-linux-host.md), not accepted. Linux
+hosts would run the same common layer, with KVM through Cloud Hypervisor
+behind `VirtualMachineBackend`, `koala-net` as the network boundary, and
+Landlock plus seccomp as the per-run confinement. The mechanism is in the
+[Linux host design](linux-host.md). Nothing in this document's v0.1 scope
+changes unless the ADR is accepted.
+
 ### SDKs and compatibility
 
 Generate or implement Python/TypeScript/Go clients from the reviewed API schema after the CLI contract stabilizes. Preserve explicit operation polling, streaming, cancellation, timeouts, typed errors, and capability discovery. Keep image/kernel policy and authentication on the server. A client must not duplicate admission decisions or guess runtime state from local files.

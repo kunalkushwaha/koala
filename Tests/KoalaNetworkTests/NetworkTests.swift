@@ -57,7 +57,13 @@ private func activation(run: String = "run-1") -> NetworkActivation {
                                        hostPort: 0, guestPort: 8080)])
     let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
     #expect(Set(encoded.keys) == Set(expected.keys))
-    #expect(NSDictionary(dictionary: encoded).isEqual(to: expected), "\(encoded)")
+    // L01B4: compared as canonical JSON. Linux Foundation's NSDictionary
+    // equality does not compare nested Swift arrays and dictionaries by value;
+    // canonical JSON compares every value, and also tells false from 0.
+    func canonical(_ value: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
+    }
+    #expect(try canonical(encoded) == canonical(expected))
 }
 
 // S01B1: the provider accepts only a ready report naming exactly the

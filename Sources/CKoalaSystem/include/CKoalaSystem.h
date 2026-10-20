@@ -23,6 +23,14 @@ int koala_rename_no_replace(const char *from, const char *to);
 int koala_spawn(const char *path, char *const argv[], char *const envp[],
                 const int *inherit, int count, int stdout_fd, int stderr_fd, pid_t *pid);
 
+/// L01B4: starts `path` with exactly the `count` descriptors `targets[i]`
+/// open, each a copy of `sources[i]` (as posix_spawn's adddup2 with
+/// POSIX_SPAWN_CLOEXEC_DEFAULT). Targets are distinct and non-negative, at
+/// most 64 pairs; every other descriptor is closed in the child. Returns 0 with `*pid` set, or an errno
+/// value (the child, if any, has been reaped).
+int koala_spawn_mapped(const char *path, char *const argv[], char *const envp[],
+                       const int *sources, const int *targets, int count, pid_t *pid);
+
 /// L01B1: overwrites `count` bytes at `buffer` with zeros in a way the
 /// compiler cannot remove (explicit_bzero).
 void koala_secure_zero(void *buffer, size_t count);

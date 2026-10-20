@@ -14,11 +14,16 @@ import Foundation
 /// The C library's file and socket calls, for code whose own methods shadow
 /// the C names.
 public enum LibC {
-    /// `SOCK_STREAM` as an `Int32` (Glibc imports it as an enum).
+    /// `SOCK_STREAM`, `SOCK_DGRAM` and `SOCK_SEQPACKET` as `Int32` (Glibc
+    /// imports them as an enum).
     #if canImport(Darwin)
     public static let streamSocket = SOCK_STREAM
+    public static let datagramSocket = SOCK_DGRAM
+    public static let sequencedPacketSocket = SOCK_SEQPACKET
     #else
     public static let streamSocket = Int32(SOCK_STREAM.rawValue)
+    public static let datagramSocket = Int32(SOCK_DGRAM.rawValue)
+    public static let sequencedPacketSocket = Int32(SOCK_SEQPACKET.rawValue)
     #endif
 
     public static func open(_ path: UnsafePointer<CChar>, _ flags: Int32) -> Int32 {
@@ -285,6 +290,31 @@ public func spawnInheritingOnly(
             inherit.withUnsafeBufferPointer { descriptors in
                 koala_spawn(path, arguments.baseAddress, environment.baseAddress,
                             descriptors.baseAddress, Int32(descriptors.count), stdout, stderr, &pid)
+            }
+        }
+    }
+}
+
+/// L01B4: starts `path` with exactly the mapped descriptors open: each
+/// `(source, target)` pair puts a copy of `source` at `target`, as Darwin's
+/// `posix_spawn` does with `adddup2` and `POSIX_SPAWN_CLOEXEC_DEFAULT`; every
+/// other descriptor is closed in the child. Targets are distinct and
+/// non-negative, at most 64 pairs.
+/// `argv` and `envp` are nil-terminated. Returns 0 with `pid` set, or an
+/// errno value.
+public func spawnMapped(
+    _ path: String, _ argv: [UnsafeMutablePointer<CChar>?], _ envp: [UnsafeMutablePointer<CChar>?],
+    map: [(source: Int32, target: Int32)], pid: inout pid_t
+) -> Int32 {
+    guard argv.last == .some(nil), envp.last == .some(nil) else { return EINVAL }
+    let sources = map.map(\.source), targets = map.map(\.target)
+    return argv.withUnsafeBufferPointer { arguments in
+        envp.withUnsafeBufferPointer { environment in
+            sources.withUnsafeBufferPointer { from in
+                targets.withUnsafeBufferPointer { to in
+                    koala_spawn_mapped(path, arguments.baseAddress, environment.baseAddress,
+                                       from.baseAddress, to.baseAddress, Int32(map.count), &pid)
+                }
             }
         }
     }

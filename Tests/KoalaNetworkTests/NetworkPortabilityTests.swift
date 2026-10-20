@@ -1,0 +1,37 @@
+import Foundation
+@testable import KoalaNetwork
+import KoalaSystem
+import Testing
+
+// L01B4: the network host side on Linux.
+
+/// The broker channel must wake a blocked reader when the other end closes
+/// (koala-net notices a dead koala-broker this way): a datagram pair does on
+/// Darwin, a sequenced-packet pair on Linux (L01A amendment 3).
+@Test func theBrokerChannelReportsAClosedPeer() throws {
+    var pair: [Int32] = [-1, -1]
+    #expect(socketpair(AF_UNIX, BrokerSupervisor.channelSocketType, 0, &pair) == 0)
+    defer { LibC.close(pair[0]) }
+    #if !canImport(Darwin)
+    #expect(BrokerSupervisor.channelSocketType == LibC.sequencedPacketSocket)
+    #endif
+    LibC.close(pair[1])
+    var item = pollfd(fd: pair[0], events: Int16(POLLIN), revents: 0)
+    #expect(poll(&item, 1, 2_000) == 1, "the closed peer wakes the reader")
+    var byte: UInt8 = 0
+    #expect(LibC.read(pair[0], &byte, 1) == 0, "and reads as end of file")
+}
+
+#if !canImport(Darwin)
+/// L01B4: no confinement check exists on Linux yet (L04), so the default
+/// checks refuse every helper and broker.
+@Test func linuxDefaultConfinementChecksRefuse() {
+    let reason = "confinement checks are not available on this host yet"
+    #expect(throws: NetworkProviderError.helperFailed("helper is not confined: \(reason)")) {
+        try NetworkHelperConfinement.verify(pid: getpid())
+    }
+    #expect(throws: BrokerHostError.unavailable("koala-broker is not confined: \(reason)")) {
+        try BrokerConfinement.verify(pid: getpid())
+    }
+}
+#endif

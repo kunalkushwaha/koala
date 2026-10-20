@@ -143,35 +143,33 @@ static int close_all_except(const int *keep, int count) {
     return (int)syscall(SYS_close_range, low, ~0U, 0);
 }
 
-int koala_spawn(const char *path, char *const argv[], char *const envp[],
-                const int *inherit, int count, int stdout_fd, int stderr_fd, pid_t *pid) {
+int koala_spawn_mapped(const char *path, char *const argv[], char *const envp[],
+                       const int *sources, const int *targets, int count, pid_t *pid) {
     if (count < 0 || count > 64) {
         return EINVAL;
     }
-    // keep: 1, 2, the listed descriptors and the error pipe, sorted.
-    int keep[68];
-    int kept = 0;
-    keep[kept++] = 1;
-    keep[kept++] = 2;
+    int highest = 2;
     for (int index = 0; index < count; index++) {
-        if (inherit[index] < 3) {
+        if (sources[index] < 0 || targets[index] < 0) {
             return EINVAL;
         }
         for (int other = 0; other < index; other++) {
-            if (inherit[other] == inherit[index]) {
+            if (targets[other] == targets[index]) {
                 return EINVAL;
             }
         }
-        keep[kept++] = inherit[index];
+        if (targets[index] > highest) {
+            highest = targets[index];
+        }
     }
     int report[2];
     if (pipe2(report, O_CLOEXEC) != 0) {
         return errno;
     }
-    // The error pipe must stay open until exec (it closes there itself), and
-    // must not land on 1 or 2, which dup2 replaces.
-    if (report[1] < 3) {
-        int moved = fcntl(report[1], F_DUPFD_CLOEXEC, 3);
+    // The error pipe stays open until exec (it closes there itself), so it
+    // must sit above every target, where no dup2 can replace it.
+    if (report[1] <= highest) {
+        int moved = fcntl(report[1], F_DUPFD_CLOEXEC, highest + 1);
         int failure = errno;
         close(report[1]);
         if (moved < 0) {
@@ -179,6 +177,12 @@ int koala_spawn(const char *path, char *const argv[], char *const envp[],
             return failure;
         }
         report[1] = moved;
+    }
+    // keep: the targets and the error pipe, sorted.
+    int keep[65];
+    int kept = 0;
+    for (int index = 0; index < count; index++) {
+        keep[kept++] = targets[index];
     }
     keep[kept++] = report[1];
     for (int i = 1; i < kept; i++) {  // insertion sort; kept is small
@@ -195,13 +199,18 @@ int koala_spawn(const char *path, char *const argv[], char *const envp[],
         return failure;
     }
     if (child == 0) {
-        // Async-signal-safe calls only.
+        // Async-signal-safe calls only. Every source first moves above every
+        // target, so no source is overwritten by an earlier dup2.
         int failure = 0;
-        if (dup2(stdout_fd, 1) < 0 || dup2(stderr_fd, 2) < 0) {
-            failure = errno;
+        int moved[64];
+        for (int index = 0; failure == 0 && index < count; index++) {
+            moved[index] = fcntl(sources[index], F_DUPFD, highest + 1);
+            if (moved[index] < 0) {
+                failure = errno;
+            }
         }
         for (int index = 0; failure == 0 && index < count; index++) {
-            if (fcntl(inherit[index], F_SETFD, 0) != 0) {
+            if (dup2(moved[index], targets[index]) < 0) {  // dup2 clears FD_CLOEXEC
                 failure = errno;
             }
         }
@@ -233,5 +242,23 @@ int koala_spawn(const char *path, char *const argv[], char *const envp[],
     while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
     }
     return failure;
+}
+
+int koala_spawn(const char *path, char *const argv[], char *const envp[],
+                const int *inherit, int count, int stdout_fd, int stderr_fd, pid_t *pid) {
+    if (count < 0 || count > 62) {
+        return EINVAL;
+    }
+    int sources[64], targets[64];
+    sources[0] = stdout_fd; targets[0] = 1;
+    sources[1] = stderr_fd; targets[1] = 2;
+    for (int index = 0; index < count; index++) {
+        if (inherit[index] < 3) {
+            return EINVAL;  // it would collide with the diagnostics
+        }
+        sources[index + 2] = inherit[index];
+        targets[index + 2] = inherit[index];  // inherited in place
+    }
+    return koala_spawn_mapped(path, argv, envp, sources, targets, count + 2, pid);
 }
 #endif

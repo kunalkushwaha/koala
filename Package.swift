@@ -241,7 +241,10 @@ let package = Package(
         ),
         .target(
             name: "KoalaNetwork",
-            dependencies: ["KoalaBroker", "KoalaConfiguration", "KoalaCore", "KoalaSandboxSupport"]
+            dependencies: [
+                "KoalaBroker", "KoalaConfiguration", "KoalaCore", "KoalaSandboxSupport", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
+            ]
         ),
         .target(
             name: "KoalaWorker",
@@ -573,7 +576,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaNetworkTests",
-            dependencies: ["KoalaNetwork", "KoalaConfiguration"]
+            dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSystem"]
         ),
         .testTarget(
             name: "KoalaWorkerTests",
@@ -648,6 +651,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaImage", "KoalaImageTests", "KoalaSecretsTests", "zlib",
     // L01B3
     "KoalaBroker", "KoalaBrokerTests",
+    // L01B4
+    "KoalaNetwork", "KoalaNetworkTests",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -660,9 +665,20 @@ let linuxExcludedSources: [String: [String]] = [
     "KoalaImage": ["KeychainCredentialStore.swift", "BoundedHTTP.swift"],
     // L01B3: the broker's Keychain methods (BrokerCredentialLinux.swift refuses).
     "KoalaBroker": ["BrokerCredentialKeychain.swift"],
+    // L01B4: Darwin route parsing and the PF_ROUTE/IOKit monitor (Linux: L06).
+    "KoalaNetwork": ["HostRoutesDarwin.swift", "HostRouteMonitor.swift"],
 ]
+// L01B4: macOS-only targets that a ported target names; only these are
+// dropped, so any other unported dependency is still a build error.
+let linuxDroppedDependencies: Set<String> = ["KoalaSandboxSupport"]
 for target in package.targets {
     target.exclude += linuxExcludedSources[target.name] ?? []
+    target.dependencies.removeAll { dependency in
+        switch dependency {
+        case .targetItem(let name, _), .byNameItem(let name, _): linuxDroppedDependencies.contains(name)
+        default: false
+        }
+    }
 }
 package.targets.append(
     .systemLibrary(

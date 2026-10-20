@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @testable import KoalaNetwork
@@ -97,9 +97,16 @@ private let grant = NetworkBrokerGrant(
 /// Waits for PID to exit without reaping it (a zombie still counts as gone).
 private func waitGone(_ pid: pid_t) async throws {
     for _ in 0..<100 {
+        #if canImport(Darwin)
         var info = proc_bsdinfo()
         let size = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
         if size <= 0 || info.pbi_status == UInt32(SZOMB) { return }
+        #else
+        // L01B4: Linux reports the state after the command name in /proc.
+        guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+              let close = stat.lastIndex(of: ")") else { return }
+        if stat[close...].dropFirst(2).first == "Z" { return }
+        #endif
         try await Task.sleep(for: .milliseconds(20))
     }
 }

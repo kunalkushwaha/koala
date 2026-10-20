@@ -187,7 +187,10 @@ let package = Package(
         ),
         .target(
             name: "KoalaInstall",
-            dependencies: ["KoalaRelease", "KoalaCore"],
+            dependencies: [
+                "KoalaRelease", "KoalaCore", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
+            ],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .target(
@@ -316,6 +319,7 @@ let package = Package(
         .target(
             name: "KoalaJobs",
             dependencies: [
+                "KoalaSystem", .product(name: "Crypto", package: "swift-crypto"),
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
                 "KoalaExecution", "KoalaManager", "KoalaNetwork", "KoalaResources", "KoalaRuntime",
                 "KoalaRuntimeBundle", "KoalaStorage",
@@ -555,7 +559,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaInstallTests",
-            dependencies: ["KoalaInstall"]
+            dependencies: ["KoalaInstall", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaReleaseTests",
@@ -629,7 +633,8 @@ let package = Package(
             name: "KoalaJobsTests",
             dependencies: [
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
-                "KoalaJobs", "KoalaRuntimeBundle",
+                "KoalaJobs", "KoalaRuntimeBundle", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
             ]
         ),
     ]
@@ -664,6 +669,8 @@ let linuxPortedTargets: Set<String> = [
     // L01C2
     "KoalaRuntime", "KoalaRuntimeTests", "KoalaExecution", "KoalaExecutionTests",
     "KoalaTransfer", "KoalaTransferTests",
+    // L01C3
+    "KoalaJobs", "KoalaJobsTests", "KoalaInstall", "KoalaInstallTests",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -683,10 +690,12 @@ let linuxExcludedSources: [String: [String]] = [
     // L01C2: the IOKit power observer, and code-signature and proc_pidinfo
     // process checks (Linux: L06).
     "KoalaRuntime": ["HostPowerObserverDarwin.swift", "ProcessIdentity.swift"],
+    // L01C3: the macOS InstallTools (KoalaRelease pulls, Keychain listing).
+    "KoalaInstall": ["SystemTools.swift"],
 ]
 // L01B4: macOS-only targets that a ported target names; only these are
 // dropped, so any other unported dependency is still a build error.
-let linuxDroppedDependencies: Set<String> = ["KoalaSandboxSupport"]
+let linuxDroppedDependencies: Set<String> = ["KoalaSandboxSupport", "KoalaRelease"]
 for target in package.targets {
     target.exclude += linuxExcludedSources[target.name] ?? []
     target.dependencies.removeAll { dependency in

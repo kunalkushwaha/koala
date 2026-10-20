@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 /// Where an installation lives (R02A). `root` holds binaries and data; the
@@ -235,6 +235,7 @@ public struct Installer {
     // MARK: Uninstall
 
     public func uninstall(stopVMs: Bool, purge: Bool, confirmed: Bool) async throws -> UninstallReport {
+        guard Self.hostSupported else { throw Self.linuxUnsupported }  // L01C3: nothing on Linux yet
         guard geteuid() != 0 else { throw InstallError("INSTALL_UNSUPPORTED_HOST", "run as your user, not root") }
         if purge && !confirmed {
             var doomed = [layout.root.path]
@@ -308,9 +309,20 @@ public struct Installer {
         return result
     }
 
+    /// L01C3: the launchd installer is macOS-only; the systemd one is L06.
+    static let linuxUnsupported = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet")
+    static let hostSupported: Bool = {
+        #if canImport(Darwin)
+        true
+        #else
+        false
+        #endif
+    }()
+
     func preflight() throws {
+        guard Self.hostSupported else { throw Self.linuxUnsupported }
         guard geteuid() != 0 else { throw InstallError("INSTALL_UNSUPPORTED_HOST", "run as your user, not root") }
-        #if !arch(arm64)
+        #if canImport(Darwin) && !arch(arm64)
         throw InstallError("INSTALL_UNSUPPORTED_HOST", "Koala needs an Apple silicon Mac")
         #endif
         guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 else {

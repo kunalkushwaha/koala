@@ -339,6 +339,12 @@ let package = Package(
         ),
         .target(
             name: "KoalaBroker",
+            dependencies: [
+                "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
+                // L01B3: RSA for GitHub App JWTs on Linux; Darwin uses SecKey.
+                .product(name: "_CryptoExtras", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            ],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .executableTarget(
@@ -347,7 +353,11 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaBrokerTests",
-            dependencies: ["KoalaBroker", "KoalaConfiguration"]
+            dependencies: [
+                "KoalaBroker", "KoalaConfiguration", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "_CryptoExtras", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            ]
         ),
         .executableTarget(
             name: "KoalaBrokerExample",
@@ -636,6 +646,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaClient", "KoalaClientTests",
     // L01B2
     "KoalaImage", "KoalaImageTests", "KoalaSecretsTests", "zlib",
+    // L01B3
+    "KoalaBroker", "KoalaBrokerTests",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -646,6 +658,8 @@ let linuxExcludedSources: [String: [String]] = [
     // L01B2: the Keychain store, and the URLSession streaming that Linux
     // Foundation lacks (registry access refuses on Linux until L06).
     "KoalaImage": ["KeychainCredentialStore.swift", "BoundedHTTP.swift"],
+    // L01B3: the broker's Keychain methods (BrokerCredentialLinux.swift refuses).
+    "KoalaBroker": ["BrokerCredentialKeychain.swift"],
 ]
 for target in package.targets {
     target.exclude += linuxExcludedSources[target.name] ?? []

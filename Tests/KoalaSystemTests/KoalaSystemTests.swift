@@ -432,3 +432,15 @@ private func spawnShell(_ script: String, inherit: [Int32]) throws -> (result: I
                                 stdout: 1, stderr: 2, pid: &pid) == EINVAL)
 }
 #endif
+
+/// L01B3: integer policy fields refuse JSON floats (`1.0`, `1e3`) on both hosts.
+@Test func floatNumbersAreToldApartFromIntegers() throws {
+    let text = #"{"one":1,"zero":0,"negativeZero":-0,"big":9007199254740993,"float":1.0,"half":1.5,"exponent":1e3,"small":2E-1,"negative":-1.0}"#
+    let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    for key in ["one", "zero", "negativeZero", "big"] {
+        #expect(!isFloatNumber(try #require(object[key] as? NSNumber)), "\(key)")
+    }
+    for key in ["float", "half", "exponent", "small", "negative"] {
+        #expect(isFloatNumber(try #require(object[key] as? NSNumber)), "\(key)")
+    }
+}

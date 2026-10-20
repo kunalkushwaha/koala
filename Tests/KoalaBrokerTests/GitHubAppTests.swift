@@ -1,7 +1,12 @@
 import Foundation
 @testable import KoalaBroker
-import Security
 import Testing
+#if canImport(Security)
+import Security
+#else
+import Crypto
+import _CryptoExtras
+#endif
 
 // B01C1: the `github-app` scheme, `{name*}` tails, GitHub App keys and JWTs,
 // the token cache, and the `github` template.
@@ -25,6 +30,9 @@ private func failure(_ body: () throws -> Void) -> String? {
     } catch { return "\(error)" }
 }
 
+// L01B3: the test keys come from the platform's RSA (SecKey on macOS,
+// swift-crypto on Linux); the assertions below are the same on both.
+#if canImport(Security)
 private func rsaKey(bits: Int = 2048) throws -> SecKey {
     let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: bits]
     return try #require(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
@@ -33,6 +41,33 @@ private func rsaKey(bits: Int = 2048) throws -> SecKey {
 private func pkcs1(_ key: SecKey) throws -> [UInt8] {
     [UInt8](try #require(SecKeyCopyExternalRepresentation(key, nil) as Data?))
 }
+
+/// An EC P-256 key's X9.63 bytes: not an RSA key.
+private func ecKeyBytes() -> [UInt8] {
+    let ec = SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256] as CFDictionary, nil)!
+    return [UInt8](SecKeyCopyExternalRepresentation(ec, nil)! as Data)
+}
+
+/// Whether `signature` is `key`'s RS256 signature of `signed`.
+private func verifies(_ key: SecKey, _ signed: Data, _ signature: Data) throws -> Bool {
+    let public_ = try #require(SecKeyCopyPublicKey(key))
+    return SecKeyVerifySignature(public_, .rsaSignatureMessagePKCS1v15SHA256, signed as CFData, signature as CFData, nil)
+}
+#else
+private func rsaKey(bits: Int = 2048) throws -> _RSA.Signing.PrivateKey {
+    bits >= 2048 ? try _RSA.Signing.PrivateKey(keySize: .init(bitCount: bits))
+        : try _RSA.Signing.PrivateKey(unsafeKeySize: .init(bitCount: bits))
+}
+
+private func pkcs1(_ key: _RSA.Signing.PrivateKey) throws -> [UInt8] { [UInt8](key.derRepresentation) }
+
+private func ecKeyBytes() -> [UInt8] { [UInt8](P256.Signing.PrivateKey().x963Representation) }
+
+private func verifies(_ key: _RSA.Signing.PrivateKey, _ signed: Data, _ signature: Data) throws -> Bool {
+    key.publicKey.isValidSignature(
+        _RSA.Signing.RSASignature(rawRepresentation: signature), for: signed, padding: .insecurePKCS1v1_5)
+}
+#endif
 
 private func pem(_ der: [UInt8], _ kind: String) -> [UInt8] {
     let body = Data(der).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
@@ -122,8 +157,7 @@ private func base64url(_ text: Substring) -> Data? {
     #expect(stored.allSatisfy { (0x21...0x7e).contains($0) } && (try? BrokerCredential(stored)) != nil)
     _ = try GitHubAppKey.privateKey(stored: stored)
     let small = try pkcs1(try rsaKey(bits: 1024))
-    let ec = SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256] as CFDictionary, nil)!
-    let ecDER = [UInt8](SecKeyCopyExternalRepresentation(ec, nil)! as Data)
+    let ecDER = ecKeyBytes()
     let refused: [[UInt8]] = [
         pem(small, "RSA PRIVATE KEY"),
         pem(pkcs8(ecDER, oid: [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]), "PRIVATE KEY"),
@@ -138,7 +172,6 @@ private func base64url(_ text: Substring) -> Data? {
 
 @Test func theJWTIsRS256WithGitHubsClaimsAndVerifies() throws {
     let key = try rsaKey()
-    let public_ = try #require(SecKeyCopyPublicKey(key))
     for (appId, issuer) in [("123456", 123456 as Any), ("Iv23liClientID", "Iv23liClientID" as Any), ("0123", "0123" as Any)] {
         let jwt = try GitHubAppJWT.make(appId: appId, key: key, now: 1_800_000_000)
         let parts = jwt.split(separator: ".", omittingEmptySubsequences: false)
@@ -152,10 +185,9 @@ private func base64url(_ text: Substring) -> Data? {
         #expect(claims.count == 3)
         if let number = issuer as? Int { #expect(claims["iss"] as? Int == number) } else { #expect(claims["iss"] as? String == issuer as? String) }
         let signed = Data((parts[0] + "." + parts[1]).utf8)
-        #expect(SecKeyVerifySignature(public_, .rsaSignatureMessagePKCS1v15SHA256, signed as CFData, signature as CFData, nil))
+        #expect(try verifies(key, signed, signature))
         let otherKey = try rsaKey()
-        let other = try #require(SecKeyCopyPublicKey(otherKey))
-        #expect(!SecKeyVerifySignature(other, .rsaSignatureMessagePKCS1v15SHA256, signed as CFData, signature as CFData, nil))
+        #expect(try !verifies(otherKey, signed, signature))
     }
 }
 

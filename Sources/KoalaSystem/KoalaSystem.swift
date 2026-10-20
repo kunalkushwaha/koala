@@ -114,6 +114,52 @@ public func isBooleanNumber(_ number: NSNumber) -> Bool {
 private let booleanNumberClass = type(of: NSNumber(value: true))
 #endif
 
+/// Whether a number from `JSONSerialization` holds a floating-point value
+/// (`1.0`, `1e3`): `CFNumberIsFloatType` on Darwin; on Linux, an Objective-C
+/// type of `f` or `d`, which is how Foundation there stores them (L01B3).
+public func isFloatNumber(_ number: NSNumber) -> Bool {
+    #if canImport(Darwin)
+    CFNumberIsFloatType(number)
+    #else
+    let type = String(cString: number.objCType)
+    return type == "f" || type == "d"
+    #endif
+}
+
+/// The alignment of control-message headers and data (`CMSG_ALIGN`): 4 on
+/// Darwin, `sizeof(size_t)` on Linux (L01B3).
+public let controlMessageAlignment: Int = {
+    #if canImport(Darwin)
+    4
+    #else
+    MemoryLayout<Int>.size
+    #endif
+}()
+
+/// Writes to a socket without raising `SIGPIPE` if the peer is gone. Darwin
+/// sockets carry `SO_NOSIGPIPE`, so this is `write`; Linux has no such
+/// option, so this is `send` with `MSG_NOSIGNAL`, or `write` for a
+/// descriptor that is not a socket (L01B3).
+public func writeNoSignal(_ descriptor: Int32, _ buffer: UnsafeRawPointer?, _ count: Int) -> Int {
+    #if canImport(Darwin)
+    write(descriptor, buffer, count)
+    #else
+    let sent = send(descriptor, buffer, count, Int32(MSG_NOSIGNAL))
+    if sent < 0 && errno == ENOTSOCK { return write(descriptor, buffer, count) }
+    return sent
+    #endif
+}
+
+/// The flags for `sendmsg` that keep a gone peer from raising `SIGPIPE`:
+/// none on Darwin (sockets carry `SO_NOSIGPIPE`), `MSG_NOSIGNAL` on Linux.
+public let sendNoSignalFlags: Int32 = {
+    #if canImport(Darwin)
+    0
+    #else
+    Int32(MSG_NOSIGNAL)
+    #endif
+}()
+
 /// Sets the length field Darwin's `sockaddr_un` has and Linux's lacks.
 public func setSocketAddressLength(_ address: inout sockaddr_un) {
     #if canImport(Darwin)

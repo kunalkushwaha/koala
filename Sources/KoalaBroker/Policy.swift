@@ -1,5 +1,5 @@
-import Darwin
 import Foundation
+import KoalaSystem
 
 /// A broker policy (B01A1): one upstream origin, one auth scheme, allowlisted
 /// rules and headers, body limits and per-VM budgets. Parsed strictly from
@@ -133,8 +133,8 @@ public struct PolicyError: Error, Equatable, CustomStringConvertible {
 }
 
 func jsonInteger(_ value: Any?) -> Int? {
-    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-          !CFNumberIsFloatType(number) else { return nil }
+    guard let number = value as? NSNumber, !isBooleanNumber(number),
+          !isFloatNumber(number) else { return nil }
     return number.intValue
 }
 

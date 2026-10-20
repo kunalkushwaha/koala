@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 /// W12: the human views of `inspect`, `stats`, `execution inspect`, `secret
 /// inspect`, `credential inspect`, `system info` and `policy inspect`: a
@@ -201,11 +202,11 @@ public enum InspectRenderer {
 
     static func text(_ value: Any?) -> String? {
         guard let value, !(value is NSNull) else { return nil }
-        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
+        if let number = value as? NSNumber, isBooleanNumber(number) { return number.boolValue ? "true" : "false" }
         return "\(value)"
     }
 
-    static func int(_ value: Any?) -> Int? { (value as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue } }
+    static func int(_ value: Any?) -> Int? { (value as? NSNumber).flatMap { isBooleanNumber($0) ? nil : $0.intValue } }
     static func int64(_ value: Any?) -> Int64 { (value as? NSNumber)?.int64Value ?? 0 }
 
     static func access(_ readOnly: Any?) -> String { (readOnly as? Bool) == false ? "read-write" : "read-only" }
@@ -245,7 +246,7 @@ public enum InspectRenderer {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date) + " " + (zone.abbreviation(for: date) ?? zone.identifier)
+        return formatter.string(from: date) + " " + (zoneAbbreviation(zone, at: date) ?? zone.identifier)
     }
 
     /// Shell-style quoting, so arguments with spaces stay distinguishable.

@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import Testing
@@ -21,7 +21,7 @@ private final class ScriptedServer: @unchecked Sendable {
 
     init(directory: URL, replies: [(Data, Bool)]) throws {
         socket = directory.appendingPathComponent("api.sock")
-        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        let descriptor = LibC.socket(AF_UNIX, LibC.streamSocket, 0)
         listener = descriptor
         var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(socket.path.utf8)

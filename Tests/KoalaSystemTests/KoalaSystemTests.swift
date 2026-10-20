@@ -149,3 +149,214 @@ private func scratch() throws -> URL {
     #expect(before.st_ino != after.st_ino || first != second)
     #endif
 }
+
+/// L01B1: storage adopts a staged disk only where nothing is in the way.
+@Test func renameNoReplaceMovesAndRefusesAnExistingDestination() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let first = directory.appendingPathComponent("first")
+    let second = directory.appendingPathComponent("second")
+    let moved = directory.appendingPathComponent("moved")
+    try Data("one".utf8).write(to: first)
+    try Data("two".utf8).write(to: second)
+    #expect(renameNoReplace(first.path, moved.path) == 0)
+    #expect(!FileManager.default.fileExists(atPath: first.path))
+    #expect(try String(contentsOf: moved, encoding: .utf8) == "one")
+    #expect(renameNoReplace(second.path, moved.path) == -1)
+    #expect(errno == EEXIST)
+    #expect(try String(contentsOf: second, encoding: .utf8) == "two")
+    #expect(try String(contentsOf: moved, encoding: .utf8) == "one")
+}
+
+/// A mostly empty 8 MiB file with data at its start and end.
+private func sparseSource(_ url: URL) throws -> [UInt8] {
+    let size = 8 * 1024 * 1024
+    let head = Array("head".utf8), tail = Array("tail".utf8)
+    let descriptor = LibC.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
+    #expect(descriptor >= 0)
+    defer { LibC.close(descriptor) }
+    #expect(ftruncate(descriptor, off_t(size)) == 0)
+    #expect(pwrite(descriptor, head, head.count, 0) == head.count)
+    #expect(pwrite(descriptor, tail, tail.count, off_t(size - tail.count)) == tail.count)
+    var expected = [UInt8](repeating: 0, count: size)
+    expected.replaceSubrange(0..<head.count, with: head)
+    expected.replaceSubrange((size - tail.count)..<size, with: tail)
+    return expected
+}
+
+/// L01B1: a clone either succeeds with the same bytes or reports that the
+/// file system cannot clone and leaves nothing behind, so storage falls back
+/// to a sparse copy.
+@Test func cloneFileClonesOrLeavesNoDestination() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source")
+    let expected = try sparseSource(source)
+    let destination = directory.appendingPathComponent("clone")
+    if cloneFile(source.path, destination.path) == 0 {
+        #expect(try Data(contentsOf: destination) == Data(expected))
+    } else {
+        #expect(errno == ENOTSUP || errno == EXDEV, "errno \(errno)")
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+    let input = LibC.open(source.path, O_RDONLY | O_CLOEXEC)
+    let parent = LibC.open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    defer { LibC.close(input); LibC.close(parent) }
+    if cloneFile(input, intoDirectory: parent, named: "clone-at") == 0 {
+        #expect(try Data(contentsOf: directory.appendingPathComponent("clone-at")) == Data(expected))
+    } else {
+        #expect(errno == ENOTSUP || errno == EXDEV, "errno \(errno)")
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("clone-at").path))
+    }
+}
+
+/// L01B1: the fallback copy keeps the bytes and the holes.
+@Test func sparseCopyKeepsBytesAndHoles() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source")
+    let expected = try sparseSource(source)
+    let copy = directory.appendingPathComponent("copy")
+    #expect(sparseCopy(source.path, copy.path) == 0)
+    #expect(try Data(contentsOf: copy) == Data(expected))
+    var status = stat()
+    #expect(stat(copy.path, &status) == 0)
+    #expect(Int64(status.st_size) == Int64(expected.count))
+    #expect(Int64(status.st_blocks) * 512 < Int64(expected.count) / 2, "allocated \(status.st_blocks * 512)")
+
+    let input = LibC.open(source.path, O_RDONLY | O_CLOEXEC)
+    let outputURL = directory.appendingPathComponent("copy-fd")
+    let output = LibC.open(outputURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+    #expect(input >= 0 && output >= 0)
+    #expect(sparseCopy(input, output) == 0)
+    LibC.close(input); LibC.close(output)
+    #expect(try Data(contentsOf: outputURL) == Data(expected))
+}
+
+#if !canImport(Darwin)
+/// L01B1: on Linux the copy is created owner-only and never replaces a file.
+/// (Darwin's `copyfile` copies the source's mode and replaces; every caller
+/// passes a fresh stage path and sets the mode itself.)
+@Test func linuxSparseCopyIsOwnerOnlyAndExclusive() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source")
+    _ = try sparseSource(source)
+    let copy = directory.appendingPathComponent("copy")
+    #expect(sparseCopy(source.path, copy.path) == 0)
+    var status = stat()
+    #expect(stat(copy.path, &status) == 0)
+    #expect(status.st_mode & 0o777 == 0o600)
+    let existing = directory.appendingPathComponent("existing")
+    try Data("keep".utf8).write(to: existing)
+    #expect(sparseCopy(source.path, existing.path) == -1)
+    #expect(errno == EEXIST)
+    #expect(try String(contentsOf: existing, encoding: .utf8) == "keep")
+}
+#endif
+
+/// L01B1: disk identity uses the birth time where the file system records it.
+@Test func birthTimeIsRecentOrAbsent() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("file")
+    try Data("x".utf8).write(to: file)
+    let descriptor = LibC.open(file.path, O_RDONLY | O_CLOEXEC)
+    #expect(descriptor >= 0)
+    defer { LibC.close(descriptor) }
+    var status = stat()
+    #expect(fstat(descriptor, &status) == 0)
+    if let born = birthTime(descriptor, status) {
+        let now = Int(Date().timeIntervalSince1970)
+        #expect(abs(born.seconds - now) < 3600, "born \(born.seconds), now \(now)")
+        #expect((0..<1_000_000_000).contains(born.nanoseconds))
+    }
+    #if !canImport(Darwin)
+    #expect(birthTime(-1, status) == nil)  // statx fails on a bad descriptor
+    #endif
+}
+
+@Test func modificationTimeMatchesTheFile() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("file")
+    try Data("x".utf8).write(to: file)
+    let when = Date(timeIntervalSince1970: 1_700_000_000.25)
+    try FileManager.default.setAttributes([.modificationDate: when], ofItemAtPath: file.path)
+    var status = stat()
+    #expect(stat(file.path, &status) == 0)
+    let time = modificationTime(status)
+    #expect(time.seconds == 1_700_000_000)
+    #expect(abs(time.nanoseconds - 250_000_000) < 1_000)
+}
+
+/// L01B1: secrets typed at the terminal are wiped before release.
+@Test func secureZeroClearsTheBuffer() {
+    var bytes: [UInt8] = Array("secret".utf8)
+    bytes.withUnsafeMutableBytes { secureZero($0.baseAddress!, $0.count) }
+    #expect(bytes == [UInt8](repeating: 0, count: 6))
+}
+
+/// L01B1: the manager socket lives in the user's private runtime directory.
+@Test func userRuntimeDirectoryIsAbsolute() throws {
+    #if canImport(Darwin)
+    let directory = try #require(userRuntimeDirectory())
+    #expect(directory.hasPrefix("/"))
+    #else
+    let saved = getenv("XDG_RUNTIME_DIR").map { String(cString: $0) }
+    defer {
+        if let saved { setenv("XDG_RUNTIME_DIR", saved, 1) } else { unsetenv("XDG_RUNTIME_DIR") }
+    }
+    setenv("XDG_RUNTIME_DIR", "/run/user/4242", 1)
+    #expect(userRuntimeDirectory() == "/run/user/4242")
+    setenv("XDG_RUNTIME_DIR", "relative/dir", 1)
+    #expect(userRuntimeDirectory() == nil)
+    unsetenv("XDG_RUNTIME_DIR")
+    #expect(userRuntimeDirectory() == nil)
+    #endif
+}
+
+#if !canImport(Darwin)
+private func instant(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+
+/// L01B1: Linux prints the same zone names as macOS (tz database names).
+@Test func zoneAbbreviationsMatchTheTzDatabase() throws {
+    let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+    #expect(zoneAbbreviation(tokyo, at: instant("2026-10-13T08:26:15Z")) == "JST")
+    let newYork = try #require(TimeZone(identifier: "America/New_York"))
+    #expect(zoneAbbreviation(newYork, at: instant("2026-10-13T08:26:15Z")) == "EDT")
+    #expect(zoneAbbreviation(newYork, at: instant("2026-01-13T08:26:15Z")) == "EST")
+    let kolkata = try #require(TimeZone(identifier: "Asia/Kolkata"))
+    #expect(zoneAbbreviation(kolkata, at: instant("2026-10-13T08:26:15Z")) == "IST")
+    // As on macOS: UTC is GMT, and a zone whose tz name is a number keeps the offset.
+    #expect(zoneAbbreviation(TimeZone(identifier: "UTC")!, at: instant("2026-10-13T08:26:15Z")) == "GMT")
+    let dubai = try #require(TimeZone(identifier: "Asia/Dubai"))
+    #expect(tzdataAbbreviation("Asia/Dubai", at: instant("2026-10-13T08:26:15Z")) == "+04")
+    #expect(zoneAbbreviation(dubai, at: instant("2026-10-13T08:26:15Z")) == "GMT+4")
+}
+
+/// L01B1: only plain zone names are read, and a bad file gives no name.
+@Test func tzdataRefusesOddNamesAndMalformedFiles() throws {
+    let now = Date()
+    for name in ["", "/etc/passwd", "../etc/passwd", "Asia/../../etc/passwd", "Asia//Tokyo", "Asia/Tokyo\n", "No/Such_Zone"] {
+        #expect(tzdataAbbreviation(name, at: now) == nil, "\(name)")
+    }
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let real = try Data(contentsOf: URL(fileURLWithPath: "/usr/share/zoneinfo/America/New_York"))
+    let cases: [(String, Data)] = [
+        ("Empty", Data()),
+        ("NotTZif", Data(repeating: 0x41, count: 200)),
+        ("Truncated", real.prefix(real.count / 2)),
+        ("HeaderOnly", real.prefix(44)),
+    ]
+    for (name, bytes) in cases {
+        try bytes.write(to: directory.appendingPathComponent(name))
+        #expect(tzdataAbbreviation(name, at: now, zoneinfo: directory.path) == nil, "\(name)")
+    }
+    try real.write(to: directory.appendingPathComponent("Copy"))
+    #expect(tzdataAbbreviation("Copy", at: instant("2026-01-13T08:26:15Z"), zoneinfo: directory.path) == "EST")
+    // Past the last listed transition, a rule with daylight time gives no name.
+    #expect(tzdataAbbreviation("Copy", at: instant("2099-01-13T08:26:15Z"), zoneinfo: directory.path) == nil)
+}
+#endif

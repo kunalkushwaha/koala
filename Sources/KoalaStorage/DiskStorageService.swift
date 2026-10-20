@@ -1,5 +1,5 @@
-import Darwin
-import CryptoKit
+import KoalaSystem
+import Crypto
 import Foundation
 import KoalaCore
 
@@ -152,7 +152,7 @@ public actor DiskStorageService {
                 _ = try DiskFilesystem.metrics(
                     stage, expectedCapacity: disk.capacityBytes)
                 try DiskFilesystem.createDirectory(final.deletingLastPathComponent())
-                guard renamex_np(stage.path, final.path, UInt32(RENAME_EXCL)) == 0 else {
+                guard renameNoReplace(stage.path, final.path) == 0 else {
                     throw DiskFilesystem.mappedPOSIX(
                         "adopt staged writable disk for cleanup")
                 }
@@ -377,7 +377,7 @@ public actor DiskStorageService {
                 strategy = .clone
             }
             try faultHandler?(.publish)
-            if renamex_np(stage.path, final.path, UInt32(RENAME_EXCL)) != 0,
+            if renameNoReplace(stage.path, final.path) != 0,
                errno != EEXIST {
                 throw DiskFilesystem.mappedPOSIX("publish disk")
             }
@@ -428,7 +428,7 @@ public actor DiskStorageService {
             guard observed.fileIdentity == identity else {
                 throw StorageError.identityMismatch(disk.id)
             }
-            guard renamex_np(final.path, discarded.path, UInt32(RENAME_EXCL)) == 0 else {
+            guard renameNoReplace(final.path, discarded.path) == 0 else {
                 throw DiskFilesystem.mappedPOSIX("move disk to trash")
             }
             try DiskFilesystem.syncDirectory(final.deletingLastPathComponent())
@@ -461,15 +461,14 @@ public actor DiskStorageService {
             "\(capacity)-\(versionKey)-\(Self.formatVersion).ext4")
         try ensureTemplate(template, capacity: capacity)
         try faultHandler?(.clone)
-        if clonefile(template.path, stage.path, 0) == 0 {
+        if cloneFile(template.path, stage.path) == 0 {
             guard chmod(stage.path, 0o600) == 0 else { throw DiskFilesystem.mappedPOSIX("secure clone") }
             try faultHandler?(.uuidUpdate)
             _ = try DiskFilesystem.assignUniqueUUID(stage)
             try DiskFilesystem.syncFile(stage); return .clone
         }
         guard errno == ENOTSUP || errno == EXDEV else { throw DiskFilesystem.mappedPOSIX("clone disk") }
-        let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_DATA_SPARSE)
-        if copyfile(template.path, stage.path, nil, flags) == 0 {
+        if sparseCopy(template.path, stage.path) == 0 {
             guard chmod(stage.path, 0o600) == 0 else { throw DiskFilesystem.mappedPOSIX("secure copy") }
             try faultHandler?(.uuidUpdate)
             _ = try DiskFilesystem.assignUniqueUUID(stage)
@@ -513,7 +512,7 @@ public actor DiskStorageService {
         }
         defer { close(destinationDirectory) }
         let strategy: DiskCreationStrategy
-        if fclonefileat(descriptor, destinationDirectory, stage.lastPathComponent, 0) == 0 {
+        if cloneFile(descriptor, intoDirectory: destinationDirectory, named: stage.lastPathComponent) == 0 {
             strategy = .clone
         } else {
             guard errno == ENOTSUP || errno == EXDEV else {
@@ -526,8 +525,7 @@ public actor DiskStorageService {
                 throw DiskFilesystem.mappedPOSIX("create catalog template copy")
             }
             defer { close(output) }
-            let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_DATA_SPARSE)
-            guard fcopyfile(descriptor, output, nil, flags) == 0 else {
+            guard sparseCopy(descriptor, output) == 0 else {
                 unlinkat(destinationDirectory, stage.lastPathComponent, 0)
                 throw DiskFilesystem.mappedPOSIX("copy catalog template")
             }
@@ -538,8 +536,7 @@ public actor DiskStorageService {
                   fstat(descriptor, &after) == 0,
                   before.st_dev == after.st_dev, before.st_ino == after.st_ino,
                   before.st_size == after.st_size,
-                  before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-                  before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+                  modificationTime(before) == modificationTime(after),
                   try Self.fileDigest(stage) == template.digest else {
                 throw StorageError.identityMismatch("catalog template changed")
             }

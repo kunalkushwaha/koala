@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import Testing
@@ -45,7 +45,11 @@ private func parse(_ line: String) throws -> ParsedCommand {
     try TransferHelperTrust.check(helper.path)
     let koala = directory.appendingPathComponent("koala")
     try Data().write(to: koala)
-    #expect(try TransferHelperTrust.locate(explicit: nil, executable: koala.path).path == "/private" + helper.path,
+    // L01B1: the helper's real path (macOS's /tmp is /private/tmp; Linux's is /tmp).
+    let resolved = try #require(realpath(helper.path, nil))
+    let real = String(cString: resolved)
+    free(resolved)
+    #expect(try TransferHelperTrust.locate(explicit: nil, executable: koala.path).path == real,
             "the default is koala-transfer beside the real koala")
     chmod(helper.path, 0o775)
     #expect(throws: TransferHelperTrust.Refusal.self) { try TransferHelperTrust.check(helper.path) }

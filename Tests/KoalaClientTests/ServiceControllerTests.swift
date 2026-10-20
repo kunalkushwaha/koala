@@ -1,8 +1,11 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @testable import KoalaClient
 
+// L01B1: KoalaServiceController (launchd, code signing) exists only on macOS;
+// the systemd controller is L06.
+#if canImport(Darwin)
 private final class Calls: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [[String]] = []
@@ -99,6 +102,7 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
         try controller(status: 113).kickstart()
     }
 }
+#endif
 
 @Test func newCommandsParseStrictly() throws {
     #expect(try CLIArguments.parse(["system", "stop", "--stop-vms"]).verb == "system-stop")

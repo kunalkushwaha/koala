@@ -1,5 +1,5 @@
-import Darwin
-import CryptoKit
+import KoalaSystem
+import Crypto
 import Foundation
 import KoalaAPI
 import KoalaCore
@@ -120,7 +120,7 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
     #expect(flock(aliasFD, LOCK_EX | LOCK_NB) != 0)
     close(aliasFD)
     let symlink = base.appendingPathComponent("alias-link.ext4")
-    #expect(Darwin.symlink(disk.path, symlink.path) == 0)
+    #expect(LibC.symlink(disk.path, symlink.path) == 0)
     #expect(open(symlink.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC) < 0)
     _ = lease
 
@@ -179,13 +179,13 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
     let output = open(destination.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
     #expect(output >= 0)
     let marker = [UInt8]("koala".utf8)
-    #expect(marker.withUnsafeBytes { pwrite(output, $0.baseAddress, $0.count, capacity - 16) }
+    #expect(marker.withUnsafeBytes { pwrite(output, $0.baseAddress, $0.count, off_t(capacity - 16)) }
         == marker.count)
     close(output)
     let input = open(binding.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
     var observed = [UInt8](repeating: 0, count: marker.count)
     #expect(observed.withUnsafeMutableBytes {
-        pread(input, $0.baseAddress, $0.count, capacity - 16)
+        pread(input, $0.baseAddress, $0.count, off_t(capacity - 16))
     } == marker.count)
     close(input)
     #expect(observed != marker)

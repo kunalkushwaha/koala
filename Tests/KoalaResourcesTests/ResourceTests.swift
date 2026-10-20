@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 import Testing
@@ -228,6 +228,8 @@ private func run(
     #expect(calls.first?.0 == "run-02")
 }
 
+// L01B1: DarwinResourceSampler exists only on macOS (Linux sampler: L06).
+#if canImport(Darwin)
 @Test func metricsKeepProvenanceAndRejectIdentityOrSymlinkConfusion() async throws {
     let directory = try root("metrics")
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -273,6 +275,7 @@ private func run(
     #expect(report.guestReportedMemory?.provenance == .guestReportedUntrusted)
     #expect(report.guestReportedMemory?.value == 1)
 }
+#endif
 
 @Test func pressureResponderDeadlineIsEnforcedWithoutReleasingRun() async throws {
     let directory = try root("deadline")
@@ -300,6 +303,8 @@ private func run(
 }
 
 // MARK: W10C: the live pressure level, not the last dispatch event
+// L01B1: DarwinResourceSampler exists only on macOS (Linux sampler: L06).
+#if canImport(Darwin)
 
 @Test func liveLevelReplacesTheLastDispatchEvent() throws {
     let map = DarwinResourceSampler.memoryPressure(level:fallback:)
@@ -364,6 +369,7 @@ private func run(
     #expect(expected.contains(sampled), "sampled \(sampled), kernel \(String(describing: before))/\(String(describing: after))")
     print("W10C host: kern.memorystatus_vm_pressure_level=\(before.map(String.init) ?? "nil") sampled=\(sampled)")
 }
+#endif
 
 @Test func diskPressureNamesDiskSpace() {
     let levels: (memory: PressureLevel, disk: PressureLevel, overall: PressureLevel) = (.normal, .critical, .critical)

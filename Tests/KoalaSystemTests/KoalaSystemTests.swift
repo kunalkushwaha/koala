@@ -513,3 +513,16 @@ private func contents(_ url: URL) -> String { (try? String(contentsOf: url, enco
     #expect(spawnMapped("/nonexistent/koala-net", argv, [nil], map: [(null, 0)], pid: &pid) == ENOENT)
 }
 #endif
+
+#if !canImport(Darwin)
+/// L01C2: the worker's auth secret comes from the kernel's CSPRNG.
+@Test func secureRandomFillsDistinctBuffers() {
+    var first = [UInt8](repeating: 0, count: 32), second = [UInt8](repeating: 0, count: 32)
+    #expect(first.withUnsafeMutableBytes { secureRandom($0) })
+    #expect(second.withUnsafeMutableBytes { secureRandom($0) })
+    #expect(first != second && first != [UInt8](repeating: 0, count: 32))
+    var large = [UInt8](repeating: 0, count: 1 << 20)  // more than one getrandom call may return
+    #expect(large.withUnsafeMutableBytes { secureRandom($0) })
+    #expect(large.filter { $0 == 0 }.count < 1 << 14)
+}
+#endif

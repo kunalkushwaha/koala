@@ -222,7 +222,10 @@ let package = Package(
         ),
         .target(
             name: "KoalaTransfer",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaManager", "KoalaTransferHost", "KoalaWorker"]
+            dependencies: [
+                "KoalaAPI", "KoalaCore", "KoalaManager", "KoalaSystem", "KoalaTransferHost", "KoalaWorker",
+                .product(name: "Crypto", package: "swift-crypto"),
+            ]
         ),
         .executableTarget(
             name: "KoalaTransferHelper",
@@ -268,7 +271,8 @@ let package = Package(
             name: "KoalaRuntime",
             dependencies: [
                 "KoalaCore", "KoalaManager", "KoalaResources", "KoalaRuntimeBundle",
-                "KoalaSandboxSupport", "KoalaStorage", "KoalaWorker",
+                "KoalaSandboxSupport", "KoalaStorage", "KoalaSystem", "KoalaWorker",
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("Security")]
         ),
@@ -304,6 +308,7 @@ let package = Package(
         .target(
             name: "KoalaExecution",
             dependencies: [
+                "KoalaSystem", .product(name: "Crypto", package: "swift-crypto"),
                 "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaImage",
                 "KoalaLogs", "KoalaManager", "KoalaWorker",
             ]
@@ -530,7 +535,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaTransferTests",
-            dependencies: ["KoalaTransfer", "KoalaTransferHost", "KoalaCore", "KoalaAPI"]
+            dependencies: ["KoalaTransfer", "KoalaTransferHost", "KoalaCore", "KoalaAPI", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaCoreTests",
@@ -606,7 +611,7 @@ let package = Package(
             name: "KoalaRuntimeTests",
             dependencies: [
                 "KoalaCore", "KoalaManager", "KoalaRuntime", "KoalaRuntimeBundle",
-                "KoalaStorage", "KoalaWorker",
+                "KoalaStorage", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto"), "KoalaWorker",
             ]
         ),
         .testTarget(
@@ -616,7 +621,7 @@ let package = Package(
         .testTarget(
             name: "KoalaExecutionTests",
             dependencies: [
-                "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
+                "KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto"),
                 "KoalaImage", "KoalaManager", "KoalaResources", "KoalaTransfer", "KoalaWorker",
             ]
         ),
@@ -656,6 +661,9 @@ let linuxPortedTargets: Set<String> = [
     "KoalaNetwork", "KoalaNetworkTests",
     // L01C1
     "KoalaWorker", "KoalaWorkerTests", "KoalaManager", "KoalaManagerTests",
+    // L01C2
+    "KoalaRuntime", "KoalaRuntimeTests", "KoalaExecution", "KoalaExecutionTests",
+    "KoalaTransfer", "KoalaTransferTests",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -672,6 +680,9 @@ let linuxExcludedSources: [String: [String]] = [
     "KoalaNetwork": ["HostRoutesDarwin.swift", "HostRouteMonitor.swift"],
     // L01C1: the VZ backend (Linux: Cloud Hypervisor, L07).
     "KoalaWorker": ["ContainerizationVZBackend.swift"],
+    // L01C2: the IOKit power observer, and code-signature and proc_pidinfo
+    // process checks (Linux: L06).
+    "KoalaRuntime": ["HostPowerObserverDarwin.swift", "ProcessIdentity.swift"],
 ]
 // L01B4: macOS-only targets that a ported target names; only these are
 // dropped, so any other unported dependency is still a build error.

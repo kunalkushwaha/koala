@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaCore
 import Testing
@@ -100,8 +100,12 @@ private func copy(_ area: Area, from source: String, to destination: String,
     let (sent, acked) = try await copy(area, from: source, to: area.path("copy"))
     #expect(sent != nil && sent == acked)
     #expect(describe(area.path("copy")) == describe(source))
-    // The destination resolved through /tmp to its canonical parent.
-    #expect(try SafeHostTransfer.canonicalDestination(area.path("copy")).hasPrefix("/private/tmp/"))
+    // The destination resolved through /tmp to its canonical parent (L01C2: the
+    // area's real path; macOS's /tmp is /private/tmp, Linux's is /tmp).
+    let resolved = try #require(realpath(area.root.path, nil))
+    let canonicalRoot = String(cString: resolved)
+    free(resolved)
+    #expect(try SafeHostTransfer.canonicalDestination(area.path("copy")).hasPrefix(canonicalRoot + "/"))
 }
 
 @Test func replacementPoliciesAndSymlinkedDestinations() async throws {

@@ -1,7 +1,9 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
+#if canImport(Darwin)
 import KoalaSandboxSupport
+#endif
 import KoalaWorker
 import KoalaCore
 
@@ -10,6 +12,10 @@ public enum ProductionWorkerProcess {
     /// bootstrap names: the process must be sandboxed and the profile file
     /// must hash to the bootstrap digest.
     static func verifySandbox(bootstrap: WorkerBootstrap, layout: RuntimeLayout) throws {
+        #if !canImport(Darwin)
+        // L01C2: no worker confinement on Linux yet (L04).
+        throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed: \(workerConfinementUnavailable)")
+        #else
         guard bootstrap.sandbox.mechanism == "seatbelt-per-run",
               koala_sandbox_is_sandboxed(getpid()) == 1 else {
             throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed")
@@ -19,6 +25,7 @@ public enum ProductionWorkerProcess {
         guard digest == bootstrap.sandbox.profileSHA256 else {
             throw RuntimeProcessError.invalidConfiguration("sandbox profile digest")
         }
+        #endif
     }
 
     public static func run(runDirectory: URL) async throws {
@@ -79,6 +86,7 @@ public enum ProductionWorkerProcess {
             inheritedListener: 10, endpoint: streamEndpoint, hub: worker.streamHub,
             transfers: transferEndpoint)
         let completion = WorkerProcessCompletion()
+        #if canImport(Darwin)
         let activity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep,
             reason: "Koala VM \(bootstrap.vmId)")
@@ -86,6 +94,10 @@ public enum ProductionWorkerProcess {
             ProcessInfo.processInfo.endActivity(activity)
             _ = flock(8, LOCK_UN)
         }
+        #else
+        // L01C2: the Linux power assertion (a logind inhibitor) is L06.
+        defer { _ = flock(8, LOCK_UN) }
+        #endif
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
@@ -156,7 +168,7 @@ public enum ProductionWorkerProcess {
             var socketType: Int32 = 0
             var length = socklen_t(MemoryLayout.size(ofValue: socketType))
             guard getsockopt(12, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
-                  socketType == SOCK_DGRAM else {
+                  socketType == LibC.datagramSocket else {
                 await worker.failBeforeBoot(code: "NETWORK_PACKET_INVALID")
                 await awaitObservedFailure(completion)
                 throw RuntimeProcessError.invalidConfiguration("network packet descriptor")
@@ -222,7 +234,7 @@ public enum ProductionWorkerProcess {
             var socketType: Int32 = 0
             var length = socklen_t(MemoryLayout.size(ofValue: socketType))
             guard getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
-                  socketType == SOCK_STREAM else {
+                  socketType == LibC.streamSocket else {
                 throw RuntimeProcessError.invalidConfiguration(
                     "worker listener descriptor \(descriptor)")
             }
@@ -242,7 +254,7 @@ public enum ProductionWorkerProcess {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: min(4096, limit + 1))
         while true {
-            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            let count = LibC.read(descriptor, &buffer, buffer.count)
             if count < 0 {
                 if errno == EINTR { continue }
                 throw RuntimeProcessError.process("read inherited descriptor")

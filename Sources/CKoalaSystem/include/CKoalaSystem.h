@@ -31,6 +31,10 @@ int koala_spawn(const char *path, char *const argv[], char *const envp[],
 int koala_spawn_mapped(const char *path, char *const argv[], char *const envp[],
                        const int *sources, const int *targets, int count, pid_t *pid);
 
+/// L01C2: `getrandom(2)` with no flags: bytes from the kernel's CSPRNG.
+/// Returns the number of bytes written, or -1 with errno set.
+long koala_getrandom(void *buffer, unsigned long count);
+
 /// L01B1: overwrites `count` bytes at `buffer` with zeros in a way the
 /// compiler cannot remove (explicit_bzero).
 void koala_secure_zero(void *buffer, size_t count);

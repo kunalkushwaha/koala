@@ -17,8 +17,10 @@ MISSING=()
 for i in "${!HEADERS[@]}"; do
   [ -e "/usr/include/${HEADERS[$i]}" ] || MISSING+=("${PACKAGES[$i]}")
 done
-# python3 runs a test stand-in (KoalaNetworkTests' broker, L01B4).
+# python3 runs a test stand-in (KoalaNetworkTests' broker, L01B4); cc builds
+# the audited transfer helper a test uses (KoalaTransferTests, L01C2).
 command -v python3 >/dev/null || MISSING+=(python3)
+command -v cc >/dev/null || MISSING+=(gcc)
 if [ "${#MISSING[@]}" -gt 0 ]; then
   [ "$(id -u)" = 0 ] || { echo "check-linux: install ${MISSING[*]}" >&2; exit 1; }
   apt-get update -qq && apt-get install -y -qq "${MISSING[@]}" >/dev/null
@@ -33,15 +35,25 @@ swift build --build-path "$BUILD"
 swift build --build-tests --build-path "$BUILD"
 
 # The tests check permission refusals that root bypasses, so they run as an
-# unprivileged user. They run serially: many are synchronous and block a
-# cooperative-pool thread while the server they call needs one, and on a
-# 4-CPU host (the pool's width) parallel runs starve it. Every test still runs.
+# unprivileged user, with macOS's default umask (022; Ubuntu's user default is
+# 002, which makes new directories group-writable and fails share checks).
+# They run serially: many are synchronous and block a cooperative-pool thread
+# while the server they call needs one, and on a 4-CPU host (the pool's width)
+# parallel runs starve it. A test may be skipped only for a missing host
+# capability, with its reason; every skip is listed at the end (L01C2).
 TEST=(swift test --skip-build --no-parallel --build-path "$BUILD")
+LOG="$TMPDIR/check-linux-tests.log"
 if [ "$(id -u)" = 0 ]; then
   id koala-test >/dev/null 2>&1 || useradd --create-home koala-test
   chmod -R a+rwX "$BUILD"
-  su koala-test -c "cd '$ROOT' && HOME=/home/koala-test TMPDIR='$TMPDIR' ${TEST[*]}"
+  su koala-test -c "umask 022 && cd '$ROOT' && HOME=/home/koala-test TMPDIR='$TMPDIR' ${TEST[*]}" | tee "$LOG"
 else
-  "${TEST[@]}"
+  umask 022
+  "${TEST[@]}" | tee "$LOG"
+fi
+SKIPPED=$(grep -cE 'Test .* skipped: ' "$LOG" || true)
+if [ "$SKIPPED" -gt 0 ]; then
+  echo "check-linux: $SKIPPED tests skipped for a missing host capability:"
+  grep -E 'Test .* skipped: ' "$LOG" | sed 's/^/check-linux:   /'
 fi
 echo "check-linux: passed"

@@ -1,7 +1,5 @@
-import Darwin
 import Foundation
-import IOKit
-import IOKit.pwr_mgt
+import KoalaSystem
 
 public enum HostPowerEventKind: String, Codable, Sendable {
     case willSleep = "will-sleep"
@@ -14,9 +12,11 @@ public enum HostPowerEventKind: String, Codable, Sendable {
 public struct HostPowerEvent: Codable, Equatable, Sendable {
     public let kind: HostPowerEventKind
     public let wallTime: Date
-    /// `mach_absolute_time` in nanoseconds; stops while the host sleeps.
+    /// Nanoseconds that stop while the host sleeps (`mach_absolute_time`;
+    /// Linux `CLOCK_MONOTONIC`).
     public let absoluteNanoseconds: UInt64
-    /// `mach_continuous_time` in nanoseconds; advances while the host sleeps.
+    /// Nanoseconds that advance while the host sleeps (`mach_continuous_time`;
+    /// Linux `CLOCK_BOOTTIME`).
     public let continuousNanoseconds: UInt64
     /// For `resumed`: time asleep since the previous divergence sample.
     public let sleptNanoseconds: UInt64?
@@ -37,8 +37,8 @@ public struct HostPowerEvent: Codable, Equatable, Sendable {
     ) -> HostPowerEvent {
         HostPowerEvent(
             kind: kind, wallTime: Date(),
-            absoluteNanoseconds: HostClocks.nanoseconds(mach_absolute_time()),
-            continuousNanoseconds: HostClocks.nanoseconds(mach_continuous_time()),
+            absoluteNanoseconds: HostClocks.absoluteNanoseconds(),
+            continuousNanoseconds: HostClocks.continuousNanoseconds(),
             sleptNanoseconds: sleptNanoseconds)
     }
 
@@ -66,11 +66,41 @@ public struct HostResumeDetector: Sendable {
 }
 
 public enum HostClocks {
+    #if canImport(Darwin)
     public static func nanoseconds(_ ticks: UInt64) -> UInt64 {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
         return ticks * UInt64(info.numer) / UInt64(info.denom)
     }
+    #endif
+
+    /// Time that stops while the host sleeps: `mach_absolute_time` on Darwin,
+    /// `CLOCK_MONOTONIC` on Linux (L01C2).
+    public static func absoluteNanoseconds() -> UInt64 {
+        #if canImport(Darwin)
+        nanoseconds(mach_absolute_time())
+        #else
+        clock(CLOCK_MONOTONIC)
+        #endif
+    }
+
+    /// Time that keeps running while the host sleeps: `mach_continuous_time`
+    /// on Darwin, `CLOCK_BOOTTIME` on Linux (L01C2).
+    public static func continuousNanoseconds() -> UInt64 {
+        #if canImport(Darwin)
+        nanoseconds(mach_continuous_time())
+        #else
+        clock(CLOCK_BOOTTIME)
+        #endif
+    }
+
+    #if !canImport(Darwin)
+    private static func clock(_ id: clockid_t) -> UInt64 {
+        var value = timespec()
+        clock_gettime(id, &value)
+        return UInt64(value.tv_sec) * 1_000_000_000 + UInt64(value.tv_nsec)
+    }
+    #endif
 }
 
 /// IOKit messages are C macros that Swift does not import.
@@ -103,98 +133,3 @@ public enum HostPowerMessage: Equatable, Sendable {
     }
 }
 
-public enum HostPowerObserverError: Error, Equatable {
-    case registrationFailed
-}
-
-public final class HostPowerObserver: @unchecked Sendable {
-    public typealias Handler = @Sendable (HostPowerEvent) -> Void
-
-    private let handler: Handler
-    private let resumePollInterval: DispatchTimeInterval
-    private let queue = DispatchQueue(label: "dev.koala.host-power")
-    private let lock = NSLock()
-    private var rootPort: io_connect_t = 0
-    private var notificationPort: IONotificationPortRef?
-    private var notifier: io_object_t = 0
-    private var resumeTimer: DispatchSourceTimer?
-    private var resumeDetector = HostResumeDetector()
-
-    public init(
-        resumePollInterval: DispatchTimeInterval = .seconds(5),
-        handler: @escaping Handler
-    ) {
-        self.resumePollInterval = resumePollInterval
-        self.handler = handler
-    }
-
-    deinit { stop() }
-
-    public func start() throws {
-        try lock.withLock {
-            guard rootPort == 0 else { return }
-            var port: IONotificationPortRef?
-            var object: io_object_t = 0
-            let root = IORegisterForSystemPower(
-                Unmanaged.passUnretained(self).toOpaque(), &port,
-                { refcon, _, message, argument in
-                    guard let refcon else { return }
-                    Unmanaged<HostPowerObserver>.fromOpaque(refcon)
-                        .takeUnretainedValue()
-                        .receive(message: message, argument: argument)
-                }, &object)
-            guard root != 0, let port else {
-                throw HostPowerObserverError.registrationFailed
-            }
-            IONotificationPortSetDispatchQueue(port, queue)
-            rootPort = root; notificationPort = port; notifier = object
-            resumeDetector = HostResumeDetector()
-            _ = resumeDetector.sample(
-                sleepSinceBoot: HostPowerEvent.capture(.resumed).sleepSinceBootNanoseconds)
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(
-                deadline: .now() + resumePollInterval, repeating: resumePollInterval,
-                leeway: .seconds(1))
-            timer.setEventHandler { [weak self] in self?.sampleResume() }
-            timer.resume()
-            resumeTimer = timer
-        }
-    }
-
-    public func stop() {
-        lock.withLock {
-            guard rootPort != 0 else { return }
-            resumeTimer?.cancel(); resumeTimer = nil
-            if notifier != 0 { IODeregisterForSystemPower(&notifier) }
-            if let notificationPort { IONotificationPortDestroy(notificationPort) }
-            IOServiceClose(rootPort)
-            rootPort = 0; notificationPort = nil; notifier = 0
-        }
-    }
-
-    private func sampleResume() {
-        let now = HostPowerEvent.capture(.resumed)
-        let slept = lock.withLock {
-            resumeDetector.sample(sleepSinceBoot: now.sleepSinceBootNanoseconds)
-        }
-        if let slept {
-            handler(HostPowerEvent(
-                kind: .resumed, wallTime: now.wallTime,
-                absoluteNanoseconds: now.absoluteNanoseconds,
-                continuousNanoseconds: now.continuousNanoseconds,
-                sleptNanoseconds: slept))
-        }
-    }
-
-    private func receive(message: natural_t, argument: UnsafeMutableRawPointer?) {
-        let classified = HostPowerMessage(message)
-        let event = classified.event.map { HostPowerEvent.capture($0) }
-        if classified.requiresAcknowledgement {
-            let root = lock.withLock { rootPort }
-            if root != 0 {
-                IOAllowPowerChange(root, Int(bitPattern: argument))
-            }
-        }
-        if let event { handler(event) }
-    }
-}

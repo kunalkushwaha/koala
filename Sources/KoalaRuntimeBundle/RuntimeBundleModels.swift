@@ -104,7 +104,7 @@ public struct RuntimeManifest: Codable, Equatable, Sendable {
         profileFamily: RuntimeProfileFamily,
         koalaGuestProtocol: RuntimeGuestProtocol,
         upstreamAdapter: RuntimeUpstreamAdapter,
-        deviceProfileMajor: Int64 = 1,
+        deviceProfileMajor: Int64 = HostPlatform.deviceProfileMajor,
         artifacts: [RuntimeArtifactDescriptor],
         operations: [String],
         sandboxCompatibility: RuntimeSandboxCompatibility,

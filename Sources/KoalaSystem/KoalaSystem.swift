@@ -538,4 +538,21 @@ public enum HostPlatform {
 
     /// The spec, image and bundle platform: `linux/arm64` or `linux/amd64`.
     public static let guest = "linux/" + guestArchitecture
+
+    /// L05B: the runtime contract this host's VM backend and worker keep, by
+    /// OS rather than architecture (an arm64 Linux host is not a Mac): the
+    /// device profile (1: Virtualization.framework, 2: Cloud Hypervisor) and
+    /// how each run's worker is confined (ADR 0006 decision 4).
+    #if canImport(Darwin)
+    public static let deviceProfileMajor: Int64 = 1
+    public static let workerMechanism = "seatbelt-per-run"
+    #else
+    public static let deviceProfileMajor: Int64 = 2
+    public static let workerMechanism = "landlock-seccomp-per-run"
+    #endif
+    /// Every platform, device profile and mechanism a manifest may name; a
+    /// known value for another host is incompatible, anything else corrupt.
+    public static let knownGuests: Set<String> = ["linux/arm64", "linux/amd64"]
+    public static let knownDeviceProfiles: Set<Int64> = [1, 2]
+    public static let knownWorkerMechanisms: Set<String> = ["seatbelt-per-run", "landlock-seccomp-per-run"]
 }

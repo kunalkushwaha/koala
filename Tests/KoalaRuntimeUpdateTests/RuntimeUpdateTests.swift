@@ -52,7 +52,8 @@ private final class UpdateFixture: @unchecked Sendable {
     }
 
     @discardableResult
-    func bundle(_ character: Character, builder: String = "builder-v1") throws -> String {
+    func bundle(_ character: Character, builder: String = "builder-v1",
+                deviceProfileMajor: Int64 = HostPlatform.deviceProfileMajor) throws -> String {
         let digest = "sha256:" + String(repeating: character, count: 64)
         let bundle = bundleRoot.appendingPathComponent(
             "bundles/sha256/\(digest.dropFirst(7))")
@@ -80,9 +81,10 @@ private final class UpdateFixture: @unchecked Sendable {
                 commit: String(repeating: "a", count: 40),
                 artifactDigest: "sha256:" + String(repeating: "2", count: 64),
                 evidenceSHA256: String(repeating: "3", count: 64)),
+            deviceProfileMajor: deviceProfileMajor,
             artifacts: artifacts, operations: ["prepare", "exec", "ping", "shutdown"],
             sandboxCompatibility: RuntimeSandboxCompatibility(
-                workerMechanism: "seatbelt-per-run", requiresProfileDigest: true),
+                workerMechanism: HostPlatform.workerMechanism, requiresProfileDigest: true),
             filesystemBuilder: builder)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -292,6 +294,26 @@ private func acceptanceOutcome(
     #expect(outcome.errorCode == "RUNTIME_INCOMPATIBLE")
     #expect(try await fixture.state.currentSpec(vmID: "vm-1").generation == 1)
     #expect(try await fixture.state.deleteArtifactIfUnreferenced(digest: incompatible))
+}
+
+/// L05B: a bundle for another host's device profile (VZ on Linux, Cloud
+/// Hypervisor on a Mac) is refused as incompatible, before any change.
+@Test func aTargetForAnotherHostsDeviceProfileIsIncompatible() async throws {
+    let fixture = try UpdateFixture()
+    let current = try fixture.bundle("a")
+    let other = try fixture.bundle("c", deviceProfileMajor: HostPlatform.deviceProfileMajor == 1 ? 2 : 1)
+    try await fixture.register(current); try await fixture.register(other)
+    try await fixture.createVM(current: current)
+    let service = try fixture.service()
+    let receipt = try await service.accept(
+        vmID: "vm-1", input: RuntimeUpdateInput(bundleDigest: other),
+        ifMatch: RuntimeUpdateETag.value(vmID: "vm-1", generation: 1),
+        idempotencyKey: nil, canonicalRequest: request(other),
+        operationID: "other-host", now: fixedDate)
+    let outcome = try await service.resume(operationID: receipt.operationId, now: fixedDate)
+    #expect(outcome.state == "failed")
+    #expect(outcome.errorCode == "RUNTIME_INCOMPATIBLE")
+    #expect(try await fixture.state.currentSpec(vmID: "vm-1").generation == 1)
 }
 
 @Test func untrustedAndCorruptTargetsFailWithStableCodesBeforeMutation() async throws {

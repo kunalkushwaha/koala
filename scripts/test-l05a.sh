@@ -3,11 +3,12 @@
 #   ghcr     pull the published macOS release (0.1.0-preview.11) from ghcr.io
 #            by digest with koala-release-1: every signed file arrives with
 #            its signed digest (zlib inflates Apple's chunks), then this
-#            x86_64 host refuses its linux/arm64 bundles
+#            x86_64 host refuses its linux/arm64 bundles, naming why (L05B)
 #   local    a key made in a key directory; a release bundled and signed
 #            with it; published to the local registry fixture (a canary
 #            password on stdin), again (nothing uploaded), pulled back by
-#            digest: identical, the full root sparse, the password in no output
+#            digest: identical, the full root sparse, the password in no output;
+#            its bundles record device profile 2 and Landlock/seccomp (L05B)
 # Runs the Linux build's koala-runtime (the koala-linux-build volume, built
 # by check-linux.sh) in the pinned Swift image. Needs Docker and the network.
 #
@@ -65,6 +66,7 @@ truncate -s 8G "$B/full/root-8192.ext4"   # sparse; the catalog names an 8 GiB d
 case_ bundle bundle --runtime-build "$B" --version 0.1.0-l05a --key-id l05a-test --output "$RUN/release" \
   --key-directory "$KEYS" --repo /src
 case_ verify verify --release "$RUN/release" --trust "$RUN/trust.json"
+cat "$RUN"/release/bundles/sha256/*/manifest.json >/out/manifests.jsonl 2>/dev/null; echo >>/out/manifests.jsonl
 CANARY="l05a-canary-$(cat /proc/sys/kernel/random/uuid)"; printf "%s" "$CANARY" >"$RUN/password"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUN/key.pem" -out "$RUN/cert.pem" \
   -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 >/dev/null 2>&1
@@ -110,8 +112,9 @@ check(files.get("files", 0) > 0 and files.get("matching") == files.get("files"),
       f"ghcr.io: all {files.get('files')} files arrived with their signed digests ({files.get('bytes', 0) / 1e9:.1f} GB)",
       str(files))
 err = read("cases", "ghcr.err")
-check(not ok("ghcr") and "lean bundle" in err and len(err.strip().splitlines()) == 1,
-      "ghcr.io: this x86_64 host refuses the release's linux/arm64 bundles, in one line", err.strip()[-300:])
+check(not ok("ghcr") and "the lean bundle is for another host: its platform" in err and len(err.strip().splitlines()) == 1,
+      "ghcr.io: this x86_64 host refuses the release's linux/arm64 bundles, in one line naming the platform",
+      err.strip()[-300:])
 modes = read("key-modes.txt").split("\n")
 check(ok("key-create") and modes[0].startswith("700 ") and modes[1].startswith("600 32 "),
       "key create: a 0700 key directory and a 0600 key of 32 bytes", read("key-modes.txt"))
@@ -119,6 +122,11 @@ check(not ok("key-again") and "never overwritten" in read("cases", "key-again.er
       "key create again: refused, the key never overwritten", read("cases", "key-again.err"))
 check(ok("bundle") and case("bundle").get("keyId") == "l05a-test", "bundle: signed with the key file", read("cases", "bundle.err")[-300:])
 check(ok("verify") and case("verify").get("verified") is True, "verify: the release verifies on Linux", read("cases", "verify.err")[-300:])
+manifests = [json.loads(l) for l in read("manifests.jsonl").replace("}{", "}\n{").splitlines() if l.strip()]
+check(len(manifests) == 2 and all(m.get("platform") == "linux/amd64" and m.get("deviceProfileMajor") == 2
+      and m.get("sandboxCompatibility", {}).get("workerMechanism") == "landlock-seccomp-per-run" for m in manifests),
+      "bundle: both manifests say linux/amd64, device profile 2, landlock-seccomp-per-run",
+      str([(m.get("platform"), m.get("deviceProfileMajor"), m.get("sandboxCompatibility")) for m in manifests]))
 published = case("publish")
 check(ok("publish") and published.get("reference", "").count("@sha256:") == 1,
       "publish: to the local registry fixture, with a login", read("cases", "publish.err")[-300:])

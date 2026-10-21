@@ -20,7 +20,7 @@ public enum RuntimeCompatibilityPolicy {
         }
         guard currentManifest.schemaVersion == 1,
               candidateManifest.schemaVersion == 1,
-              currentManifest.deviceProfileMajor == 1,
+              currentManifest.deviceProfileMajor == HostPlatform.deviceProfileMajor,
               candidateManifest.deviceProfileMajor == currentManifest.deviceProfileMajor else {
             throw RuntimeBundleError.incompatible(.deviceProfile)
         }

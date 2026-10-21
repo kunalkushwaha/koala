@@ -97,8 +97,8 @@
     },
     {
       "path": "schemas/runtime-manifest.schema.json",
-      "sha256": "eb0d0259fdcac9049156199caef4153e7d07ddcc5dc259f986ccf40374a1add5",
-      "sizeBytes": 4565
+      "sha256": "e43bfcdc005c717dbb9ec8d2ef997dc950c7fe329aa3a5c9d1e644b67e89b46d",
+      "sizeBytes": 4948
     },
     {
       "path": "schemas/vm-spec.schema.json",

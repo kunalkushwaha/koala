@@ -5,8 +5,8 @@
 # `strace -f` in the pinned Swift image as a non-root user. Writes the list
 # (less getcpu, the canary; plus the Swift runtime's dispatch-thread calls,
 # below) into Sources/KoalaNetwork/BrokerProfile.swift.
-# Review the diff. On Linux the broker makes no upstream requests yet (L06):
-# re-learn when it does.
+# Review the diff. The run includes a credential round trip (L06D3a) and a
+# relayed request to a pinned local HTTPS upstream (L06D3b).
 set -euo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 IMAGE="swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278"  # 6.3.3-noble
@@ -29,7 +29,13 @@ grep -q "passed" "$OUT/test.log" || { tail -20 "$OUT/test.log"; echo "learning r
 # crashes (as the extractor did, L04B2). These are the calls the extractor's
 # dispatch threads were seen to make.
 SWIFT_RUNTIME_THREADS="clone clone3 epoll_create1 epoll_ctl epoll_wait eventfd2 timerfd_create timerfd_settime madvise rt_sigprocmask clock_nanosleep"
-{ python3 -I "$ROOT/scripts/strace_syscalls.py" /koala-broker "$OUT/trace"; printf '%s\n' $SWIFT_RUNTIME_THREADS; } \
+# L06D3b: glibc's DNS resolver (a UDP query to the nameserver). The learning
+# run's upstream is localhost, which /etc/hosts answers, so it never sends a
+# query; a real upstream name does. Seen with a real name (api.github.com)
+# under the broker's confinement with every call allowed: these two were
+# the only calls beyond the learned list (docs/tasks/L06D3b.md).
+DNS_RESOLVER="sendmmsg recvfrom"
+{ python3 -I "$ROOT/scripts/strace_syscalls.py" /koala-broker "$OUT/trace"; printf '%s\n' $SWIFT_RUNTIME_THREADS $DNS_RESOLVER; } \
   | sort -u | grep -vx getcpu > "$OUT/syscalls"
 [ "$(wc -l < "$OUT/syscalls")" -ge 10 ] || { echo "no broker run found"; exit 1; }
 python3 -I "$ROOT/scripts/write_syscall_list.py" "$ROOT/Sources/KoalaNetwork/BrokerProfile.swift" "$OUT/syscalls"

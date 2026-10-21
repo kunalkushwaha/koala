@@ -7,7 +7,8 @@ import _CryptoExtras
 #endif
 
 // L01B3: the broker on Linux. Descriptor passing and closed peers behave as on
-// macOS; upstream access and the credential store refuse until L06.
+// macOS. The upstream relay's Linux tests are in UpstreamRelayLinuxTests
+// (L06D3b); the credential store's refusal without configuration is here.
 
 private func streamPair() throws -> (Int32, Int32) {
     var pair: [Int32] = [-1, -1]
@@ -60,38 +61,6 @@ private func policy(_ auth: [String: Any], origin: String = "https://api.example
         "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
         "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
     ] as [String: Any]))
-}
-
-/// L01B3: the relay answers the guest 501 and makes no upstream request.
-@Test func linuxUpstreamRelayRefusesWithoutARequest() throws {
-    let (brokerSide, guestSide) = try streamPair()
-    defer { LibC.close(guestSide) }
-    let policy = try policy(["scheme": "bearer", "credential": "c"])
-    let matched = try policy.match(method: "GET", target: "/v1/models", headers: [])
-    let request = GuestRequest(method: "GET", target: "/v1/models", headers: [], body: [])
-    let connection = Connection(fd: brokerSide, policy: "p")
-    defer { connection.close() }
-    let relay = UpstreamRelay(connection: connection, policy: policy, credential: try BrokerCredential(Array("secret-value-1".utf8)),
-                              limits: policy.perVM, matched: matched, request: request)
-    let result = relay.run()
-    #expect(result.status == 501 && result.outcome == "unsupported_host" && result.upstreamMs == nil)
-    var buffer = [UInt8](repeating: 0, count: 1024)
-    let count = LibC.read(guestSide, &buffer, buffer.count)
-    let response = String(decoding: buffer.prefix(max(0, count)), as: UTF8.self)
-    #expect(response.hasPrefix("HTTP/1.1 501 Not Implemented\r\n"))
-    #expect(response.contains(#""code":"unsupported_host""#) && !response.contains("secret-value-1"))
-}
-
-/// L01B3: minting a GitHub App token makes no request, so it fails closed.
-@Test func linuxGitHubAppMintFailsClosed() throws {
-    let key = try _RSA.Signing.PrivateKey(keySize: .bits2048)
-    let stored = try GitHubAppKey.normalize(Array(Data(key.derRepresentation).base64EncodedString().utf8))
-    let policy = try policy(["scheme": "github-app", "credential": "gh", "appId": "123456", "installationId": 789],
-                            origin: "https://api.github.com")
-    guard case .githubApp(let app) = policy.scheme else { Issue.record("not a github-app policy"); return }
-    #expect(throws: MintFailure(status: 0, reason: "upstream_error")) {
-        _ = try GitHubAppMinter.mint(policy: policy, app: app, key: try BrokerCredential(stored), now: 1_800_000_000)
-    }
 }
 
 /// L01B3, L06D3a: without a configured store (no `--credentials`; this test

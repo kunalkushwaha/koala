@@ -2,6 +2,7 @@
 import Crypto
 import Foundation
 import Glibc
+import KoalaHTTPClient
 import NIOCore
 import NIOHTTP1
 import NIOPosix
@@ -45,29 +46,33 @@ struct RegistryHTTPHead: Sendable {
 /// a sink, which throws to stop it; that closes the connection.
 struct RegistryTransport: Sendable {
     private let context: NIOSSLContext
-    private let pin: String?
+    private let trust: HTTPClientTrust
     private let connectTimeout: TimeAmount
     private let idleTimeout: TimeAmount
 
     init(pinnedLeafSHA256: String?, additionalTrustRoots: [NIOSSLCertificate],
          connectTimeout: TimeAmount, idleTimeout: TimeAmount) throws {
-        var configuration = TLSConfiguration.makeClientConfiguration()
-        if pinnedLeafSHA256 != nil {
-            configuration.certificateVerification = .noHostnameVerification
+        // L06D3b: the TLS rules are KoalaHTTPClient's, shared with the broker.
+        // A pin that is not 64 hex characters can match no certificate.
+        if let pin = pinnedLeafSHA256 {
+            trust = .pinned(sha256: Self.bytes(hex: pin.lowercased()) ?? [])
         } else {
-            configuration.certificateVerification = .fullVerification
-            if !additionalTrustRoots.isEmpty {
-                configuration.additionalTrustRoots = [.certificates(additionalTrustRoots)]
-            }
+            trust = .system(additionalRoots: additionalTrustRoots)
         }
-        // A response ends on HTTP's own framing (checked below), so closing
-        // need not wait for the server's close_notify; NIOSSL's default
-        // waits 5 s, which every refused body would cost.
-        configuration.shutdownTimeout = .milliseconds(250)
-        context = try NIOSSLContext(configuration: configuration)
-        pin = pinnedLeafSHA256?.lowercased()
+        context = try HTTPClientTLS.context(trust)
         self.connectTimeout = connectTimeout
         self.idleTimeout = idleTimeout
+    }
+
+    static func bytes(hex: String) -> [UInt8]? {
+        let digits = Array(hex.utf8)
+        guard digits.count == 64 else { return nil }
+        var bytes: [UInt8] = []
+        for index in stride(from: 0, to: 64, by: 2) {
+            guard let byte = UInt8(String(decoding: digits[index..<index + 2], as: UTF8.self), radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        return bytes
     }
 
     /// Sends `method url`. `consume` sees the head and returns the body's
@@ -123,24 +128,13 @@ struct RegistryTransport: Sendable {
 
     private func connect(host: String, port: Int) async throws
         -> NIOAsyncChannel<HTTPClientResponsePart, HTTPClientRequestPart> {
-        let context = context, pin = pin, idle = idleTimeout
-        // An IP address is never sent as SNI; NIOSSL then checks the
-        // certificate against the address itself.
-        let serverName = Self.isIPAddress(host) ? nil : host
+        let context = context, trust = trust, idle = idleTimeout
         return try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .connectTimeout(connectTimeout)
             .connect(host: host, port: port) { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    let tls: NIOSSLClientHandler
-                    if let pin {
-                        tls = try NIOSSLClientHandler(context: context, serverHostname: serverName) { chain, promise in
-                            promise.succeed(Self.leafMatches(chain, pin: pin) ? .certificateVerified : .failed)
-                        }
-                    } else {
-                        tls = try NIOSSLClientHandler(context: context, serverHostname: serverName)
-                    }
                     let pipeline = channel.pipeline.syncOperations
-                    try pipeline.addHandler(tls)
+                    try pipeline.addHandler(HTTPClientTLS.handler(context: context, trust: trust, host: host))
                     try pipeline.addHTTPClientHandlers()
                     try pipeline.addHandler(IdleStateHandler(readTimeout: idle))
                     try pipeline.addHandler(IdleTimeoutCloser())
@@ -150,36 +144,13 @@ struct RegistryTransport: Sendable {
             }
     }
 
-    /// A short reason for a TLS failure, not BoringSSL's error dump.
-    static func tlsReason(_ error: any Error) -> String {
-        let text = String(describing: error)
-        if text.contains("CERTIFICATE_VERIFY_FAILED") {
-            return "the certificate is not trusted, or does not match the pinned SHA-256"
-        }
-        if let extra = error as? NIOSSLExtraError, extra == .failedToValidateHostname {
-            return "the certificate does not match the registry's name"
-        }
-        if case NIOSSLError.uncleanShutdown = error { return "the connection was cut without a TLS close" }
-        return "the handshake failed"
-    }
-
-    static func leafMatches(_ chain: [NIOSSLCertificate], pin: String) -> Bool {
-        guard let leaf = chain.first, let der = try? leaf.toDERBytes() else { return false }
-        return SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined() == pin
-    }
-
-    static func isIPAddress(_ host: String) -> Bool {
-        var v4 = in_addr(), v6 = in6_addr()
-        return inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1
-    }
-
     /// Below-HTTP failures as `RegistryTransportError`; the caller's own
     /// errors (a sink's limit, `ImageError`) pass through.
     static func classify(_ error: any Error) -> any Error {
         switch error {
         case is RegistryTransportError, is ImageError, is CancellationError: return error
-        case is NIOSSLError, is NIOSSLExtraError, is BoringSSLError:
-            return RegistryTransportError.tls(tlsReason(error))
+        case _ where HTTPClientTLS.isTLSError(error):
+            return RegistryTransportError.tls(HTTPClientTLS.reason(error))
         case let parser as HTTPParserError:
             return parser == .invalidEOFState ? RegistryTransportError.truncated : RegistryTransportError.malformedResponse
         case ChannelError.connectTimeout:

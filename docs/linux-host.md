@@ -316,6 +316,18 @@ only). With no policies it has no TCP at all.
 - Landlock rules TCP by port, not by address. UDP (DNS) and Unix sockets
   are not covered by this rule; the broker's seccomp list and filesystem
   rules still apply.
+- **Upstream requests (L06D3b)** use `HTTPExchange` (KoalaHTTPClient), a
+  blocking HTTP/1.1 client on SwiftNIO run on the request's own thread. It
+  holds the server's reads while the guest is slow, so a guest that stops
+  reading blocks only its own request, until the idle limit. The pin is
+  checked inside the handshake, and the system trust store is used
+  otherwise. Redirects are never followed.
+- **With upstream ports, the broker's sandbox can also read** name
+  resolution (`/etc/hosts`, `nsswitch.conf`, `resolv.conf` and its symlink
+  target, `host.conf`, `gai.conf`) and the trust store (`/etc/ssl/certs`,
+  `/usr/share/ca-certificates`), read-only.
+- **DNS over TCP is refused.** glibc falls back to it only for a reply too
+  large for UDP, and port 53 is not a policy port.
 
 ## Registry access
 

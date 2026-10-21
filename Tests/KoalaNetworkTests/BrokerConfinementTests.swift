@@ -5,7 +5,9 @@
 // (scripts/learn-broker-syscalls.sh).
 #if os(Linux)
 import Foundation
+import KoalaBroker
 import KoalaSystem
+import KoalaTestSupport
 import Testing
 @_spi(Testing) @testable import KoalaNetwork
 
@@ -74,9 +76,27 @@ struct BrokerConfinementTests {
         await supervisor.stop()
 
         // A new broker (a restart) reads what the last one stored, then deletes it.
+        // L06D3b: a policy for a pinned HTTPS upstream, so the restarted broker
+        // gets that port; a guest request through a real attached run is
+        // relayed with the stored credential (this run also teaches the
+        // profile the relay's syscalls).
+        let upstream = try TestHTTPServer()
+        defer { upstream.close() }
+        upstream.serve { _ in .data(200, ["Content-Type": "application/json"], Data("{\"data\":[]}".utf8)) }
+        try writePolicy(rig, "api", origin: "https://localhost:\(upstream.port)",
+                        auth: ["scheme": "bearer", "credential": "github"], pin: upstream.leafSHA256)
         let restarted = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
                                          confineSpawn: true, spawnSyscalls: learning ? allSyscallNames() : nil)
-        _ = try? await restarted.attach(vmID: "vm-l04b4", runID: "run-2", grants: [])
+        let attachment = try await restarted.attach(vmID: "vm-l04b4", runID: "run-2", grants: [
+            NetworkBrokerGrant(name: "api", dnsName: "api.koala.internal", guestAddress: "10.0.2.3", policy: "api", limits: [:]),
+        ])
+        #expect(await restarted.allowedPortsForTesting == [UInt16(upstream.port)])
+        let response = try guestRequest(through: attachment.helperEnd, grant: "api",
+                                        "GET /v1/models HTTP/1.1\r\nHost: api.koala.internal\r\naccept: application/json\r\n\r\n")
+        #expect(response.hasPrefix("HTTP/1.1 200 ") && response.hasSuffix("{\"data\":[]}"), "\(response) \(rig.diagnostics)")
+        #expect(upstream.requests.first?.authorization == "Bearer " + value)
+        #expect(!response.contains(value))
+        close(attachment.helperEnd)
         let again = try await send(restarted, ["op": "credential-exists", "name": "github"])
         #expect(again["exists"] as? Bool == true, "\(again) \(rig.diagnostics)")
         let deleted = try await send(restarted, ["op": "credential-delete", "name": "github"])
@@ -205,10 +225,34 @@ private func send(_ supervisor: BrokerSupervisor, _ message: [String: String]) a
     return (try JSONSerialization.jsonObject(with: reply) as? [String: Any]) ?? [:]
 }
 
+/// Sends one guest connection over a run's channel (as koala-net does) and
+/// returns what the broker answers on it.
+private func guestRequest(through channel: Int32, grant: String, _ request: String) throws -> String {
+    var pair: [Int32] = [-1, -1]
+    guard socketpair(AF_UNIX, LibC.streamSocket, 0, &pair) == 0 else { throw POSIXError(.EIO) }
+    let (guest, broker) = (pair[0], pair[1])
+    defer { close(guest) }
+    guard sendWithDescriptor(channel, Array("{\"grant\":\"\(grant)\",\"id\":1}".utf8), descriptor: broker) else {
+        throw POSIXError(.EPIPE)
+    }
+    _ = receiveWithDescriptor(channel, capacity: 64)  // the ack; then this copy may close
+    close(broker)
+    guard writeAll(guest, Array(request.utf8)) else { throw POSIXError(.EPIPE) }
+    var response: [UInt8] = [], buffer = [UInt8](repeating: 0, count: 4096)
+    while true {
+        let count = read(guest, &buffer, buffer.count)
+        if count <= 0 { break }
+        response += buffer[0..<count]
+    }
+    return String(decoding: response, as: UTF8.self)
+}
+
 private func writePolicy(_ rig: BrokerRig, _ name: String, origin: String,
-                         auth: [String: Any] = ["scheme": "bearer", "credential": "key"]) throws {
+                         auth: [String: Any] = ["scheme": "bearer", "credential": "key"], pin: String? = nil) throws {
+    var upstream: [String: Any] = ["origin": origin]
+    if let pin { upstream["tlsPinSHA256"] = pin }
     let policy: [String: Any] = [
-        "version": 1, "name": name, "upstream": ["origin": origin], "auth": auth,
+        "version": 1, "name": name, "upstream": upstream, "auth": auth,
         "rules": [["method": "GET", "path": "/v1/models"]],
         "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
         "body": ["maxKiB": 64, "contentTypes": ["application/json"]],

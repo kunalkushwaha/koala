@@ -7,6 +7,9 @@ import Foundation
 import NIOCore
 import NIOSSL
 import Testing
+#if !canImport(Darwin)
+import KoalaTestSupport
+#endif
 @_spi(Testing) @testable import KoalaImage
 
 private let manifestBody = Data("{\"schemaVersion\":2}".utf8)
@@ -81,7 +84,7 @@ private func transportError(_ body: () async throws -> Void) async -> RegistryTr
     let server = try openRegistry(other); defer { server.close() }
     for host in [server.host, "127.0.0.1:\(server.port)"] {
         let error = await transportError { _ = try await fetch(unpinned(trusting: server), try reference(server, host: host)) }
-        #expect(error == .tls("the certificate does not match the registry's name"), "\(host)")
+        #expect(error == .tls("the certificate does not match the server's name"), "\(host)")
     }
     #expect(server.requests.isEmpty)
 }

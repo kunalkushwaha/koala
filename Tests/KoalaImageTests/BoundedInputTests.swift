@@ -1,6 +1,9 @@
 import Crypto
 import Foundation
 import Testing
+#if !canImport(Darwin)
+import KoalaTestSupport
+#endif
 import KoalaCore
 @_spi(Testing) @testable import KoalaImage
 

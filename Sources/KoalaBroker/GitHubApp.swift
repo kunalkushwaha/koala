@@ -3,6 +3,9 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if !canImport(Darwin)
+import KoalaHTTPClient
+#endif
 #if canImport(Security)
 import Security
 /// The key a GitHub App's JWT is signed with (L01B3: swift-crypto RSA on Linux).
@@ -232,9 +235,33 @@ final class PinnedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     func run(_ request: URLRequest) -> (status: Int, body: [UInt8]) {
         #if !canImport(Darwin)
-        // L01B3: Linux URLSession cannot pin (no server-trust challenge), so
-        // no request is made until the AsyncHTTPClient transport (L06).
-        return (0, [])
+        // L06D3b: on Linux, an HTTPExchange on this thread: the pin (or the
+        // system trust store) checked in the handshake, the body bounded,
+        // redirects never followed. Any failure is (0, []), as on macOS.
+        guard let url = request.url, url.scheme == "https" else { return (0, []) }
+        let exchange = HTTPExchange()
+        defer { exchange.close() }
+        let deadline = now() + request.timeoutInterval
+        do {
+            try exchange.start(method: request.httpMethod ?? "GET", url: url,
+                               headers: (request.allHTTPHeaderFields ?? [:]).sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
+                               body: request.httpBody.map { [UInt8]($0) } ?? [],
+                               trust: pin.map { .pinned(sha256: $0) } ?? .system(additionalRoots: []),
+                               allowPlainHTTP: false, connectTimeout: .seconds(Int64(max(1, min(request.timeoutInterval, 30)))))
+            while true {
+                let remaining = deadline - now()
+                guard remaining > 0 else { return (0, []) }
+                switch try exchange.next(timeout: remaining) {
+                case .head(let code, _): status = code
+                case .body(let bytes):
+                    body += bytes
+                    if body.count > limit { return (0, []) }
+                case .end: return (status, body)
+                }
+            }
+        } catch {
+            return (0, [])
+        }
         #else
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil

@@ -429,6 +429,18 @@ private func inDirectory(of path: String, _ body: (Int32, String) -> Int32) -> I
 
 /// Overwrites `count` bytes at `buffer` with zeros in a way the compiler
 /// cannot remove: `memset_s` on Darwin, `explicit_bzero` on Linux (L01B1).
+/// L06D3a: a directory descriptor only for `*at` calls. On Linux it is
+/// `O_PATH`, which Landlock does not check, so a confined process can reach
+/// a granted directory through an ungranted parent. Darwin opens it
+/// read-only.
+public func openDirectoryForLookup(_ path: String) -> Int32 {
+    #if canImport(Darwin)
+    open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    #else
+    koala_open_path(path)
+    #endif
+}
+
 public func secureZero(_ buffer: UnsafeMutableRawPointer, _ count: Int) {
     #if canImport(Darwin)
     _ = memset_s(buffer, count, 0, count)

@@ -14,6 +14,8 @@ import KoalaSystem
 /// deleted items, not a process running as the user (which can read both).
 /// The key is made only while the store holds no items.
 ///
+/// Parents are opened for lookup only (`O_PATH` on Linux, L06D3a), so a
+/// sandbox needs a grant for the root and the key's directory, not above.
 /// Every open starts from the root with `O_NOFOLLOW`; a directory or file
 /// with the wrong owner, type or mode is refused, never repaired. Replace is
 /// atomic (temporary file, `fsync`, `renameat`, directory `fsync`).
@@ -151,7 +153,7 @@ public struct OwnerOnlySecretFiles: SecretItemStoring {
     private func namespaceDirectory(create: Bool) throws -> Int32 {
         try checkPaths()
         let rootURL = URL(fileURLWithPath: root)
-        let parent = LibC.open(rootURL.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let parent = openDirectoryForLookup(rootURL.deletingLastPathComponent().path)
         guard parent >= 0 else { throw Failure.io(errno) }
         defer { close(parent) }
         let rootDescriptor = try Self.directory(parent, rootURL.lastPathComponent, create: create)
@@ -243,8 +245,7 @@ public struct OwnerOnlySecretFiles: SecretItemStoring {
     private func loadKey(create: Bool) throws -> SymmetricKey {
         guard keyPath.hasPrefix("/") else { throw Failure.unsafe("secret key path") }
         let keyURL = URL(fileURLWithPath: keyPath)
-        let grandparent = LibC.open(keyURL.deletingLastPathComponent().deletingLastPathComponent().path,
-                                           O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let grandparent = openDirectoryForLookup(keyURL.deletingLastPathComponent().deletingLastPathComponent().path)
         guard grandparent >= 0 else { throw Failure.io(errno) }
         defer { close(grandparent) }
         let directory: Int32
@@ -294,7 +295,7 @@ public struct OwnerOnlySecretFiles: SecretItemStoring {
     /// are not items). A missing root is empty.
     private func storeIsEmpty() throws -> Bool {
         let rootURL = URL(fileURLWithPath: root)
-        let parent = LibC.open(rootURL.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let parent = openDirectoryForLookup(rootURL.deletingLastPathComponent().path)
         guard parent >= 0 else { return errno == ENOENT }
         defer { close(parent) }
         let rootDescriptor: Int32

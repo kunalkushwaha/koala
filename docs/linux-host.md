@@ -294,8 +294,12 @@ credentials and broker credentials live in one of two places:
       key that cannot read them.
   - `koala system info` shows which store is in use (L06F).
 - **Broker credentials always use broker-only files** (user, 2026-10-21),
-  even where Secret Service runs. Only the broker's sandbox can read that
-  namespace and the key. The broker never uses D-Bus: the session bus
+  even where Secret Service runs (L06D3a). They have their own root
+  (`$XDG_DATA_HOME/koala/broker-secrets`) and key
+  (`$XDG_CONFIG_HOME/koala/broker/secret.key`), which are the only paths
+  the broker's sandbox grants for them; it reaches them through `O_PATH`
+  parents. The configuration refuses any layout where those directories
+  would hold, or sit inside, the manager's store. The broker never uses D-Bus: the session bus
   would let it start programs outside its sandbox through `systemd --user`.
 
 ## Registry access

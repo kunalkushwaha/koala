@@ -38,12 +38,16 @@ struct DaemonConfiguration: Decodable {
     /// L06D1: the Linux secret store. Absent on Linux: secrets and registry
     /// logins refuse. Refused on macOS (the Keychain).
     let secrets: SecretStoreSettings?
+    /// L06D3a: the broker's own credential files (Linux). Absent: broker
+    /// credential calls refuse. Refused on macOS.
+    let brokerCredentials: BrokerCredentialSettings?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
         case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper, secrets
+        case brokerCredentials
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {
@@ -62,11 +66,12 @@ struct DaemonConfiguration: Decodable {
                 throw DaemonError.configuration("unknown field logs.\(unknown)")
             }
         }
-        if let secrets = object["secrets"] {
-            guard let secrets = secrets as? [String: Any] else { throw DaemonError.configuration("secrets") }
-            let allowed = Set(SecretStoreSettings.CodingKeys.allCases.map(\.rawValue))
-            if let unknown = Set(secrets.keys).subtracting(allowed).sorted().first {
-                throw DaemonError.configuration("unknown field secrets.\(unknown)")
+        for (field, allowed) in [("secrets", Set(SecretStoreSettings.CodingKeys.allCases.map(\.rawValue))),
+                                 ("brokerCredentials", Set(BrokerCredentialSettings.CodingKeys.allCases.map(\.rawValue)))] {
+            guard let nested = object[field] else { continue }
+            guard let nested = nested as? [String: Any] else { throw DaemonError.configuration(field) }
+            if let unknown = Set(nested.keys).subtracting(allowed).sorted().first {
+                throw DaemonError.configuration("unknown field \(field).\(unknown)")
             }
         }
         let value: DaemonConfiguration
@@ -91,7 +96,10 @@ struct DaemonConfiguration: Decodable {
             throw DaemonError.configuration("worker identity, trust keys and connection budget")
         }
         _ = try value.logPolicy()
-        do { try value.secrets?.validate() } catch let error as SecretStoreSettingsError {
+        do {
+            try value.secrets?.validate()
+            try value.brokerCredentials?.validate(secrets: value.secrets)
+        } catch let error as SecretStoreSettingsError {
             throw DaemonError.configuration(error.description)
         }
         return value

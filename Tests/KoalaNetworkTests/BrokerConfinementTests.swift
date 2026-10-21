@@ -22,7 +22,11 @@ private func products(_ name: String) throws -> String {
 private struct BrokerRig {
     let root: URL
     let configuration: BrokerHostConfiguration
-    init() throws {
+    /// L06D3a: the broker's credential store, as the manager configures it:
+    /// a root and a key directory of their own.
+    var credentialRoot: String { root.appendingPathComponent("data/broker-secrets").path }
+    var credentialKey: String { root.appendingPathComponent("config/broker/secret.key").path }
+    init(credentials: Bool = true) throws {
         root = URL(fileURLWithPath: "/tmp/kbc-\(UUID().uuidString.prefix(8).lowercased())")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("policies"),
                                                 withIntermediateDirectories: true,
@@ -30,7 +34,9 @@ private struct BrokerRig {
         configuration = BrokerHostConfiguration(
             helper: try products("koala-broker"), policies: root.appendingPathComponent("policies").path,
             audit: root.appendingPathComponent("audit/audit.jsonl").path,
-            diagnostics: root.appendingPathComponent("broker.log").path)
+            diagnostics: root.appendingPathComponent("broker.log").path,
+            credentialRoot: credentials ? root.appendingPathComponent("data/broker-secrets").path : nil,
+            credentialKey: credentials ? root.appendingPathComponent("config/broker/secret.key").path : nil)
     }
     var diagnostics: String {
         (try? String(contentsOfFile: configuration.diagnostics, encoding: .utf8)) ?? ""
@@ -52,7 +58,70 @@ struct BrokerConfinementTests {
         #expect(running, "the broker did not start: \(rig.diagnostics)")
         #expect(isConfinedChild(pid: pid))
         #expect(!rig.diagnostics.contains("refused"), "\(rig.diagnostics)")
+
+        // L06D3a: the confined broker keeps its own credentials (this run also
+        // teaches the profile the store's syscalls).
+        let value = "l06d3a-credential-0123456789"
+        let set = try await send(supervisor, ["op": "credential-set", "name": "github",
+                                                    "value": Data(value.utf8).base64EncodedString()])
+        #expect(set["ok"] as? Bool == true, "\(set) \(rig.diagnostics)")
+        let exists = try await send(supervisor, ["op": "credential-exists", "name": "github"])
+        #expect(exists["exists"] as? Bool == true, "\(exists)")
+        let item = rig.credentialRoot + "/broker-credential.v1/github"
+        let onDisk = try Data(contentsOf: URL(fileURLWithPath: item))
+        #expect(onDisk.range(of: Data(value.utf8)) == nil && onDisk.range(of: Data(value.utf8).base64EncodedData()) == nil)
+        #expect(FileManager.default.fileExists(atPath: rig.credentialKey))
         await supervisor.stop()
+
+        // A new broker (a restart) reads what the last one stored, then deletes it.
+        let restarted = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
+                                         confineSpawn: true, spawnSyscalls: learning ? allSyscallNames() : nil)
+        _ = try? await restarted.attach(vmID: "vm-l04b4", runID: "run-2", grants: [])
+        let again = try await send(restarted, ["op": "credential-exists", "name": "github"])
+        #expect(again["exists"] as? Bool == true, "\(again) \(rig.diagnostics)")
+        let deleted = try await send(restarted, ["op": "credential-delete", "name": "github"])
+        #expect(deleted["deleted"] as? Bool == true, "\(deleted)")
+        let gone = try await send(restarted, ["op": "credential-exists", "name": "github"])
+        #expect(gone["exists"] as? Bool == false, "\(gone)")
+        await restarted.stop()
+    }
+
+    /// L06D3a: without brokerCredentials, credential calls refuse and say why.
+    @Test func withoutACredentialStoreCredentialCallsRefuse() async throws {
+        let rig = try BrokerRig(credentials: false)
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        let supervisor = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
+                                          confineSpawn: true)
+        _ = try? await supervisor.attach(vmID: "vm-l06d3a", runID: "run-1", grants: [])
+        let set = try await send(supervisor, ["op": "credential-set", "name": "github",
+                                                    "value": Data("l06d3a-credential-0123".utf8).base64EncodedString()])
+        #expect(set["ok"] as? Bool == false)
+        #expect((set["reason"] as? String ?? "").contains("no credential store on this host"), "\(set)")
+        await supervisor.stop()
+    }
+
+    /// L06D3a: the broker's profile reaches its own store and not the
+    /// manager's. A probe (cat) runs under exactly that profile's paths.
+    @Test func theBrokerProfileGrantsItsStoreAndNotTheManagers() throws {
+        let rig = try BrokerRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        let mine = rig.credentialRoot + "/broker-credential.v1/item"
+        let managers = rig.root.appendingPathComponent("data/secrets/guest-secret.v1/token").path
+        let managerKey = rig.root.appendingPathComponent("config/secret.key").path
+        for file in [mine, managers, managerKey] {
+            try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent,
+                                                    withIntermediateDirectories: true)
+            try Data("l06d3a-\((file as NSString).lastPathComponent)".utf8).write(to: URL(fileURLWithPath: file))
+        }
+        try FileManager.default.createDirectory(atPath: (rig.credentialKey as NSString).deletingLastPathComponent,
+                                                withIntermediateDirectories: true)
+        let profile = BrokerProfile.profile(
+            helper: "/usr/bin/cat",
+            credentials: (root: rig.credentialRoot, keyDirectory: (rig.credentialKey as NSString).deletingLastPathComponent),
+            syscalls: allSyscallNames())
+        #expect(confinedCat(mine, profile) == 0)
+        #expect(confinedCat(managers, profile) != 0)
+        #expect(confinedCat(managerKey, profile) != 0)
     }
 
     @Test func theRealBrokerRefusesToRunUnconfined() async throws {
@@ -67,5 +136,27 @@ struct BrokerConfinementTests {
         #expect(!running)
         #expect(rig.diagnostics.contains("refused: koala-broker is not confined"), "\(rig.diagnostics)")
     }
+}
+
+/// A control message to the broker and its reply, through the JSON form
+/// (Sendable) of `passthrough`.
+private func send(_ supervisor: BrokerSupervisor, _ message: [String: String]) async throws -> [String: Any] {
+    let reply = try await supervisor.passthrough(json: try JSONSerialization.data(withJSONObject: message))
+    return (try JSONSerialization.jsonObject(with: reply) as? [String: Any]) ?? [:]
+}
+
+/// `cat PATH` under `confinement`; its exit status.
+private func confinedCat(_ path: String, _ confinement: Confinement) -> Int32 {
+    let null = open("/dev/null", O_RDWR)
+    defer { close(null) }
+    let argv: [UnsafeMutablePointer<CChar>?] = ["/usr/bin/cat", path].map { (value: String) in strdup(value) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+    defer { argv.forEach { free($0) } }
+    var pid: pid_t = 0
+    guard spawnConfined("/usr/bin/cat", argv, envp, map: [(null, 0), (null, 1), (null, 2)],
+                        confinement: confinement, pid: &pid) == 0 else { return -1 }
+    var status: Int32 = 0
+    waitpid(pid, &status, 0)
+    return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
 }
 #endif

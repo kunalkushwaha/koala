@@ -25,8 +25,16 @@ public struct BrokerHostConfiguration: Sendable, Equatable {
     /// broker restart.
     public var disabled: String { (policies as NSString).deletingLastPathComponent + "/disabled.json" }
 
-    public init(helper: String, policies: String, audit: String, diagnostics: String) {
+    /// L06D3a (Linux): the broker's own credential store, its root and its
+    /// key file, each in a directory nothing else uses. Absent: the broker's
+    /// credential calls refuse.
+    public let credentialRoot: String?
+    public let credentialKey: String?
+
+    public init(helper: String, policies: String, audit: String, diagnostics: String,
+                credentialRoot: String? = nil, credentialKey: String? = nil) {
         self.helper = helper; self.policies = policies; self.audit = audit; self.diagnostics = diagnostics
+        self.credentialRoot = credentialRoot; self.credentialKey = credentialKey
     }
 }
 
@@ -417,7 +425,18 @@ public actor BrokerSupervisor {
             posix_spawn_file_actions_adddup2(&actions, source, target)
         }
         #endif
-        let arguments = [helper, "--audit-fd", "4"]
+        var arguments = [helper, "--audit-fd", "4"]
+        #if !canImport(Darwin)
+        // L06D3a: the broker's credential directories exist before it starts;
+        // its sandbox grants them, not their parents.
+        if let root = configuration.credentialRoot, let key = configuration.credentialKey {
+            for directory in [root, (key as NSString).deletingLastPathComponent] {
+                try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
+            arguments += ["--credentials", root, "--credential-key", key]
+        }
+        #endif
         var argv = arguments.map { strdup($0) as UnsafeMutablePointer<CChar>? }; argv.append(nil)
         defer { argv.compactMap { $0 }.forEach { free($0) } }
         // The sandbox container lives under HOME; nothing else is passed.
@@ -432,8 +451,11 @@ public actor BrokerSupervisor {
         // L04B4: confined, or not started at all.
         let result: Int32
         if confineSpawn {
-            let profile = spawnSyscalls.map { BrokerProfile.profile(helper: helper, syscalls: $0) }
-                ?? BrokerProfile.profile(helper: helper)
+            let credentials = configuration.credentialRoot.flatMap { root in
+                configuration.credentialKey.map { (root: root, keyDirectory: ($0 as NSString).deletingLastPathComponent) }
+            }
+            let profile = spawnSyscalls.map { BrokerProfile.profile(helper: helper, credentials: credentials, syscalls: $0) }
+                ?? BrokerProfile.profile(helper: helper, credentials: credentials)
             result = spawnConfined(helper, argv, envp, map: map, confinement: profile, pid: &child)
         } else {
             result = spawnMapped(helper, argv, envp, map: map, pid: &child)

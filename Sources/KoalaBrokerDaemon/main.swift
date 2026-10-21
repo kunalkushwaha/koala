@@ -2,6 +2,7 @@
 // it with its control socket on FD 3; it exits when that socket closes.
 //
 //   koala-broker [--policies DIR] (--audit FILE | --audit-fd N) [--keychain PATH]
+//                [--credentials DIR --credential-key FILE]   (Linux, L06D3a)
 
 import KoalaSystem
 import Foundation
@@ -9,7 +10,8 @@ import KoalaBroker
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 var options: [String: String] = [:]
-while arguments.count >= 2, ["--policies", "--audit", "--audit-fd", "--keychain"].contains(arguments[0]) {
+while arguments.count >= 2,
+      ["--policies", "--audit", "--audit-fd", "--keychain", "--credentials", "--credential-key"].contains(arguments[0]) {
     options[arguments[0]] = arguments[1]
     arguments.removeFirst(2)
 }
@@ -19,8 +21,11 @@ while arguments.count >= 2, ["--policies", "--audit", "--audit-fd", "--keychain"
 let auditFD = options["--audit-fd"].flatMap { Int32($0) }
 guard arguments.isEmpty, options["--policies"].map({ $0.hasPrefix("/") }) ?? true,
       (options["--audit"] != nil) != (auditFD != nil), options["--audit"].map({ $0.hasPrefix("/") }) ?? true,
-      auditFD.map({ $0 > 3 }) ?? true else {
-    brokerLog("usage: koala-broker [--policies /DIR] (--audit /FILE | --audit-fd N) [--keychain /PATH]")
+      auditFD.map({ $0 > 3 }) ?? true,
+      (options["--credentials"] != nil) == (options["--credential-key"] != nil),
+      [options["--credentials"], options["--credential-key"]].allSatisfy({ $0.map { $0.hasPrefix("/") } ?? true }) else {
+    brokerLog("usage: koala-broker [--policies /DIR] (--audit /FILE | --audit-fd N) [--keychain /PATH]"
+              + " [--credentials /DIR --credential-key /FILE]")
     exit(2)
 }
 var control = stat()
@@ -48,6 +53,17 @@ if getrlimit(openFiles, &files) == 0 && files.rlim_cur < 4096 {
     files.rlim_cur = min(4096, files.rlim_max)
     setrlimit(openFiles, &files)
 }
+#if os(Linux)
+// L06D3a: the broker's own credential store (absent: credential calls refuse).
+if let root = options["--credentials"], let key = options["--credential-key"] {
+    BrokerCredential.configure(root: root, key: key)
+}
+#else
+if options["--credentials"] != nil {
+    brokerLog("refused: --credentials is for Linux; macOS uses the Keychain")
+    exit(2)
+}
+#endif
 do {
     let audit = try auditFD.map { try BrokerAudit(descriptor: $0) } ?? BrokerAudit(path: options["--audit"]!)
     let engine = try BrokerEngine(policies: options["--policies"], audit: audit, keychain: options["--keychain"])

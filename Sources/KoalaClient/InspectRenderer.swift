@@ -184,8 +184,15 @@ public enum InspectRenderer {
 
     public static func credential(_ reply: [String: Any]) -> [String] {
         labeled(title: text(reply["name"]) ?? "-", [("stored", [reply["exists"] as? Bool == true
-            ? "yes, in your login keychain for the broker; never shown" : "no"])])
+            ? "yes, \(credentialPlace); never shown" : "no"])])
     }
+
+    /// Where the broker keeps its credentials on this host (L06D3a).
+    #if canImport(Darwin)
+    static let credentialPlace = "in your login keychain for the broker"
+    #else
+    static let credentialPlace = "in the broker's encrypted credential files"
+    #endif
 
     public static func systemInfo(_ report: [String: Any]) -> [String] {
         let installation = report["installation"] as? [String: Any] ?? [:]

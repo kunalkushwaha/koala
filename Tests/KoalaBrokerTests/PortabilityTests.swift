@@ -94,9 +94,10 @@ private func policy(_ auth: [String: Any], origin: String = "https://api.example
     }
 }
 
-/// L01B3: the broker-credential store refuses on Linux (L06 adds one).
+/// L01B3, L06D3a: without a configured store (no `--credentials`; this test
+/// process never configures one), broker-credential calls refuse and say why.
 @Test func linuxBrokerCredentialStoreRefuses() {
-    let expected = PolicyError("credential c: no credential store on this host yet")
+    let expected = PolicyError("credential c: no credential store on this host (brokerCredentials is not configured)")
     #expect(throws: expected) { _ = try BrokerCredential.load(name: "c", keychain: nil) }
     #expect(throws: expected) { try BrokerCredential.store(name: "c", value: Array("value-123".utf8), keychain: nil) }
     #expect(throws: expected) { _ = try BrokerCredential.delete(name: "c", keychain: nil) }

@@ -385,6 +385,8 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 // L01B3: RSA for GitHub App JWTs on Linux; Darwin uses SecKey.
                 .product(name: "_CryptoExtras", package: "swift-crypto", condition: .when(platforms: [.linux])),
+                // L06D3a: the broker's own encrypted credential files on Linux.
+                .target(name: "KoalaSecretFiles", condition: .when(platforms: [.linux])),
             ],
             linkerSettings: [.linkedFramework("Security")]
         ),

@@ -34,21 +34,32 @@ network, and gets only the access you grant it.
 | Host | Apple silicon, macOS 26 or newer | x86_64 first, then ARM64; Ubuntu 24.04 LTS or newer, kernel 6.12 or newer ([why](docs/linux-host.md#why-the-kernel-floor-is-612)), access to `/dev/kvm` |
 | Hypervisor | Apple's Virtualization framework | KVM, through Cloud Hypervisor |
 | Workloads | `linux/arm64` images | Images native to the host (`linux/amd64` on x86_64) |
-| Sandbox and service | Seatbelt, a launchd agent, the login Keychain | Landlock and seccomp, a systemd user unit, an encrypted file store |
+| Sandbox and service | Seatbelt, a launchd agent, the login Keychain | Landlock and seccomp, a systemd user unit, Secret Service or encrypted files |
 
 Both platforms share one code base: the same CLI, `/v1` API, VM specs,
 policy templates and security model. Only the parts the host provides
 differ. See the [Linux host design](docs/linux-host.md) and
 [ADR 0006](docs/decisions/0006-linux-host.md).
 
-**Where Linux stands.** On Linux, Koala's code builds and its tests pass.
-Feasibility experiments boot VMs on KVM, covering exec and stdio, stop,
-balloon, shares, and a full (Docker) root for amd64. Koala cannot be
-installed on Linux yet, and its commands there refuse to run until each
-host part is implemented. Progress is tracked in the
-[phase L tasks](docs/tasks/README.md#6--linux-host-adr-0006). Linux work
-merges into `main` only after the parity gate (L08) passes on a real KVM
-host.
+**Where Linux stands** (updated as each part lands; see the
+[phase L tasks](docs/tasks/README.md#6--linux-host-adr-0006)). Koala cannot be
+installed on Linux yet, and no VM runs through Koala there yet. Feasibility
+experiments boot VMs on KVM (exec and stdio, stop, balloon, shares, a full
+Docker root for amd64). What already works on Linux, run directly from a
+build:
+
+| Part | On Linux now |
+| --- | --- |
+| Storage | Disks and runtime files clone on XFS and btrfs, and are copied (holes kept) on ext4 |
+| Images | `koala image pull` from registries, through the system trust store or a pinned certificate. Still fixed to `linux/arm64` images (L06G) |
+| Secrets | `koala secret` and `koala registry login`: the desktop keyring (Secret Service) where there is one, otherwise AES-GCM-encrypted owner-only files with a separate key |
+| Broker credentials | `koala credential`: the broker's own encrypted files; the broker never uses D-Bus |
+| Sandboxes | The image extractor, `koala-net` and the broker run under Landlock and seccomp, and refuse to start unconfined. The broker may connect only to the TCP ports its policies name |
+| Resources | Admission uses `/proc/meminfo` capped by the cgroup's memory limit, PSI memory pressure and disk space |
+| Not yet | The broker's upstream requests (L06D3b), install and the systemd service (L06F), runtime bundles (L05), VMs (L07) |
+
+Linux work merges into `main` only after the parity gate (L08) passes on a
+real KVM host.
 
 ## What you can do
 

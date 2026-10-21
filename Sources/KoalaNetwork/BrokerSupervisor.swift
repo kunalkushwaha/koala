@@ -132,6 +132,9 @@ public actor BrokerSupervisor {
     private var unattached: Set<String> = []
     private var failures = 0
     private var nextStart = Date.distantPast
+    /// L06D3c (Linux): the upstream TCP ports the running broker's sandbox
+    /// allows, from the policies it was started with.
+    private var allowedPorts: Set<UInt16> = []
     public private(set) var restarts = 0
 
     public init(configuration: BrokerHostConfiguration,
@@ -155,6 +158,7 @@ public actor BrokerSupervisor {
 
     public var running: Bool { pid > 0 }
     public var pidForTesting: pid_t { pid }
+    public var allowedPortsForTesting: [UInt16] { allowedPorts.sorted() }
 
     // MARK: Runs
 
@@ -270,6 +274,20 @@ public actor BrokerSupervisor {
     @discardableResult
     public func pushPolicies() throws -> [String] {
         guard pid > 0 else { return [] }
+        #if !canImport(Darwin)
+        // L06D3c (user decision, 2026-10-21): the sandbox allows only the
+        // ports the policies name, fixed when the broker starts. A policy
+        // that names a new port needs a broker with the wider list: its
+        // in-flight requests end with 503 policy_changed, then it restarts
+        // and every live run is attached again. Fewer ports need no restart.
+        if confineSpawn, !Set(Self.upstreamPorts(directory: configuration.policies)).isSubset(of: allowedPorts) {
+            _ = try? request(["op": "cancel-all"])
+            stop()
+            try start()
+            restarts += 1
+            _ = reattach(runs.keys.sorted())
+        }
+        #endif
         let reply = try request(["op": "policies", "items": try policyItems()])
         _ = reattach(unattached.sorted())  // a policy that came back serves its runs again
         return reply["errors"] as? [String] ?? []
@@ -454,8 +472,11 @@ public actor BrokerSupervisor {
             let credentials = configuration.credentialRoot.flatMap { root in
                 configuration.credentialKey.map { (root: root, keyDirectory: ($0 as NSString).deletingLastPathComponent) }
             }
-            let profile = spawnSyscalls.map { BrokerProfile.profile(helper: helper, credentials: credentials, syscalls: $0) }
-                ?? BrokerProfile.profile(helper: helper, credentials: credentials)
+            let ports = Self.upstreamPorts(directory: configuration.policies)
+            allowedPorts = Set(ports)
+            let profile = spawnSyscalls.map {
+                BrokerProfile.profile(helper: helper, credentials: credentials, tcpPorts: ports, syscalls: $0)
+            } ?? BrokerProfile.profile(helper: helper, credentials: credentials, tcpPorts: ports)
             result = spawnConfined(helper, argv, envp, map: map, confinement: profile, pid: &child)
         } else {
             result = spawnMapped(helper, argv, envp, map: map, pid: &child)
@@ -480,6 +501,20 @@ public actor BrokerSupervisor {
             throw (error as? BrokerHostError) ?? BrokerHostError.unavailable("\(error)")
         }
         failures = 0
+    }
+
+    /// L06D3c: the TCP ports the valid policies' upstreams use: an origin's
+    /// port, else 443 for https and 80 for http (loopback only).
+    static func upstreamPorts(directory: String) -> [UInt16] {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+            .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+        var ports: Set<UInt16> = []
+        for name in names.prefix(64) {
+            guard let policy = try? BrokerPolicy.load(directory: directory, name: name),
+                  let port = UInt16(exactly: policy.origin.port ?? (policy.origin.scheme == "https" ? 443 : 80)) else { continue }
+            ports.insert(port)
+        }
+        return ports.sorted()
     }
 
     /// Every valid policy file in the manager's directory, as sent to the

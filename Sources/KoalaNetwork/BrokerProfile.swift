@@ -69,12 +69,14 @@ enum BrokerProfile {
 
     /// `credentials` (L06D3a): the broker's credential root and key
     /// directory, read-write; nothing above them, nor the manager's store.
+    /// `tcpPorts` (L06D3c): the only TCP ports it may connect to, those its
+    /// policies' upstreams name (none: no TCP at all).
     static func profile(helper: String, credentials: (root: String, keyDirectory: String)? = nil,
-                        syscalls: [String] = syscalls) -> Confinement {
+                        tcpPorts: [UInt16] = [], syscalls: [String] = syscalls) -> Confinement {
         let store: [(path: String, access: Confinement.Access)] =
             credentials.map { [($0.root, .readWrite), ($0.keyDirectory, .readWrite)] } ?? []
         return Confinement(paths: [(helper, .readExecute)] + programLoadingPaths() + store,
-                           tcpConnectPorts: [], syscalls: syscalls, procfsRead: true)
+                           tcpConnectPorts: tcpPorts, syscalls: syscalls, procfsRead: true)
     }
 }
 #endif

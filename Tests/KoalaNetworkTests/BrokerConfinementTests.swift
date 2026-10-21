@@ -124,6 +124,66 @@ struct BrokerConfinementTests {
         #expect(confinedCat(managerKey, profile) != 0)
     }
 
+    // MARK: L06D3c: TCP ports from the policies
+
+    @Test func upstreamPortsComeFromThePolicies() throws {
+        let rig = try BrokerRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        #expect(BrokerSupervisor.upstreamPorts(directory: rig.configuration.policies) == [])
+        try writePolicy(rig, "openai", origin: "https://api.openai.com")
+        try writePolicy(rig, "internal", origin: "https://api.internal.example:8443")
+        try writePolicy(rig, "ollama", origin: "http://127.0.0.1:11434", auth: ["scheme": "none"])
+        try Data("{not a policy".utf8).write(to: URL(fileURLWithPath: rig.configuration.policies + "/broken.json"))
+        #expect(BrokerSupervisor.upstreamPorts(directory: rig.configuration.policies) == [443, 8443, 11434])
+    }
+
+    /// The profile's TCP rule: a port the policies name connects, any other
+    /// is refused by the sandbox (bash's /dev/tcp as the probe).
+    @Test func theBrokerProfileAllowsOnlyThePolicyPorts() throws {
+        let allowed = try Listener(), other = try Listener()
+        defer { allowed.close(); other.close() }
+        let profile = BrokerProfile.profile(helper: "/usr/bin/bash", tcpPorts: [allowed.port], syscalls: allSyscallNames())
+        let probe = { (port: UInt16) in
+            confinedRun("/usr/bin/bash", ["-c", "exec 3<>/dev/tcp/127.0.0.1/\(port)"], profile)
+        }
+        #expect(probe(allowed.port) == 0)
+        #expect(probe(other.port) != 0)
+        // Unconfined, both connect: the refusal is the sandbox's.
+        #expect(confinedRun("/usr/bin/bash", ["-c", "exec 3<>/dev/tcp/127.0.0.1/\(other.port)"], nil) == 0)
+        // No policies: no TCP at all.
+        let none = BrokerProfile.profile(helper: "/usr/bin/bash", tcpPorts: [], syscalls: allSyscallNames())
+        #expect(confinedRun("/usr/bin/bash", ["-c", "exec 3<>/dev/tcp/127.0.0.1/\(allowed.port)"], none) != 0)
+    }
+
+    /// A policy with a new port restarts the broker with the wider list
+    /// (after cancelling its in-flight requests); fewer ports do not.
+    @Test func aPolicyWithANewPortRestartsTheBroker() async throws {
+        let rig = try BrokerRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try writePolicy(rig, "openai", origin: "https://api.openai.com", auth: ["scheme": "none"])
+        let supervisor = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
+                                          confineSpawn: true)
+        _ = try? await supervisor.attach(vmID: "vm-l06d3c", runID: "run-1", grants: [])
+        let first = await supervisor.pidForTesting
+        #expect(first > 0)
+        #expect(await supervisor.allowedPortsForTesting == [443])
+        let cancelled = try await send(supervisor, ["op": "cancel-all"])
+        #expect(cancelled["ok"] as? Bool == true && cancelled["cancelled"] as? Int == 0, "\(cancelled)")
+
+        try writePolicy(rig, "ollama", origin: "http://127.0.0.1:11434", auth: ["scheme": "none"])
+        let errors = try await supervisor.pushPolicies()
+        #expect(errors.isEmpty, "\(errors)")
+        let second = await supervisor.pidForTesting
+        #expect(second > 0 && second != first, "restarted")
+        #expect(await supervisor.allowedPortsForTesting == [443, 11434])
+        #expect(isConfinedChild(pid: second))
+
+        try FileManager.default.removeItem(atPath: rig.configuration.policies + "/ollama.json")
+        _ = try await supervisor.pushPolicies()
+        #expect(await supervisor.pidForTesting == second, "fewer ports: no restart")
+        await supervisor.stop()
+    }
+
     @Test func theRealBrokerRefusesToRunUnconfined() async throws {
         let rig = try BrokerRig()
         defer { try? FileManager.default.removeItem(at: rig.root) }
@@ -143,6 +203,60 @@ struct BrokerConfinementTests {
 private func send(_ supervisor: BrokerSupervisor, _ message: [String: String]) async throws -> [String: Any] {
     let reply = try await supervisor.passthrough(json: try JSONSerialization.data(withJSONObject: message))
     return (try JSONSerialization.jsonObject(with: reply) as? [String: Any]) ?? [:]
+}
+
+private func writePolicy(_ rig: BrokerRig, _ name: String, origin: String,
+                         auth: [String: Any] = ["scheme": "bearer", "credential": "key"]) throws {
+    let policy: [String: Any] = [
+        "version": 1, "name": name, "upstream": ["origin": origin], "auth": auth,
+        "rules": [["method": "GET", "path": "/v1/models"]],
+        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
+        "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
+        "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
+    ]
+    let url = URL(fileURLWithPath: rig.configuration.policies + "/" + name + ".json")
+    try JSONSerialization.data(withJSONObject: policy).write(to: url)
+    _ = chmod(url.path, 0o600)
+}
+
+/// A TCP listener on 127.0.0.1 (an ephemeral port), which never accepts.
+private struct Listener {
+    let descriptor: Int32
+    let port: UInt16
+    init() throws {
+        let descriptor = socket(AF_INET, LibC.streamSocket, 0)
+        self.descriptor = descriptor
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, length) == 0 && listen(descriptor, 8) == 0
+                    && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        guard bound else { throw POSIXError(.EADDRNOTAVAIL) }
+        port = UInt16(bigEndian: address.sin_port)
+    }
+    func close() { _ = LibC.close(descriptor) }
+}
+
+/// `program arguments` under `confinement` (or unconfined); its exit status.
+private func confinedRun(_ program: String, _ arguments: [String], _ confinement: Confinement?) -> Int32 {
+    let null = open("/dev/null", O_RDWR)
+    defer { close(null) }
+    let argv: [UnsafeMutablePointer<CChar>?] = ([program] + arguments).map { (value: String) in strdup(value) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+    defer { argv.forEach { free($0) } }
+    var pid: pid_t = 0
+    let map: [(source: Int32, target: Int32)] = [(null, 0), (null, 1), (null, 2)]
+    let started = confinement.map { spawnConfined(program, argv, envp, map: map, confinement: $0, pid: &pid) }
+        ?? spawnMapped(program, argv, envp, map: map, pid: &pid)
+    guard started == 0 else { return -1 }
+    var status: Int32 = 0
+    waitpid(pid, &status, 0)
+    return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
 }
 
 /// `cat PATH` under `confinement`; its exit status.

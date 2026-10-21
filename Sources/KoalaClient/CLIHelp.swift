@@ -69,13 +69,13 @@ public enum CLIHelp {
         Group(name: "image", summary: "Manage images", subcommands: ["pull", "list", "prune"]),
         Group(name: "registry", summary: "Log in to registries", subcommands: ["login", "logout"]),
         Group(name: "secret", summary: "Manage secrets for VMs", subcommands: ["set", "inspect", "rm"]),
-        Group(name: "credential", summary: "Manage keys the broker uses on this Mac", subcommands: ["set", "inspect", "rm"]),
+        Group(name: "credential", summary: "Manage keys the broker uses on this \(hostWord)", subcommands: ["set", "inspect", "rm"]),
         Group(name: "policy", summary: "Manage what VMs may ask the broker to do",
               subcommands: ["templates", "create", "upgrade", "add", "validate", "list", "inspect", "rm", "disable",
                             "enable", "status"]),
         Group(name: "execution", summary: "Inspect or cancel commands", subcommands: ["inspect", "cancel"]),
         Group(name: "system", summary: "Install and run Koala",
-              subcommands: ["install", "uninstall", "info", "start", "stop"]),
+              subcommands: ["install", "uninstall", "check", "info", "start", "stop"]),
         Group(name: "config", summary: "Check VM definition files", subcommands: ["validate"]),
         Group(name: "runtime", summary: "Manage VM runtimes", subcommands: ["update"]),
     ]
@@ -402,6 +402,9 @@ public enum CLIHelp {
             examples: ["koala system uninstall", "koala system uninstall --purge --yes"]),
         Command(name: "system info", summary: "Show the manager's status", usage: ["system info"], about: nil,
                 options: [json], examples: ["koala system info"]),
+        Command(name: "system check", summary: "Check that this host can run Koala", usage: ["system check"],
+                about: "Each failed check says how to fix it. Koala never runs a privileged step itself.",
+                options: [json], examples: ["koala system check"]),
         Command(name: "system start", summary: "Start the manager", usage: ["system start"], about: nil,
                 options: [managerTimeout], examples: ["koala system start"]),
         Command(name: "system stop", summary: "Stop the manager", usage: ["system stop [--stop-vms]"], about: nil,
@@ -581,6 +584,13 @@ public enum CLIHelp {
 
     /// Options as an aligned two-column table. A long flag puts its text on
     /// the next line.
+    /// L06F1: "Mac" on macOS, "host" on Linux, in help text.
+    #if canImport(Darwin)
+    static let hostWord = "Mac"
+    #else
+    static let hostWord = "host"
+    #endif
+
     static func table(_ options: [Option]) -> [String] {
         let flags = options.map { $0.flag.hasPrefix("--") ? "    " + $0.flag : $0.flag }
         let column = min(flags.map(\.count).max()! + 4, 30)

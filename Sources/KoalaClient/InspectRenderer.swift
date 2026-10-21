@@ -194,6 +194,31 @@ public enum InspectRenderer {
     static let credentialPlace = "in the broker's encrypted credential files"
     #endif
 
+    /// L06F1: `koala system check`: the checks as a table, then each
+    /// failure's fix (one per check, wrapped under its label), then the verdict.
+    public static func readiness(_ report: [String: Any]) -> [String] {
+        let checks = report["checks"] as? [[String: Any]] ?? []
+        var out = TemplateListing.table(["CHECK", "RESULT", "DETAIL"], checks.map {
+            [text($0["name"]) ?? "-", text($0["result"]) ?? "-", text($0["detail"]) ?? "-"]
+        }, wrapLast: true)
+        let failures = checks.filter { text($0["result"]) == "fail" }
+        if !failures.isEmpty {
+            out.append("")
+            let width = failures.map { (text($0["name"]) ?? "").count }.max() ?? 0
+            for failure in failures {
+                let label = "Fix " + (text(failure["name"]) ?? "-") + ":"
+                let lead = label.padding(toLength: width + 6, withPad: " ", startingAt: 0)
+                let lines = TemplateListing.wrap(TerminalText.escape(text(failure["fix"]) ?? "-"), TemplateListing.width - lead.count)
+                out.append(TerminalText.escape(lead) + lines[0])
+                out += lines.dropFirst().map { String(repeating: " ", count: lead.count) + $0 }
+            }
+        }
+        out.append("")
+        out.append(failures.isEmpty ? "Ready."
+                   : "Not ready: \(failures.count) check\(failures.count == 1 ? "" : "s") failed.")
+        return out
+    }
+
     public static func systemInfo(_ report: [String: Any]) -> [String] {
         let installation = report["installation"] as? [String: Any] ?? [:]
         let manager = report["manager"] as? [String: Any]

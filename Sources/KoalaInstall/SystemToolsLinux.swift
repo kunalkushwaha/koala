@@ -5,7 +5,7 @@ import Foundation
 /// `Installer` refuses on Linux before it uses any tool (L01C3); these refuse
 /// too, so nothing can reach a macOS tool.
 public struct SystemInstallTools: InstallTools {
-    static let unavailable = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet")
+    static let unavailable = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet; koala system check shows what this host needs")
 
     public init() {}
 

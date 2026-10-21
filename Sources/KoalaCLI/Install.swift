@@ -130,3 +130,14 @@ extension Runner {
         }
     }
 }
+
+extension Runner {
+    /// L06F1: `koala system check`: the host's readiness. Exits 0 when ready.
+    func systemCheck() -> Int32 {
+        let checks = HostReadiness.checks()
+        let ready = HostReadiness.ready(checks)
+        let report: [String: Any] = ["ready": ready, "checks": checks.map(\.json)]
+        if command.json { emit(jsonText(report)) } else { InspectRenderer.readiness(report).forEach(emit) }
+        return ready ? 0 : 1
+    }
+}

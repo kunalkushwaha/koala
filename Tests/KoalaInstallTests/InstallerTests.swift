@@ -420,7 +420,7 @@ private struct Fixture {
     let fixture = try Fixture("linux-refusal")
     let payload = try makePayload(fixture.root, version: "1.0.0")
     let before = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted()
-    let refusal = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet")
+    let refusal = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet; koala system check shows what this host needs")
     await #expect(throws: refusal) {
         _ = try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
     }

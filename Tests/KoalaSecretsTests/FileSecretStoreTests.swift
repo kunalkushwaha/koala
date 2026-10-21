@@ -16,18 +16,18 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
 
 @Test func filesPersistMetadataAndSeparateRegistryCredentials() async throws {
     let (parent, root, key) = try secretRoot(); defer { try? FileManager.default.removeItem(at: parent) }
-    let registryStore = FileRegistryCredentialStore(root: root, key: key)
-    #expect(FileNamedSecretStore.namespace != FileRegistryCredentialStore.namespace)
-    let service = NamedSecretService(store: FileNamedSecretStore(root: root, key: key),
+    let registryStore = ItemRegistryCredentialStore(root: root, key: key)
+    #expect(ItemNamedSecretStore.namespace != ItemRegistryCredentialStore.namespace)
+    let service = NamedSecretService(store: ItemNamedSecretStore(root: root, key: key),
                                      makeVersion: { "00000000-0000-0000-0000-000000000020" })
     _ = try await service.replace(name: "shared-name", value: Data("named-value".utf8))
     try registryStore.store(RegistryCredential(id: "shared-name", registry: "registry.invalid",
                                                username: "developer", secret: Data("registry-value".utf8)))
     // A new store and service: a manager restart.
-    let reopened = NamedSecretService(store: FileNamedSecretStore(root: root, key: key),
+    let reopened = NamedSecretService(store: ItemNamedSecretStore(root: root, key: key),
                                       makeVersion: { "00000000-0000-0000-0000-000000000021" })
     #expect(try await reopened.load(name: "shared-name").value == Data("named-value".utf8))
-    #expect(try FileRegistryCredentialStore(root: root, key: key).load(id: "shared-name")
+    #expect(try ItemRegistryCredentialStore(root: root, key: key).load(id: "shared-name")
             == RegistryCredential(id: "shared-name", registry: "registry.invalid", username: "developer",
                                   secret: Data("registry-value".utf8)))
     let replaced = try await reopened.replace(name: "shared-name", value: Data("replacement".utf8))
@@ -43,7 +43,7 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
 
 @Test func fileStoreRejectsInconsistentCallerMetadataAndCorruptItems() throws {
     let (parent, root, key) = try secretRoot(); defer { try? FileManager.default.removeItem(at: parent) }
-    let store = FileNamedSecretStore(root: root, key: key)
+    let store = ItemNamedSecretStore(root: root, key: key)
     let malformed = NamedSecretValue(
         metadata: NamedSecretMetadata(name: "token", version: "not-random", updatedAt: "not-a-time", byteCount: 999),
         value: Data([1]))
@@ -54,7 +54,7 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
             updatedAt: "2026-10-21T00:00:00.000Z", byteCount: 1), value: Data([1])))
     }
     // An item whose metadata is not the store's record.
-    let files = OwnerOnlySecretFiles(root: root, namespace: FileNamedSecretStore.namespace, keyPath: key)
+    let files = OwnerOnlySecretFiles(root: root, namespace: ItemNamedSecretStore.namespace, keyPath: key)
     try files.replace(name: "token", .init(metadata: Data("{}".utf8), secret: Data([1])))
     #expect(throws: NamedSecretError.invalidMetadata) { _ = try store.load(name: "token") }
     // A value whose length disagrees with its metadata.
@@ -64,9 +64,9 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
     let item = try files.load(name: "token")
     try files.replace(name: "token", .init(metadata: item.metadata, secret: Data([1, 2])))
     #expect(throws: NamedSecretError.invalidMetadata) { _ = try store.load(name: "token") }
-    let registry = OwnerOnlySecretFiles(root: root, namespace: FileRegistryCredentialStore.namespace, keyPath: key)
+    let registry = OwnerOnlySecretFiles(root: root, namespace: ItemRegistryCredentialStore.namespace, keyPath: key)
     try registry.replace(name: "login", .init(metadata: Data("[]".utf8), secret: Data([1])))
-    #expect(throws: CredentialStoreError.invalidMetadata) { _ = try FileRegistryCredentialStore(root: root, key: key).load(id: "login") }
+    #expect(throws: CredentialStoreError.invalidMetadata) { _ = try ItemRegistryCredentialStore(root: root, key: key).load(id: "login") }
 }
 
 /// An unsafe store refuses as unavailable; the API says SECRET_STORE_UNAVAILABLE
@@ -76,7 +76,7 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
     try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false,
                                             attributes: [.posixPermissions: 0o755])
     #expect(chmod(root, 0o755) == 0)
-    let router = APIRouter(routes: NamedSecretRoutes.make(service: NamedSecretService(store: FileNamedSecretStore(root: root, key: key))))
+    let router = APIRouter(routes: NamedSecretRoutes.make(service: NamedSecretService(store: ItemNamedSecretStore(root: root, key: key))))
     let canary = Data("l06d1-unsafe-store".utf8)
     let response = await router.route(APIRequest(
         method: "POST", path: "/v1/secrets/token", headers: ["content-type": "application/octet-stream"], body: canary))
@@ -84,7 +84,7 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
     #expect(!response.body.contains(canary))
     #expect(String(decoding: response.body, as: UTF8.self).contains("SECRET_STORE_UNAVAILABLE"))
     #expect(throws: CredentialStoreError.unavailable) {
-        try FileRegistryCredentialStore(root: root, key: key).store(RegistryCredential(
+        try ItemRegistryCredentialStore(root: root, key: key).store(RegistryCredential(
             id: "login", registry: "r.test", username: "u", secret: Data("p".utf8)))
     }
     #expect(ImageControlRoutes.errorCode(CredentialStoreError.unavailable) == "INTERNAL")
@@ -92,7 +92,7 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
 
 @Test func concurrentFileReplacementsResolveToACompleteVersionAndValue() async throws {
     let (parent, root, key) = try secretRoot(); defer { try? FileManager.default.removeItem(at: parent) }
-    let service = NamedSecretService(store: FileNamedSecretStore(root: root, key: key))
+    let service = NamedSecretService(store: ItemNamedSecretStore(root: root, key: key))
     await withTaskGroup(of: Void.self) { group in
         for size in 1...40 {
             group.addTask { _ = try? await service.replace(name: "concurrent", value: Data(repeating: UInt8(size), count: size)) }
@@ -128,5 +128,15 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
         try SecretStoreSettings(store: .files, root: "/data/secrets", key: "/data/secrets/secret.key").validate()
     }
     try SecretStoreSettings(store: .files, root: "/data/secrets", key: "/data/secrets-key/secret.key").validate()
+    // L06D2: secret-service takes neither path; files needs both.
+    let service = try JSONDecoder().decode(SecretStoreSettings.self, from: Data(#"{"store":"secret-service"}"#.utf8))
+    #expect(service == SecretStoreSettings(store: .secretService))
+    try service.validate()
+    #expect(throws: SecretStoreSettingsError("secrets.root and secrets.key are for the files store only")) {
+        try SecretStoreSettings(store: .secretService, root: "/data/secrets").validate()
+    }
+    #expect(throws: SecretStoreSettingsError("the files store needs secrets.root and secrets.key")) {
+        try SecretStoreSettings(store: .files, root: "/data/secrets").validate()
+    }
     #endif
 }

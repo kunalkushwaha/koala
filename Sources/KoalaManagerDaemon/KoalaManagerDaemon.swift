@@ -59,7 +59,7 @@ struct Manager {
         #else
         // L06D1: the configured store; without one, logins refuse (L01C5).
         let credentials = CredentialUploadService(store: c.secrets.map {
-            FileRegistryCredentialStore(root: $0.root, key: $0.key) as any RegistryCredentialStore
+            ItemRegistryCredentialStore(items: $0.items(namespace: ItemRegistryCredentialStore.namespace)) as any RegistryCredentialStore
         } ?? UnavailableRegistryCredentialStore())
         #endif
         let content = try ContentStore(root: url(c.artifactRoot), state: state)
@@ -112,7 +112,7 @@ struct Manager {
         #else
         // L06D1: the configured store; without one, secrets refuse (L01C5).
         let named = NamedSecretService(store: c.secrets.map {
-            FileNamedSecretStore(root: $0.root, key: $0.key) as any NamedSecretStoring
+            ItemNamedSecretStore(items: $0.items(namespace: ItemNamedSecretStore.namespace)) as any NamedSecretStoring
         } ?? UnavailableNamedSecretStore())
         #endif
         // S01B2A: dedicated per-run network sessions, owned by the manager.

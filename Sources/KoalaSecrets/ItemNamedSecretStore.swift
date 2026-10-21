@@ -1,16 +1,18 @@
 import Foundation
 import KoalaSecretFiles
 
-/// L06D1: named secrets in owner-only files (`OwnerOnlySecretFiles`,
-/// namespace `guest-secret.v1`), the Linux store without a Secret Service.
-/// The metadata and value rules are the Keychain store's.
-public struct FileNamedSecretStore: NamedSecretStoring {
+/// L06D1, L06D2: named secrets on Linux, in namespace `guest-secret.v1` of
+/// a `SecretItemStoring`: the encrypted owner-only files or the Secret
+/// Service. The metadata and value rules are the Keychain store's.
+public struct ItemNamedSecretStore: NamedSecretStoring {
     public static let namespace = "guest-secret.v1"
-    private let files: OwnerOnlySecretFiles
+    private let files: any SecretItemStoring
 
-    /// `root` holds the items; `key` is the store's key file (L06D1).
+    public init(items: any SecretItemStoring) { files = items }
+
+    /// The encrypted files: `root` holds the items, `key` is the key file.
     public init(root: String, key: String) {
-        files = OwnerOnlySecretFiles(root: root, namespace: Self.namespace, keyPath: key)
+        self.init(items: OwnerOnlySecretFiles(root: root, namespace: Self.namespace, keyPath: key))
     }
 
     public func replace(_ secret: NamedSecretValue) throws {
@@ -43,11 +45,11 @@ public struct FileNamedSecretStore: NamedSecretStoring {
     }
 
     private func map<T>(_ body: () throws -> T) throws -> T {
-        do { return try body() } catch let failure as OwnerOnlySecretFiles.Failure {
+        do { return try body() } catch let failure as SecretItemFailure {
             switch failure {
             case .notFound: throw NamedSecretError.notFound
             case .invalid: throw NamedSecretError.invalidMetadata
-            case .unsafe, .io: throw NamedSecretError.unavailable
+            case .unsafe, .io, .service: throw NamedSecretError.unavailable
             }
         }
     }

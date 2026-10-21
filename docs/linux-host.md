@@ -302,6 +302,21 @@ credentials and broker credentials live in one of two places:
   would hold, or sit inside, the manager's store. The broker never uses D-Bus: the session bus
   would let it start programs outside its sandbox through `systemd --user`.
 
+## The broker's network
+
+L06D3c (user decision, 2026-10-21: "Ports from policies"). The broker's
+Landlock rule allows TCP connections only to the ports its policies'
+upstreams name: an origin's port, else 443 (https) or 80 (http, loopback
+only). With no policies it has no TCP at all.
+
+- The rule is fixed when the broker starts. A policy that names a new port
+  makes the supervisor cancel every in-flight brokered request (503
+  `policy_changed`) and restart the broker with the wider list. Live runs
+  are attached again. Fewer ports need no restart.
+- Landlock rules TCP by port, not by address. UDP (DNS) and Unix sockets
+  are not covered by this rule; the broker's seccomp list and filesystem
+  rules still apply.
+
 ## Registry access
 
 L06C. On Linux, `RegistryHTTPClient` runs the macOS client's flow and rules

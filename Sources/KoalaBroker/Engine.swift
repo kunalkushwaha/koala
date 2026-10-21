@@ -332,6 +332,13 @@ public final class BrokerEngine: @unchecked Sendable {
             }
         case "status":
             return ["ok": true, "runs": lock.withLock { runs.values.map(status) }]
+        case "cancel-all":
+            // L06D3c: before a planned restart (new upstream ports on Linux),
+            // every in-flight request ends with 503 policy_changed, as an edit
+            // ends its own policy's requests, instead of being cut.
+            let cancelled = cancelAll(status: 503, code: "policy_changed")
+            audit.record(["event": "cancel-all", "cancelled": cancelled])
+            return ["ok": true, "cancelled": cancelled]
 #if KOALA_FAULT_POINTS
         case "KOALA_FAULT_POINT":  // named so the release gate finds it
             guard let point = message["point"] as? String else { return ["ok": false, "code": "bad_message"] }
@@ -403,6 +410,17 @@ public final class BrokerEngine: @unchecked Sendable {
         audit.record(["event": "detach", "vm": attached.vm, "run": attached.run, "reason": reason, "cancelled": live.count,
                       "remaining": attached.lock.withLock { attached.live.count }, "drainMs": Int((now() - started) * 1000)])
         return live.count
+    }
+
+    func cancelAll(status: Int, code: String) -> Int {
+        let all = lock.withLock { Array(runs.values) }
+        var cancelled = 0
+        for attached in all {
+            let live = attached.lock.withLock { Array(attached.live.values) }
+            live.forEach { $0.cancel(status, code) }
+            cancelled += live.count
+        }
+        return cancelled
     }
 
     func cancel(policy: String, status: Int, code: String) -> Int {

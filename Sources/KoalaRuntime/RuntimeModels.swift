@@ -27,15 +27,19 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
     public let secretDeliveryDeadline: Duration
     /// Testing only: a pause before the secret write begins.
     public let secretDeliveryDelay: Duration
+    /// L07C, testing only: the Linux worker's seccomp allow-list instead of
+    /// the learned one (scripts/learn-worker-syscalls.sh passes every name).
+    public let workerSyscalls: [String]?
 
     public init(runtimeRoot: URL, executable: URL, codeIdentifier: String,
                 secretDeliveryDeadline: Duration = .seconds(10),
-                secretDeliveryDelay: Duration = .zero) {
+                secretDeliveryDelay: Duration = .zero, workerSyscalls: [String]? = nil) {
         self.runtimeRoot = runtimeRoot
         self.executable = executable
         self.codeIdentifier = codeIdentifier
         self.secretDeliveryDeadline = secretDeliveryDeadline
         self.secretDeliveryDelay = secretDeliveryDelay
+        self.workerSyscalls = workerSyscalls
     }
 }
 

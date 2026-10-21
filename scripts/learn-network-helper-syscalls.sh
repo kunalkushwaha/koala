@@ -19,7 +19,7 @@ docker run --rm -v "$ROOT":/src:ro -v koala-linux-build:/build -v "$OUT":/out "$
   set -e
   apt-get update -qq >/dev/null
   apt-get install -y -qq strace curl ca-certificates libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev python3 gcc >/dev/null 2>&1
-  mkdir /work && cd /src && tar --exclude=./.build --exclude=./.build-linux --exclude=./Experiments/L02/.work --exclude=./Experiments/L04/.work -cf - . | tar -xf - -C /work
+  mkdir /work && cd /src && tar --exclude=./.build --exclude=./.build-linux --exclude=./.artifacts --exclude=./Experiments/L02/.work --exclude=./Experiments/L04/.work -cf - . | tar -xf - -C /work
   # Go and koala-net, as scripts/check-linux.sh builds them.
   GO=/build/go-1.26.2/go/bin/go
   if [ ! -x "$GO" ]; then

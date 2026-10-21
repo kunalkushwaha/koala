@@ -5,7 +5,8 @@ import KoalaWorker
 import Testing
 
 // L01C2: the refusal layers that keep workers from running on Linux until
-// worker confinement exists (L04) and Linux process checks exist (L06).
+// worker confinement exists (L04, L07). The Linux process checks (L06B) are
+// in LinuxProcessCheckTests.
 
 private func scratchDirectory(_ label: String) throws -> URL {
     let value = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -47,14 +48,4 @@ private func scratchDirectory(_ label: String) throws -> URL {
     }
 }
 
-/// Linux's default executable verifier and process-identity reader refuse
-/// (their Linux forms are L06).
-@Test func linuxDefaultProcessChecksRefuse() {
-    #expect(throws: RuntimeProcessError.codeIdentity("executable verification is not available on this host yet")) {
-        try defaultWorkerExecutableVerifier().verify(executable: URL(fileURLWithPath: "/bin/true"), identifier: "x")
-    }
-    #expect(throws: RuntimeProcessError.process("process identity is not available on this host yet")) {
-        _ = try defaultWorkerProcessIdentityReader().identity(pid: getpid())
-    }
-}
 #endif

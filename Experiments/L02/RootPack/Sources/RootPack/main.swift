@@ -1,6 +1,8 @@
 // L02C2 (ADR 0006): packs the full root on Linux with F08's calls.
 //
-//   RootPack extract-agent INIT_EXT4 OUTDIR   /sbin/vminitd and /sbin/vmexec, 0755
+// (No extract-agent: EXT4Reader.readFile in 0.47.0 drops the holes of sparse
+// files, and upstream's initfs stores vminitd sparse; build-full-root.sh uses
+// debugfs and checks the result against L02A's build. L02C3 finding.)
 //   RootPack pack ROOT_TAR OUT_EXT4 MIB LOCK_OUT
 //       an ext4 of at least MIB MiB from the tar (pax, uncompressed), then the
 //       image's /usr/share/koala-package-lock.txt read back into LOCK_OUT
@@ -16,17 +18,6 @@ func fail(_ message: String) -> Never {
 let args = Array(CommandLine.arguments.dropFirst())
 do {
     switch args.first {
-    case "extract-agent" where args.count == 3:
-        let output = URL(fileURLWithPath: args[2])
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let reader = try EXT4.EXT4Reader(blockDevice: FilePath(args[1]))
-        for name in ["vminitd", "vmexec"] {
-            let data = try reader.readFile(at: FilePath("/sbin/\(name)"))
-            guard !data.isEmpty else { fail("empty /sbin/\(name)") }
-            let destination = output.appendingPathComponent(name)
-            try data.write(to: destination, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destination.path)
-        }
     case "pack" where args.count == 5:
         guard let mib = UInt64(args[3]) else { fail("MIB must be a number") }
         let formatter = try EXT4.Formatter(FilePath(args[2]), minDiskSize: mib * 1024 * 1024, journal: .default)
@@ -37,7 +28,7 @@ do {
         guard !lock.isEmpty else { fail("empty /usr/share/koala-package-lock.txt") }
         try lock.write(to: URL(fileURLWithPath: args[4]), options: .atomic)
     default:
-        fail("usage: RootPack extract-agent INIT_EXT4 OUTDIR | pack ROOT_TAR OUT_EXT4 MIB LOCK_OUT")
+        fail("usage: RootPack pack ROOT_TAR OUT_EXT4 MIB LOCK_OUT")
     }
 } catch {
     fail("\(error)")

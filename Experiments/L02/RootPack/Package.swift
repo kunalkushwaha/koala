@@ -1,7 +1,7 @@
 // swift-tools-version: 6.2
 // L02C2 (ADR 0006): the full root's Linux packing step. The same
-// ContainerizationEXT4 calls as F08's F08ArtifactBuilder (extractAgent,
-// prepare), from containerization 0.47.0 as F08 pins it.
+// ContainerizationEXT4 calls as F08's F08ArtifactBuilder.prepare (the
+// ext4 packing), from containerization 0.47.0 as F08 pins it.
 import PackageDescription
 
 let package = Package(

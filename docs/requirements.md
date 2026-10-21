@@ -59,7 +59,7 @@ Later features are not v0.1 release dependencies. Their timing and detailed sema
 | R28 | Allow internet access to be disabled per VM. | Initial release |
 | R29 | Require explicit permission for guest access to host network services and LAN devices. Block peer-VM destinations in v0.1; future peer access requires explicit grants. | Initial security boundary; peer-VM grants deferred |
 | R30 | Bind published ports to localhost by default; require explicit configuration for broader exposure. | Initial release |
-| R31 | On macOS, require macOS 26 or newer. On Linux, require Ubuntu 24.04 LTS or newer with kernel 6.8 or newer (ADR 0006, D3). | Initial release; Linux in phase L |
+| R31 | On macOS, require macOS 26 or newer. On Linux, require Ubuntu 24.04 LTS or newer with kernel 6.12 or newer (ADR 0006, D3, changed 2026-10-21). | Initial release; Linux in phase L |
 | R32 | Pull OCI images from public and private registries and provide a ready-to-use Linux image. | Initial release |
 | R33 | Provide per-VM CPU, memory, and disk limits. | Initial release; limit semantics and defaults pending |
 | R34 | Provide basic VM lifecycle commands, logs, resource-usage reporting, and JSON output. | Initial release; exact command and output contracts pending |

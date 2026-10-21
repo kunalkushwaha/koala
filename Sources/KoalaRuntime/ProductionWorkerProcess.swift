@@ -16,7 +16,7 @@ public enum ProductionWorkerProcess {
         // L01C2: no worker confinement on Linux yet (L04).
         throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed: \(workerConfinementUnavailable)")
         #else
-        guard bootstrap.sandbox.mechanism == "seatbelt-per-run",
+        guard bootstrap.sandbox.mechanism == HostPlatform.workerMechanism,
               koala_sandbox_is_sandboxed(getpid()) == 1 else {
             throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed")
         }

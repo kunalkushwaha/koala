@@ -167,7 +167,9 @@ def record_linux(out):
         {"name": "kernel-output", "sha256": pins["KERNEL_OUTPUT_SHA"],
          "note": "pinned output digest (L02B); the build fails unless the kernel matches it"},
         {"name": "containerization-source", "commit": pins["ADAPTER_COMMIT"],
-         "note": "the SwiftPM checkout (Package.resolved's 0.47.0); the build checks its HEAD"},
+         "url": "https://github.com/apple/containerization.git (tag 0.47.0)",
+         "note": "the guest agent's source (GuestAdapter.commit), cloned into its own volume; "
+                 "the build checks its HEAD"},
         {"name": "vminitd-builder-image", "reference": initfs_builder, "sha256": initfs_builder.split("@sha256:")[-1]},
         {"name": "static-linux-sdk", "url": initfs["SDK_URL"], "sha256": initfs["SDK_SHA"]},
         {"name": "vminitd-makefile", "sha256": initfs["MAKEFILE_SHA"]},

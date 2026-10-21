@@ -556,3 +556,13 @@ public enum HostPlatform {
     public static let knownDeviceProfiles: Set<Int64> = [1, 2]
     public static let knownWorkerMechanisms: Set<String> = ["seatbelt-per-run", "landlock-seccomp-per-run"]
 }
+
+/// L07B: the guest agent every runtime bundle carries: `vminitd` and
+/// `vmexec` from apple/containerization 0.47.0, on both hosts (Apple's vminit
+/// image on the Mac; built from the same source on Linux, L05C). The host
+/// library may come from another revision (Package.resolved: the fork with
+/// L02B1's fixes); this names the guest side, which bundles record as
+/// `upstreamAdapter.commit`.
+public enum GuestAdapter {
+    public static let commit = "bc994b88df46207fad7775b0eabc51947e315881"
+}

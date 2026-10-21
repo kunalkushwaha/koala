@@ -132,7 +132,11 @@ let package = Package(
             targets: ["KoalaJobVolumeSuccessFixture"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/containerization.git", exact: "0.47.0"),
+        // L07B: containerization 0.47.0 with L02B1's fixes (stdio relay, balloon,
+        // sparse ext4 reads, vhost-user NetConfig), each reported upstream. The
+        // guest agent stays 0.47.0's (GuestAdapter.commit).
+        .package(url: "https://github.com/kunalkushwaha/containerization.git",
+                 revision: "4a9b36131abd4267e10897ec6e3dba121b3e1e82"),
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.103.0"),
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
         // L01A: the resolved transitive version; Crypto re-exports CryptoKit on Apple platforms.

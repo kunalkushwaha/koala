@@ -27,7 +27,7 @@ public enum ReleaseConstants {
     public static let catalogID = "ubuntu-24.04"
     public static let fullFamily = "ubuntu-24.04-full-v1"
     public static let leanBuilder = "koala-lean-v1"
-    public static let adapterCommit = "bc994b88df46207fad7775b0eabc51947e315881"
+    public static let adapterCommit = GuestAdapter.commit
     /// The provenance input naming the guest agent the adapter fields record.
     #if canImport(Darwin)
     static let vminitInput = "vminit-image"

@@ -200,18 +200,25 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
 }
 
 @Test func theInstallationReportCarriesThePlainReasonAndKind() throws {
+    #if canImport(Darwin)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("koala-c17-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let missing = directory.appendingPathComponent("dev.koala.manager.plist")
     let controller = KoalaServiceController(plist: missing, expectedIdentifier: "dev.koala.manager",
                                             launchctl: { _ in (0, "") })
+    let expected = "no \(missing.path)"
+    #else
+    // L01D: the Linux controller (L01C4) refuses every operation; issue #22's case.
+    let controller = KoalaServiceController()
+    let expected = "the Koala service is not available on Linux yet"
+    #endif
     let report = ServiceInstallationReport.make { try controller.verify() }
     #expect(report.count == 3 && report["verified"] as? Bool == false)
     #expect(report["kind"] as? String == "notInstalled")
-    #expect(report["reason"] as? String == "no \(missing.path)")
+    #expect(report["reason"] as? String == expected)
     #expect(InspectRenderer.systemInfo(["installation": report, "manager": NSNull()]) == [
-        "koala", "  install    unverified (no \(missing.path))", "  manager    not reachable",
+        "koala", "  install    unverified (\(expected))", "  manager    not reachable",
     ])
 
     let untrusted = ServiceInstallationReport.make { throw ServiceControlError.untrusted("the job plist is unreadable") }

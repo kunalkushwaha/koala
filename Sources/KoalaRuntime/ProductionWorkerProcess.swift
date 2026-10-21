@@ -13,8 +13,21 @@ public enum ProductionWorkerProcess {
     /// must hash to the bootstrap digest.
     static func verifySandbox(bootstrap: WorkerBootstrap, layout: RuntimeLayout) throws {
         #if !canImport(Darwin)
-        // L01C2: no worker confinement on Linux yet (L04).
-        throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed: \(workerConfinementUnavailable)")
+        // L07C: the per-run Landlock and seccomp profile the manager applied:
+        // the host's mechanism, the profile the bootstrap names, and the
+        // confinement itself (the runtime root is a directory it must be
+        // refused).
+        guard bootstrap.sandbox.mechanism == HostPlatform.workerMechanism else {
+            throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed: mechanism")
+        }
+        let profile = try RuntimeFiles.read(layout.sandboxProfile, limit: 1 << 20)
+        let digest = SHA256.hash(data: profile).map { String(format: "%02x", $0) }.joined()
+        guard digest == bootstrap.sandbox.profileSHA256 else {
+            throw RuntimeProcessError.invalidConfiguration("sandbox profile digest")
+        }
+        do { try verifyConfined(probe: layout.root.path) } catch {
+            throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed: \(error)")
+        }
         #else
         guard bootstrap.sandbox.mechanism == HostPlatform.workerMechanism,
               koala_sandbox_is_sandboxed(getpid()) == 1 else {

@@ -104,10 +104,18 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             if request.network != nil {
                 descriptors["network-packet"] = Int(Self.networkPacketDescriptor)
             }
-            // The per-run profile names only this run's resources and grants.
+            // The per-run profile names only this run's resources and grants:
+            // Seatbelt on macOS, Landlock and seccomp on Linux (L07C).
+            #if os(Linux)
+            let profile = try WorkerConfinementProfile.make(
+                executable: configuration.executable, plan: plan,
+                runDirectory: layout.directory, shares: request.shareGrants,
+                syscalls: configuration.workerSyscalls)
+            #else
             let profile = try WorkerSandboxProfile.make(
                 executable: configuration.executable, plan: plan,
                 runDirectory: layout.directory, shares: request.shareGrants)
+            #endif
             let profileDigest = try profile.write(to: layout.sandboxProfile)
             guard mkdir(layout.temporaryDirectory.path, 0o700) == 0 else {
                 throw RuntimeProcessError.process("create worker temporary directory")
@@ -190,6 +198,20 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             faultEnvironment.append("KOALA_FAULT_FILE=" + FaultPoints.handOver(
                 prefix: "worker.", to: layout.directory.path))
 #endif
+            #if os(Linux)
+            // L07C: the profile is applied in the child before it execs the
+            // worker, and the manager then checks that it holds.
+            let pid = try Self.spawnConfinedWorker(
+                executable: configuration.executable,
+                arguments: ["worker", "--run-dir", layout.directory.path],
+                descriptors: mapping, temporaryDirectory: layout.temporaryDirectory,
+                extraEnvironment: faultEnvironment, confinement: profile.confinement)
+            spawned = true
+            guard isConfinedChild(pid: pid) else {
+                kill(pid, SIGKILL)
+                throw RuntimeProcessError.process("the worker is not confined")
+            }
+            #else
             // sandbox-exec applies the profile, then execs the worker in place,
             // so the PID, descriptors and ownership are the worker's own.
             let pid = try Self.spawn(
@@ -201,6 +223,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 descriptors: mapping, temporaryDirectory: layout.temporaryDirectory,
                 extraEnvironment: faultEnvironment)
             spawned = true
+            #endif
             if secretWrite >= 0 {
                 // The worker holds the read end now; the parent's copies are
                 // closed by `sources` when launch returns.
@@ -377,6 +400,34 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         return pid
         #endif
     }
+
+    #if os(Linux)
+    /// L07C: the worker under its per-run Landlock and seccomp profile, with
+    /// `descriptors` mapped and every other descriptor closed, and the same
+    /// environment `spawn` gives on macOS. The plain `spawn` stays refused on
+    /// Linux, so nothing starts a worker unconfined.
+    static func spawnConfinedWorker(
+        executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
+        temporaryDirectory: URL, extraEnvironment: [String], confinement: Confinement
+    ) throws -> Int32 {
+        let values = [executable.path] + arguments
+        let environment = [
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "TMPDIR=\(temporaryDirectory.path)/",
+        ] + extraEnvironment
+        var argv = values.map { strdup($0) }; argv.append(nil)
+        var envp = environment.map { strdup($0) }; envp.append(nil)
+        defer { (argv + envp).forEach { free($0) } }
+        var pid: pid_t = 0
+        let status = spawnConfined(executable.path, argv, envp,
+                                   map: descriptors.map { (source: $0.0, target: $0.1) },
+                                   confinement: confinement, pid: &pid)
+        guard status == 0 else {
+            throw RuntimeProcessError.process("confined spawn failed: \(String(cString: strerror(status)))")
+        }
+        return pid
+    }
+    #endif
 
     private static func withCStringArray<T>(
         _ values: [String], _ body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) throws -> T

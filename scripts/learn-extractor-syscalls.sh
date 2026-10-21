@@ -16,7 +16,7 @@ docker run --rm -v "$ROOT":/src:ro -v koala-linux-build:/build -v "$OUT":/out "$
   set -e
   apt-get update -qq >/dev/null
   apt-get install -y -qq strace libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null 2>&1
-  mkdir /work && cd /src && tar --exclude=./.build --exclude=./.build-linux --exclude=./Experiments/L02/.work --exclude=./Experiments/L04/.work -cf - . | tar -xf - -C /work
+  mkdir /work && cd /src && tar --exclude=./.build --exclude=./.build-linux --exclude=./.artifacts --exclude=./Experiments/L02/.work --exclude=./Experiments/L04/.work -cf - . | tar -xf - -C /work
   useradd -m learner 2>/dev/null; chown -R learner /work /build; chmod 777 /out
   su learner -c "cd /work && swift build --build-path /build --build-tests >/out/build.log 2>&1 && \
     L04B2_LEARN_SYSCALLS=1 strace -f -qq -o /out/trace swift test --build-path /build --skip-build \

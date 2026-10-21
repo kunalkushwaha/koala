@@ -4,9 +4,10 @@ import KoalaSystem
 import KoalaWorker
 import Testing
 
-// L01C2: the refusal layers that keep workers from running on Linux until
-// worker confinement exists (L04, L07). The Linux process checks (L06B) are
-// in LinuxProcessCheckTests.
+// L01C2: the refusal that keeps a worker from starting unconfined on Linux:
+// the plain spawn refuses (L07C confines the worker with spawnConfinedWorker;
+// its own check is in LinuxWorkerConfinementTests). The Linux process checks
+// (L06B) are in LinuxProcessCheckTests.
 
 private func scratchDirectory(_ label: String) throws -> URL {
     let value = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -17,7 +18,7 @@ private func scratchDirectory(_ label: String) throws -> URL {
 }
 
 #if !canImport(Darwin)
-// MARK: L01C2: no worker confinement on Linux yet, so no worker runs
+// MARK: L01C2: nothing starts a worker unconfined
 
 /// The spawn step refuses without starting a process; `launch` reports that
 /// as "definitely not started" and removes the run's files (the existing
@@ -32,20 +33,6 @@ private func scratchDirectory(_ label: String) throws -> URL {
             descriptors: [], temporaryDirectory: directory)
     }
     #expect(!FileManager.default.fileExists(atPath: marker.path))
-}
-
-/// A worker started some other way stops before reading its bootstrap.
-@Test func linuxWorkerSandboxCheckRefuses() throws {
-    let directory = try scratchDirectory("linux-sandbox")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let bootstrap = WorkerBootstrap(
-        vmId: "vm-1", runId: "run-1", workerInstanceId: "worker-1",
-        specGeneration: 1, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
-        descriptors: ["bootstrap-manifest": 3])
-    let layout = try RuntimeLayout(root: directory, runID: "run-1")
-    #expect(throws: RuntimeProcessError.invalidConfiguration("worker is not sandboxed: \(workerConfinementUnavailable)")) {
-        try ProductionWorkerProcess.verifySandbox(bootstrap: bootstrap, layout: layout)
-    }
 }
 
 #endif

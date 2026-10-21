@@ -290,6 +290,11 @@ credentials and broker credentials live in one of two places:
   differs. **Confirmed (user, 2026-10-21):** ext4 is supported through the
   copy fallback. The data directory is not required to be XFS or btrfs, and
   preflight states which mode applies.
+  **Measured (L06A):** for the 8 GiB full root (0.69 GB of data), a clone on
+  XFS takes 6 ms and shares the data. The copy on ext4 takes 0.4 s warm and
+  0.6 s cold on NVMe, and writes the 0.69 GB again for every launch. The
+  copy keeps holes, and the launch-plan resolver re-checks it as it does a
+  clone (size, owner, mode, and the workload root's digest).
 - **Disk identity** uses `statx` birth time where the file system records it,
   otherwise device, inode and size, as the existing `WorkerFileIdentity`
   already does.

@@ -74,6 +74,11 @@ if [ "$(id -u)" = 0 ]; then
     install -o koala-test -g koala-test -m 0700 "$NET_HELPER" /home/koala-test/koala-net
     NET_HELPER=/home/koala-test/koala-net
   fi
+  # Likewise the broker supervisor runs only a koala-broker its user owns
+  # (BrokerConfinementTests find it beside the test binary). Found in L06A: a
+  # root build left it root-owned and the two tests failed.
+  BROKER="$(readlink -f "$BUILD/debug/koala-broker")"
+  chown koala-test:koala-test "$BROKER" && chmod 0755 "$BROKER"
   su koala-test -c "umask 022 && cd '$ROOT' && HOME=/home/koala-test TMPDIR='$TMPDIR' KOALA_NET_HELPER='$NET_HELPER' ${TEST[*]}" | tee "$LOG"
 else
   umask 022

@@ -361,7 +361,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     ) throws -> (path: String, identity: WorkerFileIdentity) {
         try ensureScratchDirectory(directory)
         let destination = directory.appendingPathComponent("runtime-root.ext4")
-        guard cloneFile(artifact.url.path, destination.path) == 0,
+        guard cloneOrSparseCopy(artifact.url.path, destination.path).result == 0,  // L06A
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)
@@ -393,7 +393,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     ) throws -> URL {
         try ensureScratchDirectory(directory)
         let destination = directory.appendingPathComponent("control-writable.ext4")
-        guard cloneFile(template.url.path, destination.path) == 0,
+        guard cloneOrSparseCopy(template.url.path, destination.path).result == 0,  // L06A
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)
@@ -410,7 +410,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             throw RuntimeProcessError.unsafeRuntimePath("workload scratch directory")
         }
         let destination = directory.appendingPathComponent("workload-root.ext4")
-        guard cloneFile(source, destination.path) == 0,
+        guard cloneOrSparseCopy(source, destination.path).result == 0,  // L06A
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)

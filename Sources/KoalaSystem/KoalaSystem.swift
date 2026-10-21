@@ -283,6 +283,24 @@ public func cloneFile(_ source: Int32, intoDirectory directory: Int32, named nam
     #endif
 }
 
+/// How `cloneOrSparseCopy` made its copy.
+public enum CopyMode: String, Sendable { case clone, sparseCopy }
+
+/// L06A: a clone of `source` at `destination` (which must not exist). On
+/// Linux, where the file system cannot clone (ENOTSUP or EXDEV: ext4, or
+/// another file system), a sparse copy instead, holes kept (the user's
+/// decision, 2026-10-21). On macOS a clone only, as before: Koala's data
+/// directory is APFS. Returns 0 and the mode used, or -1 with errno set.
+public func cloneOrSparseCopy(_ source: String, _ destination: String) -> (result: Int32, mode: CopyMode) {
+    if cloneFile(source, destination) == 0 { return (0, .clone) }
+    #if canImport(Darwin)
+    return (-1, .clone)
+    #else
+    guard errno == ENOTSUP || errno == EXDEV else { return (-1, .clone) }
+    return (sparseCopy(source, destination), .sparseCopy)
+    #endif
+}
+
 /// Copies `source` to `destination`, keeping holes: `copyfile` with
 /// `COPYFILE_ALL | COPYFILE_DATA_SPARSE` on Darwin. On Linux the destination
 /// is created exclusively with mode 0600 and removed again on any failure.

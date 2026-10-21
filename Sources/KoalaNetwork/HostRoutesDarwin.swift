@@ -1,51 +1,8 @@
-// Moved unchanged from HostRoutes.swift (L01B4): the classifier filters on
-// Darwin route flags, and the parser and scanner read Darwin's sysctl route
-// dump. Excluded on Linux; the Linux observer and classifier are L06.
+// Moved unchanged from HostRoutes.swift (L01B4): the parser and scanner read
+// Darwin's sysctl route dump. Excluded on Linux (HostRoutesLinux.swift). The
+// classifier is shared (HostRoutes.swift, L06E).
 import Darwin
 import Foundation
-
-public enum HostRouteClassifier {
-    /// The Koala guest/gateway pool.
-    public static let protectedPrefixes = HostRouteClassification.protectedPool
-
-    public static func classify(
-        interfaces: [HostInterfaceAddress], routes: [HostRouteEntry]
-    ) -> HostRouteClassification {
-        var hosts: Set<String> = [], prohibited: Set<String> = [], vpn: Set<String> = []
-        let local = Set(interfaces.map(\.address))
-        for item in interfaces where !ignored(item.address) {
-            hosts.insert("\(format(item.address))/32")
-            let length = item.mask.nonzeroBitCount
-            if length >= 8 && length < 32 {
-                prohibited.insert("\(format(item.address & item.mask))/\(length)")
-            }
-        }
-        for route in routes {
-            guard route.flags & RTF_UP != 0,
-                  route.flags & (RTF_WASCLONED | RTF_LLINFO | RTF_BROADCAST | RTF_MULTICAST) == 0,
-                  (1...32).contains(route.prefixLength) else { continue }
-            let mask = route.prefixLength == 32 ? UInt32.max : ~(UInt32.max >> UInt32(route.prefixLength))
-            let network = route.destination & mask
-            guard !ignored(network), !(route.prefixLength == 32 && local.contains(network)) else { continue }
-            prohibited.insert("\(format(network))/\(route.prefixLength)")
-            if ["utun", "ipsec", "ppp"].contains(where: route.interface.hasPrefix) { vpn.insert(route.interface) }
-        }
-        return HostRouteClassification(
-            prohibitedPrefixes: prohibited.sorted(), protectedPrefixes: protectedPrefixes,
-            hostPrefixes: hosts.sorted(), vpnInterfaces: vpn.sorted())
-    }
-
-    /// Loopback, link-local, multicast and limited broadcast are never
-    /// reachable through a session regardless of routes.
-    static func ignored(_ address: UInt32) -> Bool {
-        address >> 24 == 127 || address >> 16 == 0xA9FE || address >> 28 == 0xE || address == UInt32.max
-            || address == 0
-    }
-
-    public static func format(_ value: UInt32) -> String {
-        [24, 16, 8, 0].map { String((value >> UInt32($0)) & 0xff) }.joined(separator: ".")
-    }
-}
 
 /// Parses `sysctl` `NET_RT_DUMP` output: a sequence of `rt_msghdr` messages,
 /// each followed by the sockaddrs named in `rtm_addrs` (4-byte aligned).

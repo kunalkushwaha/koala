@@ -98,8 +98,11 @@ KEYRING_TEST=(env KOALA_SECRET_SERVICE=1 "$ROOT/scripts/with-test-keyring.sh" "$
 # of its own, after the others.
 LOCKED_TEST=(env KOALA_SECRET_SERVICE_LOCKED=1 "$ROOT/scripts/with-test-keyring.sh" "${TEST[@]}"
              --filter aLockedKeyringIsRefusedNotReadAsMissing)
-echo "check-linux: Secret Service tests (GNOME Keyring in a private session)"
-for run in "${KEYRING_TEST[*]}" "${LOCKED_TEST[*]}"; do
+# L06E: logind's sleep signal on the same kind of private bus.
+BUS_TEST=(env KOALA_TEST_BUS=1 "$ROOT/scripts/with-test-keyring.sh" "${TEST[@]}"
+          --filter logindSleepAndWakeMakeTheViewUncertainAndRescan)
+echo "check-linux: D-Bus tests (GNOME Keyring and logind's signal in a private session)"
+for run in "${KEYRING_TEST[*]}" "${LOCKED_TEST[*]}" "${BUS_TEST[*]}"; do
   if [ "$(id -u)" = 0 ]; then
     su koala-test -c "umask 022 && cd '$ROOT' && HOME=/home/koala-test TMPDIR='$TMPDIR' $run"
   else
@@ -107,10 +110,10 @@ for run in "${KEYRING_TEST[*]}" "${LOCKED_TEST[*]}"; do
   fi
 done
 
-# The keyring tests are skipped in the main run and ran just above.
-SKIPPED=$(grep -E 'Test .* skipped: ' "$LOG" | grep -cvE 'KOALA_SECRET_SERVICE(_LOCKED)?=1' || true)
+# The D-Bus tests are skipped in the main run and ran just above.
+SKIPPED=$(grep -E 'Test .* skipped: ' "$LOG" | grep -cvE 'KOALA_SECRET_SERVICE(_LOCKED)?=1|KOALA_TEST_BUS=1' || true)
 if [ "$SKIPPED" -gt 0 ]; then
   echo "check-linux: $SKIPPED tests skipped for a missing host capability:"
-  grep -E 'Test .* skipped: ' "$LOG" | grep -vE 'KOALA_SECRET_SERVICE(_LOCKED)?=1' | sed 's/^/check-linux:   /'
+  grep -E 'Test .* skipped: ' "$LOG" | grep -vE 'KOALA_SECRET_SERVICE(_LOCKED)?=1|KOALA_TEST_BUS=1' | sed 's/^/check-linux:   /'
 fi
 echo "check-linux: passed"

@@ -216,6 +216,8 @@ let package = Package(
             name: "KoalaHTTPClient",
             dependencies: [.product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport
         ),
+        // L06E: emits logind's sleep signal on a private bus (tests only).
+        .target(name: "CKoalaTestSupport", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
         // L06C, L06D3b: a real HTTP(S) server for the Linux HTTP clients' tests.
         // Test support only; no product depends on it.
         .target(
@@ -290,6 +292,8 @@ let package = Package(
             dependencies: [
                 "KoalaBroker", "KoalaConfiguration", "KoalaCore", "KoalaSandboxSupport", "KoalaSystem",
                 .product(name: "Crypto", package: "swift-crypto"),
+                // L06E: rtnetlink routes and logind's sleep signal on Linux.
+                .target(name: "CKoalaSystem", condition: .when(platforms: [.linux])),
             ]
         ),
         .target(
@@ -645,7 +649,10 @@ let package = Package(
             // L04B4: the real broker, for its confinement tests.
             dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSystem", "KoalaBrokerDaemon", "KoalaBroker",
                            // L06D3b: a real upstream for the confined broker's relay.
-                           .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux]))]
+                           .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux])),
+                           // L06E: logind's sleep signal on a private bus.
+                           .target(name: "CKoalaTestSupport", condition: .when(platforms: [.linux])),
+                           .target(name: "CKoalaSystem", condition: .when(platforms: [.linux]))]
         ),
         .testTarget(
             name: "KoalaWorkerTests",
@@ -740,6 +747,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaSecretFiles", "CKoalaSecretService",
     // L06D3b
     "KoalaHTTPClient", "KoalaTestSupport",
+    // L06E
+    "CKoalaTestSupport",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -752,8 +761,9 @@ let linuxExcludedSources: [String: [String]] = [
     "KoalaImage": ["KeychainCredentialStore.swift", "BoundedHTTP.swift"],
     // L01B3: the broker's Keychain methods (BrokerCredentialLinux.swift refuses).
     "KoalaBroker": ["BrokerCredentialKeychain.swift"],
-    // L01B4: Darwin route parsing and the PF_ROUTE/IOKit monitor (Linux: L06).
-    "KoalaNetwork": ["HostRoutesDarwin.swift", "HostRouteMonitor.swift"],
+    // L01B4, L06E: Darwin route parsing and IOKit power notifications (Linux:
+    // rtnetlink and logind, HostRoutesLinux.swift and HostRouteMonitor.swift).
+    "KoalaNetwork": ["HostRoutesDarwin.swift", "PowerNotificationsDarwin.swift"],
     // L01C1: the VZ backend (Linux: Cloud Hypervisor, L07).
     "KoalaWorker": ["ContainerizationVZBackend.swift"],
     // L01C2: the IOKit power observer, and code-signature and proc_pidinfo

@@ -499,4 +499,174 @@ int koala_spawn(const char *path, char *const argv[], char *const envp[],
     }
     return koala_spawn_mapped(path, argv, envp, sources, targets, count + 2, pid);
 }
+
+// MARK: L06E: routes over rtnetlink
+
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+
+int koala_route_dump(struct koala_route *routes, int capacity) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+    struct { struct nlmsghdr header; struct rtmsg message; } request;
+    memset(&request, 0, sizeof request);
+    request.header.nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
+    request.header.nlmsg_type = RTM_GETROUTE;
+    request.header.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    request.header.nlmsg_seq = 1;
+    request.message.rtm_family = AF_INET;
+    struct sockaddr_nl kernel = {.nl_family = AF_NETLINK};
+    if (sendto(fd, &request, request.header.nlmsg_len, 0, (struct sockaddr *)&kernel, sizeof kernel) < 0) {
+        int saved = errno; close(fd); errno = saved; return -1;
+    }
+    static __thread char buffer[1 << 16];
+    int count = 0;
+    for (;;) {
+        ssize_t received = recv(fd, buffer, sizeof buffer, 0);
+        if (received < 0) {
+            if (errno == EINTR) continue;
+            int saved = errno; close(fd); errno = saved; return -1;
+        }
+        if (received == 0) { close(fd); errno = EPROTO; return -1; }  // cut short
+        int length = (int)received;
+        for (struct nlmsghdr *header = (struct nlmsghdr *)buffer; NLMSG_OK(header, (unsigned)length);
+             header = NLMSG_NEXT(header, length)) {
+            if (header->nlmsg_seq != 1) continue;
+            if (header->nlmsg_type == NLMSG_DONE) { close(fd); return count; }
+            if (header->nlmsg_type == NLMSG_ERROR) {
+                struct nlmsgerr *error = NLMSG_DATA(header);
+                close(fd); errno = error->error ? -error->error : EPROTO; return -1;
+            }
+            if (header->nlmsg_type != RTM_NEWROUTE) continue;
+            struct rtmsg *message = NLMSG_DATA(header);
+            if (message->rtm_family != AF_INET) continue;
+            struct koala_route route = {0, message->rtm_dst_len, message->rtm_type, message->rtm_table, 0};
+            int attributes = RTM_PAYLOAD(header);
+            for (struct rtattr *attribute = RTM_RTA(message); RTA_OK(attribute, attributes);
+                 attribute = RTA_NEXT(attribute, attributes)) {
+                if (attribute->rta_type == RTA_DST && RTA_PAYLOAD(attribute) == 4) {
+                    uint32_t network; memcpy(&network, RTA_DATA(attribute), 4); route.destination = ntohl(network);
+                } else if (attribute->rta_type == RTA_OIF && RTA_PAYLOAD(attribute) == 4) {
+                    memcpy(&route.output_interface, RTA_DATA(attribute), 4);
+                } else if (attribute->rta_type == RTA_TABLE && RTA_PAYLOAD(attribute) == 4) {
+                    memcpy(&route.table, RTA_DATA(attribute), 4);
+                }
+            }
+            if (count < capacity) routes[count] = route;
+            count++;
+        }
+    }
+}
+
+int koala_route_monitor_open(void) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+    struct sockaddr_nl local = {.nl_family = AF_NETLINK,
+                                .nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE};
+    if (bind(fd, (struct sockaddr *)&local, sizeof local) < 0) { int saved = errno; close(fd); errno = saved; return -1; }
+    return fd;
+}
+
+// MARK: L06E: logind's PrepareForSleep through sd-bus (dlopen)
+
+typedef struct sd_bus sd_bus;
+typedef struct sd_bus_message sd_bus_message;
+typedef struct sd_bus_slot sd_bus_slot;
+typedef struct sd_bus_error sd_bus_error;
+typedef int (*sd_bus_message_handler_t)(sd_bus_message *, void *, sd_bus_error *);
+
+struct sleep_monitor {
+    void *library;
+    sd_bus *bus;
+    sd_bus_slot *slot;
+    int pending[8];
+    int pending_count;
+    int (*process)(sd_bus *, sd_bus_message **);
+    int (*wait)(sd_bus *, uint64_t);
+    int (*message_read)(sd_bus_message *, const char *, ...);
+    sd_bus *(*flush_close_unref)(sd_bus *);
+    sd_bus_slot *(*slot_unref)(sd_bus_slot *);
+};
+
+static int on_prepare_for_sleep(sd_bus_message *message, void *userdata, sd_bus_error *error) {
+    (void)error;
+    struct sleep_monitor *monitor = userdata;
+    int sleeping = 0;
+    if (monitor->message_read(message, "b", &sleeping) < 0) return 0;
+    if (monitor->pending_count < 8) monitor->pending[monitor->pending_count++] = sleeping ? 1 : 0;
+    return 0;
+}
+
+static void reason_text(char *reason, size_t size, const char *text) {
+    if (reason && size) { snprintf(reason, size, "%s", text); }
+}
+
+void *koala_sleep_monitor_open(char *reason, size_t reason_size) {
+    struct sleep_monitor *monitor = calloc(1, sizeof *monitor);
+    if (!monitor) return NULL;
+    monitor->library = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!monitor->library) { reason_text(reason, reason_size, "cannot load libsystemd.so.0"); free(monitor); return NULL; }
+    int (*open_system)(sd_bus **) = (int (*)(sd_bus **))dlsym(monitor->library, "sd_bus_open_system");
+    int (*match)(sd_bus *, sd_bus_slot **, const char *, const char *, const char *, const char *,
+                 sd_bus_message_handler_t, void *) =
+        (int (*)(sd_bus *, sd_bus_slot **, const char *, const char *, const char *, const char *,
+                 sd_bus_message_handler_t, void *))dlsym(monitor->library, "sd_bus_match_signal");
+    *(void **)&monitor->process = dlsym(monitor->library, "sd_bus_process");
+    *(void **)&monitor->wait = dlsym(monitor->library, "sd_bus_wait");
+    *(void **)&monitor->message_read = dlsym(monitor->library, "sd_bus_message_read");
+    *(void **)&monitor->flush_close_unref = dlsym(monitor->library, "sd_bus_flush_close_unref");
+    *(void **)&monitor->slot_unref = dlsym(monitor->library, "sd_bus_slot_unref");
+    if (!open_system || !match || !monitor->process || !monitor->wait || !monitor->message_read
+        || !monitor->flush_close_unref || !monitor->slot_unref) {
+        reason_text(reason, reason_size, "libsystemd.so.0 lacks sd-bus");
+        dlclose(monitor->library); free(monitor); return NULL;
+    }
+    int result = open_system(&monitor->bus);
+    if (result < 0) {
+        char text[128];
+        snprintf(text, sizeof text, "no system bus (%s)", strerror(-result));
+        reason_text(reason, reason_size, text);
+        dlclose(monitor->library); free(monitor); return NULL;
+    }
+    // The sender is the well-known name, which the bus maps to logind
+    // itself: a signal from any other peer does not match.
+    result = match(monitor->bus, &monitor->slot, "org.freedesktop.login1", "/org/freedesktop/login1",
+                   "org.freedesktop.login1.Manager", "PrepareForSleep", on_prepare_for_sleep, monitor);
+    if (result < 0) {
+        char text[128];
+        snprintf(text, sizeof text, "cannot watch logind (%s)", strerror(-result));
+        reason_text(reason, reason_size, text);
+        monitor->flush_close_unref(monitor->bus); dlclose(monitor->library); free(monitor); return NULL;
+    }
+    return monitor;
+}
+
+int koala_sleep_monitor_next(void *handle, int timeout_ms) {
+    struct sleep_monitor *monitor = handle;
+    for (;;) {
+        if (monitor->pending_count > 0) {
+            int event = monitor->pending[0];
+            memmove(monitor->pending, monitor->pending + 1, sizeof(int) * (size_t)(--monitor->pending_count));
+            return event;
+        }
+        int processed = monitor->process(monitor->bus, NULL);
+        if (processed < 0) return -1;
+        if (processed > 0) continue;
+        int waited = monitor->wait(monitor->bus, (uint64_t)timeout_ms * 1000);
+        if (waited < 0 && waited != -EINTR) return -1;
+        if (waited == 0) return 2;
+    }
+}
+
+void koala_sleep_monitor_close(void *handle) {
+    struct sleep_monitor *monitor = handle;
+    if (!monitor) return;
+    if (monitor->slot) monitor->slot_unref(monitor->slot);
+    monitor->flush_close_unref(monitor->bus);
+    dlclose(monitor->library);
+    free(monitor);
+}
 #endif

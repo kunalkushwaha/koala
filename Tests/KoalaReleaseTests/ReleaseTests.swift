@@ -4,6 +4,7 @@ import KoalaConfiguration
 import KoalaCore
 @_spi(Testing) import KoalaRelease
 import KoalaRuntimeBundle
+import KoalaSystem
 #if canImport(Security)
 import Security
 #endif
@@ -46,18 +47,25 @@ private func write(_ text: String, _ url: URL) throws {
     try Data(text.utf8).write(to: url)
 }
 
+/// L05C: the guest agent's provenance input (Linux builds vminitd from source).
+#if canImport(Darwin)
+private let vminitInput = "vminit-image"
+#else
+private let vminitInput = "vminitd-build"
+#endif
+
 /// A small R01A-shaped runtime build (contents are not bootable).
 private func runtimeBuild(in root: URL) throws -> URL {
     let build = root.appendingPathComponent("runtime-build")
     for (path, text) in [
         ("lean/vmlinux.container", "lean kernel"), ("lean/init.ext4", "init"), ("lean/base.ext4", "alpine"),
-        ("lean/writable.ext4", "writable"), ("full/vmlinux-arm64", "full kernel"),
+        ("lean/writable.ext4", "writable"), ("full/vmlinux-\(HostPlatform.hostArchitecture)", "full kernel"),
         ("full/package-lock.txt", "systemd\t255\tarm64\n"),
         ("guest-tools/busybox", "busybox"), ("guest-tools/koala-exec-status", "status"),
         ("guest-tools/koala-transfer", "transfer"),
         ("content/licenses-lean.json", "{\"lean\":true}"), ("content/licenses-full.json", "{\"full\":true}"),
         ("validator.txt", "R01A validation passed: 15 checks (test)"),
-        ("provenance.json", #"{"inputs":[{"name":"vminit-image","sha256":"\#(String(repeating: "4", count: 64))"},{"name":"ubuntu-base-image","reference":"docker.io/library/ubuntu@sha256:\#(String(repeating: "a", count: 64))","sha256":"\#(String(repeating: "a", count: 64))"}]}"#),
+        ("provenance.json", #"{"inputs":[{"name":"\#(vminitInput)","sha256":"\#(String(repeating: "4", count: 64))"},{"name":"ubuntu-base-image","reference":"docker.io/library/ubuntu@sha256:\#(String(repeating: "a", count: 64))","sha256":"\#(String(repeating: "a", count: 64))"}]}"#),
     ] { try write(text, build.appendingPathComponent(path)) }
     let rootImage = build.appendingPathComponent("full/root-8192.ext4")
     FileManager.default.createFile(atPath: rootImage.path, contents: nil)

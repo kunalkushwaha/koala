@@ -28,6 +28,12 @@ public enum ReleaseConstants {
     public static let fullFamily = "ubuntu-24.04-full-v1"
     public static let leanBuilder = "koala-lean-v1"
     public static let adapterCommit = "bc994b88df46207fad7775b0eabc51947e315881"
+    /// The provenance input naming the guest agent the adapter fields record.
+    #if canImport(Darwin)
+    static let vminitInput = "vminit-image"
+    #else
+    static let vminitInput = "vminitd-build"
+    #endif
     /// W09B3's measured catalog defaults.
     public static let catalogResources = CatalogResources(vcpus: 2, memoryMiB: 1024, diskMiB: 8192)
     public static let zeroDigest = "sha256:" + String(repeating: "0", count: 64)
@@ -80,7 +86,9 @@ public enum ReleaseBuilder {
                 guard let name = item["name"] as? String else { throw ReleaseError.invalid("provenance input") }
                 return (name, item)
             })
-        guard let vminit = inputsByName["vminit-image"]?["sha256"] as? String,
+        // L05C: the Mac uses Apple's vminit image; Linux builds vminitd from
+        // the same containerization source (the image is arm64 only).
+        guard let vminit = inputsByName[ReleaseConstants.vminitInput]?["sha256"] as? String,
               let ubuntu = inputsByName["ubuntu-base-image"]?["reference"] as? String else {
             throw ReleaseError.invalid("provenance lacks the vminit or Ubuntu base pins")
         }
@@ -121,7 +129,7 @@ public enum ReleaseBuilder {
                 in: output, family: .full, builder: ReleaseConstants.fullFamily,
                 transcript: inputs.fullTranscript, vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
                 sources: [
-                    ("kernel", build.appendingPathComponent("full/vmlinux-arm64")),
+                    ("kernel", build.appendingPathComponent("full/vmlinux-\(HostPlatform.hostArchitecture)")),
                     ("root-filesystem", build.appendingPathComponent("full/root-8192.ext4")),
                     ("package-lock", build.appendingPathComponent("full/package-lock.txt")),
                     ("control-base-filesystem", build.appendingPathComponent("lean/base.ext4")),

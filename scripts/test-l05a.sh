@@ -56,12 +56,12 @@ cp /out/cases/key-create.out "$RUN/trust.json"
 B="$RUN/build"; mkdir -p "$B/lean" "$B/full" "$B/guest-tools" "$B/content"
 printf "lean kernel" >"$B/lean/vmlinux.container"; printf init >"$B/lean/init.ext4"
 printf alpine >"$B/lean/base.ext4"; printf writable >"$B/lean/writable.ext4"
-printf "full kernel" >"$B/full/vmlinux-arm64"; printf "systemd\t255\tamd64\n" >"$B/full/package-lock.txt"
+printf "full kernel" >"$B/full/vmlinux-x86_64"; printf "systemd\t255\tamd64\n" >"$B/full/package-lock.txt"
 for t in busybox koala-exec-status koala-transfer; do printf "$t" >"$B/guest-tools/$t"; done
 printf "{\"lean\":true}" >"$B/content/licenses-lean.json"; printf "{\"full\":true}" >"$B/content/licenses-full.json"
 printf "R01A validation passed: 15 checks (l05a fixture)" >"$B/validator.txt"
 A=$(printf a%.0s $(seq 64)); F=$(printf 4%.0s $(seq 64))
-printf "{\"inputs\":[{\"name\":\"vminit-image\",\"sha256\":\"$F\"},{\"name\":\"ubuntu-base-image\",\"reference\":\"docker.io/library/ubuntu@sha256:$A\",\"sha256\":\"$A\"}]}" >"$B/provenance.json"
+printf "{\"inputs\":[{\"name\":\"vminitd-build\",\"sha256\":\"$F\"},{\"name\":\"ubuntu-base-image\",\"reference\":\"docker.io/library/ubuntu@sha256:$A\",\"sha256\":\"$A\"}]}" >"$B/provenance.json"
 truncate -s 8G "$B/full/root-8192.ext4"   # sparse; the catalog names an 8 GiB disk
 case_ bundle bundle --runtime-build "$B" --version 0.1.0-l05a --key-id l05a-test --output "$RUN/release" \
   --key-directory "$KEYS" --repo /src

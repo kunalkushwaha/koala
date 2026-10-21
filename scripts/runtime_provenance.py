@@ -7,6 +7,9 @@
   runtime_provenance.py record OUT
       Write OUT/provenance.json: every pinned input with its digest, the build
       environment and every output's digest and size.
+  runtime_provenance.py record-linux OUT
+      The same for scripts/build-runtime-linux.sh (L05C): L02's recipes, the
+      amd64 lock, vminitd built from source.
 """
 import hashlib
 import json
@@ -140,10 +143,87 @@ def record(out):
     print(f"{out / 'provenance.json'}: {len(inputs)} inputs, {len(outputs)} outputs", file=sys.stderr)
 
 
+def record_linux(out):
+    out = Path(out)
+    l02 = ROOT / "Experiments" / "L02"
+    kernel = assignments(l02 / "build-kernel.sh")
+    initfs = assignments(l02 / "build-initfs.sh")
+    build = (ROOT / "scripts" / "build-runtime-linux.sh").read_text()
+    pins = dict(re.findall(r'^([A-Z_]+)="([^"$]*)"', build, re.M))
+    builders = dict(re.findall(r'^(BUILDER|SWIFT)="([^"]+)"', (l02 / "build-kernel.sh").read_text(), re.M))
+    initfs_builder = re.search(r'^BUILDER="([^"]+)"', (l02 / "build-initfs.sh").read_text(), re.M).group(1)
+    lean = json.loads((out / "lean" / "manifest.json").read_text())
+    base_image = re.search(r"^ARG UBUNTU_IMAGE=(\S+)$", (GUEST / "Dockerfile").read_text(), re.M).group(1)
+    lock = GUEST / "runtime-packages-amd64.lock"
+    lock_entries = [line for line in lock.read_text().splitlines() if line and not line.startswith("#")]
+    context_digest, context_files = tree_digest(GUEST)
+    rootpack_digest, rootpack_files = tree_digest(l02 / "RootPack", skip=(".build",))
+    recipes = ["build-kernel.sh", "kernel-x86_64.fragment", "build-initfs.sh", "build-full-root.sh"]
+    inputs = [
+        {"name": "kernel-source", "url": kernel["SOURCE_URL"], "sha256": kernel["SOURCE_SHA"]},
+        {"name": "kernel-config", "path": "containerization 0.47.0 kernel/config-x86_64", "sha256": kernel["CONFIG_SHA"]},
+        {"name": "kernel-build-script", "path": "containerization 0.47.0 kernel/build.sh", "sha256": kernel["BUILD_SHA"]},
+        {"name": "kernel-builder-image", "reference": builders["BUILDER"], "sha256": builders["BUILDER"].split("@sha256:")[-1]},
+        {"name": "kernel-output", "sha256": pins["KERNEL_OUTPUT_SHA"],
+         "note": "pinned output digest (L02B); the build fails unless the kernel matches it"},
+        {"name": "containerization-source", "commit": pins["ADAPTER_COMMIT"],
+         "note": "the SwiftPM checkout (Package.resolved's 0.47.0); the build checks its HEAD"},
+        {"name": "vminitd-builder-image", "reference": initfs_builder, "sha256": initfs_builder.split("@sha256:")[-1]},
+        {"name": "static-linux-sdk", "url": initfs["SDK_URL"], "sha256": initfs["SDK_SHA"]},
+        {"name": "vminitd-makefile", "sha256": initfs["MAKEFILE_SHA"]},
+        {"name": "initfs-script", "sha256": initfs["INITFS_SCRIPT_SHA"]},
+        {"name": "vminitd-build", "sha256": lean["vminitdSHA256"],
+         "note": "built from containerization-source here (Apple's vminit image is arm64 only); "
+                 "two builds must agree (validate_r01a.py compare)"},
+        {"name": "lean-base-image", "reference": pins["ALPINE"], "sha256": pins["ALPINE"].split("@sha256:")[-1],
+         "platformManifest": lean["basePlatformDigest"], "layers": lean["baseLayers"]},
+        {"name": "ubuntu-base-image", "reference": base_image, "sha256": base_image.split("@sha256:")[-1]},
+        {"name": "package-lock", "path": str(lock.relative_to(ROOT)), "sha256": sha256_file(lock),
+         "packages": len(lock_entries)},
+        {"name": "docker-apt-key", "path": "Experiments/F08/Guest/docker.asc",
+         "sha256": sha256_file(GUEST / "docker.asc")},
+        {"name": "guest-build-context", "path": "Experiments/F08/Guest (without debs/)",
+         "sha256": context_digest, "files": context_files},
+        {"name": "rootpack-source", "path": "Experiments/L02/RootPack", "sha256": rootpack_digest, "files": rootpack_files},
+        {"name": "swift-image", "reference": pins["SWIFT"], "sha256": pins["SWIFT"].split("@sha256:")[-1]},
+        *({"name": f"recipe-{name}", "path": f"Experiments/L02/{name}", "sha256": sha256_file(l02 / name)} for name in recipes),
+        {"name": "dependency-pins", "path": "config/dependencies.lock.json",
+         "sha256": sha256_file(ROOT / "config" / "dependencies.lock.json")},
+    ]
+    outputs = []
+    for directory in ("lean", "full", "guest-tools"):
+        for path in sorted((out / directory).rglob("*")):
+            if path.is_file():
+                outputs.append({"path": str(path.relative_to(out)), "sha256": sha256_file(path),
+                                "sizeBytes": path.stat().st_size})
+    status = run("git", "-C", str(ROOT), "status", "--porcelain")
+    release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+    provenance = {
+        "schemaVersion": 1,
+        "task": "L05C",
+        "platform": "linux/amd64",
+        "inputs": inputs,
+        "leanRecorded": {"vminitdSHA256": lean["vminitdSHA256"], "baseDigest": lean["baseDigest"],
+                         "kernelSHA256": lean["kernelSHA256"]},
+        "environment": {
+            "os": release.get("PRETTY_NAME", "").strip('"'), "kernel": platform.release(),
+            "machine": platform.machine(),
+            "docker": run("docker", "version", "--format", "{{.Server.Version}}"),
+            "gitCommit": run("git", "-C", str(ROOT), "rev-parse", "HEAD"),
+            "gitDirty": bool(status),
+        },
+        "outputs": outputs,
+    }
+    (out / "provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
+    print(f"{out / 'provenance.json'}: {len(inputs)} inputs, {len(outputs)} outputs", file=sys.stderr)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "tar-manifest":
         tar_manifest(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 3 and sys.argv[1] == "record":
         record(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "record-linux":
+        record_linux(sys.argv[2])
     else:
         raise SystemExit(__doc__)

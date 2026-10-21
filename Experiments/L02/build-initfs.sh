@@ -28,7 +28,9 @@ docker run --rm -v "$VOLUME":/sources:ro -v "$WORK":/out "$BUILDER" bash -c '
   sha256sum vminitd/Makefile scripts/build-initfs.sh > /out/inputs.sha256
   curl -fsSL -o /tmp/sdk.tar.gz "'"$SDK_URL"'"
   swift sdk install /tmp/sdk.tar.gz --checksum "'"$SDK_SHA"'" > /out/sdk-install.log 2>&1
-  make -C vminitd LIBC=musl BUILD_CONFIGURATION=release > /out/vminitd-build.log 2>&1
+  # L05C: a fixed build time (vminitd embeds it), as the kernel recipe has. Two
+  # builds then differ only in .swift_modhash and the build ID (validate_r01a.py).
+  make -C vminitd LIBC=musl BUILD_CONFIGURATION=release BUILD_TIME=2026-01-01T00:00:00Z > /out/vminitd-build.log 2>&1
   ./scripts/build-initfs.sh --vminitd vminitd/bin/vminitd --vmexec vminitd/bin/vmexec --ext4 /out/initfs.ext4 > /out/initfs.log 2>&1
   cp vminitd/bin/vminitd vminitd/bin/vmexec /out/
   file /out/vminitd > /out/vminitd.file 2>/dev/null || true

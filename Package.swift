@@ -626,7 +626,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaReleaseTests",
-            dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaImage", "KoalaRelease", "KoalaRuntimeBundle",
+            dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaImage", "KoalaRelease", "KoalaRuntimeBundle", "KoalaSystem",
                            .product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport + [
                 // L05A: the test registry (KoalaTestSupport).
                 .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux])),

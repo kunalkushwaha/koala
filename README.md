@@ -61,7 +61,8 @@ build:
 | Readiness | `koala system check` says whether this host can run Koala: kernel 6.12+, Landlock, `/dev/kvm`, cgroup delegation, PSI, a systemd user session, storage mode and secret store, each failure with the command that fixes it |
 | Host events | The manager watches IPv4 routes (rtnetlink) and logind's sleep and wake. A VM's network view is current, and is suspended across sleep |
 | Releases (maintainers) | `koala-runtime` bundles, signs, verifies, publishes and pulls runtime releases on Linux. The signing key is an owner-only file. It pulls and checks the published macOS release from ghcr.io. A release made on Linux is a Linux release (device profile 2, Landlock and seccomp); each host refuses the other's bundles and says why |
-| Not yet | Runtime bundles and the runtime pull at install (L05, L06F3), VMs (L07) |
+| Runtime build | `scripts/build-runtime-linux.sh` builds the lean and full runtime for amd64 from pinned inputs, with provenance, licenses and a validator; two builds agree. The built kernel, init and roots boot on KVM in the L02 harnesses (Docker included) |
+| Not yet | Publishing the signed Linux runtime and pulling it at install (L05D, L06F3), VMs through Koala (L07) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a
 real KVM host.

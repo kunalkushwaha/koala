@@ -426,10 +426,21 @@ never runs a privileged step itself.
 
 ## Runtime bundles
 
-- **Build.** `build-runtime.sh` gains a Linux path. The same pinned Linux
-  6.18.5 source, built with containerization's `config-x86_64` plus the
-  full-profile options F08 required (`CONFIG_BRIDGE_NETFILTER` and the rest
-  of the F08 list), produces `vmlinuz-x86_64`.
+- **Build (L05C).** `scripts/build-runtime-linux.sh` builds the runtime on
+  x86_64 Linux, in R01A's layout, from L02's recipes:
+  - one kernel for both profiles: Linux 6.18.5 with containerization's
+    `config-x86_64` and Koala's fragment, pinned to its output digest;
+  - `vminitd` and `vmexec` built from containerization 0.47.0 (Apple
+    publishes the `vminit` image for arm64 only), with a fixed build time;
+  - the lean base: the Mac's pinned Alpine index, resolved to amd64;
+  - the full root from F08's context and the amd64 package lock;
+  - provenance, license inventories and the validator
+    (`validate_r01a.py check-linux`).
+
+  Two builds agree under R01A's rule. One difference is explained: Swift
+  writes per-module hashes (`.swift_modhash`) anew on each build, so
+  `vminitd` and `vmexec` are compared without that section and the build ID
+  derived from it.
 - **Bundle identities:**
   - `lean/x86_64-chv`
   - `full/x86_64-chv`

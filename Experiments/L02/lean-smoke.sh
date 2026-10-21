@@ -35,10 +35,15 @@ ROOTFS="$(find "$WORK/home" -name rootfs.ext4 | head -1)"
 cp --sparse=always "$ROOTFS" "$WORK/lean/rootfs.ext4"
 rm -rf "$WORK/lean/runtime"
 
-docker run --rm --device /dev/kvm -e L02B_DRAIN_ROUNDS="${L02B_DRAIN_ROUNDS:-5}" -v "$WORK":/work "$RUNNER" \
+# virtiofsd: L02C1's pinned build. Docker's seccomp profile blocks its namespace
+# sandbox, so it runs with --sandbox none here (virtiofsd-sandbox-probe.sh
+# records what the host itself allows).
+[ -x "$WORK/virtiofsd/virtiofsd" ] || { check "virtiofsd from build-virtiofsd.sh" no "run build-virtiofsd.sh first"; echo "RESULT $pass passed, $fail failed"; exit 1; }
+rm -rf "$WORK/lean/shares"
+docker run --rm --device /dev/kvm -e L02B_DRAIN_ROUNDS="${L02B_DRAIN_ROUNDS:-5}" -e CONTAINERIZATION_NO_VIRTIOFSD_SANDBOX=1 -v "$WORK":/work "$RUNNER" \
   setpriv --reuid 1000 --regid 1000 --groups "$KVM_GID" -- \
   /work/lean/LeanHarness --kernel /work/kernel/vmlinuz-x86_64 --initfs /work/initfs/initfs.ext4 \
-    --rootfs /work/lean/rootfs.ext4 --ch /work/bin/cloud-hypervisor --runtime-root /work/lean/runtime \
+    --rootfs /work/lean/rootfs.ext4 --ch /work/bin/cloud-hypervisor --virtiofsd /work/virtiofsd/virtiofsd --runtime-root /work/lean/runtime \
   2> "$WORK/lean/harness.stderr" | tee "$WORK/lean/harness.out"
 harness=${PIPESTATUS[0]}
 [ "$harness" -eq 0 ] && check "LeanHarness checks" ok || check "LeanHarness checks" no "exit $harness, see $WORK/lean/harness.stderr"

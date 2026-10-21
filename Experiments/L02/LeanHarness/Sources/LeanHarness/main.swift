@@ -2,7 +2,7 @@
 // way Koala's worker drives containerization on VZ. Prints one PASS/FAIL line
 // per check and a RESULT line. Feasibility only; not production code.
 //
-// Usage: LeanHarness --kernel PATH --initfs PATH --rootfs PATH --ch PATH --runtime-root DIR
+// Usage: LeanHarness --kernel PATH --initfs PATH --rootfs PATH --ch PATH --virtiofsd PATH --runtime-root DIR
 import CloudHypervisor
 import Containerization
 import ContainerizationExtras
@@ -25,7 +25,7 @@ func note(_ text: String) { print("  \(text)"); fflush(nil) }
 func argument(_ name: String) -> String {
     let values = CommandLine.arguments
     guard let index = values.firstIndex(of: name), index + 1 < values.count else {
-        print("usage: LeanHarness --kernel PATH --initfs PATH --rootfs PATH --ch PATH --runtime-root DIR")
+        print("usage: LeanHarness --kernel PATH --initfs PATH --rootfs PATH --ch PATH --virtiofsd PATH --runtime-root DIR")
         exit(2)
     }
     return values[index + 1]
@@ -98,7 +98,7 @@ func hypervisors(under root: String) -> [Int32] {
 // MARK: setup
 
 let kernelPath = argument("--kernel"), initfsPath = argument("--initfs"), rootfsPath = argument("--rootfs")
-let chPath = argument("--ch"), runtimeRoot = argument("--runtime-root")
+let chPath = argument("--ch"), runtimeRoot = argument("--runtime-root"), virtiofsdPath = argument("--virtiofsd")
 
 // A user-owned runtime root, never /run/containerization (L02A amendment 1).
 try FileManager.default.createDirectory(atPath: runtimeRoot, withIntermediateDirectories: true,
@@ -112,6 +112,7 @@ let manager = try CHVirtualMachineManager(
     kernel: Kernel(path: URL(fileURLWithPath: kernelPath), platform: .linuxAmd),
     initialFilesystem: .block(format: "ext4", source: initfsPath, destination: "/", options: ["ro"]),
     chBinary: URL(fileURLWithPath: chPath),
+    virtiofsdBinary: URL(fileURLWithPath: virtiofsdPath),
     runtimeRoot: URL(fileURLWithPath: runtimeRoot))
 
 func makeContainer(_ id: String) throws -> LinuxContainer {
@@ -329,6 +330,113 @@ if let vm = balloonManager.instance {
     check("the balloon inflates by 512 MiB and deflates again (host and guest agree)", false, "no Cloud Hypervisor instance")
 }
 try await ballooned.stop()
+
+// MARK: shares (L02C1)
+
+// Two host directories shared into one VM through containerization's
+// Mount.share: one read-only, one read-write. virtiofsd runs as this user.
+func lstatOf(_ path: String) -> stat? { var st = stat(); return lstat(path, &st) == 0 ? st : nil }
+func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+func virtiofsds(under root: String) -> [(pid: Int32, uid: String)] {
+    let entries = (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []
+    return entries.compactMap { Int32($0) }.compactMap { pid in
+        guard let line = try? Data(contentsOf: URL(fileURLWithPath: "/proc/\(pid)/cmdline")) else { return nil }
+        let words = line.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        guard words.first?.hasSuffix("virtiofsd") == true, words.contains(where: { $0.contains(root) }) else { return nil }
+        let status = (try? String(contentsOfFile: "/proc/\(pid)/status", encoding: .utf8)) ?? ""
+        let uid = status.split(separator: "\n").first { $0.hasPrefix("Uid:") }?.split(separator: "\t").dropFirst().first ?? "?"
+        return (pid, String(uid))
+    }
+}
+
+let sharesRoot = (runtimeRoot as NSString).deletingLastPathComponent + "/shares"
+try? FileManager.default.removeItem(atPath: sharesRoot)
+for dir in ["ro", "rw", "outside"] {
+    try FileManager.default.createDirectory(atPath: "\(sharesRoot)/\(dir)", withIntermediateDirectories: true)
+}
+let roBytes = Data((0..<1_048_576).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+try roBytes.write(to: URL(fileURLWithPath: "\(sharesRoot)/ro/data"))
+try Data("delete me\n".utf8).write(to: URL(fileURLWithPath: "\(sharesRoot)/rw/doomed"))
+try Data("not shared\n".utf8).write(to: URL(fileURLWithPath: "\(sharesRoot)/outside/secret-l02c1"))
+
+let shared = try LinuxContainer(
+    "l02c1-shares", rootfs: .block(format: "ext4", source: rootfsPath, destination: "/", options: []),
+    vmm: manager, vm: VMResources(cpus: 2, memoryInBytes: 1024.mib() + VMResources.guestMemoryOverhead)
+) { config in
+    config.process.arguments = ["/bin/sleep", "3600"]
+    config.process.workingDirectory = "/"
+    config.cpus = 2
+    config.memoryInBytes = 1024.mib()
+    config.mounts.append(.share(source: "\(sharesRoot)/ro", destination: "/mnt/ro", options: ["ro"]))
+    config.mounts.append(.share(source: "\(sharesRoot)/rw", destination: "/mnt/rw"))
+}
+try await shared.create()
+try await shared.start()
+let daemons = virtiofsds(under: runtimeRoot)
+note("virtiofsd while running: \(daemons.map { "pid \($0.pid) uid \($0.uid)" })")
+
+// 1. Read-only.
+let ro = try await run(shared, "ro", ["/bin/sh", "-c", """
+    echo sha=$(sha256sum /mnt/ro/data | cut -d' ' -f1)
+    echo create=$(sh -c 'echo x > /mnt/ro/new' 2>&1 | sed 's/.*: //')
+    echo append=$(sh -c 'echo x >> /mnt/ro/data' 2>&1 | sed 's/.*: //')
+    echo delete=$(rm /mnt/ro/data 2>&1 | sed 's/.*: //')
+    """])
+note("read-only share: \(ro.stdout.split(separator: "\n").joined(separator: ", "))")
+let roUnchanged = (try? Data(contentsOf: URL(fileURLWithPath: "\(sharesRoot)/ro/data"))) == roBytes
+    && !FileManager.default.fileExists(atPath: "\(sharesRoot)/ro/new")
+check("read-only share: the guest reads exact bytes and every write fails with EROFS; the host is unchanged",
+      ro.stdout.contains("sha=\(sha(roBytes))") && ro.stdout.components(separatedBy: "Read-only file system").count == 4 && roUnchanged,
+      ro.stdout + ro.stderr)
+
+// 2. Read-write.
+let rw = try await run(shared, "rw", ["/bin/sh", "-c",
+    "head -c 2097152 /dev/urandom > /mnt/rw/fromguest && sync && echo sha=$(sha256sum /mnt/rw/fromguest | cut -d' ' -f1); rm /mnt/rw/doomed && echo deleted"])
+let fromGuest = (try? Data(contentsOf: URL(fileURLWithPath: "\(sharesRoot)/rw/fromguest"))) ?? Data()
+let fromGuestOwner = lstatOf("\(sharesRoot)/rw/fromguest")?.st_uid
+note("read-write share: guest \(rw.stdout.split(separator: "\n").joined(separator: ", ")); host \(fromGuest.count) bytes, owner uid \(fromGuestOwner.map(String.init) ?? "none")")
+check("read-write share: guest writes reach the host intact, a guest delete removes the host file, files are owned by uid \(getuid())",
+      fromGuest.count == 2_097_152 && rw.stdout.contains("sha=\(sha(fromGuest))") && rw.stdout.contains("deleted")
+        && !FileManager.default.fileExists(atPath: "\(sharesRoot)/rw/doomed") && fromGuestOwner == getuid(),
+      rw.stdout + rw.stderr)
+
+// 3. Host changes after start are visible in the guest.
+let late = Data("written by the host after the VM started \(UUID())\n".utf8)
+try late.write(to: URL(fileURLWithPath: "\(sharesRoot)/rw/fromhost"))
+let seen = try await run(shared, "late", ["/bin/cat", "/mnt/rw/fromhost"])
+check("a file the host writes after start is readable in the guest", seen.stdout == String(decoding: late, as: UTF8.self), seen.stdout + seen.stderr)
+
+// 4. Adversarial: the guest's root gains no host privilege through the share.
+let attack = try await run(shared, "attack", ["/bin/sh", "-c", """
+    echo guest_uid=$(id -u)
+    touch /mnt/rw/own; chown 0:0 /mnt/rw/own 2>&1 | sed 's/.*: /chown_error=/'
+    echo own_owner_in_guest=$(stat -c %u /mnt/rw/own)
+    mknod /mnt/rw/mem c 1 1 2>&1 | sed 's/.*: /mknod_error=/'
+    touch /mnt/rw/suid; chmod 4755 /mnt/rw/suid 2>&1 | sed 's/.*: /chmod_error=/'
+    ln -s /etc/shadow /mnt/rw/link
+    echo link_reads_guest_file=$( [ "$(sha256sum < /mnt/rw/link)" = "$(sha256sum < /etc/shadow)" ] && echo yes || echo no)
+    echo outside_visible=$(find / -xdev -name secret-l02c1 2>/dev/null | wc -l)$(find /mnt -name secret-l02c1 2>/dev/null | wc -l)
+    """])
+note("guest attempts: \(attack.stdout.split(separator: "\n").joined(separator: ", "))")
+let own = lstatOf("\(sharesRoot)/rw/own"), mem = lstatOf("\(sharesRoot)/rw/mem")
+let suid = lstatOf("\(sharesRoot)/rw/suid"), link = lstatOf("\(sharesRoot)/rw/link")
+let linkTarget = (try? FileManager.default.destinationOfSymbolicLink(atPath: "\(sharesRoot)/rw/link")) ?? "none"
+let memType = mem.map { $0.st_mode & S_IFMT == S_IFCHR ? "char device" : String(format: "mode %o", $0.st_mode) } ?? "absent"
+note("host view: own uid \(own.map { String($0.st_uid) } ?? "absent"); mem \(memType); suid uid \(suid.map { String($0.st_uid) } ?? "absent") mode \(suid.map { String(format: "%o", $0.st_mode & 0o7777) } ?? "-"); link -> \(linkTarget)")
+check("the guest's root cannot make a root-owned file, a device node, a root setuid file or a host path through the share",
+      own != nil && own!.st_uid == getuid() && (mem == nil || mem!.st_mode & S_IFMT != S_IFCHR)
+        && suid != nil && suid!.st_uid == getuid() && link.map { $0.st_mode & S_IFMT == S_IFLNK } == true
+        && attack.stdout.contains("link_reads_guest_file=yes") && attack.stdout.contains("outside_visible=00"),
+      attack.stdout + attack.stderr)
+
+// 5. Lifecycle.
+try await shared.stop()
+try await Task.sleep(for: .milliseconds(500))
+let afterStop = virtiofsds(under: runtimeRoot)
+let leftoverShares = (try? FileManager.default.contentsOfDirectory(atPath: runtimeRoot)) ?? []
+check("one virtiofsd per share runs as uid \(getuid()); none is left after stop and the runtime root is empty",
+      daemons.count == 2 && daemons.allSatisfy { $0.uid == String(getuid()) } && afterStop.isEmpty && leftoverShares.isEmpty,
+      "running \(daemons), after \(afterStop), leftovers \(leftoverShares)")
 
 print("RESULT \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

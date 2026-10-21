@@ -6,7 +6,11 @@ import Testing
 /// any symlink (macOS's /var is /private/var) so paths compare as the kernel
 /// reports them.
 private func scratch() throws -> URL {
-    let base = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath()
+    // realpath, not resolvingSymlinksInPath(): Foundation drops a leading
+    // /private, but on macOS a descriptor reports /private/var/... (L01D).
+    let resolved = try #require(realpath(NSTemporaryDirectory(), nil))
+    defer { free(resolved) }
+    let base = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
     let directory = base.appendingPathComponent("koala-system-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     return directory
@@ -170,7 +174,9 @@ private func scratch() throws -> URL {
 
 /// A mostly empty 8 MiB file with data at its start and end.
 private func sparseSource(_ url: URL) throws -> [UInt8] {
-    let size = 8 * 1024 * 1024
+    // APFS keeps a file of 16 MiB or less fully allocated, holes or not
+    // (L01D, measured on macOS 26.4.1); 32 MiB leaves a margin.
+    let size = 32 * 1024 * 1024
     let head = Array("head".utf8), tail = Array("tail".utf8)
     let descriptor = LibC.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
     #expect(descriptor >= 0)
@@ -216,10 +222,13 @@ private func sparseSource(_ url: URL) throws -> [UInt8] {
     defer { try? FileManager.default.removeItem(at: directory) }
     let source = directory.appendingPathComponent("source")
     let expected = try sparseSource(source)
+    var status = stat()
+    // The source must have holes, or the copy's allocation proves nothing.
+    #expect(stat(source.path, &status) == 0)
+    #expect(Int64(status.st_blocks) * 512 < Int64(expected.count) / 2, "source allocated \(status.st_blocks * 512)")
     let copy = directory.appendingPathComponent("copy")
     #expect(sparseCopy(source.path, copy.path) == 0)
     #expect(try Data(contentsOf: copy) == Data(expected))
-    var status = stat()
     #expect(stat(copy.path, &status) == 0)
     #expect(Int64(status.st_size) == Int64(expected.count))
     #expect(Int64(status.st_blocks) * 512 < Int64(expected.count) / 2, "allocated \(status.st_blocks * 512)")
@@ -231,6 +240,8 @@ private func sparseSource(_ url: URL) throws -> [UInt8] {
     #expect(sparseCopy(input, output) == 0)
     LibC.close(input); LibC.close(output)
     #expect(try Data(contentsOf: outputURL) == Data(expected))
+    #expect(stat(outputURL.path, &status) == 0)
+    #expect(Int64(status.st_blocks) * 512 < Int64(expected.count) / 2, "allocated \(status.st_blocks * 512)")
 }
 
 #if !canImport(Darwin)

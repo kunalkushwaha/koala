@@ -369,7 +369,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
                 digest: rootDigest, url: root.url,
                 identity: DiskDescriptorIdentity(
                     device: root.identity.device, inode: root.identity.inode,
-                    sizeBytes: root.identity.sizeBytes)),
+                    sizeBytes: root.identity.sizeBytes, changeNanoseconds: root.identity.changeNanoseconds)),
             volumes: volumes)
     }
 }

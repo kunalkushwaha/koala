@@ -84,11 +84,17 @@ public struct WorkerFileIdentity: Codable, Equatable, Sendable {
     public let device: UInt64
     public let inode: UInt64
     public let sizeBytes: Int64
+    /// L07A: the inode change time where the host reuses inode numbers at
+    /// once (Linux; nil on Darwin, so its plans are unchanged), as
+    /// `RuntimeFileIdentity` has it (L01A). Every identity the resolver puts
+    /// in a plan carries it on Linux; the preflight compares it when present.
+    public let changeNanoseconds: Int64?
 
-    public init(device: UInt64, inode: UInt64, sizeBytes: Int64) {
+    public init(device: UInt64, inode: UInt64, sizeBytes: Int64, changeNanoseconds: Int64? = nil) {
         self.device = device
         self.inode = inode
         self.sizeBytes = sizeBytes
+        self.changeNanoseconds = changeNanoseconds
     }
 
     public static func capture(path: String) throws -> WorkerFileIdentity {
@@ -99,7 +105,7 @@ public struct WorkerFileIdentity: Codable, Equatable, Sendable {
         }
         return WorkerFileIdentity(
             device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-            sizeBytes: Int64(value.st_size))
+            sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value))
     }
 }
 

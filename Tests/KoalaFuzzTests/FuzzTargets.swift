@@ -49,7 +49,7 @@ enum FuzzTargets {
         "transfer-agent-framing": { try framing($0) },
         "transfer-receiver": { try receiver($0) },
         "transfer-path": { try path($0) },
-        "guest-result": { try ContainerizationVZBackend.parseGuestResult($0, observedAt: "2026-01-01T00:00:00Z") },
+        "guest-result": { try WorkerBackendChecks.parseGuestResult($0, observedAt: "2026-01-01T00:00:00Z") },
         "transfer-committed": { TransferAgentFraming.committedDigest($0) as Any },
         "execution-log-frame": { try logFrame($0) },
         "log-record": { LogRecordCodec.decode($0, at: 0) },

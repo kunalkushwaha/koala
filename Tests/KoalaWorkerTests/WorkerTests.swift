@@ -312,8 +312,7 @@ private actor AbsentBackend: VirtualMachineBackend {
 }
 #endif
 
-// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
-#if canImport(Virtualization)
+// L07A: the shared execution mapping, on both hosts.
 @Test func productionExecutionMappingIsStructuredBoundedAndSignalSafe() throws {
     let observed = "2027-01-01T00:00:01.000Z"
     let id = "11111111-1111-4111-8111-111111111111"
@@ -321,55 +320,53 @@ private actor AbsentBackend: VirtualMachineBackend {
         argv: ["/usr/bin/printf", "$(id)"],
         environment: ["Z": "last", "A": "first"], cwd: "/work",
         user: "1001:1002")
-    let lean = try ContainerizationVZBackend.executionConfiguration(
+    let lean = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .lean, spec: spec)
     #expect(lean.arguments == [
         "/usr/local/sbin/koala-exec-status", "run", id, "1001", "1002", "/work",
         "2", "2", "A=first", "Z=last", "/usr/bin/printf", "$(id)",
     ])
-    let full = try ContainerizationVZBackend.executionConfiguration(
+    let full = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .full, spec: spec)
     #expect(full.arguments.prefix(7) == [
         "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v4", "0", id,
     ])
     #expect(full.arguments.suffix(2) == ["/usr/bin/printf", "$(id)"])
-    let isolated = try ContainerizationVZBackend.executionConfiguration(
+    let isolated = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .lean, spec: spec,
         controlFilesystemMounted: true)
     #expect(isolated.arguments.first ==
         "/run/koala-control/usr/local/sbin/koala-exec-status")
-    #expect(try ContainerizationVZBackend.parseGuestResult(
+    #expect(try WorkerBackendChecks.parseGuestResult(
         Data("v1 exit 137\n".utf8), observedAt: observed) ==
         .exited(code: 137, observedAt: observed))
-    #expect(try ContainerizationVZBackend.parseGuestResult(
+    #expect(try WorkerBackendChecks.parseGuestResult(
         Data("v1 signal 9\n".utf8), observedAt: observed) ==
         .signaled(signal: 9, observedAt: observed))
-    #expect(try ContainerizationVZBackend.parseGuestResult(
+    #expect(try WorkerBackendChecks.parseGuestResult(
         Data("v1 start_failed 2\n".utf8), observedAt: observed) ==
         .startFailed(observedAt: observed, errno: 2))
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.parseGuestResult(
+        try WorkerBackendChecks.parseGuestResult(
             Data("v1 signal 137\n".utf8), observedAt: observed)
     }
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.parseGuestResult(
+        try WorkerBackendChecks.parseGuestResult(
             Data("v1 exit 0 trailing\n".utf8), observedAt: observed)
     }
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.executionConfiguration(
+        try WorkerBackendChecks.executionConfiguration(
             executionID: id, profile: .lean,
             spec: WorkerExecutionSpec(argv: ["/bin/true"], user: "root"))
     }
-    let terminal = try ContainerizationVZBackend.executionConfiguration(
+    let terminal = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .full,
         spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
     #expect(terminal.terminal && terminal.stderr == nil)
     #expect(terminal.arguments[5] == "1" && terminal.arguments[6] == id)
 }
-#endif
 
-// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
-#if canImport(Virtualization)
+// L07A: the shared launch-plan preflight, on both hosts.
 @Test func backendRejectsAliasedOrIncompleteControlFilesystemBeforeVZ() async throws {
     let root = try temporary("control-root")
     let directory = root.deletingLastPathComponent()
@@ -389,11 +386,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         controlFilesystemPath: root.path, controlFilesystemIdentity: rootIdentity,
         writableFilesystemPath: writable.path,
         writableFilesystemIdentity: try .capture(path: writable.path))
-    let pipe = Pipe()
-    await #expect(throws: WorkerError.self) {
-        try await ContainerizationVZBackend().boot(
-            plan: alias, serialOutput: pipe.fileHandleForWriting, network: nil)
-    }
+    #expect(throws: WorkerError.self) { try WorkerBackendChecks.validatePlanFiles(alias) }
 
     let incomplete = WorkerLaunchPlan(
         profile: .lean, runtimeDigest: alias.runtimeDigest,
@@ -404,15 +397,10 @@ private actor AbsentBackend: VirtualMachineBackend {
         controlFilesystemPath: root.path,
         writableFilesystemPath: writable.path,
         writableFilesystemIdentity: try .capture(path: writable.path))
-    await #expect(throws: WorkerError.self) {
-        try await ContainerizationVZBackend().boot(
-            plan: incomplete, serialOutput: pipe.fileHandleForWriting, network: nil)
-    }
+    #expect(throws: WorkerError.self) { try WorkerBackendChecks.validatePlanFiles(incomplete) }
 }
-#endif
 
-// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
-#if canImport(Virtualization)
+// L07A: the shared launch-plan preflight, on both hosts.
 @Test func backendRejectsFileIdentityReplacementBeforeVZConstruction() async throws {
     let kernel = try temporary("identity-kernel")
     let initial = kernel.deletingLastPathComponent().appendingPathComponent("identity-init")
@@ -432,19 +420,15 @@ private actor AbsentBackend: VirtualMachineBackend {
         writableFilesystemIdentity: try .capture(path: writable.path))
     try FileManager.default.removeItem(at: writable)
     try privateFile(writable, data: Data("identity".utf8))
-    let backend = ContainerizationVZBackend()
-    let pipe = Pipe()
     do {
-        try await backend.boot(
-            plan: plan, serialOutput: pipe.fileHandleForWriting, network: nil)
-        Issue.record("identity-replaced file reached VZ construction")
+        try WorkerBackendChecks.validatePlanFiles(plan)
+        Issue.record("identity-replaced file passed the preflight")
     } catch WorkerError.invalidPlan(let reason) {
         #expect(reason == "unsafe artifact")
     } catch {
         Issue.record("identity replacement returned the wrong error: \(error)")
     }
 }
-#endif
 
 @Test func volumeLaunchPlanVersionAndPreflightRejectReservedOverlapAndAliases() async throws {
     let directory = try temporary("volume-plan").deletingLastPathComponent()
@@ -484,9 +468,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         WorkerLaunchPlan.self, from: JSONEncoder().encode(versioned)) == versioned)
     #expect(plan().schemaVersion == 2 && plan().volumeFilesystems == nil)
 
-    // L01C1: the preflight below is the VZ backend's (macOS-only; Linux: L07).
-    #if canImport(Virtualization)
-    let pipe = Pipe()
+    // L07A: the shared preflight, on both hosts.
     for invalid in [
         try launch([volume(first, "/run/koala-control/cache")]),
         try launch([volume(first, "/data"), volume(second, "/data/cache")]),
@@ -495,31 +477,24 @@ private actor AbsentBackend: VirtualMachineBackend {
             destination: "/data", readOnly: false)]),
         try launch([volume(first, "/data"), volume(alias, "/cache")]),
     ] {
-        await #expect(throws: WorkerError.self) {
-            try await ContainerizationVZBackend().boot(
-                plan: invalid, serialOutput: pipe.fileHandleForWriting, network: nil)
-        }
+        #expect(throws: WorkerError.self) { try WorkerBackendChecks.validatePlanFiles(invalid) }
     }
-    #endif
 }
 
-// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
-#if canImport(Virtualization)
+// L07A: shared, on both hosts.
 @Test func volumeMountDestinationReachesRequestedWorkloadRoot() {
-    #expect(ContainerizationVZBackend.volumeMountDestination(
+    #expect(WorkerBackendChecks.volumeMountDestination(
         profile: .lean, destination: "/data") == "/data")
-    #expect(ContainerizationVZBackend.volumeMountDestination(
+    #expect(WorkerBackendChecks.volumeMountDestination(
         profile: .full, destination: "/data") == "/host/data")
 }
-#endif
 
-// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
-#if canImport(Virtualization)
+// L07A: shared, on both hosts.
 @Test func secretEnvironmentReachesTheHelperEnvironmentNeverArgv() throws {
     let id = "22222222-2222-4222-8222-222222222222"
     let spec = WorkerExecutionSpec(argv: ["/bin/true"], environment: ["A": "plain"])
     for profile in [WorkerProfile.lean, .full] {
-        let configuration = try ContainerizationVZBackend.executionConfiguration(
+        let configuration = try WorkerBackendChecks.executionConfiguration(
             executionID: id, profile: profile, spec: spec,
             secretEnvironment: [("API_KEY", "value-in-memory"), ("TOKEN", "second")])
         #expect(!configuration.arguments.joined(separator: " ").contains("value-in-memory"))
@@ -527,7 +502,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         #expect(configuration.environmentVariables.contains("API_KEY=value-in-memory"))
         #expect(configuration.environmentVariables.contains("KOALA_SECRET_VARIABLES=API_KEY,TOKEN"))
     }
-    let plain = try ContainerizationVZBackend.executionConfiguration(
+    let plain = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .lean, spec: spec)
     #expect(!plain.environmentVariables.contains { $0.hasPrefix("KOALA_SECRET_VARIABLES=") })
 }
@@ -536,7 +511,6 @@ private actor AbsentBackend: VirtualMachineBackend {
 // run that answered the manager's 500 ms status polls for about an hour
 // refused every later request, including stop. Nonces now carry their issue
 // time and are remembered only within the replay window.
-#endif
 
 private final class TestClock: @unchecked Sendable {
     private let lock = NSLock()

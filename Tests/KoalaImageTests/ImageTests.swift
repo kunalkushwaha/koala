@@ -403,3 +403,15 @@ private let basePasswd = "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000::/home/
     #expect(refusal.description == "registry access is not supported on this host yet")
 }
 #endif
+
+/// L01C5: a host with no credential store refuses as UNSUPPORTED_CAPABILITY.
+@Test func unavailableCredentialStoreRefusesAsUnsupported() {
+    let store = UnavailableRegistryCredentialStore()
+    let refusal = ImageError.unsupportedCapability("registry credential store")
+    #expect(throws: refusal) { _ = try store.load(id: "login") }
+    #expect(throws: refusal) { _ = try store.delete(id: "login") }
+    #expect(throws: refusal) {
+        try store.store(RegistryCredential(id: "login", registry: "r.test", username: "u", secret: Data("s".utf8)))
+    }
+    #expect(ImageControlRoutes.errorCode(refusal) == "UNSUPPORTED_CAPABILITY")
+}

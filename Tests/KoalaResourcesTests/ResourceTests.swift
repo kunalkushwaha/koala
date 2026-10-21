@@ -380,3 +380,12 @@ private func run(
     #expect(ResourceAdmissionController.cause(sample: sample(pressure: .critical), levels: (.critical, .low, .critical))
             == "macOS memory pressure is critical")
 }
+
+/// L01C5: a host with no resource sampler admits nothing and says why.
+@Test func unavailableSamplerRefusesEverySample() throws {
+    let directory = try root("unavailable-sampler")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    #expect(throws: ResourceAdmissionError.invalidSample("host resource sampling is not available on this host yet")) {
+        _ = try UnavailableResourceSampler().sample(root: directory, pressure: .normal)
+    }
+}

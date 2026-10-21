@@ -224,3 +224,17 @@ private func temporaryKeychain(_ label: String) throws -> TemporaryKeychain {
     #expect(!response.body.contains(canary))
     #expect(String(decoding: response.body, as: UTF8.self).contains("SECRET_STORE_UNAVAILABLE"))
 }
+
+/// L01C5: a host with no secret store refuses every call, and the API says so.
+@Test func unavailableStoreRefusesWithTheStoreUnavailableCode() async throws {
+    let store = UnavailableNamedSecretStore()
+    #expect(throws: NamedSecretError.unavailable) { try store.load(name: "token") }
+    #expect(throws: NamedSecretError.unavailable) { try store.metadata(name: "token") }
+    #expect(throws: NamedSecretError.unavailable) { try store.delete(name: "token") }
+    let router = APIRouter(routes: NamedSecretRoutes.make(service: NamedSecretService(store: store)))
+    let response = await router.route(APIRequest(
+        method: "POST", path: "/v1/secrets/token",
+        headers: ["content-type": "application/octet-stream"], body: Data("value".utf8)))
+    #expect(String(decoding: response.body, as: UTF8.self).contains("SECRET_STORE_UNAVAILABLE"))
+    #expect(!response.body.contains(Data("value".utf8)))
+}

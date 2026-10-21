@@ -1,5 +1,5 @@
 import Foundation
-import Darwin
+import KoalaSystem
 import KoalaAPI
 import KoalaBroker
 import KoalaNetwork

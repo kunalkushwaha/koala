@@ -35,3 +35,12 @@ import Testing
     }
 }
 #endif
+
+/// L01C5: with no route observer, the classification knows only the
+/// protected pool; the manager pairs it with an `uncertain` event.
+@Test func unobservedRoutesKnowOnlyTheProtectedPool() {
+    let value = HostRouteClassification.unobserved
+    #expect(value.prohibitedPrefixes.isEmpty && value.hostPrefixes.isEmpty && value.vpnInterfaces.isEmpty)
+    #expect(value.protectedPrefixes == ["192.168.127.0/24"])
+    #expect(HostRouteClassification.protectedPool == ["192.168.127.0/24"])
+}

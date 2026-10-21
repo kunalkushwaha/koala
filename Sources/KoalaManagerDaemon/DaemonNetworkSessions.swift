@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaConfiguration
 import KoalaCore
@@ -99,7 +99,7 @@ actor DaemonNetworkSessions: RunNetworkSessions {
             }
         }
         // The provider duplicates the helper end; this copy is ours to close.
-        defer { if let brokerChannel { Darwin.close(brokerChannel) } }
+        defer { if let brokerChannel { LibC.close(brokerChannel) } }
         let attachment: NetworkSessionAttachment
         do {
             attachment = try await table.open(

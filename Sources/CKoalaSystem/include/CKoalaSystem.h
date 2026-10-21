@@ -48,7 +48,6 @@ struct koala_confinement {
     int syscall_count;
     int deny_setuid_modes;
     int minimum_landlock_abi;
-    int own_process_info;        // 1: the child may read its own /proc/self (added in the child)
 };
 
 /// L04B1: the canary. A Koala filter answers `getcpu` with this errno, which
@@ -87,6 +86,10 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
 /// L04B1: an O_PATH | O_CLOEXEC descriptor for `path` (a Landlock rule's
 /// parent), or -1 with errno set.
 int koala_open_path(const char *path);
+
+/// L04B2: the name of the `index`th syscall in this architecture's table,
+/// or NULL past its end (for learning an allow-list under a permissive one).
+const char *koala_syscall_name(int index);
 
 /// L04B1: the number of the named syscall on this architecture, or -1.
 int koala_syscall_number(const char *name);

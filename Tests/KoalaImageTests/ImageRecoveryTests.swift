@@ -20,7 +20,9 @@ private func helper(_ root: URL, _ body: String) throws -> ExtractorClient {
     let executable = root.appendingPathComponent("helper-\(UUID().uuidString.lowercased())")
     try Data("#!/bin/bash\n\(body)\n".utf8).write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-    return ExtractorClient(executable: executable, workingDirectory: root.appendingPathComponent("channels"))
+    // Bash scripts stand in for the extractor: unconfined (L04B2).
+    return ExtractorClient(executable: executable, workingDirectory: root.appendingPathComponent("channels"),
+                           confined: false)
 }
 
 private let plan = ExtractionPlan(

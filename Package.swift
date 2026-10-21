@@ -583,7 +583,9 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaImageTests",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage", .product(name: "Crypto", package: "swift-crypto")],
+            // L04B2: the real extractor, for the confinement tests.
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage", "KoalaImageExtractor",
+                           .product(name: "Crypto", package: "swift-crypto")],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(

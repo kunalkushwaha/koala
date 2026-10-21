@@ -133,7 +133,7 @@ struct ConfinementTests {
         let home = NSHomeDirectory()
         let confinement = Confinement(
             paths: [(probe, .readExecute), ("/usr/lib/swift/linux", .readExecute)] + libraries,
-            tcpConnectPorts: [], syscalls: probeSyscalls, ownProcessInfo: true)
+            tcpConnectPorts: [], syscalls: probeSyscalls, procfsRead: true)
         let confined = run(probe, [home], confinement)
         #expect(confined.started == 0 && confined.status == 0 && confined.out == "confined\n", "\(confined)")
 

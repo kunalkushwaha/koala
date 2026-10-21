@@ -5,9 +5,20 @@ import KoalaCore
 public struct ExtractorClient: Sendable {
     public let executable: URL
     public let workingDirectory: URL
+    /// L04B2: on Linux the extractor starts confined (ExtractorConfinement).
+    /// Tests that stand a script in for the extractor turn it off; the real
+    /// extractor refuses to run unconfined either way.
+    let confined: Bool
+    /// L04B2: a syscall list replacing the learned one (learning only).
+    let syscalls: [String]?
 
     public init(executable: URL, workingDirectory: URL) {
+        self.init(executable: executable, workingDirectory: workingDirectory, confined: true, syscalls: nil)
+    }
+
+    @_spi(Testing) public init(executable: URL, workingDirectory: URL, confined: Bool, syscalls: [String]? = nil) {
         self.executable = executable; self.workingDirectory = workingDirectory
+        self.confined = confined; self.syscalls = syscalls
     }
 
     public func run(
@@ -15,6 +26,7 @@ public struct ExtractorClient: Sendable {
         inspectOnly: Bool = false
     ) async throws -> ExtractionReport {
         let executable = executable, workingDirectory = workingDirectory
+        let confined = confined, syscalls = syscalls
         let worker = Task.detached(priority: .utility) {
             try FileManager.default.createDirectory(
                 at: workingDirectory, withIntermediateDirectories: true,
@@ -34,7 +46,9 @@ public struct ExtractorClient: Sendable {
                 executable: executable,
                 arguments: [inspectOnly ? "inspect" : "run", String(planFile), String(resultFile)],
                 descriptors: descriptors + [planFile, resultFile],
-                stdout: null, stderr: null, timeoutSeconds: plan.limits.timeoutSeconds)
+                stdout: null, stderr: null, timeoutSeconds: plan.limits.timeoutSeconds,
+                confined: confined, syscalls: syscalls,
+                output: plan.outputDescriptor >= 0 ? descriptorPath(plan.outputDescriptor) : nil)
             guard lseek(resultFile, 0, SEEK_SET) >= 0 else {
                 throw ImageError.filesystem("rewind extraction result")
             }
@@ -79,7 +93,8 @@ public struct ExtractorClient: Sendable {
 
     private static func spawn(
         executable: URL, arguments: [String],
-        descriptors: [Int32], stdout: Int32, stderr: Int32, timeoutSeconds: Int
+        descriptors: [Int32], stdout: Int32, stderr: Int32, timeoutSeconds: Int,
+        confined: Bool = true, syscalls: [String]? = nil, output: String? = nil
     ) throws -> Int32 {
 #if canImport(Darwin)
         var actions: posix_spawn_file_actions_t? = nil
@@ -123,9 +138,23 @@ public struct ExtractorClient: Sendable {
 #else
         // L01B2: the same descriptor policy as POSIX_SPAWN_CLOEXEC_DEFAULT
         // plus addinherit_np: only the listed descriptors and 1, 2.
-        let spawned = spawnInheritingOnly(
-            executable.path, argv, environment, inherit: Array(Set(descriptors)),
-            stdout: stdout, stderr: stderr, pid: &pid)
+        let inherited = Array(Set(descriptors))
+        let spawned: Int32
+        if confined {
+            // L04B2: started confined, or not at all.
+            let map = [(source: stdout, target: Int32(1)), (source: stderr, target: Int32(2))]
+                + inherited.map { (source: $0, target: $0) }
+            let profile = syscalls.map { ExtractorConfinement.profile(executable: executable.path, output: output, syscalls: $0) }
+                ?? ExtractorConfinement.profile(executable: executable.path, output: output)
+            spawned = spawnConfined(executable.path, argv, environment, map: map, confinement: profile, pid: &pid)
+            if spawned == ENOSYS {
+                throw ImageError.filesystem("spawn extractor: this kernel cannot confine it (Landlock ABI 6, kernel 6.12+, is required)")
+            }
+        } else {
+            spawned = spawnInheritingOnly(
+                executable.path, argv, environment, inherit: inherited,
+                stdout: stdout, stderr: stderr, pid: &pid)
+        }
 #endif
         guard spawned == 0 else { throw ImageError.filesystem("spawn extractor") }
         FaultPoints.hit("image.extracting")

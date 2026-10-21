@@ -159,11 +159,7 @@ static int close_all_except(const int *keep, int count) {
 struct prepared_confinement {
     int ruleset;                       // Landlock ruleset (O_CLOEXEC), kept across close_range
     struct sock_fprog program;         // seccomp allow-list
-    int own_process_info;              // the child adds a read rule for its own /proc/self
 };
-
-// Landlock's path rule (defined here: the build image's headers predate ABI 6).
-struct koala_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __attribute__((packed));
 
 static int spawn_mapped(const char *path, char *const argv[], char *const envp[],
                         const int *sources, const int *targets, int count,
@@ -260,17 +256,6 @@ static int spawn_mapped(const char *path, char *const argv[], char *const envp[]
         }
         // L04B1: confinement is the last step before execve: no_new_privs,
         // the Landlock domain, then the seccomp filter (which allows execve).
-        if (failure == 0 && confine != NULL && confine->own_process_info) {
-            // /proc/self is this child's only here, not in the parent.
-            int self = open("/proc/self", O_PATH | O_CLOEXEC);
-            struct koala_path_beneath rule = {KOALA_LANDLOCK_READ_FILE | KOALA_LANDLOCK_READ_DIR, self};
-            if (self < 0 || syscall(SYS_landlock_add_rule, ruleset, 1, &rule, 0) != 0) {
-                failure = errno;
-            }
-            if (self >= 0) {
-                close(self);
-            }
-        }
         if (failure == 0 && confine != NULL) {
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
                 syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
@@ -324,6 +309,17 @@ int koala_spawn_mapped(const char *path, char *const argv[], char *const envp[],
 #define KOALA_AUDIT_ARCH AUDIT_ARCH_X86_64
 #endif
 
+const char *koala_syscall_name(int index) {
+#if defined(__x86_64__)
+    if (index >= 0 && (size_t)index < sizeof koala_syscalls_x86_64 / sizeof koala_syscalls_x86_64[0]) {
+        return koala_syscalls_x86_64[index].name;
+    }
+#else
+    (void)index;
+#endif
+    return NULL;
+}
+
 int koala_syscall_number(const char *name) {
 #if defined(__x86_64__)
     for (size_t index = 0; index < sizeof koala_syscalls_x86_64 / sizeof koala_syscalls_x86_64[0]; index++) {
@@ -369,6 +365,7 @@ int koala_confinement_self(int *no_new_privs, int *seccomp_mode) {
 
 // Landlock's ABI structures (defined here: the build image's headers predate ABI 6).
 struct koala_ruleset_attr { uint64_t handled_access_fs, handled_access_net, scoped; };
+struct koala_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __attribute__((packed));
 struct koala_net_port { uint64_t allowed_access; uint64_t port; };
 #define KOALA_FS_ALL ((1ULL << 16) - 1)
 #define KOALA_FS_FILE_RIGHTS (KOALA_LANDLOCK_EXECUTE | KOALA_LANDLOCK_WRITE_FILE | KOALA_LANDLOCK_READ_FILE | \
@@ -477,7 +474,7 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
         failure = build_filter(c, filter, &length);
     }
     if (failure == 0) {
-        struct prepared_confinement prepared = {ruleset, {(unsigned short)length, filter}, c->own_process_info};
+        struct prepared_confinement prepared = {ruleset, {(unsigned short)length, filter}};
         failure = spawn_mapped(path, argv, envp, sources, targets, count, &prepared, pid);
     }
     pthread_mutex_unlock(&filter_lock);

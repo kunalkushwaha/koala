@@ -56,8 +56,12 @@ struct CLIManagerControl: ManagerControl {
     }
 
     /// `launchctl print` shows `state = not running` and a non-zero
-    /// `last exit code` for a manager that ran and exited.
+    /// `last exit code` for a manager that ran and exited. (L06F2: on Linux,
+    /// systemd reports the unit `failed`.)
     static func exited() -> Bool {
+        #if os(Linux)
+        return KoalaServiceController().exitedWithFailure()
+        #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["print", "gui/\(getuid())/\(InstallLayout.label)"]
@@ -72,6 +76,7 @@ struct CLIManagerControl: ManagerControl {
             if parts.count == 2, parts[0] == "last exit code", let code = Int(parts[1]), code != 0 { return true }
         }
         return false
+        #endif
     }
 }
 

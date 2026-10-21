@@ -398,7 +398,7 @@ and NIOSSL.
 | --- | --- | --- |
 | Data | `~/Library/Application Support/Koala/` | `$XDG_DATA_HOME/koala/` (default `~/.local/share/koala/`) |
 | Runtime sockets | `~/.koala/run` | `$XDG_RUNTIME_DIR/koala/` |
-| Service | `~/Library/LaunchAgents/dev.koala.manager.plist`, `launchctl bootstrap gui/<uid>` | `~/.config/systemd/user/koala-manager.service`, `systemctl --user enable --now` |
+| Service | `~/Library/LaunchAgents/dev.koala.manager.plist`, `launchctl bootstrap gui/<uid>` | `~/.config/systemd/user/koala-manager.service` (L06F2), loaded with `systemctl --user daemon-reload` and started on demand (`systemctl --user start`), like the launchd job: no restart, `KillMode=process` so workers outlive the manager, `Delegate=yes` for per-VM cgroups |
 | Preflight | arm64, macOS 26 | Host baseline (D3: kernel 6.12+, Landlock ABI 6+), read and write access to `/dev/kvm`, cgroup v2 delegation, and the chosen network option's requirements |
 | Past logout | Out of scope for v0.1 | Out of scope; `loginctl enable-linger` is documented, not enabled by Koala |
 | Distribution | Homebrew tap, darwin-arm64 tarball | Tarball first (`linux-amd64`), then `.deb`; includes pinned `cloud-hypervisor` and `virtiofsd` (D6) |

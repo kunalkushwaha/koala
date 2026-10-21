@@ -62,6 +62,9 @@ public enum HostReadiness {
     }
 
     public static let minimumKernel = (major: 6, minor: 12)
+    /// The `secrets` check's detail when the session has a Secret Service;
+    /// the installer then chooses that store (L06F2).
+    public static let secretServiceDetail = "the session's Secret Service (keyring)"
     public static let minimumLandlockABI: Int32 = 6
 
     public static func checks(_ host: Host = Host()) -> [ReadinessCheck] {
@@ -174,7 +177,7 @@ public enum HostReadiness {
 
     static func secrets(_ host: Host) -> ReadinessCheck {
         switch host.secretService() {
-        case 1: return ReadinessCheck("secrets", .info, "the session's Secret Service (keyring)")
+        case 1: return ReadinessCheck("secrets", .info, secretServiceDetail)
         case 0: return ReadinessCheck("secrets", .info, "encrypted files (no Secret Service in the session)")
         default: return ReadinessCheck("secrets", .info, "encrypted files (no session bus)")
         }

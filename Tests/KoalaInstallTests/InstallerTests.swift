@@ -41,6 +41,7 @@ private func makePayload(_ root: URL, version: String, reference: String = "regi
                                    "runtime": ["reference": reference],
                                    "trust": ["test-key": Data(repeating: 7, count: 32).base64EncodedString()]]
     let url = prefix.appendingPathComponent(InstallPayload.manifestPath)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys).write(to: url)
     return try InstallPayload.load(prefix: prefix)
 }
@@ -94,6 +95,8 @@ private final class FakeTools: InstallTools, @unchecked Sendable {
         }
         calls.append("launchctl \(arguments[0])"); return (0, "")
     }
+
+    func systemctl(_ arguments: [String]) -> (status: Int32, output: String) { (127, "not on macOS") }
 
     func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws {
         pulls += 1; calls.append("pull \(pinnedLeafSHA256 ?? "-")")
@@ -413,21 +416,3 @@ private struct Fixture {
 }
 #endif
 
-#if !canImport(Darwin)
-/// L01C3: on Linux, install and uninstall refuse with one line before touching
-/// anything (the systemd installer is L06).
-@Test func linuxInstallAndUninstallRefuseAndChangeNothing() async throws {
-    let fixture = try Fixture("linux-refusal")
-    let payload = try makePayload(fixture.root, version: "1.0.0")
-    let before = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted()
-    let refusal = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet; koala system check shows what this host needs")
-    await #expect(throws: refusal) {
-        _ = try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
-    }
-    await #expect(throws: refusal) {
-        _ = try await fixture.installer.uninstall(stopVMs: true, purge: true, confirmed: true)
-    }
-    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted() == before)
-    #expect(fixture.tools.calls.isEmpty && fixture.tools.pulls == 0, "no host tool was run")
-}
-#endif

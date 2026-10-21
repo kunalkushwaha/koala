@@ -207,6 +207,8 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 // L06F1: the session bus (Secret Service) for readiness checks.
                 .target(name: "CKoalaSystem", condition: .when(platforms: [.linux])),
+                // L06F2: a purge clears Koala's keyring items.
+                .target(name: "CKoalaSecretService", condition: .when(platforms: [.linux])),
             ],
             linkerSettings: [.linkedFramework("Security")]
         ),

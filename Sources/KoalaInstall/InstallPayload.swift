@@ -100,12 +100,21 @@ public struct InstallPayload: Sendable {
     /// listed (and therefore hash-verified).
     public static let brokerApp = "libexec/koala/KoalaBroker.app"
     public static let brokerEntitlements = "share/koala/entitlements/koala-broker.entitlements"
+    #if os(Linux)
+    /// L06F2: the Linux payload: plain executables (no app bundles, no
+    /// entitlements; integrity is `install.json`'s SHA-256s).
+    public static let linuxNetworkHelper = "libexec/koala/koala-net"
+    public static let linuxExtractor = "libexec/koala/koala-image-extractor"
+    public static let linuxBroker = "libexec/koala/koala-broker"
+    public static let requiredFiles = ["bin/koala", "bin/koala-transfer", manager, linuxNetworkHelper, linuxExtractor, "LICENSE"]
+    #else
     public static let requiredFiles = [
         "bin/koala", "bin/koala-transfer", manager,
         networkHelper + "/Contents/Info.plist", networkHelper + "/Contents/MacOS/koala-net",
         extractorApp + "/Contents/Info.plist", extractorApp + "/Contents/MacOS/koala-image-extractor",
         workerEntitlements, extractorEntitlements, networkEntitlements, "LICENSE",
     ]
+    #endif
 
     public let prefix: URL
     public let manifest: InstallManifest
@@ -132,9 +141,13 @@ public struct InstallPayload: Sendable {
     public func url(_ relative: String) -> URL { prefix.appendingPathComponent(relative) }
 
     public var hasBroker: Bool {
-        manifest.files[Self.brokerApp + "/Contents/MacOS/koala-broker"] != nil
+        #if os(Linux)
+        return manifest.files[Self.linuxBroker] != nil
+        #else
+        return manifest.files[Self.brokerApp + "/Contents/MacOS/koala-broker"] != nil
             && manifest.files[Self.brokerApp + "/Contents/Info.plist"] != nil
             && manifest.files[Self.brokerEntitlements] != nil
+        #endif
     }
 
     /// Every listed file is a regular file reached without symlinks, and

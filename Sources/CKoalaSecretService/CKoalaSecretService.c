@@ -222,6 +222,20 @@ int koala_ss_clear(const char *ns, const char *name, char *reason, size_t reason
     return result;
 }
 
+int koala_ss_clear_namespace(const char *ns, char *reason, size_t reason_size) {
+    READY(reason, reason_size)
+    pthread_mutex_lock(&lock);
+    GHashTable *table = api.hash_new(api.str_hash, api.str_equal);
+    api.hash_insert(table, (gpointer)"koala-namespace", (gpointer)ns);
+    GError *error = NULL;
+    gboolean removed = api.clear(&schema, table, NULL, &error);  // every item matching the namespace
+    api.hash_unref(table);
+    int result = error ? KOALA_SS_FAILED : (removed ? KOALA_SS_FOUND : KOALA_SS_NOT_FOUND);
+    if (error) say_error(reason, reason_size, error, "clear failed");
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
 void koala_ss_free(uint8_t *value, size_t length) {
     if (!value) return;
     volatile uint8_t *bytes = value;
@@ -245,6 +259,9 @@ int koala_ss_lookup(const char *ns, const char *name, uint8_t **value, size_t *l
 }
 int koala_ss_clear(const char *ns, const char *name, char *reason, size_t reason_size) {
     (void)ns; (void)name; return unavailable(reason, reason_size);
+}
+int koala_ss_clear_namespace(const char *ns, char *reason, size_t reason_size) {
+    (void)ns; return unavailable(reason, reason_size);
 }
 void koala_ss_free(uint8_t *value, size_t length) { (void)length; free(value); }
 #endif

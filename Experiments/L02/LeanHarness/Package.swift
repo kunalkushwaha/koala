@@ -22,5 +22,13 @@ let package = Package(
                 .product(name: "ContainerizationExtras", package: "containerization"),
                 .product(name: "Crypto", package: "swift-crypto"),
             ]),
+        // L02C3: the full (Docker) profile, as F08 drives it on VZ.
+        .executableTarget(
+            name: "FullHarness",
+            dependencies: [
+                .product(name: "CloudHypervisor", package: "containerization"),
+                .product(name: "Containerization", package: "containerization"),
+                .product(name: "ContainerizationExtras", package: "containerization"),
+            ]),
     ]
 )

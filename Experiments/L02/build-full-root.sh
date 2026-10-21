@@ -3,7 +3,7 @@
 # the way scripts/prepare-f08.sh builds it for arm64 on macOS: F08's Guest
 # context with the amd64 package lock (runtime-packages-amd64.lock), every
 # .deb fetched and verified by SHA-256, the vminitd and vmexec of L02A's
-# x86_64 initfs, `docker build`, `docker export`, then the same
+# x86_64 initfs (debugfs), `docker build`, `docker export`, then the same
 # ContainerizationEXT4 packing as F08 (RootPack). Prints one PASS/FAIL line per
 # check and a RESULT line.
 #
@@ -45,8 +45,20 @@ rm -rf "$CONTEXT"; mkdir -p "$CONTEXT"
 cp "$GUEST/runtime-packages-amd64.lock" "$CONTEXT/runtime-packages.lock"
 python3 -I "$ROOT/scripts/runtime_packages.py" fetch --arch amd64 "$CONTEXT/debs" \
   && check "every locked amd64 .deb fetched and SHA-256 verified" ok || { check "fetch amd64 debs" no; finish; }
-rootpack extract-agent /initfs/initfs.ext4 /out/context \
-  && check "vminitd and vmexec extracted from L02A's x86_64 initfs" ok || { check "extract agent" no; finish; }
+# debugfs, not EXT4Reader.readFile: containerization 0.47.0's reader drops the
+# holes of sparse files (its extent list has no logical block numbers), and
+# upstream's initfs stores vminitd and vmexec sparse (L02C3 finding). Each copy
+# must equal L02A's built binary.
+docker run --rm -v "$WORK/initfs":/initfs:ro -v "$CONTEXT":/out "$RUNNER" sh -c '
+  debugfs -R "dump -p /sbin/vminitd /out/vminitd" /initfs/initfs.ext4 2>/dev/null
+  debugfs -R "dump -p /sbin/vmexec /out/vmexec" /initfs/initfs.ext4 2>/dev/null
+  chown 1000:1000 /out/vminitd /out/vmexec; chmod 0755 /out/vminitd /out/vmexec' \
+  && check "vminitd and vmexec extracted from L02A's x86_64 initfs (debugfs)" ok || { check "extract agent" no; finish; }
+for binary in vminitd vmexec; do
+  [ "$(sha256sum < "$CONTEXT/$binary")" = "$(sha256sum < "$WORK/initfs/$binary")" ] \
+    && check "$binary equals L02A's build (sha256 $(sha256sum < "$CONTEXT/$binary" | cut -c1-12)…)" ok \
+    || check "$binary equals L02A's build" no "$(stat -c %s "$CONTEXT/$binary") vs $(stat -c %s "$WORK/initfs/$binary") bytes"
+done
 for binary in vminitd vmexec; do
   machine="$(od -An -tx2 -j18 -N2 "$CONTEXT/$binary" | tr -d ' ')"
   [ "$machine" = 003e ] && check "$binary is x86-64 (ELF machine 0x3e)" ok || check "$binary architecture" no "ELF machine 0x$machine"

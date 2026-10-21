@@ -54,9 +54,10 @@ build:
 | Images | `koala image pull` from registries, through the system trust store or a pinned certificate. Still fixed to `linux/arm64` images (L06G) |
 | Secrets | `koala secret` and `koala registry login`: the desktop keyring (Secret Service) where there is one, otherwise AES-GCM-encrypted owner-only files with a separate key |
 | Broker credentials | `koala credential`: the broker's own encrypted files; the broker never uses D-Bus |
-| Sandboxes | The image extractor, `koala-net` and the broker run under Landlock and seccomp, and refuse to start unconfined. The broker may connect only to the TCP ports its policies name |
+| Broker requests | The broker relays a VM's request to its upstream with the credential injected: TLS through the system trust store or a policy's pin, streaming responses, the echo guard and every limit, and GitHub App token minting. Its sandbox allows only the TCP ports its policies name |
+| Sandboxes | The image extractor, `koala-net` and the broker run under Landlock and seccomp, and refuse to start unconfined |
 | Resources | Admission uses `/proc/meminfo` capped by the cgroup's memory limit, PSI memory pressure and disk space |
-| Not yet | The broker's upstream requests (L06D3b), install and the systemd service (L06F), runtime bundles (L05), VMs (L07) |
+| Not yet | Install and the systemd service (L06F), route and sleep events (L06E), runtime bundles (L05), VMs (L07) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a
 real KVM host.

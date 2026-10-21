@@ -1,11 +1,11 @@
 // L04B4 (ADR 0006): koala-broker's confinement on Linux. It is started
 // confined (spawnConfined) and checks that itself before it serves its
 // control socket. It works on its descriptors (the control socket, the audit
-// log, its stderr); policies arrive over the control socket. On Linux it makes
-// no upstream requests yet (501 unsupported_host until L06D3b), so it gets no
-// TCP and no files beyond its binary, the libraries it links, /proc (Swift
-// needs it) and, when configured, its own credential store (L06D3a). L06D3b
-// adds TCP and the TLS trust store with the upstream path. macOS confines it with the App Sandbox
+// log, its stderr); policies arrive over the control socket. It gets its
+// binary, the libraries it links, /proc (Swift needs it), its own credential
+// store when configured (L06D3a), TCP only to its policies' ports (L06D3c),
+// and with those ports, name resolution and the TLS trust store, read-only
+// (L06D3b). macOS confines it with the App Sandbox
 // (Configuration/koala-broker.entitlements).
 #if os(Linux)
 import Foundation
@@ -17,16 +17,20 @@ enum BrokerProfile {
     static let syscalls: [String] = [
         "access",
         "arch_prctl",
+        "bind",
         "brk",
         "clock_nanosleep",
         "clone",
         "clone3",
         "close",
+        "connect",
         "dup",
+        "epoll_create",
         "epoll_create1",
         "epoll_ctl",
         "epoll_wait",
         "eventfd2",
+        "exit",
         "exit_group",
         "fchmod",
         "fcntl",
@@ -35,9 +39,14 @@ enum BrokerProfile {
         "futex",
         "getdents64",
         "geteuid",
+        "getpeername",
+        "getpid",
         "getrandom",
+        "getsockname",
+        "getsockopt",
         "gettid",
         "ioctl",
+        "lseek",
         "madvise",
         "mkdirat",
         "mmap",
@@ -45,22 +54,31 @@ enum BrokerProfile {
         "munmap",
         "newfstatat",
         "openat",
+        "poll",
         "prctl",
         "pread64",
         "prlimit64",
         "read",
         "readlink",
         "readlinkat",
+        "recvfrom",
         "recvmsg",
         "renameat",
         "rseq",
         "rt_sigaction",
         "rt_sigprocmask",
         "sched_getaffinity",
+        "sendmmsg",
+        "sendmsg",
         "sendto",
         "set_robust_list",
         "set_tid_address",
+        "setpriority",
+        "setsockopt",
+        "shutdown",
         "sigaltstack",
+        "socket",
+        "statfs",
         "timerfd_create",
         "timerfd_settime",
         "unlinkat",
@@ -75,8 +93,28 @@ enum BrokerProfile {
                         tcpPorts: [UInt16] = [], syscalls: [String] = syscalls) -> Confinement {
         let store: [(path: String, access: Confinement.Access)] =
             credentials.map { [($0.root, .readWrite), ($0.keyDirectory, .readWrite)] } ?? []
-        return Confinement(paths: [(helper, .readExecute)] + programLoadingPaths() + store,
+        let upstream = tcpPorts.isEmpty ? [] : upstreamPaths().map { (path: $0, access: Confinement.Access.read) }
+        return Confinement(paths: [(helper, .readExecute)] + programLoadingPaths() + store + upstream,
                            tcpConnectPorts: tcpPorts, syscalls: syscalls, procfsRead: true)
+    }
+
+    /// L06D3b: what an upstream request reads: name resolution (glibc's
+    /// files, and where resolv.conf points under systemd-resolved) and the
+    /// TLS trust store. Read-only, and only those that exist (Landlock needs
+    /// an existing path), each with its symlink target.
+    static let upstreamFiles = [
+        "/etc/hosts", "/etc/nsswitch.conf", "/etc/resolv.conf", "/etc/host.conf", "/etc/gai.conf",
+        "/etc/ssl/certs", "/usr/share/ca-certificates", "/etc/pki/tls/certs",
+    ]
+
+    static func upstreamPaths() -> [String] {
+        var paths: [String] = []
+        for path in upstreamFiles where FileManager.default.fileExists(atPath: path) {
+            paths.append(path)
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            if resolved != path, FileManager.default.fileExists(atPath: resolved) { paths.append(resolved) }
+        }
+        return paths
     }
 }
 #endif

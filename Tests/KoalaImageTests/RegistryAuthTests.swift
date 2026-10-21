@@ -4,6 +4,9 @@
 // the client pinned to its certificate. The tests are the same on both.
 import Foundation
 import Testing
+#if !canImport(Darwin)
+import KoalaTestSupport
+#endif
 @_spi(Testing) @testable import KoalaImage
 
 #if canImport(Darwin)

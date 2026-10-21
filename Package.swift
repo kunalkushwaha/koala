@@ -210,6 +210,21 @@ let package = Package(
         ),
         // L06D1: the encrypted owner-only secret files (Linux's store without
         // a Secret Service); shared by secrets, registry logins and the broker.
+        // L06D3b: Linux's HTTP client parts (TLS trust and pinning, a blocking
+        // exchange), shared by the registry transport and the broker's relay.
+        .target(
+            name: "KoalaHTTPClient",
+            dependencies: [.product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport
+        ),
+        // L06C, L06D3b: a real HTTP(S) server for the Linux HTTP clients' tests.
+        // Test support only; no product depends on it.
+        .target(
+            name: "KoalaTestSupport",
+            dependencies: [.product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport + [
+                .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.linux])),
+                .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.linux])),
+            ]
+        ),
         // L06D2: the Secret Service through libsecret, loaded at run time.
         .target(name: "CKoalaSecretService", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
         .target(
@@ -230,7 +245,8 @@ let package = Package(
                 .product(name: "ContainerizationArchive", package: "containerization"),
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
-            ] + linuxZlib + linuxRegistryTransport,
+            ] + linuxZlib + linuxRegistryTransport
+                + [.target(name: "KoalaHTTPClient", condition: .when(platforms: [.linux]))],
             linkerSettings: [.linkedFramework("Security"), .linkedLibrary("z")]
         ),
         .target(
@@ -387,6 +403,8 @@ let package = Package(
                 .product(name: "_CryptoExtras", package: "swift-crypto", condition: .when(platforms: [.linux])),
                 // L06D3a: the broker's own encrypted credential files on Linux.
                 .target(name: "KoalaSecretFiles", condition: .when(platforms: [.linux])),
+                // L06D3b: the upstream relay and GitHub App minting on Linux.
+                .target(name: "KoalaHTTPClient", condition: .when(platforms: [.linux])),
             ],
             linkerSettings: [.linkedFramework("Security")]
         ),
@@ -400,6 +418,9 @@ let package = Package(
                 "KoalaBroker", "KoalaConfiguration", "KoalaSystem",
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "_CryptoExtras", package: "swift-crypto", condition: .when(platforms: [.linux])),
+                // L06D3b: a real upstream for the relay's Linux tests.
+                .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux])),
+                .target(name: "KoalaHTTPClient", condition: .when(platforms: [.linux])),
             ]
         ),
         .executableTarget(
@@ -610,9 +631,8 @@ let package = Package(
             // L04B2: the real extractor, for the confinement tests.
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage", "KoalaImageExtractor",
                            .product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport + [
-                // L06C: the test registry's self-signed certificate.
-                .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.linux])),
-                .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.linux])),
+                // L06C: the test registry (KoalaTestSupport).
+                .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux])),
             ],
             linkerSettings: [.linkedFramework("Security")]
         ),
@@ -623,7 +643,9 @@ let package = Package(
         .testTarget(
             name: "KoalaNetworkTests",
             // L04B4: the real broker, for its confinement tests.
-            dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSystem", "KoalaBrokerDaemon"]
+            dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSystem", "KoalaBrokerDaemon", "KoalaBroker",
+                           // L06D3b: a real upstream for the confined broker's relay.
+                           .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux]))]
         ),
         .testTarget(
             name: "KoalaWorkerTests",
@@ -716,6 +738,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaManagerDaemon", "koala-manager",
     // L06D1, L06D2
     "KoalaSecretFiles", "CKoalaSecretService",
+    // L06D3b
+    "KoalaHTTPClient", "KoalaTestSupport",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.

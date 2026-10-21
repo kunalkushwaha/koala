@@ -139,10 +139,10 @@ private final class CatalogResolverFixture {
                 "artifactDigest": "sha256:" + String(repeating: "3", count: 64),
                 "evidenceSHA256": String(repeating: "4", count: 64),
             ],
-            "deviceProfileMajor": 1, "artifacts": artifacts,
+            "deviceProfileMajor": HostPlatform.deviceProfileMajor, "artifacts": artifacts,
             "operations": ["prepare", "exec", "ping", "shutdown"],
             "sandboxCompatibility": [
-                "workerMechanism": "seatbelt-per-run", "requiresProfileDigest": true,
+                "workerMechanism": HostPlatform.workerMechanism, "requiresProfileDigest": true,
             ],
             "filesystemBuilder": "full-v1",
         ]

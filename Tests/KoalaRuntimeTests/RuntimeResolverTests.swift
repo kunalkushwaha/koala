@@ -86,7 +86,7 @@ private final class ResolverFixture: @unchecked Sendable {
             artifacts: artifacts,
             operations: ["prepare", "exec", "ping", "shutdown"],
             sandboxCompatibility: RuntimeSandboxCompatibility(
-                workerMechanism: "seatbelt-per-run", requiresProfileDigest: true),
+                workerMechanism: HostPlatform.workerMechanism, requiresProfileDigest: true),
             filesystemBuilder: "builder-v1")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

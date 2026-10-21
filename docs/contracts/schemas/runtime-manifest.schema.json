@@ -33,7 +33,11 @@
           "uniqueItems": true
         },
         "deviceProfileMajor": {
-          "const": 1
+          "description": "1: Virtualization.framework (macOS). 2: Cloud Hypervisor (Linux). Each host accepts only its own (L05B).",
+          "enum": [
+            1,
+            2
+          ]
         },
         "filesystemBuilder": {
           "maxLength": 256,
@@ -108,7 +112,11 @@
               "const": true
             },
             "workerMechanism": {
-              "const": "seatbelt-per-run"
+              "description": "seatbelt-per-run on macOS, landlock-seccomp-per-run on Linux. Each host accepts only its own (L05B).",
+              "enum": [
+                "landlock-seccomp-per-run",
+                "seatbelt-per-run"
+              ]
             }
           },
           "required": [

@@ -7,6 +7,7 @@ import Darwin
 import Glibc
 #endif
 import KoalaRuntimeBundle
+import KoalaSystem
 import SystemPackage
 
 public enum ReleaseError: Error, Equatable, CustomStringConvertible {
@@ -194,7 +195,7 @@ public enum ReleaseBuilder {
                 artifactDigest: "sha256:\(vminit)", evidenceSHA256: evidence),
             artifacts: descriptors, operations: ["prepare", "exec", "ping", "shutdown"],
             sandboxCompatibility: RuntimeSandboxCompatibility(
-                workerMechanism: "seatbelt-per-run", requiresProfileDigest: true),
+                workerMechanism: HostPlatform.workerMechanism, requiresProfileDigest: true),
             filesystemBuilder: builder)
         let manifest = draft.withRuntimeDigest(try runtimeDigest(of: draft))
         let data = try ReleaseJSON.encode(manifest)

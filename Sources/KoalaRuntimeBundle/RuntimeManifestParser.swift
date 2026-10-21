@@ -77,11 +77,13 @@ enum RuntimeManifestParser {
             ],
             optional: ["reservedHostServices"])
 
+        let platform = try string(root["platform"])
+        let deviceProfileMajor = try integer(root["deviceProfileMajor"])
         guard try integer(root["schemaVersion"]) == 1,
               validDigest(try string(root["runtimeDigest"])),
-              try string(root["platform"]) == HostPlatform.guest,
+              HostPlatform.knownGuests.contains(platform),
               let profile = RuntimeProfileFamily(rawValue: try string(root["profileFamily"])),
-              try integer(root["deviceProfileMajor"]) == 1 else {
+              HostPlatform.knownDeviceProfiles.contains(deviceProfileMajor) else {
             throw RuntimeBundleError.corrupt
         }
 
@@ -164,7 +166,7 @@ enum RuntimeManifestParser {
         let sandbox = RuntimeSandboxCompatibility(
             workerMechanism: try string(sandboxObject["workerMechanism"]),
             requiresProfileDigest: try boolean(sandboxObject["requiresProfileDigest"]))
-        guard sandbox.workerMechanism == "seatbelt-per-run",
+        guard HostPlatform.knownWorkerMechanisms.contains(sandbox.workerMechanism),
               sandbox.requiresProfileDigest else {
             throw RuntimeBundleError.corrupt
         }
@@ -185,15 +187,27 @@ enum RuntimeManifestParser {
             services = values
         }
 
+        // L05B: a well-formed manifest for another host is incompatible, not
+        // corrupt, so a host can say why it refuses it.
+        guard platform == HostPlatform.guest else { throw RuntimeBundleError.incompatible(.platform) }
+        guard deviceProfileMajor == HostPlatform.deviceProfileMajor else {
+            throw RuntimeBundleError.incompatible(.deviceProfile)
+        }
+        guard sandbox.workerMechanism == HostPlatform.workerMechanism else {
+            throw RuntimeBundleError.incompatible(.sandbox)
+        }
+
         return (
             RuntimeManifest(
                 runtimeDigest: try string(root["runtimeDigest"]),
+                platform: platform,
                 profileFamily: profile,
                 koalaGuestProtocol: RuntimeGuestProtocol(
                     minimum: minimum,
                     maximum: maximum,
                     transcriptSHA256: try string(protocolObject["transcriptSHA256"])),
                 upstreamAdapter: adapter,
+                deviceProfileMajor: deviceProfileMajor,
                 artifacts: artifacts,
                 operations: operations,
                 sandboxCompatibility: sandbox,

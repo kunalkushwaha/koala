@@ -439,8 +439,15 @@ never runs a privileged step itself.
   provenance and license records are produced the same way.
 - **Signing.** Linux bundles are signed on the Linux build host with
   `koala-release-2`, which joins the trust root beside `koala-release-1`
-  (user decision, 2026-10-22). The manifest parser accepts `linux/amd64`
-  and device profile 2 only on a Linux host.
+  (user decision, 2026-10-22).
+- **Manifests (L05B).** A Linux bundle names `linux/amd64` (or
+  `linux/arm64`), device profile 2 and `landlock-seccomp-per-run`; a Mac
+  bundle names device profile 1 and `seatbelt-per-run`. Each host accepts
+  only its own. Another host's bundle is refused as incompatible, naming
+  the platform, device profile or worker confinement (`runtime-update`:
+  `RUNTIME_INCOMPATIBLE`), never as corrupt. `cloud-hypervisor` and
+  `virtiofsd` are not named in manifests: they are pinned with the Linux
+  package (L09), as Virtualization.framework is part of macOS.
 - **The release tool** (`koala-runtime`, L05A) runs on Linux. The signing
   key is an owner-only file, `~/.local/share/koala-release-signing/<id>.ed25519`
   (another directory with `--key-directory`), outside Koala's data so a

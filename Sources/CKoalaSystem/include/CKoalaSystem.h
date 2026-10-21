@@ -31,6 +31,77 @@ int koala_spawn(const char *path, char *const argv[], char *const envp[],
 int koala_spawn_mapped(const char *path, char *const argv[], char *const envp[],
                        const int *sources, const int *targets, int count, pid_t *pid);
 
+/// L04B1: what a confined spawn applies to the child, after its descriptors
+/// are in place and before `execve`: `no_new_privs`, one Landlock domain
+/// (every filesystem right of ABI 1-8; abstract-socket and signal scoping
+/// always; TCP bind/connect when `handle_tcp`, refused unless a port rule
+/// allows the connect) and a seccomp allow-list (anything else fails with
+/// EPERM). `path_fds` are O_PATH descriptors the caller opened and closes.
+struct koala_confinement {
+    const int *path_fds;
+    const unsigned long long *path_access;
+    int path_count;
+    int handle_tcp;
+    const unsigned short *connect_ports;
+    int connect_port_count;
+    const int *syscalls;
+    int syscall_count;
+    int deny_setuid_modes;
+    int minimum_landlock_abi;
+    int own_process_info;        // 1: the child may read its own /proc/self (added in the child)
+};
+
+/// L04B1: the canary. A Koala filter answers `getcpu` with this errno, which
+/// no other sandbox (a container's, systemd's) uses, so a program can tell its
+/// own Koala filter from an outer one (koala_confinement_canary).
+#define KOALA_SECCOMP_CANARY_ERRNO EOWNERDEAD
+
+/// Landlock access rights (`path_access`), as the kernel defines them.
+#define KOALA_LANDLOCK_EXECUTE (1ULL << 0)
+#define KOALA_LANDLOCK_WRITE_FILE (1ULL << 1)
+#define KOALA_LANDLOCK_READ_FILE (1ULL << 2)
+#define KOALA_LANDLOCK_READ_DIR (1ULL << 3)
+#define KOALA_LANDLOCK_REMOVE_DIR (1ULL << 4)
+#define KOALA_LANDLOCK_REMOVE_FILE (1ULL << 5)
+#define KOALA_LANDLOCK_MAKE_DIR (1ULL << 7)
+#define KOALA_LANDLOCK_MAKE_REG (1ULL << 8)
+#define KOALA_LANDLOCK_MAKE_SOCK (1ULL << 9)
+#define KOALA_LANDLOCK_MAKE_FIFO (1ULL << 10)
+#define KOALA_LANDLOCK_MAKE_SYM (1ULL << 12)
+#define KOALA_LANDLOCK_REFER (1ULL << 13)
+#define KOALA_LANDLOCK_TRUNCATE (1ULL << 14)
+#define KOALA_LANDLOCK_IOCTL_DEV (1ULL << 15)
+
+/// L04B1: `koala_spawn_mapped` with `confinement` applied in the child. The
+/// Landlock ruleset and the seccomp program are built in the parent first;
+/// any failure (Landlock ABI below `minimum_landlock_abi`, an invalid rule,
+/// an unsupported architecture: ENOSYS) is returned with no child started,
+/// and a failure in the child is returned with the child reaped. The
+/// allow-list always includes what the spawn path and the kernel's signal
+/// handling need: execve, exit, exit_group, write, close, restart_syscall
+/// and rt_sigreturn.
+int koala_spawn_confined(const char *path, char *const argv[], char *const envp[],
+                         const int *sources, const int *targets, int count,
+                         const struct koala_confinement *confinement, pid_t *pid);
+
+/// L04B1: an O_PATH | O_CLOEXEC descriptor for `path` (a Landlock rule's
+/// parent), or -1 with errno set.
+int koala_open_path(const char *path);
+
+/// L04B1: the number of the named syscall on this architecture, or -1.
+int koala_syscall_number(const char *name);
+
+/// L04B1: the kernel's Landlock ABI version, or 0 if Landlock is unavailable.
+int koala_landlock_abi(void);
+
+/// L04B1: the calling process's own confinement: `no_new_privs` (0/1) and
+/// seccomp mode (0, 1 or 2), from prctl. Returns 0, or -1 with errno set.
+int koala_confinement_self(int *no_new_privs, int *seccomp_mode);
+
+/// L04B1: 1 if a Koala seccomp filter is installed in the calling process
+/// (getcpu fails with KOALA_SECCOMP_CANARY_ERRNO), else 0.
+int koala_confinement_canary(void);
+
 /// L01C2: `getrandom(2)` with no flags: bytes from the kernel's CSPRNG.
 /// Returns the number of bytes written, or -1 with errno set.
 long koala_getrandom(void *buffer, unsigned long count);

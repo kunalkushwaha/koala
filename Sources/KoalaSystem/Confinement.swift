@@ -1,0 +1,180 @@
+// L04B1 (ADR 0006): per-process confinement on Linux hosts. A program is
+// started under no_new_privs, one Landlock domain and a seccomp allow-list
+// (spawnConfined), checks its own confinement before reading any input
+// (verifyConfined), and its parent can check it from /proc (confinementStatus).
+// macOS confines Koala's processes with Seatbelt and the App Sandbox instead;
+// none of this is compiled there.
+#if os(Linux)
+import CKoalaSystem
+import Foundation
+
+/// What a confined program may do: the paths it may use (Landlock), the TCP
+/// ports it may connect to, the syscalls it may make (seccomp) and whether
+/// setuid/setgid modes are refused. Everything else is refused. Abstract Unix
+/// sockets and signals outside the program's domain are always refused.
+public struct Confinement: Sendable {
+    public enum Access: Sendable {
+        /// Read files and list directories.
+        case read
+        /// `read`, and execute.
+        case readExecute
+        /// Read, write, create, remove, rename within, truncate.
+        case readWrite
+        /// Read, write and ioctl on a character device.
+        case device
+    }
+
+    public var paths: [(path: String, access: Access)]
+    /// `nil`: TCP is not handled by Landlock (seccomp still decides whether
+    /// sockets exist). `[]`: every TCP bind and connect is refused.
+    public var tcpConnectPorts: [UInt16]?
+    /// Syscall names (this architecture's). Unknown names refuse the spawn.
+    public var syscalls: [String]
+    public var denySetuidModes: Bool
+    /// Read access to the program's own /proc/self (its command line, memory
+    /// maps); Swift programs need it. Added in the child, where /proc/self is
+    /// the child's.
+    public var ownProcessInfo: Bool
+    /// The Landlock ABI the kernel must offer; raised above 6 (ADR 0006 D3)
+    /// only, never lowered.
+    public var minimumLandlockABI: Int32
+
+    public init(paths: [(path: String, access: Access)], tcpConnectPorts: [UInt16]?, syscalls: [String],
+                denySetuidModes: Bool = false, ownProcessInfo: Bool = false, minimumLandlockABI: Int32 = 6) {
+        self.paths = paths
+        self.tcpConnectPorts = tcpConnectPorts
+        self.syscalls = syscalls
+        self.denySetuidModes = denySetuidModes
+        self.ownProcessInfo = ownProcessInfo
+        self.minimumLandlockABI = max(minimumLandlockABI, 6)
+    }
+
+    var accessMask: (Access) -> UInt64 {
+        { access in
+            switch access {
+            case .read: UInt64(KOALA_LANDLOCK_READ_FILE) | UInt64(KOALA_LANDLOCK_READ_DIR)
+            case .readExecute: UInt64(KOALA_LANDLOCK_READ_FILE) | UInt64(KOALA_LANDLOCK_READ_DIR) | UInt64(KOALA_LANDLOCK_EXECUTE)
+            case .readWrite:
+                [KOALA_LANDLOCK_READ_FILE, KOALA_LANDLOCK_READ_DIR, KOALA_LANDLOCK_WRITE_FILE, KOALA_LANDLOCK_REMOVE_DIR,
+                 KOALA_LANDLOCK_REMOVE_FILE, KOALA_LANDLOCK_MAKE_DIR, KOALA_LANDLOCK_MAKE_REG, KOALA_LANDLOCK_MAKE_SOCK,
+                 KOALA_LANDLOCK_MAKE_FIFO, KOALA_LANDLOCK_MAKE_SYM, KOALA_LANDLOCK_REFER, KOALA_LANDLOCK_TRUNCATE]
+                    .reduce(UInt64(0)) { $0 | UInt64($1) }
+            case .device: UInt64(KOALA_LANDLOCK_READ_FILE) | UInt64(KOALA_LANDLOCK_WRITE_FILE) | UInt64(KOALA_LANDLOCK_IOCTL_DEV)
+            }
+        }
+    }
+}
+
+/// The kernel's Landlock ABI version (0: unavailable).
+public func landlockABI() -> Int32 { koala_landlock_abi() }
+
+/// `spawnMapped` with `confinement` applied in the child, after its
+/// descriptors are in place and before `execve`. Returns 0 with `pid` set, or
+/// an errno value with no child running: ENOSYS when the kernel's Landlock is
+/// older than required or the architecture is not supported, EINVAL for an
+/// unknown syscall name, the open error for a missing path.
+public func spawnConfined(
+    _ path: String, _ argv: [UnsafeMutablePointer<CChar>?], _ envp: [UnsafeMutablePointer<CChar>?],
+    map: [(source: Int32, target: Int32)], confinement: Confinement, pid: inout pid_t
+) -> Int32 {
+    guard argv.last == .some(nil), envp.last == .some(nil) else { return EINVAL }
+    var numbers: [Int32] = []
+    for name in confinement.syscalls {
+        let number = koala_syscall_number(name)
+        guard number >= 0 else { return EINVAL }
+        numbers.append(number)
+    }
+    var fds: [Int32] = []
+    defer { fds.forEach { close($0) } }
+    for rule in confinement.paths {
+        let fd = koala_open_path(rule.path)
+        guard fd >= 0 else { return errno }
+        fds.append(fd)
+    }
+    let access = confinement.paths.map { confinement.accessMask($0.access) }
+    let ports = confinement.tcpConnectPorts ?? []
+    let sources = map.map(\.source), targets = map.map(\.target)
+    return argv.withUnsafeBufferPointer { arguments in
+        envp.withUnsafeBufferPointer { environment in
+            sources.withUnsafeBufferPointer { from in
+                targets.withUnsafeBufferPointer { to in
+                    fds.withUnsafeBufferPointer { pathFDs in
+                        access.withUnsafeBufferPointer { pathAccess in
+                            ports.withUnsafeBufferPointer { portList in
+                                numbers.withUnsafeBufferPointer { syscallList in
+                                    var c = koala_confinement(
+                                        path_fds: pathFDs.baseAddress, path_access: pathAccess.baseAddress,
+                                        path_count: Int32(fds.count),
+                                        handle_tcp: confinement.tcpConnectPorts == nil ? 0 : 1,
+                                        connect_ports: portList.baseAddress, connect_port_count: Int32(ports.count),
+                                        syscalls: syscallList.baseAddress, syscall_count: Int32(numbers.count),
+                                        deny_setuid_modes: confinement.denySetuidModes ? 1 : 0,
+                                        minimum_landlock_abi: confinement.minimumLandlockABI,
+                                        own_process_info: confinement.ownProcessInfo ? 1 : 0)
+                                    return koala_spawn_confined(path, arguments.baseAddress, environment.baseAddress,
+                                                                from.baseAddress, to.baseAddress, Int32(map.count), &c, &pid)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Why a program is not confined (`verifyConfined`).
+public struct ConfinementError: Error, CustomStringConvertible {
+    public let description: String
+}
+
+/// A confined program's own check, before it reads any input: no_new_privs
+/// is set, **Koala's** seccomp filter is installed (the canary: a container's
+/// or systemd's filter also gives seccomp mode 2, so the mode alone proves
+/// nothing), and opening `probe` (a path its confinement does not grant, such
+/// as the user's home directory) is refused with EACCES by Landlock. Throws
+/// the first reason it is not confined.
+public func verifyConfined(probe: String) throws {
+    var noNewPrivs: Int32 = 0, seccomp: Int32 = 0
+    guard koala_confinement_self(&noNewPrivs, &seccomp) == 0 else {
+        throw ConfinementError(description: "cannot read this process's confinement: errno \(errno)")
+    }
+    guard noNewPrivs == 1 else { throw ConfinementError(description: "no_new_privs is not set") }
+    guard seccomp == 2 else { throw ConfinementError(description: "no seccomp filter is installed (mode \(seccomp))") }
+    guard koala_confinement_canary() == 1 else {
+        throw ConfinementError(description: "Koala's seccomp filter is not installed (an outer filter is not enough)")
+    }
+    let fd = open(probe, O_RDONLY | O_CLOEXEC)
+    let failure = errno
+    if fd >= 0 { close(fd) }
+    guard fd < 0, failure == EACCES else {
+        throw ConfinementError(description: fd >= 0
+            ? "Landlock does not refuse \(probe)"
+            : "opening \(probe) failed with errno \(failure), not Landlock's EACCES")
+    }
+}
+
+/// A process's confinement as /proc/PID/status shows it: no_new_privs, and
+/// how many seccomp filters it holds; nil if it cannot be read (pid 0: the
+/// caller itself).
+public func confinementStatus(pid: pid_t) -> (noNewPrivs: Bool, seccompFilters: Int)? {
+    let path = pid == 0 ? "/proc/self/status" : "/proc/\(pid)/status"
+    guard let status = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+    func field(_ name: String) -> String? {
+        status.split(separator: "\n").first { $0.hasPrefix(name) }?
+            .dropFirst(name.count).trimmingCharacters(in: .whitespaces)
+    }
+    guard let noNewPrivs = field("NoNewPrivs:"), let filters = field("Seccomp_filters:").flatMap({ Int($0) }) else {
+        return nil
+    }
+    return (noNewPrivs == "1", filters)
+}
+
+/// The parent's check of a child it started with spawnConfined: the child has
+/// no_new_privs and at least one seccomp filter more than the parent (an
+/// outer sandbox's filters are the parent's too, so they do not count).
+public func isConfinedChild(pid: pid_t) -> Bool {
+    guard let child = confinementStatus(pid: pid), let parent = confinementStatus(pid: 0) else { return false }
+    return child.noNewPrivs && child.seccompFilters > parent.seccompFilters
+}
+#endif

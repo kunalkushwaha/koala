@@ -134,7 +134,9 @@ let package = Package(
         // L01A: host calls that differ between Darwin and Linux.
         .target(name: "CKoalaSystem"),
         .target(name: "KoalaSystem", dependencies: ["CKoalaSystem"]),
-        .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem"]),
+        // L04B1: KoalaSystemTests runs this fixture to test verifyConfined.
+        .executableTarget(name: "KoalaConfinementProbe", dependencies: ["KoalaSystem"]),
+        .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem", "KoalaConfinementProbe"]),
         .target(
             name: "KoalaCore",
             dependencies: ["KoalaSystem", .product(name: "Crypto", package: "swift-crypto")] + linuxSQLite,
@@ -650,6 +652,7 @@ let package = Package(
 // extends this list.
 let linuxPortedTargets: Set<String> = [
     "CKoalaSystem", "KoalaSystem", "KoalaSystemTests", "SQLite3",
+    "KoalaConfinementProbe",  // L04B1
     "KoalaCore", "KoalaCoreTests",
     "KoalaAPI", "KoalaAPITests",
     "KoalaLogs", "KoalaLogsTests",

@@ -9,21 +9,10 @@ import KoalaStorage
 import KoalaWorker
 import Testing
 
-/// L01C2: the resolver clones runtime files and never falls back to a copy,
-/// so these tests need a file system with reflink: APFS on macOS, XFS or
-/// btrfs on Linux. Linux's behavior on other file systems (ext4) is L06's
-/// decision. Skips are reported with this reason, never silent.
-private let reflinkAvailable: Bool = {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("koala-reflink-\(UUID().uuidString)")
-    guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil
-    else { return false }
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let source = directory.appendingPathComponent("source")
-    guard FileManager.default.createFile(atPath: source.path, contents: Data("x".utf8)) else { return false }
-    return cloneFile(source.path, directory.appendingPathComponent("clone").path) == 0
-}()
-private let needsReflink = "needs a file system with reflink (Linux on ext4 has none; L06 decides the fallback)"
+/// L01C2, L06A: the resolver clones runtime files, and on Linux copies them
+/// (holes kept) where the file system cannot clone (ext4), so these tests run
+/// on every file system: the clone path on APFS, XFS and btrfs, the copy path
+/// on ext4.
 
 private struct ResolverSignatureEnvelope: Encodable {
     let schemaVersion = 1
@@ -297,7 +286,7 @@ private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload
     #expect(plan.controlFilesystemIdentity != nil && plan.controlFilesystemPath != plan.rootFilesystemPath)
 }
 
-@Test(.enabled(if: reflinkAvailable, Comment(rawValue: needsReflink)))
+@Test
 func leanServiceVMBootsItsImage() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "d")
@@ -317,7 +306,7 @@ func leanServiceVMBootsItsImage() async throws {
     }
 }
 
-@Test(.enabled(if: reflinkAvailable, Comment(rawValue: needsReflink)))
+@Test
 func leanResolverBindsSignedArtifactsGenerationResourcesAndC05Disk() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "a")
@@ -334,7 +323,7 @@ func leanResolverBindsSignedArtifactsGenerationResourcesAndC05Disk() async throw
         == plan.writableFilesystemIdentity)
 }
 
-@Test(.enabled(if: reflinkAvailable, Comment(rawValue: needsReflink)))
+@Test
 func resolverAcceptsLegacyNoVolumeSpecWithoutDurableAttachments() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "0")
@@ -345,7 +334,7 @@ func resolverAcceptsLegacyNoVolumeSpecWithoutDurableAttachments() async throws {
     #expect(plan.volumeFilesystems == nil)
 }
 
-@Test(.enabled(if: reflinkAvailable, Comment(rawValue: needsReflink)))
+@Test
 func leanJobResolverBindsPinnedPreparedRootAndSeparateControlRoot() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "8")
@@ -419,7 +408,7 @@ func leanJobResolverBindsPinnedPreparedRootAndSeparateControlRoot() async throws
     }
 }
 
-@Test(.enabled(if: reflinkAvailable, Comment(rawValue: needsReflink)))
+@Test
 func fullResolverKeepsPersistentRootAndClonesVerifiedControlOverlay() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .full, character: "b")
@@ -441,7 +430,7 @@ func fullResolverKeepsPersistentRootAndClonesVerifiedControlOverlay() async thro
     #expect(plan.initialFilesystemPath != template.url.path)
 }
 
-@Test(.enabled(if: reflinkAvailable, Comment(rawValue: needsReflink)))
+@Test
 func resolverBindsExactLeaseBackedVolumesForLeanAndFullPlans() async throws {
     for (profile, readOnly) in [(WorkerProfile.lean, false), (.full, true)] {
         let fixture = try ResolverFixture()

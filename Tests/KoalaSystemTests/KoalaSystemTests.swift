@@ -244,6 +244,39 @@ private func sparseSource(_ url: URL) throws -> [UInt8] {
     #expect(Int64(status.st_blocks) * 512 < Int64(expected.count) / 2, "allocated \(status.st_blocks * 512)")
 }
 
+/// L06A: a clone where the file system can, else (Linux only) a sparse copy;
+/// either way the bytes and holes are kept, the mode is reported, and an
+/// existing destination is never replaced.
+@Test func cloneOrSparseCopyKeepsBytesAndHolesAndReportsMode() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source")
+    let expected = try sparseSource(source)
+    let canClone = cloneFile(source.path, directory.appendingPathComponent("probe").path) == 0
+    let destination = directory.appendingPathComponent("copy")
+    let (result, mode) = cloneOrSparseCopy(source.path, destination.path)
+    #if canImport(Darwin)
+    #expect(result == 0 && mode == .clone)
+    #else
+    #expect(result == 0, "errno \(errno)")
+    #expect(mode == (canClone ? .clone : .sparseCopy))
+    #endif
+    #expect(try Data(contentsOf: destination) == Data(expected))
+    var status = stat()
+    #expect(stat(destination.path, &status) == 0)
+    #expect(Int64(status.st_blocks) * 512 < Int64(expected.count) / 2, "allocated \(status.st_blocks * 512)")
+
+    // An existing destination is an error in both modes, never replaced.
+    let existing = directory.appendingPathComponent("existing")
+    try Data("keep".utf8).write(to: existing)
+    #expect(cloneOrSparseCopy(source.path, existing.path).result != 0)
+    #expect(try Data(contentsOf: existing) == Data("keep".utf8))
+    // A missing source is an error, not a fallback.
+    #expect(cloneOrSparseCopy(directory.appendingPathComponent("missing").path,
+                              directory.appendingPathComponent("none").path).result != 0)
+    #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("none").path))
+}
+
 #if !canImport(Darwin)
 /// L01B1: on Linux the copy is created owner-only and never replaces a file.
 /// (Darwin's `copyfile` copies the source's mode and replaces; every caller

@@ -137,6 +137,19 @@ Each VM gets a fresh network namespace with no interface except the one
 `koala-net` serves, so a mistake in TAP plumbing fails closed (no
 connectivity) rather than open (host network).
 
+**Measured ([L03A](tasks/L03A.md), 2026-10-21): Option A works with no
+privilege.**
+
+- Cloud Hypervisor and `koala-net` (a Go vhost-user-net backend in front of
+  the unchanged session) both ran as the user with no capabilities, in a
+  container with no `/dev/net/tun`.
+- Guest policy, spoofing refusals and failing closed when `koala-net` dies
+  all held.
+- With vhost-user there is no TAP and no interface on the host at all. The
+  hypervisor needs no network access, which L04 can enforce.
+- Options B and C are not needed, so D4's `sudo` step is not needed for
+  networking.
+
 L03 also re-runs the F06 and S01 network policy suites unchanged against the
 chosen attachment. The policy tests are the acceptance gate, not the plumbing.
 

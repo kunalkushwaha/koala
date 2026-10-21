@@ -7,10 +7,11 @@ let package = Package(
     name: "LeanHarness",
     platforms: [.macOS("26.0")],
     dependencies: [
-        // containerization 0.47.0 plus two fixes (L02B1): stdio relay at exit (F1)
-        // and the Cloud Hypervisor balloon (F2). Branch fixes/0.47.0 of the fork.
+        // containerization 0.47.0 plus the fork's fixes (branch fixes/0.47.0):
+        // stdio relay at exit and the balloon (L02B1), sparse ext4 reads (L02C3),
+        // vhost-user NetConfig fields (L03A).
         .package(url: "https://github.com/kunalkushwaha/containerization.git",
-                 revision: "bc78926a6eb90de13f3c1f96b85ba85230175c71"),
+                 revision: "4a9b36131abd4267e10897ec6e3dba121b3e1e82"),
         .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.2"),
     ],
     targets: [
@@ -21,6 +22,14 @@ let package = Package(
                 .product(name: "Containerization", package: "containerization"),
                 .product(name: "ContainerizationExtras", package: "containerization"),
                 .product(name: "Crypto", package: "swift-crypto"),
+            ]),
+        // L03A: guest networking through koala-net over vhost-user.
+        .executableTarget(
+            name: "NetHarness",
+            dependencies: [
+                .product(name: "CloudHypervisor", package: "containerization"),
+                .product(name: "Containerization", package: "containerization"),
+                .product(name: "ContainerizationExtras", package: "containerization"),
             ]),
         // L02C3: the full (Docker) profile, as F08 drives it on VZ.
         .executableTarget(

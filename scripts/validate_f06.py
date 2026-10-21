@@ -15,9 +15,14 @@ def load_events(path: pathlib.Path) -> list[dict]:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: validate_f06.py EVIDENCE_DIR")
-    root = pathlib.Path(sys.argv[1])
+    arguments = sys.argv[1:]
+    # L03B: the Linux runner's attachment is vhost-user; the default is macOS's.
+    attachment = "VZFileHandleNetworkDeviceAttachment/SOCK_DGRAM"
+    if len(arguments) == 3 and arguments[0] == "--attachment":
+        attachment, arguments = arguments[1], arguments[2:]
+    if len(arguments) != 1:
+        raise SystemExit("usage: validate_f06.py [--attachment KIND] EVIDENCE_DIR")
+    root = pathlib.Path(arguments[0])
     report = json.loads((root / "report.json").read_text())
     checks: list[str] = []
     require(report["schemaVersion"] == 1, "report schema is 1", checks)
@@ -25,7 +30,7 @@ def main() -> None:
     runs = {run["internet"]: run for run in report["runs"]}
     require(set(runs) == {True, False}, "both internet policy modes present", checks)
     for mode, run in runs.items():
-        require(run["packetAttachment"] == "VZFileHandleNetworkDeviceAttachment/SOCK_DGRAM", f"mode={mode} used file-handle datagram attachment", checks)
+        require(run["packetAttachment"] == attachment, f"mode={mode} used the {attachment} attachment", checks)
         require(run["alternateAttachmentCount"] == 0, f"mode={mode} has no alternate network attachment", checks)
         failed = [probe["name"] for probe in run["probes"] if not ((probe["expected"] == "success" and probe["exitCode"] == 0) or (probe["expected"] == "failure" and probe["exitCode"] != 0))]
         require(not failed, f"mode={mode} probe expectations passed", checks)

@@ -23,6 +23,14 @@ let package = Package(
                 .product(name: "ContainerizationExtras", package: "containerization"),
                 .product(name: "Crypto", package: "swift-crypto"),
             ]),
+        // L03B: F06's guest-root policy suite on Linux.
+        .executableTarget(
+            name: "F06Linux",
+            dependencies: [
+                .product(name: "CloudHypervisor", package: "containerization"),
+                .product(name: "Containerization", package: "containerization"),
+                .product(name: "ContainerizationExtras", package: "containerization"),
+            ]),
         // L03A: guest networking through koala-net over vhost-user.
         .executableTarget(
             name: "NetHarness",

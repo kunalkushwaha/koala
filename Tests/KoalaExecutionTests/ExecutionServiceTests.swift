@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import KoalaSystem
 import KoalaAPI
 import KoalaConfiguration
 @_spi(Testing) import KoalaCore
@@ -169,7 +170,7 @@ private struct ExecutionFixture {
         let timeoutJSON = primaryTimeoutSeconds.map { ",\"timeoutSeconds\":\($0)" } ?? ""
         let normalized = try ConfigurationParser.validateVMSpec(Data("""
         {"name":"\(vmName)","mode":"\(mode.rawValue)","profile":"lean",
-        "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+        "image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
         "process":{"entrypoint":["/bin/app"],"arguments":["serve"]\(timeoutJSON)}}
         """.utf8)).canonicalData
         if let jobIdentity {
@@ -764,7 +765,7 @@ private func stableUUID(_ input: String) -> String {
     let identity = acceptedJobIdentity()
     let normalized = try ConfigurationParser.validateVMSpec(Data("""
     {"name":"conflict","mode":"job","profile":"lean",
-    "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    "image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
     "process":{"entrypoint":["/bin/true"]}}
     """.utf8)).canonicalData
     _ = try await store.acceptJob(JobAcceptance(
@@ -1275,7 +1276,7 @@ private func pendingPrimary(
     let identity = acceptedJobIdentity()
     let normalized = try ConfigurationParser.validateVMSpec(Data("""
     {"name":"resend","mode":"job","profile":"lean",
-    "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    "image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
     "process":{"entrypoint":["/bin/app"]}}
     """.utf8)).canonicalData
     _ = try await store.acceptJob(JobAcceptance(

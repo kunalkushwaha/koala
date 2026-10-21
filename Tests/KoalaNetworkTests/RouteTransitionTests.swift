@@ -210,7 +210,7 @@ private actor FakeProvider: NetworkSessionProvider {
 
 private func network(_ allow: String = "[]") throws -> VMNetwork {
     try ConfigurationParser.validateVMSpec(Data("""
-    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
      "network":{"internet":true,"allow":\(allow),"publish":[]}}
     """.utf8)).spec.network
 }

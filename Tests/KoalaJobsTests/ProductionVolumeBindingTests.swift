@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import KoalaConfiguration
 @_spi(Testing) import KoalaCore
 import KoalaStorage
@@ -30,13 +31,13 @@ private struct ProductionVolumeFixture {
             id: UUID().uuidString.lowercased(), name: "data",
             capacityBytes: 128 * 1_048_576, operationID: operationID).disk
         request = try #require(ConfigurationParser.validateVMSpec(Data("""
-        {"name":"volume-job","mode":"job","image":{"kind":"oci","reference":"fixture","platform":"linux/arm64"},"process":{"entrypoint":["/bin/true"]},"volumes":[{"name":"data","destination":"/data","readOnly":false}]}
+        {"name":"volume-job","mode":"job","image":{"kind":"oci","reference":"fixture","platform":"\(HostPlatform.guest)"},"process":{"entrypoint":["/bin/true"]},"volumes":[{"name":"data","destination":"/data","readOnly":false}]}
         """.utf8)).spec.volumes.first)
     }
 
     func createVM(id: String) async throws -> String {
         let spec = try ConfigurationParser.validateVMSpec(Data("""
-        {"name":"volume-job","mode":"job","image":{"kind":"oci","reference":"fixture","platform":"linux/arm64"},"process":{"entrypoint":["/bin/true"]},"volumes":[{"name":"data","destination":"/data","readOnly":false}]}
+        {"name":"volume-job","mode":"job","image":{"kind":"oci","reference":"fixture","platform":"\(HostPlatform.guest)"},"process":{"entrypoint":["/bin/true"]},"volumes":[{"name":"data","destination":"/data","readOnly":false}]}
         """.utf8))
         let operationID = UUID().uuidString.lowercased()
         _ = try await state.createVM(VMCreation(
@@ -74,7 +75,7 @@ private struct ProductionVolumeFixture {
             vmID: UUID().uuidString.lowercased(), runID: runID)
     }
     let missing = try ConfigurationParser.validateVMSpec(Data("""
-    {"name":"missing","mode":"job","image":{"kind":"oci","reference":"fixture","platform":"linux/arm64"},"process":{"entrypoint":["/bin/true"]},"volumes":[{"name":"missing","destination":"/data","readOnly":false}]}
+    {"name":"missing","mode":"job","image":{"kind":"oci","reference":"fixture","platform":"\(HostPlatform.guest)"},"process":{"entrypoint":["/bin/true"]},"volumes":[{"name":"missing","destination":"/data","readOnly":false}]}
     """.utf8)).spec.volumes
     await #expect(throws: ProductionJobComponentError.definite(
         "JOB_VOLUMES_UNAVAILABLE")) {

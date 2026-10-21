@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 // W07B3A: pure helpers of the `koala` CLI, kept testable.
 
@@ -96,9 +97,9 @@ public enum FlagSpec {
         let catalog = command.catalog
             ?? command.image.flatMap { $0.hasPrefix("catalog:") ? String($0.dropFirst(8)) : nil }
         if let catalog {
-            spec["image"] = ["kind": "catalog", "reference": catalog, "platform": "linux/arm64"]
+            spec["image"] = ["kind": "catalog", "reference": catalog, "platform": HostPlatform.guest]
         } else if let image = command.image {
-            spec["image"] = ["kind": "oci", "reference": image, "platform": "linux/arm64"]
+            spec["image"] = ["kind": "oci", "reference": image, "platform": HostPlatform.guest]
         }
         if let profile = command.profile { spec["profile"] = profile }
         if command.cpus != nil || command.memoryMiB != nil || command.diskMiB != nil {

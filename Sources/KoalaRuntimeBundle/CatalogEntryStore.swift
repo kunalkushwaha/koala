@@ -141,7 +141,7 @@ enum CatalogManifestParser {
               integer(root["schemaVersion"]) == 1,
               let catalogID = string(root["catalogId"]), validName(catalogID),
               let catalogVersion = integer(root["catalogVersion"]), catalogVersion >= 1,
-              string(root["platform"]) == "linux/arm64",
+              string(root["platform"]) == HostPlatform.guest,
               let profileValue = string(root["profile"]),
               let profile = RuntimeProfileFamily(rawValue: profileValue),
               let imageDigest = string(root["imageDigest"]), validDigest(imageDigest),

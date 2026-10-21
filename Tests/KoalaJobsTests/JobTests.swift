@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import KoalaAPI
 import KoalaConfiguration
 @_spi(Testing) import KoalaCore
@@ -101,7 +102,7 @@ private func root(_ name: String) throws -> URL {
 
 private func jobBody(name: String = "build") -> Data {
     Data((
-        "{\"image\":{\"kind\":\"oci\",\"platform\":\"linux/arm64\"," +
+        "{\"image\":{\"kind\":\"oci\",\"platform\":\"\(HostPlatform.guest)\"," +
         "\"reference\":\"alpine:3.22\"},\"mode\":\"job\",\"name\":\"\(name)\"}"
     ).utf8)
 }

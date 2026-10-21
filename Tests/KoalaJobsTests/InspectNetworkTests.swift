@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import KoalaConfiguration
 import Testing
 @testable import KoalaJobs
@@ -7,7 +8,7 @@ import Testing
 
 private func view(_ allow: String) throws -> [String: Any] {
     let spec = try ConfigurationParser.validateVMSpec(Data("""
-    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
      "network":{"internet":false,"allow":\(allow),"publish":[]}}
     """.utf8)).canonicalData
     let detail = VMDetailView(id: "vm-1", name: "box", mode: "environment", observedState: "Stopped",
@@ -44,7 +45,7 @@ private func view(_ allow: String) throws -> [String: Any] {
 // S01B2B: published listeners appear only while the session is attached.
 private func attachedView(attached: Bool) throws -> [String: Any] {
     let spec = try ConfigurationParser.validateVMSpec(Data("""
-    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
      "network":{"internet":false,"allow":[],"publish":[{"protocol":"tcp","scope":"loopback","hostPort":0,"guestPort":8080}]}}
     """.utf8)).canonicalData
     var detail = VMDetailView(id: "vm-1", name: "box", mode: "environment", observedState: "Running",

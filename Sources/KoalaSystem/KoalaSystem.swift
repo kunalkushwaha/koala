@@ -515,3 +515,27 @@ private func hostSocket(_ domain: Int32, _ type: Int32, _ protocolNumber: Int32)
 private func hostSymlink(_ target: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>) -> Int32 {
     symlink(target, path)
 }
+
+/// L06G1 (ADR 0006, R26 as amended): guests are native to the host, with no
+/// emulation. Apple silicon and ARM64 Linux run `linux/arm64` guests; x86_64
+/// Linux runs `linux/amd64`. A spec, image, runtime bundle or catalog entry
+/// for any other platform is refused.
+public enum HostPlatform {
+    #if arch(arm64)
+    /// The OCI `architecture` of a guest on this host.
+    public static let guestArchitecture = "arm64"
+    /// OCI variants accepted for that architecture (nil: none given).
+    public static let guestVariants: [String?] = [nil, "v8"]
+    /// The host's own architecture, as `uname -m` would name it.
+    public static let hostArchitecture = "arm64"
+    #elseif arch(x86_64)
+    public static let guestArchitecture = "amd64"
+    public static let guestVariants: [String?] = [nil]
+    public static let hostArchitecture = "x86_64"
+    #else
+    #error("Koala supports arm64 and x86_64 hosts only")
+    #endif
+
+    /// The spec, image and bundle platform: `linux/arm64` or `linux/amd64`.
+    public static let guest = "linux/" + guestArchitecture
+}

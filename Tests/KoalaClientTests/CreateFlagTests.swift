@@ -25,7 +25,7 @@ private func canonicalSpec(_ document: Data) throws -> Data {
     // The page's command before W11 was this file (example-hermes.md at 7243f88).
     let file: [String: Any] = [
         "name": "hermes", "mode": "service", "profile": "lean",
-        "image": ["kind": "oci", "reference": "docker.io/nousresearch/hermes-agent:latest", "platform": "linux/arm64"],
+        "image": ["kind": "oci", "reference": "docker.io/nousresearch/hermes-agent:latest", "platform": "\(HostPlatform.guest)"],
         "resources": ["vcpus": 2, "memoryMiB": 2048, "diskMiB": 6144],
         "process": ["arguments": ["gateway", "run"],
                     "environment": ["API_SERVER_ENABLED": "true", "API_SERVER_HOST": "0.0.0.0"]],
@@ -99,7 +99,7 @@ private func canonicalSpec(_ document: Data) throws -> Data {
 }
 
 @Test func specEditorWritesAPrivateFileAndJudgesTheEdit() throws {
-    let spec: [String: Any] = ["name": "web", "mode": "service", "image": ["kind": "oci", "reference": "alpine", "platform": "linux/arm64"]]
+    let spec: [String: Any] = ["name": "web", "mode": "service", "image": ["kind": "oci", "reference": "alpine", "platform": "\(HostPlatform.guest)"]]
     let original = try SpecEditor.document(spec: spec)
     let temporary = NSTemporaryDirectory()
     let path = try SpecEditor.write(original, name: "../web", temporary: temporary)

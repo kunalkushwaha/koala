@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import KoalaSystem
 import KoalaConfiguration
 @_spi(Testing) import KoalaCore
 @_spi(Testing) @testable import KoalaJobs
@@ -277,14 +278,14 @@ private struct BackendFixture {
             writableDiskID: id())
         let accepted = try ConfigurationParser.validateVMSpec(Data("""
         {"name":"backend-job","mode":"job","image":{"kind":"oci",
-        "reference":"alpine","platform":"linux/arm64"},
+        "reference":"alpine","platform":"\(HostPlatform.guest)"},
         "process":{"entrypoint":["/bin/true"]}}
         """.utf8))
         let image = "sha256:" + String(repeating: "a", count: 64)
         let runtime = "sha256:" + String(repeating: "b", count: 64)
         let resolved = try ConfigurationParser.validateVMSpec(Data("""
         {"name":"backend-job","mode":"job","profile":"lean",
-        "image":{"kind":"oci","reference":"alpine","platform":"linux/arm64",
+        "image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)",
         "digest":"\(image)"},"runtime":{"bundleDigest":"\(runtime)"},
         "resources":{"vcpus":1,"memoryMiB":256,"diskMiB":1024},
         "process":{"entrypoint":["/bin/true"]}}
@@ -521,7 +522,7 @@ private struct BackendFixture {
     func spec(_ field: String) throws -> KoalaVMSpec {
         try ConfigurationParser.validateVMSpec(Data("""
         {"name":"mount-check","mode":"job","image":{"kind":"oci",
-        "reference":"alpine","platform":"linux/arm64"},\(field)}
+        "reference":"alpine","platform":"\(HostPlatform.guest)"},\(field)}
         """.utf8)).spec
     }
     // Shares are authorized with the VM (W05B1); secret references are

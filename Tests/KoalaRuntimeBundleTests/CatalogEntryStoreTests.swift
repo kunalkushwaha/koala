@@ -2,6 +2,15 @@ import Crypto
 import KoalaSystem
 import Foundation
 import Testing
+
+/// L06G1: the contract fixtures are written for linux/arm64. This host reads
+/// them with its own guest platform (unchanged on an ARM64 host).
+private func hostData(contentsOf url: URL) throws -> Data {
+    let data = try Data(contentsOf: url)
+    guard HostPlatform.guest != "linux/arm64" else { return data }
+    return Data(String(decoding: data, as: UTF8.self)
+        .replacingOccurrences(of: "linux/arm64", with: HostPlatform.guest).utf8)
+}
 @testable import KoalaRuntimeBundle
 
 private let catalogRepositoryRoot = URL(fileURLWithPath: #filePath)
@@ -80,7 +89,7 @@ private final class CatalogFixture {
 
 private func catalogContractInstance() throws -> Data {
     let wrapper = try #require(JSONSerialization.jsonObject(
-        with: Data(contentsOf: catalogRepositoryRoot.appendingPathComponent(
+        with: hostData(contentsOf: catalogRepositoryRoot.appendingPathComponent(
             "docs/contracts/fixtures/manifests/valid/catalog-full.json")))
         as? [String: Any])
     return try JSONSerialization.data(

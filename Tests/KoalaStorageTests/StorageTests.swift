@@ -34,7 +34,7 @@ private func catalogVM(
     digest: String, relativePath: String
 ) async throws {
     let spec = Data("""
-    {"image":{"digest":"sha256:\(String(repeating: "3", count: 64))","kind":"catalog","platform":"linux/arm64","reference":"ubuntu"},"labels":{},"mode":"job","name":"catalog-job","network":{"allow":[],"internet":true,"publish":[]},"process":{},"profile":"full","resources":{"diskMiB":128,"memoryMiB":1024,"vcpus":2},"runtime":{"bundleDigest":"sha256:\(String(repeating: "2", count: 64))"},"secrets":[],"shares":[],"volumes":[]}
+    {"image":{"digest":"sha256:\(String(repeating: "3", count: 64))","kind":"catalog","platform":"\(HostPlatform.guest)","reference":"ubuntu"},"labels":{},"mode":"job","name":"catalog-job","network":{"allow":[],"internet":true,"publish":[]},"process":{},"profile":"full","resources":{"diskMiB":128,"memoryMiB":1024,"vcpus":2},"runtime":{"bundleDigest":"sha256:\(String(repeating: "2", count: 64))"},"secrets":[],"shares":[],"volumes":[]}
     """.utf8)
     _ = try await store.createVM(VMCreation(
         id: id, name: "catalog-\(id.prefix(8))", mode: .job, cleanupPolicy: .remove,

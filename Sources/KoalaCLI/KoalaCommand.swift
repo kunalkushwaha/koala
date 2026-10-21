@@ -303,8 +303,8 @@ struct Runner {
         var spec: [String: Any] = [
             "name": "run-\(UUID().uuidString.prefix(8).lowercased())", "mode": "job",
             "image": image.hasPrefix("catalog:")
-                ? ["kind": "catalog", "reference": String(image.dropFirst(8)), "platform": "linux/arm64"]
-                : ["kind": "oci", "reference": image, "platform": "linux/arm64"],
+                ? ["kind": "catalog", "reference": String(image.dropFirst(8)), "platform": HostPlatform.guest]
+                : ["kind": "oci", "reference": image, "platform": HostPlatform.guest],
             "resources": ["vcpus": command.cpus ?? 1, "memoryMiB": command.memoryMiB ?? 512,
                           "diskMiB": command.diskMiB ?? 1024],
         ]

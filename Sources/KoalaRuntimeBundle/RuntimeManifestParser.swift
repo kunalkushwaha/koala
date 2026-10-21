@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import KoalaSystem
 import KoalaCore
 
 public struct RuntimeTrustStore: Sendable {
@@ -78,7 +79,7 @@ enum RuntimeManifestParser {
 
         guard try integer(root["schemaVersion"]) == 1,
               validDigest(try string(root["runtimeDigest"])),
-              try string(root["platform"]) == "linux/arm64",
+              try string(root["platform"]) == HostPlatform.guest,
               let profile = RuntimeProfileFamily(rawValue: try string(root["profileFamily"])),
               try integer(root["deviceProfileMajor"]) == 1 else {
             throw RuntimeBundleError.corrupt

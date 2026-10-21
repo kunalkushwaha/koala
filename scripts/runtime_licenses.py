@@ -2,6 +2,7 @@
 """Licence inventories for a runtime build (R01B).
 
   runtime_licenses.py OUT [ROOT_TAR]
+  runtime_licenses.py --linux OUT ROOT_TAR     (L05C: a Linux runtime build)
 
 Writes OUT/content/licenses-full.json and licenses-lean.json. ROOT_TAR
 (default .artifacts/f08/downloads/ubuntu-24.04-full-arm64-v1.tar) is the
@@ -60,7 +61,18 @@ def dep5_licenses(text):
     return names
 
 
-def full_inventory(out, tar_path):
+# L05C: what differs in a Linux runtime build (linux/amd64, L02's recipes).
+LINUX = {
+    "arch": "amd64",
+    "kernel": {"licenses": ["GPL-2.0-only"],
+               "source": "Linux 6.18.5, containerization 0.47.0 config-x86_64 and Koala's fragment "
+                         "(Experiments/L02/build-kernel.sh)"},
+    "vminitd": {"licenses": ["Apache-2.0"],
+                "source": "apple/containerization 0.47.0, built from source (Experiments/L02/build-initfs.sh)"},
+}
+
+
+def full_inventory(out, tar_path, linux=False):
     with tempfile.TemporaryDirectory() as scratch:
         check = Path(scratch) / "root.tsv"
         runtime_provenance.tar_manifest(tar_path, check)
@@ -86,20 +98,25 @@ def full_inventory(out, tar_path):
             packages.append(entry)
     provenance = json.loads((out / "provenance.json").read_text())
     alpine = next(item for item in provenance["inputs"] if item["name"] == "lean-base-image")["reference"]
+    kernel = LINUX["kernel"] if linux else {"licenses": ["GPL-2.0-only"], "source": "Linux 6.18.5 (scripts/prepare-f08-kernel.sh)"}
     return {
         "schemaVersion": 1, "profile": "full",
         "packages": packages,
         "components": {
-            "linux-kernel": {"licenses": ["GPL-2.0-only"], "source": "Linux 6.18.5 (scripts/prepare-f08-kernel.sh)"},
+            "linux-kernel": kernel,
             "control-base-alpine": {"licenses": "see packages", "source": alpine,
-                                    "packages": alpine_packages(alpine)},
-            **STATIC,
+                                    "packages": alpine_packages(alpine, LINUX["arch"] if linux else "arm64")},
+            **static(linux),
         },
     }
 
 
-def alpine_packages(reference):
-    text = subprocess.run(["docker", "run", "--rm", "--platform", "linux/arm64", reference,
+def static(linux):
+    return {**STATIC, "vminitd-vmexec": LINUX["vminitd"]} if linux else STATIC
+
+
+def alpine_packages(reference, arch="arm64"):
+    text = subprocess.run(["docker", "run", "--rm", "--platform", f"linux/{arch}", reference,
                            "cat", "/lib/apk/db/installed"], capture_output=True, text=True, check=True).stdout
     packages = []
     for block in text.strip().split("\n\n"):
@@ -108,27 +125,31 @@ def alpine_packages(reference):
     return packages
 
 
-def lean_inventory(out):
+def lean_inventory(out, linux=False):
     packages = {row.split("\t")[0]: row.split("\t")[1]
                 for row in (out / "content" / "guest-tools-packages.tsv").read_text().splitlines() if row}
     return {
         "schemaVersion": 1, "profile": "lean",
         "components": {
-            "kata-kernel": {"licenses": ["GPL-2.0-only"], "source": "Kata Containers 3.17.0 vmlinux.container"},
+            **({"linux-kernel": LINUX["kernel"]} if linux else
+               {"kata-kernel": {"licenses": ["GPL-2.0-only"], "source": "Kata Containers 3.17.0 vmlinux.container"}}),
             "busybox": {"licenses": ["GPL-2.0-only"],
                         "source": f"Ubuntu busybox-static {packages.get('busybox-static')}"},
-            **STATIC,
+            **static(linux),
         },
     }
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
+    arguments = sys.argv[1:]
+    linux = arguments[:1] == ["--linux"]
+    arguments = arguments[1:] if linux else arguments
+    if len(arguments) not in ((2,) if linux else (1, 2)):
         raise SystemExit(__doc__)
-    out = Path(sys.argv[1])
-    tar_path = Path(sys.argv[2]) if len(sys.argv) == 3 else ROOT / ".artifacts/f08/downloads/ubuntu-24.04-full-arm64-v1.tar"
-    full = full_inventory(out, tar_path)
-    for name, inventory in (("full", full), ("lean", lean_inventory(out))):
+    out = Path(arguments[0])
+    tar_path = Path(arguments[1]) if len(arguments) == 2 else ROOT / ".artifacts/f08/downloads/ubuntu-24.04-full-arm64-v1.tar"
+    full = full_inventory(out, tar_path, linux)
+    for name, inventory in (("full", full), ("lean", lean_inventory(out, linux))):
         target = out / "content" / f"licenses-{name}.json"
         target.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n")
     unknown = [p["package"] for p in full["packages"] if p["licenses"] == ["unknown"]]

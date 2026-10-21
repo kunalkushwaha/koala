@@ -6,6 +6,11 @@
 //   RootPack pack ROOT_TAR OUT_EXT4 MIB LOCK_OUT
 //       an ext4 of at least MIB MiB from the tar (pax, uncompressed), then the
 //       image's /usr/share/koala-package-lock.txt read back into LOCK_OUT
+// L05C (the Linux runtime build), as F02 makes the lean files:
+//   RootPack layers OUT_EXT4 MIB LAYER_TAR_GZ...
+//       an ext4 of at least MIB MiB from gzip OCI layers in order (the lean base)
+//   RootPack empty OUT_EXT4 MIB
+//       an empty ext4 of at least MIB MiB (the writable template)
 import ContainerizationEXT4
 import Foundation
 import SystemPackage
@@ -27,8 +32,19 @@ do {
         let lock = try reader.readFile(at: FilePath("/usr/share/koala-package-lock.txt"))
         guard !lock.isEmpty else { fail("empty /usr/share/koala-package-lock.txt") }
         try lock.write(to: URL(fileURLWithPath: args[4]), options: .atomic)
+    case "layers" where args.count >= 4:
+        guard let mib = UInt64(args[2]) else { fail("MIB must be a number") }
+        let formatter = try EXT4.Formatter(FilePath(args[1]), minDiskSize: mib * 1024 * 1024, journal: .default)
+        for layer in args[3...] {
+            try await formatter.unpack(source: URL(fileURLWithPath: layer), format: .paxRestricted, compression: .gzip)
+        }
+        try formatter.close()
+    case "empty" where args.count == 3:
+        guard let mib = UInt64(args[2]) else { fail("MIB must be a number") }
+        let formatter = try EXT4.Formatter(FilePath(args[1]), minDiskSize: mib * 1024 * 1024, journal: .default)
+        try formatter.close()
     default:
-        fail("usage: RootPack pack ROOT_TAR OUT_EXT4 MIB LOCK_OUT")
+        fail("usage: RootPack pack ROOT_TAR OUT_EXT4 MIB LOCK_OUT | layers OUT_EXT4 MIB LAYER_TAR_GZ... | empty OUT_EXT4 MIB")
     }
 } catch {
     fail("\(error)")

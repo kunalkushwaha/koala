@@ -24,6 +24,9 @@ public enum CredentialStoreError: Error, Equatable, Sendable {
     case approvalPending
     /// The user denied a macOS prompt for a Koala keychain item.
     case accessDenied
+    /// L06D1: the Linux store is unsafe or unreadable (wrong owner or mode,
+    /// a link, a failed file call); nothing was read or changed.
+    case unavailable
 }
 
 public protocol RegistryCredentialStore: Sendable {

@@ -181,7 +181,7 @@ public enum ImageControlRoutes {
             // A registry login that does not exist (or was logged out) is not
             // an internal fault (found in W09B4).
             case .notFound: return "NOT_FOUND"
-            case .keychain, .invalidMetadata: return "INTERNAL"
+            case .keychain, .invalidMetadata, .unavailable: return "INTERNAL"
             }
         }
         guard let image = error as? ImageError else { return "INTERNAL" }

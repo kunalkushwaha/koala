@@ -1,6 +1,6 @@
 import Foundation
 
-/// L01C5: a host with no secret store yet (Linux until L06, decision D5).
+/// L01C5: a Linux manager with no `secrets` setting (L06D1).
 /// Every call refuses with the existing `unavailable` error.
 public struct UnavailableNamedSecretStore: NamedSecretStoring {
     public init() {}

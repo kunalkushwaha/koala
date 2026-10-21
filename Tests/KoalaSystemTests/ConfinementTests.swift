@@ -4,6 +4,7 @@
 // (EPERM), which these tests would show.
 #if os(Linux)
 import Foundation
+import KoalaSecretFiles
 import KoalaSystem
 import Testing
 
@@ -216,5 +217,26 @@ private func loopbackListener() throws -> (fd: Int32, port: UInt16) {
     _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
         getsockname(listener, $0, &length) } }
     return (listener, UInt16(bigEndian: address.sin_port))
+}
+/// L06D1: a confined helper cannot read the secret store. The sandbox grants
+/// a sibling of the secret root (as a helper is granted its own paths) and
+/// not the root; the same item is readable when granted, so the refusal is
+/// the sandbox's.
+@Test func aConfinedProcessCannotReadTheSecretStore() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let storage = directory + "/storage", root = directory + "/secrets"
+    #expect(mkdir(storage, 0o700) == 0)
+    #expect(mkdir(directory + "/config", 0o700) == 0)
+    let files = OwnerOnlySecretFiles(root: root, namespace: "guest-secret.v1", keyPath: directory + "/config/secret.key")
+    try files.replace(name: "token", .init(metadata: Data("{}".utf8), secret: Data("l06d1-canary".utf8)))
+    let item = root + "/guest-secret.v1/token"
+    let refused = run("/usr/bin/cat", [item], catConfinement(storage))
+    #expect(refused.started == 0 && refused.status != 0)
+    #expect(refused.out.isEmpty && refused.err.contains("Permission denied"), "\(refused.err)")
+    // Granted, the file reads, and is sealed: its record, never the secret.
+    let granted = run("/usr/bin/cat", [item], catConfinement(root))
+    #expect(granted.status == 0 && granted.out.contains("\"sealed\""), "\(granted.err)")
+    #expect(!granted.out.contains("l06d1-canary"))
 }
 #endif

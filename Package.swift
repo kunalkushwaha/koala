@@ -149,7 +149,7 @@ let package = Package(
         .target(name: "KoalaSystem", dependencies: ["CKoalaSystem"]),
         // L04B1: KoalaSystemTests runs this fixture to test verifyConfined.
         .executableTarget(name: "KoalaConfinementProbe", dependencies: ["KoalaSystem"]),
-        .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem", "KoalaConfinementProbe"]),
+        .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem", "KoalaConfinementProbe", "KoalaSecretFiles"]),
         .target(
             name: "KoalaCore",
             dependencies: ["KoalaSystem", .product(name: "Crypto", package: "swift-crypto")] + linuxSQLite,
@@ -208,15 +208,21 @@ let package = Package(
             ],
             linkerSettings: [.linkedFramework("Security")]
         ),
+        // L06D1: the encrypted owner-only secret files (Linux's store without
+        // a Secret Service); shared by secrets, registry logins and the broker.
+        .target(
+            name: "KoalaSecretFiles",
+            dependencies: ["KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
+        ),
         .target(
             name: "KoalaSecrets",
-            dependencies: ["KoalaAPI"],
+            dependencies: ["KoalaAPI", "KoalaSecretFiles"],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .target(
             name: "KoalaImage",
             dependencies: [
-                "KoalaAPI", "KoalaCore", "KoalaSystem",
+                "KoalaAPI", "KoalaCore", "KoalaSecretFiles", "KoalaSystem",
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "ContainerizationArchive", package: "containerization"),
                 .product(name: "ContainerizationEXT4", package: "containerization"),
@@ -591,7 +597,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaSecretsTests",
-            dependencies: ["KoalaAPI", "KoalaImage", "KoalaSecrets"],
+            dependencies: ["KoalaAPI", "KoalaImage", "KoalaSecretFiles", "KoalaSecrets"],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(
@@ -703,6 +709,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaImageExtractor", "koala-image-extractor", "KoalaTransferHelper", "koala-transfer",
     // L01C5
     "KoalaManagerDaemon", "koala-manager",
+    // L06D1
+    "KoalaSecretFiles",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.

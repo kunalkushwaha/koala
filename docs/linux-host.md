@@ -273,11 +273,26 @@ credentials and broker credentials live in one of two places:
   directory 0700, each file 0600. This is the case on headless servers.
   - **Protection:** file permissions keep other users out, and every
     Koala helper's Landlock sandbox keeps a compromised helper out.
-  - **Not encrypted at rest.** An encryption key would have to sit on the
-    same disk, readable by the same user, so encryption would add little.
-    Docker's `config.json` and `gh`'s `hosts.yml` work the same way. The
-    documentation says so, and `koala system info` shows which store is in
-    use.
+  - **Encrypted with a key kept apart (user, 2026-10-21).**
+    - **The key:** 32 random bytes in a 0600 file in a 0700 directory
+      outside the data directory, by default
+      `$XDG_CONFIG_HOME/koala/secret.key`.
+    - **Each item is sealed with AES-GCM.** Its namespace and name are
+      authenticated, so a file moved to another name does not open.
+    - **What this protects:** a copy of the data directory (a backup, a
+      tarball, a disk image without the config directory) and deleted
+      items read back from the disk.
+    - **What it does not protect:** a process running as the user can read
+      both the key and the items. The permissions and the helper sandboxes
+      are what keep other users and the helpers out.
+    - **The key is made only while the store is empty.** If it goes
+      missing while items exist, the store refuses rather than making a
+      key that cannot read them.
+  - `koala system info` shows which store is in use (L06F).
+- **Broker credentials always use broker-only files** (user, 2026-10-21),
+  even where Secret Service runs. Only the broker's sandbox can read that
+  namespace and the key. The broker never uses D-Bus: the session bus
+  would let it start programs outside its sandbox through `systemd --user`.
 
 ## Registry access
 

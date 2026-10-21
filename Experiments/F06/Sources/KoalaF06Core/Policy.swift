@@ -48,7 +48,7 @@ public struct F06Policy: Codable, Sendable {
     grants: [F06Grant], aliases: [F06Alias], routeRevision: UInt64 = 1,
     maxActiveFlows: Int = 64, maxDNSAnswers: Int = 8
   ) {
-    self.schemaVersion = 1
+    self.schemaVersion = 2  // network contract v2 (S01A1); F06A, issue #38
     self.vmID = vmID
     self.runID = runID
     self.specGeneration = 1

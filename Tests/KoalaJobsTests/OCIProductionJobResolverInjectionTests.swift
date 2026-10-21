@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import KoalaSystem
 import KoalaConfiguration
 import KoalaCore
 import KoalaImage
@@ -79,7 +80,7 @@ private actor InjectedPreparedImageSource: ProductionJobImagePulling {
         executionOperationID: UUID().uuidString.lowercased(),
         writableDiskID: UUID().uuidString.lowercased())
     let spec = try ConfigurationParser.validateVMSpec(Data("""
-    {"name":"injected-image","mode":"job","profile":"lean","image":{"kind":"oci","reference":"fixture/lean","platform":"linux/arm64"},"resources":{"vcpus":1,"memoryMiB":512,"diskMiB":256},"process":{"entrypoint":["/bin/true"]}}
+    {"name":"injected-image","mode":"job","profile":"lean","image":{"kind":"oci","reference":"fixture/lean","platform":"\(HostPlatform.guest)"},"resources":{"vcpus":1,"memoryMiB":512,"diskMiB":256},"process":{"entrypoint":["/bin/true"]}}
     """.utf8))
     _ = try await state.acceptJob(JobAcceptance(
         identity: identity, canonicalSpec: spec.canonicalData,
@@ -130,7 +131,7 @@ private struct RefusingImageSource: ProductionJobImagePulling {
         executionOperationID: UUID().uuidString.lowercased(),
         writableDiskID: UUID().uuidString.lowercased())
     let spec = try ConfigurationParser.validateVMSpec(Data("""
-    {"name":"no-registry","mode":"job","profile":"lean","image":{"kind":"oci","reference":"fixture/lean","platform":"linux/arm64"},"resources":{"vcpus":1,"memoryMiB":512,"diskMiB":256},"process":{"entrypoint":["/bin/true"]}}
+    {"name":"no-registry","mode":"job","profile":"lean","image":{"kind":"oci","reference":"fixture/lean","platform":"\(HostPlatform.guest)"},"resources":{"vcpus":1,"memoryMiB":512,"diskMiB":256},"process":{"entrypoint":["/bin/true"]}}
     """.utf8))
     _ = try await state.acceptJob(JobAcceptance(
         identity: identity, canonicalSpec: spec.canonicalData,

@@ -1,11 +1,21 @@
 import CryptoKit
 import Foundation
+import KoalaSystem
 @_spi(Testing) @testable import KoalaAPI
 import KoalaCore
 @testable import KoalaLogs
 import KoalaTransferHost
 @testable import KoalaWorker
 import Testing
+
+/// L06G1: the contract fixtures are written for linux/arm64. This host reads
+/// them with its own guest platform (unchanged on an ARM64 host).
+private func hostData(contentsOf url: URL) throws -> Data {
+    let data = try Data(contentsOf: url)
+    guard HostPlatform.guest != "linux/arm64" else { return data }
+    return Data(String(decoding: data, as: UTF8.self)
+        .replacingOccurrences(of: "linux/arm64", with: HostPlatform.guest).utf8)
+}
 
 /// Writes the checked-in seed corpus, `fuzz/corpus/<target>/<sha256>`, from the
 /// production encoders, the contract fixtures and boundary cases. Run with
@@ -22,7 +32,7 @@ import Testing
 }
 
 private func fixture(_ path: String) throws -> Data {
-    try Data(contentsOf: FuzzRepository.root.appendingPathComponent("docs/contracts/fixtures/\(path)"))
+    try hostData(contentsOf: FuzzRepository.root.appendingPathComponent("docs/contracts/fixtures/\(path)"))
 }
 
 private func utf8(_ values: String...) -> [Data] { values.map { Data($0.utf8) } }

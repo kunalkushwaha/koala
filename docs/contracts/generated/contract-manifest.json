@@ -67,8 +67,8 @@
     },
     {
       "path": "schemas/catalog-manifest.schema.json",
-      "sha256": "cad71ad4dcc9ef4c392c58d5793e78b42ef2bb18f12797d2f10f9b8afa67ed75",
-      "sizeBytes": 2609
+      "sha256": "c694c94af0348371815d7e9b7cbe22ad4d2cfcf8137306e7fca9e675e79efbbf",
+      "sizeBytes": 2785
     },
     {
       "path": "schemas/common.schema.json",
@@ -97,18 +97,18 @@
     },
     {
       "path": "schemas/runtime-manifest.schema.json",
-      "sha256": "bf2af35c7ecb76aac34582aa45973060ba4974e768425c81215de20059176e9b",
-      "sizeBytes": 4389
+      "sha256": "eb0d0259fdcac9049156199caef4153e7d07ddcc5dc259f986ccf40374a1add5",
+      "sizeBytes": 4565
     },
     {
       "path": "schemas/vm-spec.schema.json",
-      "sha256": "5c6167fdc17e60b242ffd49e5cac0e17ee3ee601302f38442003cb3696395071",
-      "sizeBytes": 15735
+      "sha256": "cef152a6e666b8298c824d64f2a037de536b2bb89c51398f797d8c844d11a760",
+      "sizeBytes": 15927
     },
     {
       "path": "schemas/worker-execution.schema.json",
-      "sha256": "779d6b05fef99d6c22199d4e7032585bf63549baec8f5ec2eabe1182f4fffca9",
-      "sizeBytes": 5820
+      "sha256": "f33542dbd1837062adc3edcd5b916eac7e4b9980ebfead3c44f11a0aecf65514",
+      "sizeBytes": 5853
     },
     {
       "path": "schemas/worker-ipc.schema.json",

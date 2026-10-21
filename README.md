@@ -51,14 +51,14 @@ build:
 | Part | On Linux now |
 | --- | --- |
 | Storage | Disks and runtime files clone on XFS and btrfs, and are copied (holes kept) on ext4 |
-| Images | `koala image pull` from registries, through the system trust store or a pinned certificate. Still fixed to `linux/arm64` images (L06G) |
+| Images | `koala image pull` from registries, through the system trust store or a pinned certificate. Images, specs and runtime bundles are the host's own architecture: `linux/amd64` on x86_64 |
 | Secrets | `koala secret` and `koala registry login`: the desktop keyring (Secret Service) where there is one, otherwise AES-GCM-encrypted owner-only files with a separate key |
 | Broker credentials | `koala credential`: the broker's own encrypted files; the broker never uses D-Bus |
 | Broker requests | The broker relays a VM's request to its upstream with the credential injected: TLS through the system trust store or a policy's pin, streaming responses, the echo guard and every limit, and GitHub App token minting. Its sandbox allows only the TCP ports its policies name |
 | Sandboxes | The image extractor, `koala-net` and the broker run under Landlock and seccomp, and refuse to start unconfined |
 | Resources | Admission uses `/proc/meminfo` capped by the cgroup's memory limit, PSI memory pressure and disk space |
 | Host events | The manager watches IPv4 routes (rtnetlink) and logind's sleep and wake. A VM's network view is current, and is suspended across sleep |
-| Not yet | Install and the systemd service (L06F), images for the host's architecture (L06G), runtime bundles (L05), VMs (L07) |
+| Not yet | Install and the systemd service (L06F), proxies (L06G2), runtime bundles (L05), VMs (L07) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a
 real KVM host.

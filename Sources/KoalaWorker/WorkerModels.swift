@@ -180,7 +180,7 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         guestProtocolMaximum: WorkerProtocolVersion = .init(),
         deviceProfileMajor: Int = 1,
         adapterCommit: String = "bc994b88df46207fad7775b0eabc51947e315881",
-        runtimeProfile: WorkerProfile? = nil, platform: String = "linux/arm64"
+        runtimeProfile: WorkerProfile? = nil, platform: String = HostPlatform.guest
     ) {
         self.schemaVersion = !shareDirectories.isEmpty ? 4 : volumeFilesystems.isEmpty ? 2 : 3
         self.profile = profile; self.runtimeDigest = runtimeDigest

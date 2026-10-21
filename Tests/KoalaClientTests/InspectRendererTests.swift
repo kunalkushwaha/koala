@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import Testing
 @testable import KoalaClient
 
@@ -17,7 +18,7 @@ private func failedHermes() -> [String: Any] { [
                              "policy": "hermes-openai", "port": 80, "limits": [:]]]] as [String: Any],
     "spec": [
         "name": "hermes", "mode": "service", "profile": "lean", "labels": [:],
-        "image": ["kind": "oci", "platform": "linux/arm64", "reference": "docker.io/nousresearch/hermes-agent:latest",
+        "image": ["kind": "oci", "platform": "\(HostPlatform.guest)", "reference": "docker.io/nousresearch/hermes-agent:latest",
                   "digest": "sha256:1697e5df232a46c52650a612e9637bb3b0fffc70650af9c33eb593c45f70688f"],
         "network": ["internet": false, "allow": [["kind": "broker", "name": "openai", "policy": "hermes-openai"]],
                     "publish": [["guestPort": 8642, "hostAddress": "127.0.0.1", "hostPort": 8642, "protocol": "tcp",
@@ -39,7 +40,7 @@ private func failedHermes() -> [String: Any] { [
         "  state      Failed: GRANT_REQUIRED at 2026-10-13 08:26:15 GMT",
         "  mode       service, lean profile",
         "  image      docker.io/nousresearch/hermes-agent:latest",
-        "             arm64 digest sha256:1697e5df232a…",
+        "             \(HostPlatform.guestArchitecture) digest sha256:1697e5df232a…",
         "  resources  2 vCPUs, 2 GiB memory, 6 GiB disk",
         "  command    the image's entrypoint, with: gateway run",
         "  user       the image's",

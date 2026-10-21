@@ -225,7 +225,7 @@ private final class ResolverFixture: @unchecked Sendable {
         let memory = profile == .lean ? 384 : 1024
         var object: [String: Any] = [
             "image": [
-                "kind": "oci", "platform": "linux/arm64", "reference": "test",
+                "kind": "oci", "platform": "\(HostPlatform.guest)", "reference": "test",
             ],
             "mode": mode.rawValue, "name": "resolver", "profile": profile.rawValue,
             "resources": ["diskMiB": 1024, "memoryMiB": memory, "vcpus": cpu],

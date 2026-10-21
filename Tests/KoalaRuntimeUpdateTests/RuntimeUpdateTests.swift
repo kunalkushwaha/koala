@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import KoalaSystem
 import KoalaAPI
 @_spi(Testing) import KoalaCore
 import KoalaRuntimeBundle
@@ -170,7 +171,7 @@ private func request(_ digest: String, rollback: Bool = false) -> Data {
 
 private func spec(id: String, digest: String) -> Data {
     Data((
-        "{\"image\":{\"kind\":\"oci\",\"platform\":\"linux/arm64\"," +
+        "{\"image\":{\"kind\":\"oci\",\"platform\":\"\(HostPlatform.guest)\"," +
         "\"reference\":\"alpine\"},\"labels\":{\"kept\":\"yes\"}," +
         "\"mode\":\"environment\",\"name\":\"\(id)\"," +
         "\"profile\":\"lean\",\"runtime\":{\"bundleDigest\":\"\(digest)\"}}"

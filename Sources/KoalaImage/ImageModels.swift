@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 public enum ImageError: Error, Equatable, Sendable, CustomStringConvertible {
     case invalidReference
@@ -34,7 +35,7 @@ public enum ImageError: Error, Equatable, Sendable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .invalidReference: "invalid OCI reference"
-        case .unsupportedArchitecture: "OCI image has no linux/arm64 manifest"
+        case .unsupportedArchitecture: "OCI image has no \(HostPlatform.guest) manifest"
         case .unsupportedMediaType(let value): "unsupported OCI media type: \(value)"
         case .invalidDescriptor: "invalid OCI descriptor"
         case .responseTooLarge: "registry response exceeds its byte limit"
@@ -158,8 +159,9 @@ public struct OCIPlatform: Codable, Equatable, Sendable {
         self.variant = variant
     }
 
+    /// L06G1: a guest native to this host (HostPlatform).
     public var isSupported: Bool {
-        os == "linux" && architecture == "arm64" && (variant == nil || variant == "v8")
+        os == "linux" && architecture == HostPlatform.guestArchitecture && HostPlatform.guestVariants.contains(variant)
     }
 }
 
@@ -201,7 +203,7 @@ public struct ResolvedImage: Codable, Equatable, Sendable {
 
     public init(
         reference: String, manifestDigest: String, configDigest: String,
-        layerDigests: [String], platform: String = "linux/arm64",
+        layerDigests: [String], platform: String = HostPlatform.guest,
         compressedBytes: Int64, prepared: PreparedImageInfo? = nil
     ) {
         self.reference = reference

@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 public enum RuntimeProfileFamily: String, Codable, CaseIterable, Sendable {
     case lean
@@ -99,7 +100,7 @@ public struct RuntimeManifest: Codable, Equatable, Sendable {
     public init(
         schemaVersion: Int64 = 1,
         runtimeDigest: String,
-        platform: String = "linux/arm64",
+        platform: String = HostPlatform.guest,
         profileFamily: RuntimeProfileFamily,
         koalaGuestProtocol: RuntimeGuestProtocol,
         upstreamAdapter: RuntimeUpstreamAdapter,

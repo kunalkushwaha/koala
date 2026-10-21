@@ -2,6 +2,15 @@ import Crypto
 import KoalaSystem
 import Foundation
 import Testing
+
+/// L06G1: the contract fixtures are written for linux/arm64. This host reads
+/// them with its own guest platform (unchanged on an ARM64 host).
+private func hostData(contentsOf url: URL) throws -> Data {
+    let data = try Data(contentsOf: url)
+    guard HostPlatform.guest != "linux/arm64" else { return data }
+    return Data(String(decoding: data, as: UTF8.self)
+        .replacingOccurrences(of: "linux/arm64", with: HostPlatform.guest).utf8)
+}
 @testable import KoalaRuntimeBundle
 
 private let repositoryRoot = URL(fileURLWithPath: #filePath)
@@ -186,7 +195,7 @@ private func runtimeError(_ body: () throws -> Void) -> RuntimeBundleError? {
 
 private func contractInstance(_ relative: String) throws -> Data {
     let wrapper = try #require(JSONSerialization.jsonObject(
-        with: Data(contentsOf: repositoryRoot.appendingPathComponent(relative)))
+        with: hostData(contentsOf: repositoryRoot.appendingPathComponent(relative)))
         as? [String: Any])
     return try JSONSerialization.data(
         withJSONObject: try #require(wrapper["instance"]),
@@ -324,7 +333,8 @@ private func contractInstance(_ relative: String) throws -> Data {
     let mutations: [(inout [String: Any]) throws -> Void] = [
         { $0["extra"] = true },
         { $0["schemaVersion"] = 2 },
-        { $0["platform"] = "linux/amd64" },
+        // L06G1: a platform other than this host's (amd64 on an ARM64 host, arm64 on x86_64).
+        { $0["platform"] = HostPlatform.guest == "linux/amd64" ? "linux/arm64" : "linux/amd64" },
         { $0["profileFamily"] = "other" },
         { $0["deviceProfileMajor"] = 2 },
         {

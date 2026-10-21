@@ -293,7 +293,7 @@ public actor ProductionVZWorker {
               Self.isLowerHex(String(bootstrap.runtimeDigest.dropFirst(7)), count: 64) else {
             throw WorkerError.incompatible("runtime digest")
         }
-        guard plan.runtimeProfile == plan.profile, plan.platform == "linux/arm64" else {
+        guard plan.runtimeProfile == plan.profile, plan.platform == HostPlatform.guest else {
             throw WorkerError.incompatible("runtime profile or platform")
         }
         guard plan.deviceProfileMajor == bootstrap.deviceProfileMajor,

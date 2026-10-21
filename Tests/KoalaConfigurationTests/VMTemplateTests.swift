@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import Testing
 @testable import KoalaConfiguration
 
@@ -53,7 +54,7 @@ private func object(_ data: Data) throws -> [String: Any] {
     // W11's test document: the guide's `koala create hermes …` command.
     let guide: [String: Any] = [
         "name": "hermes", "mode": "service", "profile": "lean",
-        "image": ["kind": "oci", "reference": "docker.io/nousresearch/hermes-agent:latest", "platform": "linux/arm64"],
+        "image": ["kind": "oci", "reference": "docker.io/nousresearch/hermes-agent:latest", "platform": "\(HostPlatform.guest)"],
         "resources": ["vcpus": 2, "memoryMiB": 2048, "diskMiB": 6144],
         "process": ["arguments": ["gateway", "run"],
                     "environment": ["API_SERVER_ENABLED": "true", "API_SERVER_HOST": "0.0.0.0"]],

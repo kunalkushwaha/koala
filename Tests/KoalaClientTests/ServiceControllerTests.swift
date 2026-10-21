@@ -183,3 +183,49 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     #expect(!LogTarget.isVMID("noisy-job"))
     #expect(!LogTarget.isVMID("5ed0549a-a980-4538-8bed-09151cb1230"))
 }
+
+// C17 (private issue #22): a service error reads as its reason, never as the
+// enum's debug form.
+@Test func serviceErrorsReadAsTheirReason() {
+    let cases: [(ServiceControlError, String, String)] = [
+        (.notInstalled("no /x/dev.koala.manager.plist"), "notInstalled", "no /x/dev.koala.manager.plist"),
+        (.untrusted("the job plist is unreadable"), "untrusted", "the job plist is unreadable"),
+        (.launchd("terminate failed: boom"), "launchd", "terminate failed: boom"),
+    ]
+    for (error, kind, reason) in cases {
+        #expect(error.kind == kind && error.reason == reason)
+        #expect("\(error)" == reason && String(describing: error) == reason)
+        #expect("\(error as Error)" == reason)
+    }
+}
+
+@Test func theInstallationReportCarriesThePlainReasonAndKind() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("koala-c17-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let missing = directory.appendingPathComponent("dev.koala.manager.plist")
+    let controller = KoalaServiceController(plist: missing, expectedIdentifier: "dev.koala.manager",
+                                            launchctl: { _ in (0, "") })
+    let report = ServiceInstallationReport.make { try controller.verify() }
+    #expect(report.count == 3 && report["verified"] as? Bool == false)
+    #expect(report["kind"] as? String == "notInstalled")
+    #expect(report["reason"] as? String == "no \(missing.path)")
+    #expect(InspectRenderer.systemInfo(["installation": report, "manager": NSNull()]) == [
+        "koala", "  install    unverified (no \(missing.path))", "  manager    not reachable",
+    ])
+
+    let untrusted = ServiceInstallationReport.make { throw ServiceControlError.untrusted("the job plist is unreadable") }
+    #expect(untrusted["kind"] as? String == "untrusted" && untrusted["reason"] as? String == "the job plist is unreadable")
+
+    struct Other: Error, CustomStringConvertible { var description: String { "something else" } }
+    let other = ServiceInstallationReport.make { throw Other() }
+    #expect(other["kind"] as? String == "other" && other["reason"] as? String == "something else")
+
+    // A verified installation's object is unchanged: no kind, no reason.
+    let verified = ServiceInstallationReport.make {
+        KoalaServiceInstallation(executable: "/x/koala-manager", configuration: "/x/manager.json")
+    }
+    #expect(verified.count == 3 && verified["verified"] as? Bool == true)
+    #expect(verified["executable"] as? String == "/x/koala-manager"
+            && verified["configuration"] as? String == "/x/manager.json")
+}

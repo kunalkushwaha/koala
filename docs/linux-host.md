@@ -459,6 +459,10 @@ never runs a privileged step itself.
   `RUNTIME_INCOMPATIBLE`), never as corrupt. `cloud-hypervisor` and
   `virtiofsd` are not named in manifests: they are pinned with the Linux
   package (L09), as Virtualization.framework is part of macOS.
+- **The Linux key (L05D).** `koala-release-2` was created on 2026-10-22 on
+  the Linux build host, in `~/.local/share/koala-release-signing/` (owner-only);
+  its public key is `packaging/trust/koala-release-2.json`. An install trusts
+  both trust files. The key file must be backed up by its owner.
 - **The release tool** (`koala-runtime`, L05A) runs on Linux. The signing
   key is an owner-only file, `~/.local/share/koala-release-signing/<id>.ed25519`
   (another directory with `--key-directory`), outside Koala's data so a

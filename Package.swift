@@ -700,7 +700,9 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaRuntimeUpdateTests",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
+            // L05D: KoalaRelease imports real releases for the update test.
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaRelease", "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSystem",
+                           .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaExecutionTests",

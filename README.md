@@ -15,15 +15,40 @@
 ⠀⠀⠀⠀⠈⠻⠷⠤⠬⠿⠛⠛⠛⠛⠿⠥⠤⠾⠟⠁
 ```
 
-**Run Linux workloads on your Mac, each in its own lightweight virtual machine.**
+**Run Linux workloads, each in its own lightweight virtual machine: on your
+Mac today, and on Linux hosts in development.**
 
-Koala is a command-line tool for macOS developers. It runs jobs, services and
-development environments in ARM64 Linux VMs on Apple silicon, using Apple's
-Virtualization framework. Each VM has its own kernel, disk and network, and
-gets only the access you grant it.
+Koala is a command-line tool for developers. It runs jobs, services and
+development environments in Linux VMs. Each VM has its own kernel, disk and
+network, and gets only the access you grant it.
 
-> **Preview:** `0.1.0-preview.11` is published, and v0.1 is in development. The
-> [user guide](docs/user-guide/README.md) describes only what works today.
+> **Preview:** `0.1.0-preview.11` is published for macOS, and v0.1 is in
+> development. The [user guide](docs/user-guide/README.md) describes only what
+> works today, on macOS.
+
+## Platforms
+
+| | macOS | Linux |
+| --- | --- | --- |
+| Status | **Preview, available now** | **In development**, on the `dev/linux` branch; not installable yet |
+| Host | Apple silicon, macOS 26 or newer | x86_64 first, then ARM64; Ubuntu 24.04 LTS or newer, kernel 6.8 or newer, access to `/dev/kvm` |
+| Hypervisor | Apple's Virtualization framework | KVM, through Cloud Hypervisor |
+| Workloads | `linux/arm64` images | Images native to the host (`linux/amd64` on x86_64) |
+| Sandbox and service | Seatbelt, a launchd agent, the login Keychain | Landlock and seccomp, a systemd user unit, an encrypted file store |
+
+Both platforms share one code base: the same CLI, `/v1` API, VM specs,
+policy templates and security model. Only the parts the host provides
+differ. See the [Linux host design](docs/linux-host.md) and
+[ADR 0006](docs/decisions/0006-linux-host.md).
+
+**Where Linux stands.** On Linux, Koala's code builds and its tests pass.
+Feasibility experiments boot VMs on KVM, covering exec and stdio, stop,
+balloon, shares, and a full (Docker) root for amd64. Koala cannot be
+installed on Linux yet, and its commands there refuse to run until each
+host part is implemented. Progress is tracked in the
+[phase L tasks](docs/tasks/README.md#6--linux-host-adr-0006). Linux work
+merges into `main` only after the parity gate (L08) passes on a real KVM
+host.
 
 ## What you can do
 
@@ -41,11 +66,17 @@ gets only the access you grant it.
 
 ## Requirements
 
+On macOS:
+
 - A Mac with Apple silicon.
 - macOS 26 or newer.
 - Images built for `linux/arm64`. Intel (x86-64) images are not supported.
 
+Linux is not installable yet (see [Platforms](#platforms)).
+
 ## Install
+
+On macOS:
 
 ```sh
 brew install kunalkushwaha/koala/koala
@@ -87,7 +118,9 @@ By default, a VM gets:
 
 Koala treats everything inside a VM as untrusted, and trusts you, the
 logged-in macOS user. VMs do not keep running after you log out or restart
-your Mac. See [limits](docs/user-guide/limits.md) for the details.
+your Mac. See [limits](docs/user-guide/limits.md) for the details. Linux
+hosts are designed to give the same guarantees
+([Linux host design](docs/linux-host.md)).
 
 ## Documentation
 
@@ -112,6 +145,10 @@ The [user guide](docs/user-guide/README.md) covers:
 
 Koala is written in Swift, with a network helper in Go. To build it, run the
 tests or change the design, start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Linux work happens on the `dev/linux` branch, one pull request per task.
+macOS fixes reach it through regular merges from `main`.
+`scripts/check-linux.sh` builds Koala and runs its tests on Linux.
 
 ## License
 

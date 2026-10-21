@@ -169,6 +169,10 @@ public enum ImageControlRoutes {
 
     public static func errorCode(_ error: Error) -> String {
         if error is URLError { return "REGISTRY_ERROR" }
+        #if !canImport(Darwin)
+        // L06C: the Linux transport's failures are macOS's URLError cases.
+        if error is RegistryTransportError { return "REGISTRY_ERROR" }
+        #endif
         if error is StrictJSONError || error is DecodingError { return "IMAGE_INCOMPATIBLE" }
         if let credential = error as? CredentialStoreError {
             switch credential {

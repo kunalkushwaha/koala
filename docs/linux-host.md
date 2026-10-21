@@ -87,7 +87,7 @@ From a code inventory on 2026-10-20 (line numbers at commit `161e58b`):
 | Secrets | `KeychainNamedSecretStore`, `KeychainCredentialStore` | `NamedSecretStoring` (`NamedSecret.swift:40`), `RegistryCredentialStore` (`CredentialStore.swift:30`) | Linux secret store (decision D5). |
 | Broker | `BrokerCredential` uses `SecKeychainOpen`/`SecItem*` directly (`EchoGuard.swift:50-120`); `SecKey` RSA (`GitHubApp.swift:37-101`); `SecTrust` pinning (`Engine.swift:699` and three other sites) | none | New `BrokerCredentialStoring` seam; swift-crypto `_RSA`; pinning through NIOSSL / AsyncHTTPClient. |
 | Install | `~/Library/...` paths, plist, `launchctl`, ad-hoc `codesign` (`Installer.swift:22-31, 294-420`); `KoalaServiceController` calls `launchctl` directly | `InstallTools` / `ManagerControl` (`Installer.swift:48, 66`); none in the client | systemd `--user` unit, `systemctl --user`, XDG paths; service controller moves behind `ManagerControl`. |
-| HTTP streaming | `URLSession.AsyncBytes` (`BoundedHTTP.swift:58`) | none | AsyncHTTPClient, which FoundationNetworking cannot replace for trust challenges. |
+| HTTP streaming | `URLSession.AsyncBytes` (`BoundedHTTP.swift:58`) | none | **Done for the registry (L06C):** `RegistryTransport` on SwiftNIO and NIOSSL, not AsyncHTTPClient, which cannot attach a pin check to its own connections. See [Registry access](#registry-access). |
 | libc | About 70 files `import Darwin` for sockets, `stat`, `flock`, `posix_spawn` | none | A small `KoalaSystem` module re-exporting Glibc or Darwin with shims for `getpeereid`, `SO_NOSIGPIPE`, `F_GETPATH`, `st_*timespec`, `renamex_np`. |
 
 | Module | Linux status |
@@ -278,6 +278,27 @@ credentials and broker credentials live in one of two places:
     Docker's `config.json` and `gh`'s `hosts.yml` work the same way. The
     documentation says so, and `koala system info` shows which store is in
     use.
+
+## Registry access
+
+L06C. On Linux, `RegistryHTTPClient` runs the macOS client's flow and rules
+over `RegistryTransport`: one HTTPS/1.1 request per connection, on SwiftNIO
+and NIOSSL.
+
+- **Unpinned:** the system trust store (`/etc/ssl/certs`) and the
+  registry's name are checked.
+- **Pinned** (`registryLeafSHA256`): the SHA-256 of the leaf certificate's
+  DER must equal the pin, checked inside the TLS handshake of every
+  connection, redirects included. Nothing else is checked, as on macOS.
+- **Byte limits** hold while a body arrives. The body is read with
+  backpressure, and stopping it closes the connection.
+- **Redirects** are followed by the client (up to 10):
+  - never from https to http (`INSECURE_REDIRECT`);
+  - `Authorization` goes only to the same origin.
+- **Failures below HTTP** are `REGISTRY_ERROR`, with a one-line reason. They
+  are a connection failure, a TLS failure, a 60 s silence, or a response
+  that ends early.
+- **Not yet:** proxies (`HTTPS_PROXY`) and connection reuse.
 
 ## Resources
 

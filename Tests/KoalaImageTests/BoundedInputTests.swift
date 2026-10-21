@@ -10,8 +10,9 @@ import KoalaCore
 /// A registry whose responses can stream a large body in 64 KiB pieces,
 /// without Content-Length, recording how much was sent before the client
 /// stopped reading. Each test uses its own host.
-// L01B2: URLSession streaming exists only on macOS; Linux registry access
-// refuses until L06 (AsyncHTTPClient).
+// L06C: macOS scripts the registry through URLProtocol; Linux runs a real
+// HTTPS registry (TestRegistryServer). `StreamingTestRegistry` below gives
+// both the same shape.
 #if canImport(Darwin)
 final class StreamingRegistry: URLProtocol, @unchecked Sendable {
     enum Reply: Sendable {
@@ -67,21 +68,6 @@ private func streamingClient() -> RegistryHTTPClient {
 
 private func uniqueHost() -> String { "reg-\(UUID().uuidString.prefix(8).lowercased()).test" }
 
-@Test func anOversizedTokenBodyIsNotReadToTheEnd() async throws {
-    let host = uniqueHost()
-    StreamingRegistry.install(host) { request in
-        if request.url?.path == "/token" { return .stream(200, pieces: 1024) }  // 64 MiB
-        return .data(401, ["WWW-Authenticate": "Bearer realm=\"https://\(host)/token\",service=\"t\""], Data())
-    }
-    let reference = try OCIReference.parse("\(host)/public/app:v1")
-    await #expect(throws: (any Error).self) {
-        _ = try await streamingClient().fetchManifest(reference: reference, selector: "v1",
-                                                      credential: nil, maximumBytes: 1_024)
-    }
-    // The 64 KiB limit, plus what was already in flight; not 64 MiB.
-    #expect(StreamingRegistry.bytesSent(host) < 8 << 20, "sent \(StreamingRegistry.bytesSent(host))")
-}
-
 @Test func boundedHTTPRefusesALongBodyAndKeepsAShortOne() async throws {
     let host = uniqueHost()
     StreamingRegistry.install(host) { request in
@@ -116,6 +102,63 @@ private func uniqueHost() -> String { "reg-\(UUID().uuidString.prefix(8).lowerca
 
 #endif
 
+/// What a test registry answers, on either platform.
+enum StreamReply: Sendable {
+    case data(Int, [String: String], Data)
+    /// 64 KiB pieces without Content-Length, until the client stops.
+    case stream(Int, pieces: Int)
+}
+
+/// L06C: a registry that can stream a large body and counts what it sent:
+/// URLProtocol on macOS, a real HTTPS registry (pinned) on Linux.
+final class StreamingTestRegistry: @unchecked Sendable {
+    let host: String
+    #if canImport(Darwin)
+    init(_ handler: @escaping @Sendable (_ method: String, _ path: String, _ host: String) -> StreamReply) throws {
+        let host = uniqueHost()
+        self.host = host
+        StreamingRegistry.install(host) { request in
+            switch handler(request.httpMethod ?? "GET", request.url?.path ?? "", host) {
+            case .data(let status, let headers, let body): .data(status, headers, body)
+            case .stream(let status, let pieces): .stream(status, pieces: pieces)
+            }
+        }
+    }
+    func client() -> RegistryHTTPClient { streamingClient() }
+    var bytesSent: Int { StreamingRegistry.bytesSent(host) }
+    #else
+    private let server: TestRegistryServer
+    init(_ handler: @escaping @Sendable (_ method: String, _ path: String, _ host: String) -> StreamReply) throws {
+        server = try TestRegistryServer()
+        let host = server.host
+        self.host = host
+        server.serve { request in
+            switch handler(request.method, request.path, host) {
+            case .data(let status, let headers, let body): .data(status, headers, body)
+            case .stream(let status, let pieces): .stream(status, pieces: pieces)
+            }
+        }
+    }
+    deinit { server.close() }
+    func client() -> RegistryHTTPClient { RegistryHTTPClient(pinnedLeafSHA256: server.leafSHA256) }
+    var bytesSent: Int { server.bytesSent }
+    #endif
+}
+
+@Test func anOversizedTokenBodyIsNotReadToTheEnd() async throws {
+    let registry = try StreamingTestRegistry { _, path, host in
+        if path == "/token" { return .stream(200, pieces: 1024) }  // 64 MiB
+        return .data(401, ["WWW-Authenticate": "Bearer realm=\"https://\(host)/token\",service=\"t\""], Data())
+    }
+    let reference = try OCIReference.parse("\(registry.host)/public/app:v1")
+    await #expect(throws: (any Error).self) {
+        _ = try await registry.client().fetchManifest(reference: reference, selector: "v1",
+                                                      credential: nil, maximumBytes: 1_024)
+    }
+    // The 64 KiB limit, plus what was already in flight; not 64 MiB.
+    #expect(registry.bytesSent < 8 << 20, "sent \(registry.bytesSent)")
+}
+
 @Test func challengesAreBoundedAndRealOnesStillParse() throws {
     for real in ["Bearer realm=\"https://ghcr.io/token\",service=\"ghcr.io\",scope=\"repository:a/b:pull\"",
                  "Bearer realm=\"https://auth.docker.io/token\",service=\"registry.docker.io\"",
@@ -130,9 +173,6 @@ private func uniqueHost() -> String { "reg-\(UUID().uuidString.prefix(8).lowerca
     #expect(throws: Never.self) { _ = try RegistryChallenge.parse(sixteen) }
 }
 
-// L01B2: URLSession streaming exists only on macOS; Linux registry access
-// refuses until L06 (AsyncHTTPClient).
-#if canImport(Darwin)
 private final class NoCredentials: RegistryCredentialStore, @unchecked Sendable {
     func store(_ credential: RegistryCredential) throws {}
     func load(id: String) throws -> RegistryCredential { throw CredentialStoreError.notFound }
@@ -145,7 +185,6 @@ private func digest(_ data: Data) -> String {
 
 /// Pulls an image whose config blob is `configBytes` of valid JSON.
 private func pullImage(configBytes: Int) async throws -> (ResolvedImage, Int) {
-    let host = uniqueHost()
     let head = Data("{\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[]}}".utf8)
     let config = head + Data(repeating: 0x20, count: max(0, configBytes - head.count))
     let layer = Data("layer".utf8)
@@ -154,9 +193,8 @@ private func pullImage(configBytes: Int) async throws -> (ResolvedImage, Int) {
         "config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"\(digest(config))","size":\(config.count)},\
         "layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"\(digest(layer))","size":\(layer.count)}]}
         """.utf8)
-    StreamingRegistry.install(host) { request in
-        let path = request.url?.path ?? ""
-        if request.httpMethod == "HEAD" { return .data(200, [:], Data()) }
+    let registry = try StreamingTestRegistry { method, path, _ in
+        if method == "HEAD" { return .data(200, [:], Data()) }
         if path.hasSuffix("/manifests/v1") {
             return .data(200, ["Content-Type": "application/vnd.oci.image.manifest.v1+json",
                                "Docker-Content-Digest": digest(manifest)], manifest)
@@ -169,9 +207,9 @@ private func pullImage(configBytes: Int) async throws -> (ResolvedImage, Int) {
     defer { try? FileManager.default.removeItem(at: root) }
     let state = try StateStore(root: root.appendingPathComponent("state"))
     let content = try ContentStore(root: root.appendingPathComponent("images"), state: state)
-    let images = ImagePullService(http: streamingClient(), content: content,
+    let images = ImagePullService(http: registry.client(), content: content,
                                   credentials: CredentialUploadService(store: NoCredentials()))
-    let image = try await images.pull(reference: "\(host)/public/app:v1")
+    let image = try await images.pull(reference: "\(registry.host)/public/app:v1")
     return (image, config.count)
 }
 
@@ -181,4 +219,3 @@ private func pullImage(configBytes: Int) async throws -> (ResolvedImage, Int) {
     await #expect(throws: ImageError.responseTooLarge) { _ = try await pullImage(configBytes: (4 << 20) + 1) }
     #expect(ImagePullLimits().configBytes == 4 << 20)
 }
-#endif

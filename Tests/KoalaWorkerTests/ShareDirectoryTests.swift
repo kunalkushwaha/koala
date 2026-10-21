@@ -20,34 +20,32 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
         inode: UInt64(status.st_ino), destination: destination, readOnly: true)
 }
 
-// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
-#if canImport(Virtualization)
+// L07A: the shared share check (both backends), on both hosts.
 @Test func workerAcceptsOnlyTheAuthorizedShareIdentity() throws {
     let root = try canonicalTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appendingPathComponent("source", isDirectory: true)
     try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
     let authorized = try share(source)
-    try ContainerizationVZBackend.verifyShare(authorized)
+    try WorkerBackendChecks.verifyShare(authorized)
 
     // A symlinked path, a non-canonical alias and a replaced directory fail.
     let link = root.appendingPathComponent("link")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.verifyShare(WorkerShareDirectory(
+        try WorkerBackendChecks.verifyShare(WorkerShareDirectory(
             path: link.path, device: authorized.device, inode: authorized.inode,
             destination: "/src", readOnly: true))
     }
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.verifyShare(WorkerShareDirectory(
+        try WorkerBackendChecks.verifyShare(WorkerShareDirectory(
             path: source.path + "/.", device: authorized.device, inode: authorized.inode,
             destination: "/src", readOnly: true))
     }
     try FileManager.default.moveItem(at: source, to: root.appendingPathComponent("away"))
     try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
-    #expect(throws: WorkerError.self) { try ContainerizationVZBackend.verifyShare(authorized) }
+    #expect(throws: WorkerError.self) { try WorkerBackendChecks.verifyShare(authorized) }
 }
-#endif
 
 @Test func plansWithSharesUseSchemaFour() {
     let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
@@ -70,8 +68,7 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
     #expect(plan(shares: [], volumes: []).shareDirectories == nil)
 }
 
-// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
-#if canImport(Virtualization)
+// L07A: the shared guest read script, on both hosts.
 @Test func shellReadScriptReproducesTextExactly() throws {
     let root = try canonicalTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -84,7 +81,7 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
         try Data(sample.utf8).write(to: file)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", ContainerizationVZBackend.shellReadScript, "koala-read", file.path]
+        process.arguments = ["-c", WorkerBackendChecks.shellReadScript, "koala-read", file.path]
         let pipe = Pipe()
         process.standardOutput = pipe
         try process.run(); process.waitUntilExit()
@@ -94,11 +91,10 @@ private func share(_ url: URL, destination: String = "/src") throws -> WorkerSha
     }
     let missing = Process()
     missing.executableURL = URL(fileURLWithPath: "/bin/sh")
-    missing.arguments = ["-c", ContainerizationVZBackend.shellReadScript, "koala-read",
+    missing.arguments = ["-c", WorkerBackendChecks.shellReadScript, "koala-read",
                          root.appendingPathComponent("absent").path]
     missing.standardError = Pipe()
     try missing.run(); missing.waitUntilExit()
     #expect(missing.terminationStatus != 0)
 }
-#endif
 

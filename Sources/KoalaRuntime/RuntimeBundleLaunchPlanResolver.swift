@@ -303,7 +303,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         }
         return (url.path, WorkerFileIdentity(
             device: UInt64(before.st_dev), inode: UInt64(before.st_ino),
-            sizeBytes: Int64(before.st_size)), artifact.digest)
+            sizeBytes: Int64(before.st_size), changeNanoseconds: replacementStamp(before)), artifact.digest)
     }
 
     private static func resources(
@@ -335,12 +335,13 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     private static func identity(_ artifact: VerifiedRuntimeArtifact) -> WorkerFileIdentity {
         WorkerFileIdentity(
             device: artifact.identity.device, inode: artifact.identity.inode,
-            sizeBytes: artifact.identity.sizeBytes)
+            sizeBytes: artifact.identity.sizeBytes, changeNanoseconds: artifact.identity.changeNanoseconds)
     }
 
     private static func identity(_ value: DiskDescriptorIdentity) -> WorkerFileIdentity {
         WorkerFileIdentity(
-            device: value.device, inode: value.inode, sizeBytes: value.sizeBytes)
+            device: value.device, inode: value.inode, sizeBytes: value.sizeBytes,
+            changeNanoseconds: value.changeNanoseconds)
     }
 
     /// Containerization attaches the container rootfs to VZ writable and
@@ -375,7 +376,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         }
         return (destination.standardizedFileURL.path, WorkerFileIdentity(
             device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-            sizeBytes: Int64(value.st_size)))
+            sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value)))
     }
 
     private static func ensureScratchDirectory(_ directory: URL) throws {
@@ -428,7 +429,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             }
             return (destination.standardizedFileURL.path, WorkerFileIdentity(
                 device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-                sizeBytes: Int64(value.st_size)))
+                sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value)))
         } catch {
             _ = unlink(destination.path)
             _ = rmdir(directory.path)

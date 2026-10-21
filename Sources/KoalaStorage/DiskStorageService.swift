@@ -284,7 +284,7 @@ public actor DiskStorageService {
             disk: disk, url: url,
             identity: DiskDescriptorIdentity(
                 device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-                sizeBytes: Int64(value.st_size)),
+                sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value)),
             lease: lease)
     }
 
@@ -321,7 +321,7 @@ public actor DiskStorageService {
                 readOnly: attachment.readOnly, url: url,
                 identity: DiskDescriptorIdentity(
                     device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-                    sizeBytes: Int64(value.st_size)),
+                    sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value)),
                 lease: lease))
         }
         return bindings.sorted { $0.destination < $1.destination }

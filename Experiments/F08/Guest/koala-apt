@@ -46,7 +46,9 @@ docker_source() {
 
 snapshot_sources() {
   [ -n "${KOALA_APT_SNAPSHOT:-}" ] || return 0
-  sed -i -E "s#^URIs: http://(archive|security|ports)\.ubuntu\.com/ubuntu(-ports)?/?\$#URIs: https://snapshot.ubuntu.com/ubuntu\2/$KOALA_APT_SNAPSHOT/#" \
+  # The snapshot service has one archive for every architecture,
+  # /ubuntu/ (arm64 included); it has no /ubuntu-ports/ (L02D, issue #31).
+  sed -i -E "s#^URIs: http://(archive|security|ports)\.ubuntu\.com/ubuntu(-ports)?/?\$#URIs: https://snapshot.ubuntu.com/ubuntu/$KOALA_APT_SNAPSHOT/#" \
     /etc/apt/sources.list.d/ubuntu.sources
   if grep -Eq '^URIs: http://' /etc/apt/sources.list.d/ubuntu.sources; then
     echo "koala-apt: a source is not on the snapshot" >&2; exit 1

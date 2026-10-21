@@ -34,6 +34,17 @@ public struct HostRouteClassification: Equatable, Sendable {
     public let vpnInterfaces: [String]
 }
 
+extension HostRouteClassification {
+    /// The Koala guest/gateway pool: the one definition (L01C5).
+    public static let protectedPool = ["192.168.127.0/24"]
+
+    /// L01C5: a host with no route observer yet (Linux until L06). Nothing
+    /// is known to be prohibited or host-reachable, so sessions start
+    /// `uncertain`, with new host dials suspended.
+    public static let unobserved = HostRouteClassification(
+        prohibitedPrefixes: [], protectedPrefixes: protectedPool, hostPrefixes: [], vpnInterfaces: [])
+}
+
 /// Assigns monotonic revisions. A revision advances on a normalized change,
 /// and always after uncertainty, because suspended sessions resume only at a
 /// strictly newer revision.

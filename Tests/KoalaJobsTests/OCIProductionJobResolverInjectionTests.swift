@@ -98,3 +98,45 @@ private actor InjectedPreparedImageSource: ProductionJobImagePulling {
     #expect(try await state.artifactReferences(
         ownerKind: .operation, ownerID: operationID).map(\.digest) == [preparedDigest])
 }
+
+private struct RefusingImageSource: ProductionJobImagePulling {
+    func pullForProductionJob(reference: String, operationID: String) async throws -> ResolvedImage {
+        throw ImageError.unsupportedCapability("registry access")
+    }
+}
+
+/// L01C5: a job whose image the host cannot fetch (registry access on Linux
+/// until L06) fails with that reason, not as a preparation failure.
+@Test func aHostWithoutRegistryAccessFailsTheJobAsUnsupported() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "koala-oci-resolver-unsupported-\(UUID().uuidString.lowercased())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(
+        at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let state = try StateStore(root: root.appendingPathComponent("state"))
+    let key = Curve25519.Signing.PrivateKey()
+    let bundles = try RuntimeBundleStore(
+        root: root, trustStore: RuntimeTrustStore(keys: ["fixture": key.publicKey.rawRepresentation]))
+    let resolver = try OCIProductionJobArtifactResolver(
+        state: state, images: RefusingImageSource(), bundles: bundles,
+        defaultRuntimeDigests: ["lean": "sha256:" + String(repeating: "d", count: 64)], storageRoot: root)
+    let operationID = UUID().uuidString.lowercased()
+    let identity = JobIdentity(
+        operationID: operationID, vmID: UUID().uuidString.lowercased(),
+        runID: UUID().uuidString.lowercased(),
+        createOperationID: UUID().uuidString.lowercased(),
+        startOperationID: UUID().uuidString.lowercased(),
+        executionID: UUID().uuidString.lowercased(),
+        executionOperationID: UUID().uuidString.lowercased(),
+        writableDiskID: UUID().uuidString.lowercased())
+    let spec = try ConfigurationParser.validateVMSpec(Data("""
+    {"name":"no-registry","mode":"job","profile":"lean","image":{"kind":"oci","reference":"fixture/lean","platform":"linux/arm64"},"resources":{"vcpus":1,"memoryMiB":512,"diskMiB":256},"process":{"entrypoint":["/bin/true"]}}
+    """.utf8))
+    _ = try await state.acceptJob(JobAcceptance(
+        identity: identity, canonicalSpec: spec.canonicalData,
+        requestDigest: operationID, resultJSON: Data("{}".utf8),
+        createdAt: "2026-10-04T00:00:00.000Z"))
+    await #expect(throws: ProductionJobComponentError.definite("UNSUPPORTED_CAPABILITY")) {
+        _ = try await resolver.resolve(try await state.jobIntent(operationID: operationID))
+    }
+}

@@ -6,7 +6,7 @@ import Foundation
 
 public enum HostRouteClassifier {
     /// The Koala guest/gateway pool.
-    public static let protectedPrefixes = ["192.168.127.0/24"]
+    public static let protectedPrefixes = HostRouteClassification.protectedPool
 
     public static func classify(
         interfaces: [HostInterfaceAddress], routes: [HostRouteEntry]

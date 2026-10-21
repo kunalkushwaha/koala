@@ -294,6 +294,7 @@ let package = Package(
         .executableTarget(
             name: "KoalaManagerDaemon",
             dependencies: [
+                "KoalaSystem",
                 "KoalaAPI", "KoalaBroker", "KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaExecution",
                 "KoalaImage", "KoalaJobs", "KoalaLogs", "KoalaManager", "KoalaNetwork", "KoalaResources",
                 "KoalaRuntime", "KoalaRuntimeBundle", "KoalaRuntimeUpdate", "KoalaSecrets", "KoalaStorage",
@@ -677,6 +678,8 @@ let linuxPortedTargets: Set<String> = [
     // L01C4: the executables (target, then product name)
     "KoalaCLI", "koala", "KoalaBrokerDaemon", "koala-broker",
     "KoalaImageExtractor", "koala-image-extractor", "KoalaTransferHelper", "koala-transfer",
+    // L01C5
+    "KoalaManagerDaemon", "koala-manager",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.

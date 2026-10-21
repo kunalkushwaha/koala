@@ -78,6 +78,10 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
             image = try await images.pullForProductionJob(
                 reference: spec.image.reference,
                 operationID: intent.identity.operationID)
+        } catch ImageError.unsupportedCapability {
+            // L01C5: say what the host lacks (registry access on Linux until
+            // L06), not that preparation failed. macOS never throws this.
+            throw ProductionJobComponentError.definite("UNSUPPORTED_CAPABILITY")
         } catch {
             throw ProductionJobComponentError.definite("IMAGE_PREPARATION_FAILED")
         }

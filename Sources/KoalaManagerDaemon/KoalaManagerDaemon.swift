@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import KoalaClient
@@ -31,6 +31,16 @@ struct Manager {
     let configuration: DaemonConfiguration
     let executable: URL
 
+    /// The host's resource sampler: Mach and statfs on macOS; none on Linux
+    /// yet (L06), where every sample refuses and nothing is admitted.
+    static func hostSampler() -> any HostResourceSampling {
+        #if canImport(Darwin)
+        DarwinResourceSampler()
+        #else
+        UnavailableResourceSampler()
+        #endif
+    }
+
     func run() async throws -> Never {
         let c = configuration
         let url = { (path: String) in URL(fileURLWithPath: path, isDirectory: true) }
@@ -44,7 +54,12 @@ struct Manager {
         let storage = try DiskStorageService(root: url(c.storageRoot), state: state)
 
         // Images.
+        #if canImport(Darwin)
         let credentials = CredentialUploadService(store: KeychainCredentialStore())
+        #else
+        // L01C5: no credential store on Linux yet (L06).
+        let credentials = CredentialUploadService(store: UnavailableRegistryCredentialStore())
+        #endif
         let content = try ContentStore(root: url(c.artifactRoot), state: state)
         let preparation = try ImagePreparationService(
             imageRoot: url(c.artifactRoot), state: state, content: content,
@@ -86,11 +101,16 @@ struct Manager {
         // Resources, lifecycle, executions.
         let responder = LifecyclePressureResponder()
         let admission = try ResourceAdmissionController(
-            store: state, root: url(c.storageRoot), sampler: DarwinResourceSampler(),
+            store: state, root: url(c.storageRoot), sampler: Self.hostSampler(),
             responder: responder, budget: .production)
         let metadata = ContentStoreImageProcessMetadataProvider(content: content, preparer: preparation)
         let cleanup = JobCleanupCoordinator(store: state, storage: storage)
+        #if canImport(Darwin)
         let named = NamedSecretService(store: KeychainNamedSecretStore())
+        #else
+        // L01C5: no secret store on Linux yet (L06).
+        let named = NamedSecretService(store: UnavailableNamedSecretStore())
+        #endif
         // S01B2A: dedicated per-run network sessions, owned by the manager.
         let networkDiagnostics = url(c.stateRoot).appendingPathComponent("network-diagnostics")
         // S01C1: sessions activate against the monitored host routes. A
@@ -98,10 +118,17 @@ struct Manager {
         // until a complete snapshot exists.
         var initialRouteFailure: String?
         let initialRoutes: HostRouteClassification
+        #if canImport(Darwin)
         do { initialRoutes = try HostRouteScanner.classify() } catch {
             initialRoutes = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [])
             initialRouteFailure = "initial route scan failed: \(error)"
         }
+        #else
+        // L01C5: no route observer on Linux yet (L06): the failed-scan path,
+        // so sessions start uncertain and new host dials stay suspended.
+        initialRoutes = .unobserved
+        initialRouteFailure = "no host route observer on this host yet"
+        #endif
         let brokerRoot = url(c.stateRoot).appendingPathComponent("broker")
         let network = try DaemonNetworkSessions(
             helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics,
@@ -118,6 +145,7 @@ struct Manager {
                 attributes: [.posixPermissions: 0o700])
         }
         if c.networkHelper == nil { log("no network helper configured: VMs boot without a NIC") }
+        #if canImport(Darwin)
         let routeMonitor = HostRouteMonitor(initial: initialRoutes) { event in
             switch event {
             case .uncertain(let reason): log("host routes uncertain (\(reason)): sessions suspended")
@@ -131,6 +159,12 @@ struct Manager {
             log("host routes revision 1: \(initialRoutes.prohibitedPrefixes.joined(separator: ",")); host \(initialRoutes.hostPrefixes.joined(separator: ",")); vpn [\(initialRoutes.vpnInterfaces.joined(separator: ","))]")
             if let initialRouteFailure { await network.routeEvent(.uncertain(initialRouteFailure)); await routeMonitor.rescanNow() }
         }
+        #else
+        if c.networkHelper != nil, let initialRouteFailure {
+            log("host routes uncertain (\(initialRouteFailure)): sessions suspended")
+            await network.routeEvent(.uncertain(initialRouteFailure))
+        }
+        #endif
         let lifecycle = LifecycleManager(
             store: state, admission: admission, runtime: runtime,
             primary: PrimaryExecutionCoordinator(
@@ -215,7 +249,7 @@ struct Manager {
         try await vmLifecycle.recover()
         try await coordinator.start()
 
-        let routes = BrokerRoutes.make(broker: network.broker)
+        let routes: [APIRoute] = BrokerRoutes.make(broker: network.broker)
             + VMRoutes.make(service: definitions, lifecycle: vmLifecycle)
             + JobRoutes.routes(service: jobs)
             + ExecutionRoutes.make(service: executions)
@@ -291,9 +325,13 @@ struct Manager {
             }
         }
         // Memory pressure and periodic resource inspection.
+        #if canImport(Darwin)
         let monitor = DarwinMemoryPressureMonitor { signal in
             Task { await admission.noteMemoryPressure(signal) }
         }
+        #else
+        let monitor: Void = ()  // L01C5: the Linux monitor (PSI) is L06
+        #endif
         let device = UInt64(status.st_dev)
         Task.detached {
             while true {
@@ -328,6 +366,7 @@ nonisolated func installTermination(_ handler: @escaping @Sendable () -> Void) -
 @main
 struct KoalaManagerDaemon {
     static func main() async {
+        ignoreSigPipe()  // L01C4: Linux has no SO_NOSIGPIPE
         let arguments = Array(CommandLine.arguments.dropFirst())
         do {
             if arguments.count == 3, arguments[0] == "worker", arguments[1] == "--run-dir" {

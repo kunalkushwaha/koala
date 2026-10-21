@@ -31,21 +31,25 @@ public struct Confinement: Sendable {
     /// Syscall names (this architecture's). Unknown names refuse the spawn.
     public var syscalls: [String]
     public var denySetuidModes: Bool
-    /// Read access to the program's own /proc/self (its command line, memory
-    /// maps); Swift programs need it. Added in the child, where /proc/self is
-    /// the child's.
-    public var ownProcessInfo: Bool
+    /// Read access to /proc. Swift programs need it: the runtime reads its
+    /// arguments from /proc/self, and libdispatch's thread-pool monitor reads
+    /// /proc/<thread id>/stat for threads created after confinement (no rule
+    /// on the process's own directory covers those) and crashes the process
+    /// if it cannot. Landlock's ptrace scoping still refuses other processes'
+    /// environ, maps, mem and fd entries; their cmdline, status and stat (what
+    /// `ps` shows any user) stay readable (L04B2).
+    public var procfsRead: Bool
     /// The Landlock ABI the kernel must offer; raised above 6 (ADR 0006 D3)
     /// only, never lowered.
     public var minimumLandlockABI: Int32
 
     public init(paths: [(path: String, access: Access)], tcpConnectPorts: [UInt16]?, syscalls: [String],
-                denySetuidModes: Bool = false, ownProcessInfo: Bool = false, minimumLandlockABI: Int32 = 6) {
+                denySetuidModes: Bool = false, procfsRead: Bool = false, minimumLandlockABI: Int32 = 6) {
         self.paths = paths
         self.tcpConnectPorts = tcpConnectPorts
         self.syscalls = syscalls
         self.denySetuidModes = denySetuidModes
-        self.ownProcessInfo = ownProcessInfo
+        self.procfsRead = procfsRead
         self.minimumLandlockABI = max(minimumLandlockABI, 6)
     }
 
@@ -63,6 +67,28 @@ public struct Confinement: Sendable {
             }
         }
     }
+}
+
+/// Every syscall name this architecture's table knows (for learning an
+/// allow-list under a permissive one; never a production profile).
+public func allSyscallNames() -> [String] {
+    var names: [String] = []
+    while let name = koala_syscall_name(Int32(names.count)) { names.append(String(cString: name)) }
+    return names
+}
+
+/// The directories of the shared libraries this process has mapped (from
+/// /proc/self/maps): a program built and linked as this one is (Koala's
+/// helpers are) needs read and execute on them to start.
+public func mappedLibraryDirectories() -> [String] {
+    guard let maps = try? String(contentsOfFile: "/proc/self/maps", encoding: .utf8) else { return [] }
+    var directories = Set<String>()
+    for line in maps.split(separator: "\n") {
+        guard let path = line.split(separator: " ", omittingEmptySubsequences: true).dropFirst(5).first,
+              path.hasPrefix("/"), path.contains(".so") else { continue }
+        directories.insert((String(path) as NSString).deletingLastPathComponent)
+    }
+    return directories.sorted()
 }
 
 /// The kernel's Landlock ABI version (0: unavailable).
@@ -86,12 +112,13 @@ public func spawnConfined(
     }
     var fds: [Int32] = []
     defer { fds.forEach { close($0) } }
-    for rule in confinement.paths {
+    let paths = confinement.paths + (confinement.procfsRead ? [(path: "/proc", access: Confinement.Access.read)] : [])
+    for rule in paths {
         let fd = koala_open_path(rule.path)
         guard fd >= 0 else { return errno }
         fds.append(fd)
     }
-    let access = confinement.paths.map { confinement.accessMask($0.access) }
+    let access = paths.map { confinement.accessMask($0.access) }
     let ports = confinement.tcpConnectPorts ?? []
     let sources = map.map(\.source), targets = map.map(\.target)
     return argv.withUnsafeBufferPointer { arguments in
@@ -109,8 +136,7 @@ public func spawnConfined(
                                         connect_ports: portList.baseAddress, connect_port_count: Int32(ports.count),
                                         syscalls: syscallList.baseAddress, syscall_count: Int32(numbers.count),
                                         deny_setuid_modes: confinement.denySetuidModes ? 1 : 0,
-                                        minimum_landlock_abi: confinement.minimumLandlockABI,
-                                        own_process_info: confinement.ownProcessInfo ? 1 : 0)
+                                        minimum_landlock_abi: confinement.minimumLandlockABI)
                                     return koala_spawn_confined(path, arguments.baseAddress, environment.baseAddress,
                                                                 from.baseAddress, to.baseAddress, Int32(map.count), &c, &pid)
                                 }

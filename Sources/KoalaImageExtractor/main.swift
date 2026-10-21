@@ -60,6 +60,13 @@ private struct Envelope: Codable {
                 throw ImageError.extractionRejected(
                     "usage: koala-image-extractor inspect|run PLAN_FD RESULT_FD")
             }
+#if os(Linux)
+            // L04B2: confined, or nothing is read: the plan and the layers
+            // are untrusted input. "/" is never in the extractor's profile.
+            do { try verifyConfined(probe: "/") } catch {
+                throw ImageError.extractionRejected("koala-image-extractor is not confined: \(error)")
+            }
+#endif
             let plan = try JSONDecoder().decode(
                 ExtractionPlan.self, from: readAll(planDescriptor, maximum: 1024 * 1024))
             let inspecting = CommandLine.arguments[1] == "inspect"

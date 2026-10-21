@@ -296,7 +296,8 @@ private func validateTar(
     let executable = root.appendingPathComponent("blocking-helper")
     try Data("#!/bin/sh\nexec /bin/sleep 5\n".utf8).write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-    let client = ExtractorClient(executable: executable, workingDirectory: root)
+    // A shell script stands in for the extractor: unconfined (L04B2).
+    let client = ExtractorClient(executable: executable, workingDirectory: root, confined: false)
     let immediate = ExtractionPlan(
         layers: [], outputBytes: 128 * 1024 * 1024,
         limits: ExtractionLimits(timeoutSeconds: 0))

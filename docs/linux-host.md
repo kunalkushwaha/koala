@@ -197,6 +197,13 @@ broker.
 - **Landlock ABI 6 (kernel 6.12+) is required.** D3's floor was raised to
   match it: see [Why the kernel floor is 6.12](#why-the-kernel-floor-is-612).
 
+**Swift helpers and `/proc` ([L04B2](tasks/L04B2.md)).** Koala's own Swift
+programs need `/proc` readable: libdispatch reads `/proc/<thread id>/stat`
+and crashes the process if it can't. Landlock's ptrace scoping still refuses
+other processes' `environ`, `mem`, `maps` and `fd`. Their `cmdline`, `status`
+and `stat` stay readable, which is what `ps` shows any user. macOS's sandbox
+hides those too. This is a recorded Linux difference.
+
 **Self-check.** The confined process reads `/proc/self/status` (`Seccomp: 2`,
 `NoNewPrivs: 1`) and confirms its Landlock domain by trying a probe it must
 be refused, such as opening the manager's state database. Any

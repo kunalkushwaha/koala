@@ -63,7 +63,7 @@ build:
 | Releases (maintainers) | `koala-runtime` bundles, signs, verifies, publishes and pulls runtime releases on Linux. The signing key is an owner-only file. It pulls and checks the published macOS release from ghcr.io. A release made on Linux is a Linux release (device profile 2, Landlock and seccomp); each host refuses the other's bundles and says why |
 | Runtime build | `scripts/build-runtime-linux.sh` builds the lean and full runtime for amd64 from pinned inputs, with provenance, licenses and a validator; two builds agree. The built kernel, init and roots boot on KVM in the L02 harnesses (Docker included) |
 | Signed releases | Linux runtime releases are signed with their own key, `koala-release-2` (in `packaging/trust/`), made on the Linux build host. Updating a VM's runtime between two signed Linux releases, and rolling back, works |
-| VMs (in progress) | The worker runs confined (Landlock, seccomp) and boots lean and full VMs with Cloud Hypervisor on KVM: executions, file transfer and systemd with Docker work, and `systemctl poweroff` stops the VM. Not yet through `koala start`: networking and per-VM hypervisor sandboxes come next (L07E–L07G) |
+| VMs (in progress) | The worker runs confined (Landlock, seccomp) and boots lean and full VMs with Cloud Hypervisor on KVM: executions, file transfer, shared folders (virtiofs) and systemd with Docker work, and `systemctl poweroff` stops the VM. Not yet through `koala start`: networking and per-VM hypervisor sandboxes come next (L07E–L07G) |
 | Not yet | Publishing the signed Linux runtime to ghcr.io (L05D), guest networking on Linux (L07F), a Linux package (L09) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a

@@ -115,6 +115,18 @@ func aLeanVMBootsExecsAndDrainsOnCloudHypervisor() async throws {
     let files = try L07DFiles(), work = try scratch()
     defer { try? FileManager.default.removeItem(at: work) }
     let root = try files.copy("alpine.ext4", to: work), writable = try files.copy("writable.ext4", to: work)
+    // L07E1: a read-write and a read-only share (virtiofsd).
+    let shared = work.appendingPathComponent("shared"), reference = work.appendingPathComponent("reference")
+    for directory in [shared, reference] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    }
+    try Data("from the host\n".utf8).write(to: reference.appendingPathComponent("in"))
+    try Data("delete me\n".utf8).write(to: shared.appendingPathComponent("doomed"))
+    func share(_ url: URL, _ destination: String, readOnly: Bool) throws -> WorkerShareDirectory {
+        var status = stat(); guard lstat(url.path, &status) == 0 else { throw POSIXError(.ENOENT) }
+        return WorkerShareDirectory(path: url.path, device: UInt64(status.st_dev), inode: UInt64(status.st_ino),
+                                    destination: destination, readOnly: readOnly)
+    }
     let plan = WorkerLaunchPlan(
         profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
         kernelPath: files.url("kernel").path, kernelIdentity: try identity(files.url("kernel")),
@@ -122,6 +134,7 @@ func aLeanVMBootsExecsAndDrainsOnCloudHypervisor() async throws {
         rootFilesystemPath: root.path, rootFilesystemIdentity: try identity(root),
         controlFilesystemPath: files.url("control.ext4").path, controlFilesystemIdentity: try identity(files.url("control.ext4")),
         writableFilesystemPath: writable.path, writableFilesystemIdentity: try identity(writable),
+        shareDirectories: [try share(reference, "/mnt/reference", readOnly: true), try share(shared, "/mnt/shared", readOnly: false)],
         cpuCount: 2, memoryMiB: 1024).withHypervisorTools(try files.tools)
     let runDirectory = work.appendingPathComponent("run"); try FileManager.default.createDirectory(at: runDirectory, withIntermediateDirectories: false)
     let machineRoot = try hypervisorDirectory()
@@ -139,6 +152,25 @@ func aLeanVMBootsExecsAndDrainsOnCloudHypervisor() async throws {
     let exec = try await run(backend, hub, "uname -m > /tmp/arch && head -c 67108864 /dev/urandom > /tmp/big")
     #expect(exec.exitCode == 0, "\(exec)")
     #expect(String(decoding: try await backend.readGuestFile("/tmp/arch"), as: UTF8.self) == HostPlatform.hostArchitecture + "\n")
+
+    // L07E1: shares. The read-only one reads exactly and refuses writes; the
+    // read-write one carries writes and deletes to the host; a file the host
+    // writes after boot is seen in the guest. The balloon device is present.
+    try Data("written after boot\n".utf8).write(to: shared.appendingPathComponent("later"))
+    let shares = try await run(backend, hub, """
+        cat /mnt/reference/in > /tmp/shares && cp /mnt/reference/in /mnt/shared/copy && \
+        echo guest > /mnt/shared/made && rm /mnt/shared/doomed; \
+        cat /mnt/shared/later >> /tmp/shares; \
+        if echo x > /mnt/reference/no 2>/dev/null; then echo writable >> /tmp/shares; else echo refused >> /tmp/shares; fi; \
+        ls /sys/bus/virtio/drivers/virtio_balloon/ | grep -c virtio >> /tmp/shares
+        """)
+    #expect(shares.exitCode == 0, "\(shares)")
+    #expect(String(decoding: try await backend.readGuestFile("/tmp/shares"), as: UTF8.self)
+        == "from the host\nwritten after boot\nrefused\n1\n")
+    #expect(try Data(contentsOf: shared.appendingPathComponent("copy")) == Data("from the host\n".utf8))
+    #expect(try Data(contentsOf: shared.appendingPathComponent("made")) == Data("guest\n".utf8))
+    #expect(!FileManager.default.fileExists(atPath: reference.appendingPathComponent("no").path))
+    #expect(!FileManager.default.fileExists(atPath: shared.appendingPathComponent("doomed").path), "a guest delete reaches the host")
 
     // L02B F1: the agent's output is never cut short at its exit.
     var digests = Set<String>()

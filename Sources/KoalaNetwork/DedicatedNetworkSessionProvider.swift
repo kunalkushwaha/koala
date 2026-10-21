@@ -49,6 +49,11 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private let diagnosticsRoot: URL
     private let limits: NetworkProviderLimits
     private let confinement: @Sendable (pid_t) throws -> Void
+    /// L04B3: on Linux the helper starts confined; script stand-ins in tests
+    /// start without it.
+    private let confineSpawn: Bool
+    /// L04B3: a syscall list replacing the learned one (learning only).
+    private let spawnSyscalls: [String]?
     private var sessions: [NetworkSessionHandle: LiveNetworkSession] = [:]
     private var retiredRunIDs: Set<String> = []
     private var reservedFlows = 0
@@ -68,8 +73,11 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     /// script helpers.
     @_spi(Testing) public init(
         helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
-        confinement: @escaping @Sendable (pid_t) throws -> Void
+        confinement: @escaping @Sendable (pid_t) throws -> Void,
+        confineSpawn: Bool = true, spawnSyscalls: [String]? = nil
     ) throws {
+        self.confineSpawn = confineSpawn
+        self.spawnSyscalls = spawnSyscalls
         self.helper = helper.standardizedFileURL
         self.diagnosticsRoot = diagnosticsRoot.standardizedFileURL
         self.limits = limits
@@ -500,7 +508,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 #if canImport(Darwin)
             let result = posix_spawn(&pid, helper.path, &actions, &attributes, &argv, &environment)
 #else
-            let result = spawnMapped(helper.path, argv, environment, map: map, pid: &pid)
+            let result = Self.spawnHelper(helper.path, argv, environment, map: map, pid: &pid,
+                                          confined: confineSpawn, syscalls: spawnSyscalls)
 #endif
             if result == 0, let armed { _ = FaultPoints.claim(marker: armed.marker, point: armed.point, pid: pid) }
 #else
@@ -513,7 +522,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             var entry = environ
             while let value = entry.pointee { inherited.append(value); entry += 1 }
             inherited.append(nil)
-            let result = spawnMapped(helper.path, argv, inherited, map: map, pid: &pid)
+            let result = Self.spawnHelper(helper.path, argv, inherited, map: map, pid: &pid,
+                                          confined: confineSpawn, syscalls: spawnSyscalls)
 #endif
 #endif
             guard result == 0 else { throw NetworkProviderError.system("posix_spawn helper", result) }
@@ -525,6 +535,19 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             throw error
         }
     }
+
+    #if !canImport(Darwin)
+    /// L04B3: the helper starts confined (NetworkHelperProfile), or not at all.
+    private static func spawnHelper(
+        _ path: String, _ argv: [UnsafeMutablePointer<CChar>?], _ envp: [UnsafeMutablePointer<CChar>?],
+        map: [(source: Int32, target: Int32)], pid: inout pid_t, confined: Bool, syscalls: [String]?
+    ) -> Int32 {
+        guard confined else { return spawnMapped(path, argv, envp, map: map, pid: &pid) }
+        let profile = syscalls.map { NetworkHelperProfile.profile(helper: path, syscalls: $0) }
+            ?? NetworkHelperProfile.profile(helper: path)
+        return spawnConfined(path, argv, envp, map: map, confinement: profile, pid: &pid)
+    }
+    #endif
 
     private static var encoder: JSONEncoder {
         let value = JSONEncoder(); value.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

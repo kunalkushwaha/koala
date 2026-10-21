@@ -25,9 +25,12 @@ public enum NetworkHelperConfinement {
         try check(identifier: signing.identifier, entitlements: signing.entitlements,
                   sandboxed: koala_sandbox_is_sandboxed(pid) == 1)
         #else
-        // L01B4: no confinement check exists on Linux yet (L04), so no helper
-        // is ever accepted: every session fails closed before it is active.
-        throw refused(unavailableReason)
+        // L04B3: started confined (NetworkHelperProfile), and koala-net checked
+        // that itself before reading guest frames; here the manager checks it
+        // too: no_new_privs and a seccomp filter beyond the manager's own.
+        guard isConfinedChild(pid: pid) else {
+            throw refused("the process has no Koala confinement (no_new_privs and its seccomp filter)")
+        }
         #endif
     }
 

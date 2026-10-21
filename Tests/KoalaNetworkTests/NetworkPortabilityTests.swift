@@ -31,11 +31,13 @@ import Testing
 }
 
 #if !canImport(Darwin)
-/// L01B4: no confinement check exists on Linux yet (L04), so the default
-/// checks refuse every helper and broker.
+/// L01B4, L04B3: the default checks refuse a process without Koala's
+/// confinement (the test process is one): the helper's check is real since
+/// L04B3; the broker's still refuses every broker until L04B4.
 @Test func linuxDefaultConfinementChecksRefuse() {
     let reason = "confinement checks are not available on this host yet"
-    #expect(throws: NetworkProviderError.helperFailed("helper is not confined: \(reason)")) {
+    #expect(throws: NetworkProviderError.helperFailed(
+        "helper is not confined: the process has no Koala confinement (no_new_privs and its seccomp filter)")) {
         try NetworkHelperConfinement.verify(pid: getpid())
     }
     #expect(throws: BrokerHostError.unavailable("koala-broker is not confined: \(reason)")) {

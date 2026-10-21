@@ -23,53 +23,13 @@ docker run --rm -v "$ROOT":/src:ro -v koala-linux-build:/build -v "$OUT":/out "$
       --filter theConfinedExtractorInspectsAndBuildsARoot >/out/test.log 2>&1"
 '
 grep -q "passed" "$OUT/test.log" || { cat "$OUT/test.log" | tail -20; echo "learning run failed"; exit 1; }
-python3 -I - "$OUT/trace" "$ROOT/Sources/KoalaImage/ExtractorConfinement.swift" <<'PY'
-import re, sys
-extractor, pending, names = set(), set(), set()
-for line in open(sys.argv[1], errors="replace"):
-    # strace -f splits a call another thread interrupts: "name(... <unfinished ...>"
-    # then "<... name resumed>...) = result".
-    resumed = re.match(r"(\d+)\s+<\.\.\. ([a-z0-9_]+) resumed>(.*)", line)
-    if resumed:
-        pid, name, rest = int(resumed.group(1)), resumed.group(2), resumed.group(3)
-        if name == "execve" and pid in pending:
-            pending.discard(pid)
-            if re.search(r"=\s*0\s*$", rest):
-                extractor.add(pid)
-        # A thread or child whose clone returned on a resumed line is the
-        # extractor's too (missing this lost the dispatch threads' calls).
-        child = re.search(r"=\s*(\d+)\s*$", rest)
-        if pid in extractor and name in ("clone", "clone3", "fork", "vfork") and child:
-            extractor.add(int(child.group(1)))
-        continue
-    m = re.match(r"(\d+)\s+([a-z0-9_]+)\((.*)", line)
-    if not m:
-        continue
-    pid, name, rest = int(m.group(1)), m.group(2), m.group(3)
-    if name == "execve" and "koala-image-extractor" in rest.split(",")[0]:
-        if rest.rstrip().endswith("<unfinished ...>"):
-            pending.add(pid)
-        elif re.search(r"=\s*0\s*$", rest):
-            extractor.add(pid)
-        continue
-    if pid in extractor:
-        names.add(name)
-        child = re.search(r"=\s*(\d+)\s*$", rest)
-        if name in ("clone", "clone3", "fork", "vfork") and child:
-            extractor.add(int(child.group(1)))
 # Seen but not granted, each for a reason:
 #   getcpu: the canary verifyConfined calls; the filter answers it before the list.
 #   socket, connect: syslog's attempt to reach /dev/log; the extractor needs no
 #     socket, and with none it cannot reach any (Landlock does not cover Unix
 #     path connects, L04A).
-names -= {"getcpu", "socket", "connect"}
-if not extractor or len(names) < 10:
-    sys.exit(f"no extractor run found ({len(extractor)} processes, {len(names)} syscalls)")
-listing = "[\n" + "".join(f'        "{n}",\n' for n in sorted(names)) + "    ]"
-path = sys.argv[2]
-text = open(path).read()
-text = re.sub(r"static let syscalls: \[String\] = .*?(\n    \n|\]\n)", "static let syscalls: [String] = " + listing + "\n", text, count=1, flags=re.S)
-open(path, "w").write(text)
-print(f"{len(names)} syscalls from {len(extractor)} extractor processes and threads")
-PY
+python3 -I "$ROOT/scripts/strace_syscalls.py" koala-image-extractor "$OUT/trace" \
+  | grep -vxE 'getcpu|socket|connect' > "$OUT/syscalls"
+[ "$(wc -l < "$OUT/syscalls")" -ge 10 ] || { echo "no extractor run found"; exit 1; }
+python3 -I "$ROOT/scripts/write_syscall_list.py" "$ROOT/Sources/KoalaImage/ExtractorConfinement.swift" "$OUT/syscalls"
 rm -rf "$OUT"

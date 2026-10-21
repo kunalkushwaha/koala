@@ -21,6 +21,8 @@ done
 # the audited transfer helper a test uses (KoalaTransferTests, L01C2).
 command -v python3 >/dev/null || MISSING+=(python3)
 command -v cc >/dev/null || MISSING+=(gcc)
+# curl fetches the pinned Go toolchain that builds koala-net (L04B3).
+command -v curl >/dev/null || MISSING+=(curl ca-certificates)
 if [ "${#MISSING[@]}" -gt 0 ]; then
   [ "$(id -u)" = 0 ] || { echo "check-linux: install ${MISSING[*]}" >&2; exit 1; }
   apt-get update -qq && apt-get install -y -qq "${MISSING[@]}" >/dev/null
@@ -34,6 +36,26 @@ mkdir -p "$TMPDIR" && chmod 1777 "$TMPDIR"
 swift build --build-path "$BUILD"
 swift build --build-tests --build-path "$BUILD"
 
+# L04B3: koala-net, for the network helper's confinement tests
+# (KoalaNetworkTests' NetworkHelperConfinementTests): built static with the Go
+# toolchain go.mod names, fetched once into the build directory and checked
+# against go.dev's published SHA-256.
+GO_VERSION=1.26.2
+GO_SHA256=990e6b4bbba816dc3ee129eaeaf4b42f17c2800b88a2166c265ac1a200262282  # go1.26.2.linux-amd64.tar.gz
+GO_ROOT="$BUILD/go-$GO_VERSION"
+if [ "$(uname -m)" = x86_64 ] && [ ! -x "$GO_ROOT/go/bin/go" ]; then
+  mkdir -p "$GO_ROOT"
+  curl -fsSL "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz" -o "$GO_ROOT/go.tar.gz"
+  echo "$GO_SHA256  $GO_ROOT/go.tar.gz" | sha256sum -c --quiet -
+  tar -xzf "$GO_ROOT/go.tar.gz" -C "$GO_ROOT" && rm "$GO_ROOT/go.tar.gz"
+fi
+NET_HELPER=""
+if [ -x "$GO_ROOT/go/bin/go" ]; then
+  (cd "$ROOT/NetworkHelper" && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOCACHE="$BUILD/go-cache" \
+    GOMODCACHE="$BUILD/go-mod" "$GO_ROOT/go/bin/go" build -trimpath -buildvcs=false -o "$BUILD/koala-net" ./cmd/koala-net)
+  NET_HELPER="$BUILD/koala-net"
+fi
+
 # The tests check permission refusals that root bypasses, so they run as an
 # unprivileged user, with macOS's default umask (022; Ubuntu's user default is
 # 002, which makes new directories group-writable and fails share checks).
@@ -46,10 +68,16 @@ LOG="$TMPDIR/check-linux-tests.log"
 if [ "$(id -u)" = 0 ]; then
   id koala-test >/dev/null 2>&1 || useradd --create-home koala-test
   chmod -R a+rwX "$BUILD"
-  su koala-test -c "umask 022 && cd '$ROOT' && HOME=/home/koala-test TMPDIR='$TMPDIR' ${TEST[*]}" | tee "$LOG"
+  # The provider refuses a helper the user does not own or others can write
+  # (as it must): the test user gets its own copy.
+  if [ -n "$NET_HELPER" ]; then
+    install -o koala-test -g koala-test -m 0700 "$NET_HELPER" /home/koala-test/koala-net
+    NET_HELPER=/home/koala-test/koala-net
+  fi
+  su koala-test -c "umask 022 && cd '$ROOT' && HOME=/home/koala-test TMPDIR='$TMPDIR' KOALA_NET_HELPER='$NET_HELPER' ${TEST[*]}" | tee "$LOG"
 else
   umask 022
-  "${TEST[@]}" | tee "$LOG"
+  KOALA_NET_HELPER="$NET_HELPER" "${TEST[@]}" | tee "$LOG"
 fi
 SKIPPED=$(grep -cE 'Test .* skipped: ' "$LOG" || true)
 if [ "$SKIPPED" -gt 0 ]; then

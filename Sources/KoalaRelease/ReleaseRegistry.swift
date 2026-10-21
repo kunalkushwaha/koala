@@ -1,4 +1,5 @@
-import CryptoKit
+#if canImport(Darwin)
+import Crypto
 import Foundation
 import KoalaCore
 import KoalaImage
@@ -226,3 +227,4 @@ private final class PinningDelegate: NSObject, URLSessionTaskDelegate, @unchecke
         urlSession(session, didReceive: challenge, completionHandler: completionHandler)
     }
 }
+#endif

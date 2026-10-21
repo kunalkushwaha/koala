@@ -32,25 +32,26 @@ public enum RegistryTransportError: Error, Equatable, Sendable, CustomStringConv
 }
 
 /// The status and headers of a response, before its body.
-struct RegistryHTTPHead: Sendable {
-    let status: Int
-    let headers: HTTPHeaders
+package struct RegistryHTTPHead: Sendable {
+    package let status: Int
+    package let headers: HTTPHeaders
 
-    var contentLength: Int64? { headers.first(name: "Content-Length").flatMap { Int64($0) } }
+    package var contentLength: Int64? { headers.first(name: "Content-Length").flatMap { Int64($0) } }
 }
 
 /// L06C: one HTTPS request per connection, on SwiftNIO. Unpinned, the server
 /// is verified against the system trust store and its name; pinned, the
 /// leaf certificate's SHA-256 must equal the pin and nothing else is
 /// checked (as on macOS). The body is read with backpressure and handed to
-/// a sink, which throws to stop it; that closes the connection.
-struct RegistryTransport: Sendable {
+/// a sink, which throws to stop it; that closes the connection. L05A: the
+/// release tool (KoalaRelease) sends through it too, with request bodies.
+package struct RegistryTransport: Sendable {
     private let context: NIOSSLContext
     private let trust: HTTPClientTrust
     private let connectTimeout: TimeAmount
     private let idleTimeout: TimeAmount
 
-    init(pinnedLeafSHA256: String?, additionalTrustRoots: [NIOSSLCertificate],
+    package init(pinnedLeafSHA256: String?, additionalTrustRoots: [NIOSSLCertificate],
          connectTimeout: TimeAmount, idleTimeout: TimeAmount) throws {
         // L06D3b: the TLS rules are KoalaHTTPClient's, shared with the broker.
         // A pin that is not 64 hex characters can match no certificate.
@@ -75,10 +76,11 @@ struct RegistryTransport: Sendable {
         return bytes
     }
 
-    /// Sends `method url`. `consume` sees the head and returns the body's
-    /// sink; it may throw instead, to refuse the response unread.
-    func send(
-        _ method: HTTPMethod, _ url: URL, headers: [(String, String)],
+    /// Sends `method url`, with `body` if given (sent with its length).
+    /// `consume` sees the head and returns the body's sink; it may throw
+    /// instead, to refuse the response unread.
+    package func send(
+        _ method: HTTPMethod, _ url: URL, headers: [(String, String)], body: ByteBuffer? = nil,
         consume: (RegistryHTTPHead) throws -> (ByteBuffer) throws -> Void
     ) async throws -> RegistryHTTPHead {
         guard url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else {
@@ -100,7 +102,9 @@ struct RegistryTransport: Sendable {
                 head.headers.add(name: "User-Agent", value: "koala")
                 head.headers.add(name: "Connection", value: "close")
                 for (name, value) in headers { head.headers.add(name: name, value: value) }
+                if let body { head.headers.replaceOrAdd(name: "Content-Length", value: String(body.readableBytes)) }
                 try await outbound.write(.head(head))
+                if let body, body.readableBytes > 0 { try await outbound.write(.body(.byteBuffer(body))) }
                 try await outbound.write(.end(nil))
                 var response: RegistryHTTPHead?
                 var sink: ((ByteBuffer) throws -> Void)?

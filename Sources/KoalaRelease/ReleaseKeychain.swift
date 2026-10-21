@@ -1,29 +1,8 @@
-import CryptoKit
+#if canImport(Security)
+import Crypto
 import Foundation
 import KoalaAPI
 import Security
-
-public enum ReleaseKeyError: Error, Equatable, CustomStringConvertible {
-    case invalidKeyID
-    case exists
-    case notFound
-    case invalidKey
-    case approvalPending
-    case accessDenied
-    case keychain(OSStatus)
-
-    public var description: String {
-        switch self {
-        case .invalidKeyID: "key IDs are 1-64 characters: a-z, 0-9, '.', '-'"
-        case .exists: "a release key with that ID already exists; it is never overwritten"
-        case .notFound: "no release key with that ID in the keychain"
-        case .invalidKey: "the keychain item is not a 32-byte Ed25519 private key"
-        case .approvalPending: "macOS is asking to allow access to the release key; approve the prompt, then retry"
-        case .accessDenied: "access to the release key was denied"
-        case .keychain(let status): "keychain error \(status)"
-        }
-    }
-}
 
 /// The Ed25519 release signing key, kept only in a keychain (R01B): the
 /// login keychain by default, or a file keychain for tests. The private key
@@ -43,12 +22,7 @@ public struct ReleaseKeychain {
         keychain = reference
     }
 
-    public static func validKeyID(_ keyID: String) -> Bool {
-        (1...64).contains(keyID.utf8.count) && keyID.utf8.first.map({ (97...122).contains($0) || (48...57).contains($0) }) == true
-            && keyID.utf8.allSatisfy {
-            (97...122).contains($0) || (48...57).contains($0) || $0 == 46 || $0 == 45
-        }
-    }
+    public static func validKeyID(_ keyID: String) -> Bool { ReleaseKeyID.isValid(keyID) }
 
     /// Creates a new key; refuses if one with this ID exists.
     public func create(keyID: String) throws -> Curve25519.Signing.PublicKey {
@@ -116,3 +90,4 @@ public struct ReleaseKeychain {
         return status
     }
 }
+#endif

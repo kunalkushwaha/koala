@@ -1,5 +1,7 @@
-import CryptoKit
+import Crypto
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 @testable import KoalaRelease
 import Testing

@@ -91,10 +91,13 @@ suites unchanged.
    `koala system install` checks and never performs silently.
 6. **One runtime pipeline, one bundle per host architecture and VMM.** The
    same pinned kernel source, `vminitd`, guest tools and Ubuntu full root are
-   built for each target. Bundles are signed under the existing trust root
-   (`packaging/trust/koala-release-1.json`) and selected by platform and
-   device profile. Linux guests match the host architecture. There is no
-   emulation.
+   built for each target. Bundles are signed under Koala's trust root
+   (`packaging/trust/`) and selected by platform and device profile. Linux
+   guests match the host architecture. There is no emulation.
+   **Amended 2026-10-22 (user decision, L05):** Linux bundles are signed on
+   the Linux build host with a second key, `koala-release-2`, which joins
+   the trust root beside `koala-release-1` (the Mac's). So the release
+   tool is ported to Linux (L05A).
 7. **Feasibility first.** Phase L starts with three feasibility proofs (boot,
    rootless networking, confinement) on a real KVM host before any production
    code depends on them, as phase 1 did for macOS.
@@ -130,9 +133,10 @@ gain a Linux equivalent in the [Linux host design](../linux-host.md).
   them needs an AppArmor profile, which L03 and L04 must measure.
 - CI needs a KVM-capable Linux runner for every gate that boots a VM.
   Documentation and unit tests on Linux do not establish VM behavior.
-- macOS-only maintainer tooling (`KoalaRelease`, `build-runtime.sh`'s
-  ARM64 kernel path) may stay macOS-only. Phase L adds a Linux build path for
-  the Linux artifacts rather than porting release signing.
+- `build-runtime.sh`'s ARM64 kernel path may stay macOS-only. Phase L adds
+  a Linux build path for the Linux artifacts. Release signing is ported
+  (amended 2026-10-22): `KoalaRelease` and `koala-runtime` run on Linux,
+  with the key in an owner-only file (L05A).
 
 ## Alternatives
 

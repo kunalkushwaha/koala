@@ -75,9 +75,20 @@ public enum ProductionWorkerProcess {
         }
         try verifySandbox(bootstrap: bootstrap, layout: layout)
         FaultPoints.hit("worker.lease-held")  // S04A2A: before the VM exists
+        #if os(Linux)
+        // L07D: Cloud Hypervisor, with the pinned tools the plan names.
+        guard let tools = plan.hypervisorTools else {
+            throw RuntimeProcessError.invalidConfiguration("the plan names no hypervisor")
+        }
+        let backend = ContainerizationBackend(
+            machine: try CHWorkerMachine(tools: tools, runDirectory: layout.directory,
+                                         hypervisorDirectory: layout.hypervisorDirectory))
+        #else
+        let backend = defaultVirtualMachineBackend()
+        #endif
         let worker = try ProductionVZWorker(
             bootstrap: bootstrap, plan: plan, journalURL: layout.journal,
-            inheritedJournalDescriptor: 6, inheritedSerialDescriptor: 5)
+            inheritedJournalDescriptor: 6, inheritedSerialDescriptor: 5, backend: backend)
         let authenticator = try ReconnectAuthenticator(
             secret: secret, runID: bootstrap.runId)
         let endpoint = WorkerControlEndpoint(worker: worker, authenticator: authenticator)

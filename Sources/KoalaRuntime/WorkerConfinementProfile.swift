@@ -26,65 +26,111 @@ public struct WorkerConfinementProfile: Sendable {
     /// what it does.
     static let syscalls: [String] = [
         "accept",
+        "accept4",
         "access",
         "arch_prctl",
+        "bind",
         "brk",
+        "chmod",
         "clock_nanosleep",
         "clone",
         "clone3",
         "close",
+        "close_range",
         "connect",
         "dup",
+        "dup2",
+        "epoll_create",
         "epoll_create1",
         "epoll_ctl",
+        "epoll_pwait",
         "epoll_wait",
         "eventfd2",
+        "execve",
+        "exit",
+        "exit_group",
+        "fallocate",
         "fchmod",
         "fcntl",
         "flock",
         "fstat",
         "fsync",
+        "ftruncate",
         "futex",
+        "getcwd",
+        "getdents64",
         "geteuid",
+        "getpeername",
+        "getpid",
         "getrandom",
+        "getsockname",
         "getsockopt",
         "gettid",
+        "io_destroy",
+        "io_getevents",
+        "io_setup",
+        "io_submit",
         "ioctl",
+        "kill",
+        "listen",
         "lseek",
         "madvise",
+        "memfd_create",
+        "mkdir",
         "mmap",
         "mprotect",
         "munmap",
+        "nanosleep",
         "newfstatat",
+        "open",
         "openat",
         "pipe2",
+        "poll",
         "prctl",
         "pread64",
         "prlimit64",
+        "pwrite64",
         "read",
         "readlink",
         "readlinkat",
+        "recvfrom",
+        "recvmsg",
+        "rmdir",
         "rseq",
         "rt_sigaction",
         "rt_sigprocmask",
+        "rt_sigreturn",
         "rt_sigsuspend",
         "sched_getaffinity",
+        "seccomp",
+        "sendto",
         "set_robust_list",
         "set_tid_address",
         "setpriority",
+        "setsid",
+        "setsockopt",
         "sigaltstack",
         "signalfd4",
         "socket",
+        "socketpair",
+        "stat",
+        "statfs",
+        "tgkill",
         "timerfd_create",
         "timerfd_settime",
+        "tkill",
+        "umask",
+        "unlink",
+        "wait4",
         "write",
+        "writev",
     ]
 
     /// `syscalls` replaces the learned list in tests only (a learning run
     /// passes every name, so that strace sees what the worker makes).
     public static func make(
         executable: URL, plan: WorkerLaunchPlan, runDirectory: URL, shares: [ShareGrantRecord],
-        syscalls override: [String]? = nil
+        hypervisorDirectory: URL? = nil, syscalls override: [String]? = nil
     ) throws -> WorkerConfinementProfile {
         let worker = try WorkerSandboxProfile.resolved(executable.path, type: S_IFREG)
         let run = try WorkerSandboxProfile.resolved(runDirectory.path, type: S_IFDIR)
@@ -95,6 +141,22 @@ public struct WorkerConfinementProfile: Sendable {
         for disk in plan.diskAttachments {
             let path = try WorkerSandboxProfile.resolved(disk.path, type: S_IFREG)
             paths.append((path, disk.readOnly ? .read : .readWrite))
+        }
+        // L07D: the hypervisor programs and KVM, which the worker's Cloud
+        // Hypervisor and virtiofsd children use (and inherit this profile).
+        if let tools = plan.hypervisorTools {
+            guard let hypervisorDirectory else {
+                throw WorkerSandboxError.invalidResource("no hypervisor directory")
+            }
+            paths.append((try WorkerSandboxProfile.resolved(hypervisorDirectory.path, type: S_IFDIR), .readWrite))
+            paths.append((try WorkerSandboxProfile.resolved(tools.cloudHypervisorPath, type: S_IFREG), .readExecute))
+            paths.append((try WorkerSandboxProfile.resolved(tools.virtiofsdPath, type: S_IFREG), .readExecute))
+            paths.append(("/dev/kvm", .device))
+            // Foundation's Process gives the hypervisor /dev/null as stdin;
+            // randomness and the CPU topology (Cloud Hypervisor's vCPUs).
+            paths.append(("/dev/null", .device))
+            paths.append(("/dev/urandom", .read))
+            paths.append(("/sys/devices/system/cpu", .read))
         }
         for share in shares.sorted(by: { $0.destination < $1.destination }) {
             let source = try WorkerSandboxProfile.resolved(share.sourcePath, type: S_IFDIR)

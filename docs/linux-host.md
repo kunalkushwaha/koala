@@ -118,6 +118,20 @@ From a code inventory on 2026-10-20 (line numbers at commit `161e58b`):
   balloon, shares and Docker on a real KVM host before any production code
   depends on it.
 
+**Built (L07D).** `ContainerizationBackend` runs on either hypervisor through
+a `WorkerMachine`: VZ on macOS, and `CHWorkerMachine` on Linux. The Linux
+machine provides:
+
+- `CHVirtualMachineManager` with the pinned tools from the plan;
+- the run's short runtime root (`…/c/<8 hex>`; Cloud Hypervisor's sockets
+  must fit 108 bytes);
+- the console in `console.log`, relayed to the serial output;
+- the balloon device, and the full profile's writable root;
+- a guest power-off detected through the API socket.
+
+Lean and full VMs boot, run executions and transfers, and stop, under the
+confined worker (`scripts/test-l07d.sh`).
+
 ## Networking
 
 The policy engine does not change: `koala-net` with gVisor netstack, one

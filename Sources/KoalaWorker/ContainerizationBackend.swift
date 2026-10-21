@@ -1,84 +1,44 @@
-// Moved unchanged from ProductionVZWorker.swift (L01C1): the VZ backend is
-// macOS-only and excluded on Linux (Cloud Hypervisor backend: L07).
+// L07D: the worker backend on containerization, for either hypervisor. Boot,
+// readiness, stop, execution, streams, transfer and secrets go through
+// `LinuxContainer` and the guest's vminitd, as on macOS since C07; what
+// differs by hypervisor is a `WorkerMachine`: VZ on macOS
+// (VZWorkerMachine.swift, the name `ContainerizationVZBackend` kept) and
+// Cloud Hypervisor on Linux (CHWorkerMachine.swift).
 import Containerization
 import ContainerizationError
 import ContainerizationExtras
-import Darwin
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import KoalaNetwork
-@preconcurrency import Virtualization
 import KoalaCore
 
-private struct WorkerDeviceExtension: VZInstanceExtension {
-    let full: Bool
-
-    func configureVZ(
-        _ config: inout VZVirtualMachineConfiguration,
-        allocator: any AddressAllocator<Character>, storageDeviceCount: Int,
-        mountsByID: [String: [Containerization.Mount]]
-    ) throws {
-        config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
-        if full {
-            guard let loader = config.bootLoader as? VZLinuxBootLoader else {
-                throw WorkerError.backend("expected Linux direct boot")
-            }
-            var tokens = loader.commandLine.split(separator: " ").map(String.init)
-            tokens.removeAll { $0 == "ro" || $0.hasPrefix("init=") }
-            tokens += ["rw", "init=/sbin/init", "systemd.unified_cgroup_hierarchy=1",
-                       "systemd.legacy_systemd_cgroup_controller=0"]
-            loader.commandLine = tokens.joined(separator: " ")
-        }
-        try config.validate()
-    }
+/// What `ContainerizationBackend` needs from a hypervisor (L07D).
+public protocol WorkerMachine: Sendable {
+    /// The hypervisor's own check of the plan, after the shared preflight.
+    func validate(plan: WorkerLaunchPlan) throws
+    /// A container identifier the hypervisor's paths can hold.
+    func containerID() -> String
+    /// The manager that creates this plan's VM.
+    func manager(plan: WorkerLaunchPlan, initialFilesystem: Containerization.Mount) throws -> any VirtualMachineManager
+    /// Where the guest's console goes; the serial output must receive it.
+    func bootLog(serialOutput: FileHandle) throws -> BootLog
+    /// The VM's network device on the session's packet endpoint.
+    func interface(network: WorkerNetworkAttachment) throws -> any Interface
+    /// C09F1: the running VM's device moves to a new packet endpoint.
+    func reattachNetwork(_ instance: any VirtualMachineInstance, fileHandle: FileHandle) async throws
+    /// After the VM has stopped (or failed to boot).
+    func stopped() async
+    /// Whether the guest has powered itself off though the VM still reads as
+    /// running (Cloud Hypervisor exits; containerization's state does not
+    /// follow). VZ reports a guest power-off as stopped, so it answers false.
+    func guestPoweredOff() async -> Bool
 }
 
-private struct WorkerVMM: VirtualMachineManager {
-    let base: VZVirtualMachineManager
-    let full: Bool
-
-    init(kernel: URL, initialFilesystem: Containerization.Mount, full: Bool) {
-        base = VZVirtualMachineManager(
-            kernel: Kernel(path: kernel, platform: .linuxArm),
-            initialFilesystem: initialFilesystem)
-        self.full = full
-    }
-
-    func create(config: some VMCreationConfig) async throws -> any VirtualMachineInstance {
-        var configuration = config.configuration
-        configuration.extensions.append(WorkerDeviceExtension(full: full))
-        return try base.create(config: StandardVMConfig(configuration: configuration))
-    }
-}
-
-private final class WorkerInterface: Interface, VZInterface, @unchecked Sendable {
-    let ipv4Address: CIDRv4
-    let ipv4Gateway: IPv4Address?
-    let ipv6Address: CIDRv6? = nil
-    let ipv6Gateway: IPv6Address? = nil
-    let macAddress: MACAddress?
-    let mtu: UInt32 = 1500
-    private let handle: FileHandle
-
-    init(handle: FileHandle) throws {
-        self.handle = handle
-        ipv4Address = try CIDRv4("192.168.127.2/24")
-        ipv4Gateway = try IPv4Address("192.168.127.1")
-        macAddress = try MACAddress("5a:94:ef:e4:0c:ee")
-    }
-
-    func device() throws -> VZVirtioNetworkDeviceConfiguration {
-        let device = VZVirtioNetworkDeviceConfiguration()
-        guard let address = VZMACAddress(string: "5a:94:ef:e4:0c:ee") else {
-            throw WorkerError.backend("invalid static guest MAC")
-        }
-        device.macAddress = address
-        let attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: handle)
-        attachment.maximumTransmissionUnit = Int(mtu); device.attachment = attachment
-        return device
-    }
-}
-
-public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBackend,
+public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBackend,
     GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend,
     GuestSecretDelivering, NetworkReattaching {
     private struct GuestProcessRecord: Sendable {
@@ -100,7 +60,9 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
     /// Whether boot mounts a private tmpfs at `/run/secrets` (lean).
     private var secretDirectory = false
 
-    public init() {}
+    private let machine: any WorkerMachine
+
+    public init(machine: any WorkerMachine) { self.machine = machine }
 
     public func deliverSecrets(_ material: GuestSecretMaterial) async throws {
         var environment: [(String, String)] = []
@@ -152,7 +114,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         if let network, !network.activated {
             throw WorkerError.invalidPlan("network session is not activated")
         }
-        try Self.validatePlanFiles(plan)
+        try validatePlanFiles(plan)
         let initial = Containerization.Mount.block(
             format: "ext4", source: plan.initialFilesystemPath, destination: "/",
             options: plan.profile == .lean ? ["ro"] : [])
@@ -172,8 +134,8 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                     profile: plan.profile, destination: volume.destination),
                 options: volume.readOnly ? ["ro"] : [])
         }
-        // VZSharedDirectory takes readOnly from the "ro" option, so read-only
-        // shares are enforced by the hypervisor as well as the guest mount.
+        // The "ro" option makes the hypervisor enforce read-only shares as well
+        // as the guest mount (VZSharedDirectory; virtiofsd, L07E).
         let shares = (plan.shareDirectories ?? []).map { share in
             Containerization.Mount.share(
                 source: share.path,
@@ -181,20 +143,20 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                     profile: plan.profile, destination: share.destination),
                 options: share.readOnly ? ["ro"] : [])
         }
-        let vmm = WorkerVMM(
-            kernel: URL(fileURLWithPath: plan.kernelPath), initialFilesystem: initial,
-            full: plan.profile == .full)
+        let vmm = try machine.manager(plan: plan, initialFilesystem: initial)
+        let interface = try network.map { try machine.interface(network: $0) }
+        let bootLog = try machine.bootLog(serialOutput: serialOutput)
         let mountSecretDirectory = secretDirectory
         let value = try LinuxContainer(
-            "koala-\(UUID().uuidString.lowercased())", rootfs: root,
+            machine.containerID(), rootfs: root,
             writableLayer: writable, vmm: vmm,
             vm: VMResources(
                 cpus: plan.cpuCount, memoryInBytes: UInt64(plan.memoryMiB) << 20)
         ) { config in
             config.cpus = plan.cpuCount
             config.memoryInBytes = UInt64(plan.memoryMiB) << 20
-            if let network {
-                config.interfaces = [try WorkerInterface(handle: network.fileHandle)]
+            if let interface {
+                config.interfaces = [interface]
                 config.dns = DNS(nameservers: ["192.168.127.1"], options: ["timeout:1", "attempts:2"])
             }
             if let control { config.mounts.append(control) }
@@ -209,7 +171,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
                 shell, "-c", idle,
             ]
             config.process.capabilities = .allCapabilities
-            config.bootLog = .fileHandle(serialOutput)
+            config.bootLog = bootLog
             if mountSecretDirectory, plan.profile == .lean {
                 // Secret files live only in guest memory, closed to other users.
                 config.mounts.append(.any(
@@ -232,6 +194,7 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         } catch {
             try? await value.stop(); container = nil; virtualMachine = nil; profile = nil
             controlFilesystemMounted = false
+            await machine.stopped()
             throw WorkerError.backend("boot: \(error)")
         }
     }
@@ -546,7 +509,12 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             _ = try? await process.wait(timeoutInSeconds: Int64(min(timeoutSeconds, 10)))
             try? await process.delete()
             for _ in 0..<(max(1, timeoutSeconds) * 10) {
-                if try await observedState() == "stopped" { return }
+                if try await observedState() == "stopped" { await machine.stopped(); return }
+                if await machine.guestPoweredOff() {
+                    try? await container.stop()
+                    await machine.stopped()
+                    return
+                }
                 try await Task.sleep(for: .milliseconds(100))
             }
             return
@@ -568,32 +536,19 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
             }
         }
         try await container.stop()
+        await machine.stopped()
     }
 
     public func forceStop() async throws {
         guard let container else { throw WorkerError.invalidPhase("backend absent") }
         try await container.stop()
+        await machine.stopped()
     }
 
-    /// C09F1: the VM's network device gets the new packet endpoint, with
-    /// the boot MTU, on the VM's queue. The old endpoint's peer is gone.
+    /// C09F1: the VM's network device gets the new packet endpoint.
     public func reattachNetwork(fileHandle: FileHandle) async throws {
-        guard let instance = virtualMachine as? VZVirtualMachineInstance else {
-            throw WorkerError.backend("network reattach: no running VM")
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            instance.vmQueue.async {
-                guard instance.vzVirtualMachine.state == .running,
-                      let device = instance.vzVirtualMachine.networkDevices.first else {
-                    continuation.resume(throwing: WorkerError.backend("network reattach: no network device"))
-                    return
-                }
-                let attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: fileHandle)
-                attachment.maximumTransmissionUnit = 1500
-                device.attachment = attachment
-                continuation.resume()
-            }
-        }
+        guard let virtualMachine else { throw WorkerError.backend("network reattach: no running VM") }
+        try await machine.reattachNetwork(virtualMachine, fileHandle: fileHandle)
     }
 
     public func observedState() async throws -> String {
@@ -608,16 +563,11 @@ public actor ContainerizationVZBackend: VirtualMachineBackend, GuestExecutionBac
         }
     }
 
-    /// The backend-independent preflight (WorkerBackendChecks), then VZ's own
-    /// check that each disk image opens as a VZ attachment.
-    private static func validatePlanFiles(_ plan: WorkerLaunchPlan) throws {
+    /// The backend-independent preflight (WorkerBackendChecks), then the
+    /// hypervisor's own.
+    private func validatePlanFiles(_ plan: WorkerLaunchPlan) throws {
         try WorkerBackendChecks.validatePlanFiles(plan)
-        for disk in plan.diskAttachments {
-            do {
-                _ = try VZDiskImageStorageDeviceAttachment(
-                    url: URL(fileURLWithPath: disk.path), readOnly: disk.readOnly)
-            } catch { throw WorkerError.invalidPlan("disk attachment: \(error)") }
-        }
+        try machine.validate(plan: plan)
     }
 
     private func observeExit(executionID: String, process: LinuxProcess) async {

@@ -1,3 +1,4 @@
+import Crypto
 import KoalaSystem
 import Foundation
 import KoalaManager
@@ -30,16 +31,24 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
     /// L07C, testing only: the Linux worker's seccomp allow-list instead of
     /// the learned one (scripts/learn-worker-syscalls.sh passes every name).
     public let workerSyscalls: [String]?
+    /// L07D, Linux: the pinned `cloud-hypervisor` and `virtiofsd`; by default
+    /// beside the worker's executable (`libexec/koala`, L09).
+    public let cloudHypervisor: URL
+    public let virtiofsd: URL
 
     public init(runtimeRoot: URL, executable: URL, codeIdentifier: String,
                 secretDeliveryDeadline: Duration = .seconds(10),
-                secretDeliveryDelay: Duration = .zero, workerSyscalls: [String]? = nil) {
+                secretDeliveryDelay: Duration = .zero, workerSyscalls: [String]? = nil,
+                cloudHypervisor: URL? = nil, virtiofsd: URL? = nil) {
         self.runtimeRoot = runtimeRoot
         self.executable = executable
         self.codeIdentifier = codeIdentifier
         self.secretDeliveryDeadline = secretDeliveryDeadline
         self.secretDeliveryDelay = secretDeliveryDelay
         self.workerSyscalls = workerSyscalls
+        let tools = executable.deletingLastPathComponent()
+        self.cloudHypervisor = cloudHypervisor ?? tools.appendingPathComponent("cloud-hypervisor")
+        self.virtiofsd = virtiofsd ?? tools.appendingPathComponent("virtiofsd")
     }
 }
 
@@ -84,6 +93,8 @@ public enum RunScratchRemover {
             _ = unlinkat(runFD, name, 0)
         }
         close(runFD)
+        // L07D: Cloud Hypervisor empties its runtime root when the VM stops.
+        if let layout = try? RuntimeLayout(root: root, runID: runID) { _ = rmdir(layout.hypervisorDirectory.path) }
         return unlinkat(rootFD, runID, AT_REMOVEDIR) == 0
     }
 
@@ -147,6 +158,19 @@ public struct RuntimeLayout: Sendable, Equatable {
     public var sandboxProfile: URL { directory.appendingPathComponent("sandbox.sb") }
     /// The worker's standard error; it is written only on fatal startup errors.
     public var workerStandardError: URL { directory.appendingPathComponent("worker.stderr") }
+    /// L07D, Linux: Cloud Hypervisor's runtime root for this run. Its sockets
+    /// are `<this>/<36-character VM id>/vsock.sock_268435456` and must fit in
+    /// 108 bytes, so it is short and beside the runtime root, not in the run
+    /// directory: `<runtime root's parent>/c/<8 hex of the run id>`.
+    public var hypervisorDirectory: URL {
+        let tag = SHA256.hash(data: Data(runID.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return root.deletingLastPathComponent().appendingPathComponent("c", isDirectory: true)
+            .appendingPathComponent(tag, isDirectory: true)
+    }
+    /// The longest Cloud Hypervisor socket path under `hypervisorDirectory`.
+    public var longestHypervisorSocketPath: Int {
+        hypervisorDirectory.path.utf8.count + 1 + 36 + "/vsock.sock_268435456".utf8.count
+    }
     public var temporaryDirectory: URL {
         directory.appendingPathComponent("tmp", isDirectory: true)
     }

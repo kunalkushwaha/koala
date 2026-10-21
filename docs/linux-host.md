@@ -1,9 +1,15 @@
 # Linux host design
 
 Status: **Accepted** with [ADR 0006](decisions/0006-linux-host.md) on
-2026-10-20. This is a design, not evidence. Nothing here has been
-built or run on Linux. The [phase L tasks](tasks/README.md#6--linux-host-adr-0006)
-turn each part into a tested, verified result.
+2026-10-20. This is a design, not evidence. Evidence is in the
+[phase L tasks](tasks/README.md#6--linux-host-adr-0006):
+
+- **L01:** Koala's code builds and its tests pass on Linux, and every host
+  part not yet implemented fails closed.
+- **L02:** feasibility experiments boot VMs on KVM through Cloud Hypervisor.
+
+No Linux host adapter is implemented yet, and Koala cannot be installed on
+Linux.
 
 ## Goal
 

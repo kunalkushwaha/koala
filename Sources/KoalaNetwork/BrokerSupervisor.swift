@@ -2,6 +2,9 @@ import Foundation
 import KoalaBroker
 import KoalaCore
 import KoalaSystem
+#if !canImport(Darwin)
+import KoalaHTTPClient
+#endif
 #if canImport(Darwin)
 import KoalaSandboxSupport
 #endif
@@ -280,7 +283,7 @@ public actor BrokerSupervisor {
         // that names a new port needs a broker with the wider list: its
         // in-flight requests end with 503 policy_changed, then it restarts
         // and every live run is attached again. Fewer ports need no restart.
-        if confineSpawn, !Set(Self.upstreamPorts(directory: configuration.policies)).isSubset(of: allowedPorts) {
+        if confineSpawn, !Set(Self.neededPorts(directory: configuration.policies)).isSubset(of: allowedPorts) {
             _ = try? request(["op": "cancel-all"])
             stop()
             try start()
@@ -459,7 +462,13 @@ public actor BrokerSupervisor {
         defer { argv.compactMap { $0 }.forEach { free($0) } }
         // The sandbox container lives under HOME; nothing else is passed.
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        var envp: [UnsafeMutablePointer<CChar>?] = [strdup("HOME=" + home), nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = [strdup("HOME=" + home)]
+        #if !canImport(Darwin)
+        // L06G2: the manager's HTTPS proxy, for the relay (macOS's broker takes
+        // the system's proxy settings through URLSession).
+        for (name, value) in Self.proxyEnvironment() { envp.append(strdup(name + "=" + value)) }
+        #endif
+        envp.append(nil)
         defer { envp.compactMap { $0 }.forEach { free($0) } }
         var child: pid_t = 0
         #if canImport(Darwin)
@@ -472,7 +481,7 @@ public actor BrokerSupervisor {
             let credentials = configuration.credentialRoot.flatMap { root in
                 configuration.credentialKey.map { (root: root, keyDirectory: ($0 as NSString).deletingLastPathComponent) }
             }
-            let ports = Self.upstreamPorts(directory: configuration.policies)
+            let ports = Self.neededPorts(directory: configuration.policies)
             allowedPorts = Set(ports)
             let profile = spawnSyscalls.map {
                 BrokerProfile.profile(helper: helper, credentials: credentials, tcpPorts: ports, syscalls: $0)
@@ -501,6 +510,22 @@ public actor BrokerSupervisor {
             throw (error as? BrokerHostError) ?? BrokerHostError.unavailable("\(error)")
         }
         failures = 0
+    }
+
+    /// L06G2: the proxy variables the broker inherits (and only those).
+    static func proxyEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> [(String, String)] {
+        ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"].compactMap { name in environment[name].map { (name, $0) } }
+    }
+
+    /// The ports the broker's sandbox allows: its policies' upstreams and,
+    /// when an HTTPS proxy is set (L06G2), the proxy's.
+    static func neededPorts(directory: String,
+                            environment: [String: String] = ProcessInfo.processInfo.environment) -> [UInt16] {
+        var ports = Set(upstreamPorts(directory: directory))
+        #if !canImport(Darwin)
+        if let proxy = try? HTTPProxy.from(environment), let port = UInt16(exactly: proxy.port) { ports.insert(port) }
+        #endif
+        return ports.sorted()
     }
 
     /// L06D3c: the TCP ports the valid policies' upstreams use: an origin's

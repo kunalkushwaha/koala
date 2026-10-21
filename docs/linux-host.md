@@ -350,6 +350,23 @@ and NIOSSL.
   that ends early.
 - **Not yet:** proxies (`HTTPS_PROXY`) and connection reuse.
 
+## Proxies
+
+L06G2. Image pulls, the broker's relay and its token minting use the
+manager's `HTTPS_PROXY` and `NO_PROXY`, as Linux tools do; macOS uses the
+system's proxy settings. Set them for the service with:
+
+```
+systemctl --user set-environment HTTPS_PROXY=http://proxy.corp:3128 NO_PROXY=.corp
+systemctl --user restart koala-manager.service
+```
+
+- HTTPS goes through a `CONNECT` tunnel, with TLS (and any pin) checked
+  end to end.
+- Plain http is never proxied.
+- The broker inherits only these two variables, and its TCP rule adds the
+  proxy's port.
+
 ## Resources
 
 `LinuxResourceSampler` (L06B) feeds admission:

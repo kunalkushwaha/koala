@@ -296,3 +296,19 @@ private func appKey() throws -> BrokerCredential {
     #expect(refusing.requests.count == 1, "the wrong pin sent nothing")
 }
 #endif
+
+#if !canImport(Darwin)
+/// L06G2: the relay goes through the environment's HTTPS proxy, the pin still
+/// checked end to end.
+@Test func theRelayGoesThroughTheProxy() throws {
+    let upstream = try TestHTTPServer(); defer { upstream.close() }
+    upstream.serve { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+    let proxy = try TestConnectProxy(); defer { proxy.close() }
+    setenv("HTTPS_PROXY", proxy.url, 1)
+    defer { unsetenv("HTTPS_PROXY") }
+    let relayed = try relay(try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256))
+    #expect(relayed.result.status == 200, "\(relayed.result)")
+    #expect(proxy.tunnels == [.init(target: "localhost:\(upstream.port)", authorization: nil)])
+    #expect(upstream.requests.first?.authorization == "Bearer " + secret)
+}
+#endif

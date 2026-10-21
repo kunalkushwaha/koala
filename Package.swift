@@ -298,6 +298,8 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 // L06E: rtnetlink routes and logind's sleep signal on Linux.
                 .target(name: "CKoalaSystem", condition: .when(platforms: [.linux])),
+                // L06G2: the HTTPS proxy settings, for the broker's port rule.
+                .target(name: "KoalaHTTPClient", condition: .when(platforms: [.linux])),
             ]
         ),
         .target(
@@ -641,6 +643,8 @@ let package = Package(
                            .product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport + [
                 // L06C: the test registry (KoalaTestSupport).
                 .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux])),
+                // L06G2: the proxy settings.
+                .target(name: "KoalaHTTPClient", condition: .when(platforms: [.linux])),
             ],
             linkerSettings: [.linkedFramework("Security")]
         ),

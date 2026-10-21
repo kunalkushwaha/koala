@@ -158,6 +158,11 @@ void *koala_sleep_monitor_open(char *reason, size_t reason_size);
 int koala_sleep_monitor_next(void *monitor, int timeout_ms);
 
 void koala_sleep_monitor_close(void *monitor);
+
+/// L06F1: whether the session bus has `name`, running or activatable
+/// (libsystemd's sd-bus, loaded at run time). 1 yes, 0 no, -1 no session bus
+/// (or no libsystemd).
+int koala_session_bus_has_name(const char *name);
 #endif
 
 #endif

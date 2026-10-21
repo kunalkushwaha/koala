@@ -310,7 +310,7 @@ public struct Installer {
     }
 
     /// L01C3: the launchd installer is macOS-only; the systemd one is L06.
-    static let linuxUnsupported = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet")
+    static let linuxUnsupported = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet; koala system check shows what this host needs")
     static let hostSupported: Bool = {
         #if canImport(Darwin)
         true

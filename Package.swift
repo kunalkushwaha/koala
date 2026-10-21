@@ -205,6 +205,8 @@ let package = Package(
             dependencies: [
                 "KoalaRelease", "KoalaCore", "KoalaSystem",
                 .product(name: "Crypto", package: "swift-crypto"),
+                // L06F1: the session bus (Secret Service) for readiness checks.
+                .target(name: "CKoalaSystem", condition: .when(platforms: [.linux])),
             ],
             linkerSettings: [.linkedFramework("Security")]
         ),

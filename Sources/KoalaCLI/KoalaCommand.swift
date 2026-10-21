@@ -59,6 +59,7 @@ struct Runner {
             case "rm": return try await remove()
             case "edit": return try await edit()
             case "system-info": return await systemInfo()
+            case "system-check": return systemCheck()
             case "system-start": return try await systemStart()
             case "system-stop": return try await systemStop()
             case "system-install": return await systemInstall()

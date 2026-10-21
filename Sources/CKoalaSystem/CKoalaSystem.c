@@ -669,4 +669,57 @@ void koala_sleep_monitor_close(void *handle) {
     dlclose(monitor->library);
     free(monitor);
 }
+
+// MARK: L06F1: a name on the session bus
+
+typedef struct { const char *name; const char *message; int need_free; } koala_sd_bus_error;
+
+int koala_session_bus_has_name(const char *name) {
+    void *library = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!library) return -1;
+    int (*open_user)(sd_bus **) = (int (*)(sd_bus **))dlsym(library, "sd_bus_open_user");
+    int (*call)(sd_bus *, const char *, const char *, const char *, const char *, koala_sd_bus_error *,
+                sd_bus_message **, const char *, ...) =
+        (int (*)(sd_bus *, const char *, const char *, const char *, const char *, koala_sd_bus_error *,
+                 sd_bus_message **, const char *, ...))dlsym(library, "sd_bus_call_method");
+    int (*read)(sd_bus_message *, const char *, ...) = (int (*)(sd_bus_message *, const char *, ...))dlsym(library, "sd_bus_message_read");
+    int (*read_strv)(sd_bus_message *, char ***) = (int (*)(sd_bus_message *, char ***))dlsym(library, "sd_bus_message_read_strv");
+    sd_bus_message *(*message_unref)(sd_bus_message *) = (sd_bus_message *(*)(sd_bus_message *))dlsym(library, "sd_bus_message_unref");
+    void (*error_free)(koala_sd_bus_error *) = (void (*)(koala_sd_bus_error *))dlsym(library, "sd_bus_error_free");
+    sd_bus *(*close_unref)(sd_bus *) = (sd_bus *(*)(sd_bus *))dlsym(library, "sd_bus_flush_close_unref");
+    if (!open_user || !call || !read || !read_strv || !message_unref || !error_free || !close_unref) { dlclose(library); return -1; }
+    sd_bus *bus = NULL;
+    if (open_user(&bus) < 0) { dlclose(library); return -1; }
+    int found = 0, failed = 0;
+    koala_sd_bus_error error = {NULL, NULL, 0};
+    sd_bus_message *reply = NULL;
+    if (call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+             &error, &reply, "s", name) >= 0) {
+        int has = 0;
+        if (read(reply, "b", &has) >= 0 && has) found = 1;
+    } else {
+        failed = 1;
+    }
+    error_free(&error);
+    if (reply) { message_unref(reply); reply = NULL; }
+    if (!found && !failed) {
+        koala_sd_bus_error listing = {NULL, NULL, 0};
+        if (call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListActivatableNames",
+                 &listing, &reply, "") >= 0) {
+            char **names = NULL;
+            if (read_strv(reply, &names) >= 0 && names) {
+                for (char **cursor = names; *cursor; cursor++) {
+                    if (strcmp(*cursor, name) == 0) found = 1;
+                    free(*cursor);
+                }
+                free(names);
+            }
+        }
+        error_free(&listing);
+        if (reply) message_unref(reply);
+    }
+    close_unref(bus);
+    dlclose(library);
+    return failed ? -1 : found;
+}
 #endif

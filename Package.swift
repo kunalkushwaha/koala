@@ -315,6 +315,9 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Containerization", package: "containerization"),
                 .product(name: "ContainerizationExtras", package: "containerization"),
+                // L07D: Cloud Hypervisor's VM configuration (the balloon, the root disk).
+                .product(name: "CloudHypervisor", package: "containerization",
+                         condition: .when(platforms: [.linux])),
             ],
             linkerSettings: [.linkedFramework("Virtualization")]
         ),
@@ -786,8 +789,8 @@ let linuxExcludedSources: [String: [String]] = [
     // L01B4, L06E: Darwin route parsing and IOKit power notifications (Linux:
     // rtnetlink and logind, HostRoutesLinux.swift and HostRouteMonitor.swift).
     "KoalaNetwork": ["HostRoutesDarwin.swift", "PowerNotificationsDarwin.swift"],
-    // L01C1: the VZ backend (Linux: Cloud Hypervisor, L07).
-    "KoalaWorker": ["ContainerizationVZBackend.swift"],
+    // L07D: the VZ machine (Linux: CHWorkerMachine.swift).
+    "KoalaWorker": ["VZWorkerMachine.swift"],
     // L01C2: the IOKit power observer, and code-signature and proc_pidinfo
     // process checks (Linux: L06).
     "KoalaRuntime": ["HostPowerObserverDarwin.swift", "ProcessIdentity.swift"],

@@ -168,6 +168,9 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let cpuCount: Int
     public let memoryMiB: Int
     public let bootTimeoutSeconds: Int
+    /// L07D: Cloud Hypervisor and virtiofsd, on Linux (nil on macOS: VZ is
+    /// part of the system). The manager adds them after resolving the plan.
+    public private(set) var hypervisorTools: WorkerHypervisorTools?
 
     public init(
         profile: WorkerProfile, runtimeDigest: String, kernelPath: String,
@@ -209,6 +212,54 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         self.shareDirectories = shareDirectories.isEmpty ? nil : shareDirectories
         self.cpuCount = cpuCount; self.memoryMiB = memoryMiB
         self.bootTimeoutSeconds = bootTimeoutSeconds
+    }
+
+    /// This plan with the hypervisor's tools (L07D).
+    public func withHypervisorTools(_ tools: WorkerHypervisorTools) -> WorkerLaunchPlan {
+        var plan = self
+        plan.hypervisorTools = tools
+        return plan
+    }
+}
+
+/// L07D: the pinned hypervisor programs a Linux worker starts, each with the
+/// identity the manager captured; the worker checks both before boot.
+public struct WorkerHypervisorTools: Codable, Equatable, Sendable {
+    public let cloudHypervisorPath: String
+    public let cloudHypervisorIdentity: WorkerFileIdentity
+    public let virtiofsdPath: String
+    public let virtiofsdIdentity: WorkerFileIdentity
+
+    public init(cloudHypervisorPath: String, cloudHypervisorIdentity: WorkerFileIdentity,
+                virtiofsdPath: String, virtiofsdIdentity: WorkerFileIdentity) {
+        self.cloudHypervisorPath = cloudHypervisorPath; self.cloudHypervisorIdentity = cloudHypervisorIdentity
+        self.virtiofsdPath = virtiofsdPath; self.virtiofsdIdentity = virtiofsdIdentity
+    }
+
+    /// The two programs at these paths, which must be executable regular
+    /// files writable only by their owner (the user, or root for a package).
+    public static func capture(cloudHypervisor: URL, virtiofsd: URL) throws -> WorkerHypervisorTools {
+        let hypervisor = try program(cloudHypervisor.path), files = try program(virtiofsd.path)
+        return WorkerHypervisorTools(cloudHypervisorPath: cloudHypervisor.path, cloudHypervisorIdentity: hypervisor,
+                                     virtiofsdPath: virtiofsd.path, virtiofsdIdentity: files)
+    }
+
+    /// Checks that each program is still the one captured.
+    public func verify() throws {
+        guard try Self.program(cloudHypervisorPath) == cloudHypervisorIdentity,
+              try Self.program(virtiofsdPath) == virtiofsdIdentity else {
+            throw WorkerError.invalidPlan("hypervisor tools changed")
+        }
+    }
+
+    static func program(_ path: String) throws -> WorkerFileIdentity {
+        var value = stat()
+        guard path.hasPrefix("/"), lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
+              value.st_mode & 0o111 != 0, value.st_mode & 0o022 == 0,
+              value.st_uid == geteuid() || value.st_uid == 0 else {
+            throw WorkerError.invalidPlan("hypervisor tool \(path)")
+        }
+        return try WorkerFileIdentity.capture(path: path)
     }
 }
 

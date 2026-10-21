@@ -95,30 +95,119 @@ private struct Rig {
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
-@Test func aConfinedWorkerVerifiesItselfAndReachesBoot() async throws {
-    let rig = try await Rig("worker"); defer { rig.remove() }
+@Test func aWorkerWithoutItsHypervisorToolsIsNotStarted() async throws {
+    let rig = try await Rig("tools"); defer { rig.remove() }
+    let missing = rig.root.appendingPathComponent("absent")
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: rig.runtimeRoot, executable: URL(fileURLWithPath: try products("koala-manager")),
+            codeIdentifier: "test", cloudHypervisor: missing, virtiofsd: missing),
+        resolver: FilePlanResolver(directory: rig.disks), verifier: AcceptingVerifier(), identityReader: FixedIdentity())
+    do {
+        _ = try await runtime.launch(rig.request)
+        Issue.record("a worker started without its hypervisor")
+    } catch WorkerLaunchFailure.definitelyNotStarted(let reason) {
+        #expect(reason.contains("hypervisor tool"), "\(reason)")
+        #expect(!FileManager.default.fileExists(atPath: rig.runtimeRoot.appendingPathComponent("run-1").path))
+    }
+}
+
+private let l07dDirectory = ProcessInfo.processInfo.environment["KOALA_L07D_DIR"]
+private let hasKVM: Bool = {
+    let fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)
+    if fd >= 0 { close(fd) }
+    return fd >= 0
+}()
+
+/// L07D: a lean plan from the prepared runtime files (scripts/test-l07d.sh),
+/// with fresh copies of the root and writable disks.
+private struct RuntimePlanResolver: WorkerLaunchPlanResolving {
+    let files: URL
+    let work: URL
+    func resolve(_ request: WorkerLaunchRequest) async throws -> WorkerLaunchPlan {
+        func copy(_ name: String) throws -> URL {
+            let target = work.appendingPathComponent(name)
+            guard sparseCopy(files.appendingPathComponent(name).path, target.path) == 0 else {
+                throw POSIXError(.EIO)
+            }
+            _ = chmod(target.path, 0o600)
+            return target
+        }
+        let root = try copy("alpine.ext4"), writable = try copy("writable.ext4")
+        let kernel = files.appendingPathComponent("kernel"), initial = files.appendingPathComponent("init.ext4")
+        let control = files.appendingPathComponent("control.ext4")
+        return WorkerLaunchPlan(
+            profile: .lean, runtimeDigest: request.spec.runtimeDigest,
+            kernelPath: kernel.path, kernelIdentity: try .capture(path: kernel.path),
+            initialFilesystemPath: initial.path, initialFilesystemIdentity: try .capture(path: initial.path),
+            rootFilesystemPath: root.path, rootFilesystemIdentity: try .capture(path: root.path),
+            controlFilesystemPath: control.path, controlFilesystemIdentity: try .capture(path: control.path),
+            writableFilesystemPath: writable.path, writableFilesystemIdentity: try .capture(path: writable.path),
+            cpuCount: 2, memoryMiB: 1024)
+    }
+}
+
+/// The real worker, confined, boots a lean VM with Cloud Hypervisor (which
+/// inherits its confinement), becomes ready, and stops on SIGTERM.
+/// KOALA_L07C_LEARN_SYSCALLS=1 runs it with every syscall allowed
+/// (scripts/learn-worker-syscalls.sh).
+@Test(.enabled(if: l07dDirectory != nil && hasKVM, "needs KVM and KOALA_L07D_DIR (scripts/test-l07d.sh)"))
+func aConfinedWorkerBootsALeanVM() async throws {
+    let rig = try await Rig("boot"); defer { rig.remove() }
+    let files = URL(fileURLWithPath: try #require(l07dDirectory))
+    // The disks' copies beside the prepared files (one file system).
+    let work = files.appendingPathComponent("work-\(UUID().uuidString.prefix(8).lowercased())")
+    try privateDirectory(work); defer { try? FileManager.default.removeItem(at: work) }
     let learning = ProcessInfo.processInfo.environment["KOALA_L07C_LEARN_SYSCALLS"] == "1"
-    let handle = try await rig.runtime(syscalls: learning ? allSyscallNames() : nil).launch(rig.request)
-    defer { kill(handle.pid, SIGKILL) }
-    let status = try #require(confinementStatus(pid: handle.pid))
-    #expect(status.noNewPrivs && isConfinedChild(pid: handle.pid), "the manager's check holds after launch")
-    // The worker checks itself, then fails at boot for want of a backend
-    // (L07D), and says so in its journal.
-    var journal = ""
-    for _ in 0..<200 {
-        journal = (try? String(contentsOf: handle.journal, encoding: .utf8)) ?? ""
-        if journal.contains("boot-failed") { break }
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: rig.runtimeRoot, executable: URL(fileURLWithPath: try products("koala-manager")),
+            codeIdentifier: "test", workerSyscalls: learning ? allSyscallNames() : nil,
+            cloudHypervisor: files.appendingPathComponent("tools/cloud-hypervisor"),
+            virtiofsd: files.appendingPathComponent("tools/virtiofsd")),
+        resolver: RuntimePlanResolver(files: files, work: work), verifier: AcceptingVerifier(),
+        identityReader: FixedIdentity())
+    let handle = try await runtime.launch(rig.request)
+    // The worker's children, from every one of its threads (Foundation starts
+    // Cloud Hypervisor from whichever thread runs the boot).
+    func children() -> [Int32] {
+        let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(handle.pid)/task")) ?? []
+        return tasks.flatMap { task in
+            ((try? String(contentsOfFile: "/proc/\(handle.pid)/task/\(task)/children", encoding: .utf8)) ?? "")
+                .split(separator: " ").compactMap { Int32($0) }
+        }
+    }
+    // A killed worker leaves its hypervisor running (L07G), so cleanup kills both.
+    var started: Set<Int32> = []
+    defer { for pid in started { kill(pid, SIGKILL) }; kill(handle.pid, SIGKILL) }
+    #expect(isConfinedChild(pid: handle.pid))
+    func journal() -> String { (try? String(contentsOf: handle.journal, encoding: .utf8)) ?? "" }
+    for _ in 0..<900 where !journal().contains("\"ready\"") && !journal().contains("boot-failed") {
         try await Task.sleep(for: .milliseconds(100))
     }
     let standardError = (try? String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/worker.stderr"),
                                      encoding: .utf8)) ?? ""
-    #expect(journal.contains("boot-failed") && journal.contains("no virtual machine backend on this host yet"),
-            "journal: \(journal.suffix(400)) stderr: \(standardError.suffix(400))")
-    #expect(!journal.contains("sandbox") && !standardError.contains("not sandboxed"))
+    #expect(journal().contains("\"ready\""), "journal: \(journal().suffix(600)) stderr: \(standardError.suffix(600))")
+    // Cloud Hypervisor runs as the worker's child, inside its confinement.
+    started = Set(children())
+    let hypervisor = started.first {
+        ((try? String(contentsOfFile: "/proc/\($0)/comm", encoding: .utf8)) ?? "").hasPrefix("cloud-hyperviso")
+    }
+    let hypervisorStatus = try #require(hypervisor.flatMap { confinementStatus(pid: $0) }, "children: \(started)")
+    let workerStatus = try #require(confinementStatus(pid: handle.pid))
+    #expect(hypervisorStatus.noNewPrivs && hypervisorStatus.seccompFilters >= workerStatus.seccompFilters,
+            "the hypervisor holds the worker's filters (and its own)")
     let profile = try String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/sandbox.sb"), encoding: .utf8)
-    #expect(profile.hasPrefix("koala-worker-confinement v1\n") && profile.contains("\ntcp none\n"))
-    #expect(profile.contains("read-write \(rig.runtimeRoot.path)/run-1\n"))
-    #expect(!profile.contains("read-write \(rig.runtimeRoot.path)\n"), "never the whole runtime root")
+    #expect(profile.contains("device /dev/kvm\n") && profile.contains("read-execute \(files.path)/tools/cloud-hypervisor\n"))
+    // SIGTERM: a graceful stop, then the worker exits.
+    kill(handle.pid, SIGTERM)
+    var exited = false
+    for _ in 0..<600 {
+        if kill(handle.pid, 0) != 0 || ((try? String(contentsOfFile: "/proc/\(handle.pid)/stat", encoding: .utf8))?
+            .split(separator: " ").dropFirst(2).first == "Z") { exited = true; break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(exited && journal().contains("stopped"), "journal: \(journal().suffix(400))")
 }
 
 @Test func theWorkerProfileGrantsOnlyItsRun() async throws {

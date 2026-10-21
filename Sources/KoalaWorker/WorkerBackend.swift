@@ -50,7 +50,7 @@ public protocol VirtualMachineBackend: Sendable {
 /// until the Cloud Hypervisor backend (L07), so there every operation refuses.
 public func defaultVirtualMachineBackend() -> any VirtualMachineBackend {
     #if canImport(Virtualization)
-    ContainerizationVZBackend()
+    ContainerizationBackend()
     #else
     UnavailableVirtualMachineBackend()
     #endif

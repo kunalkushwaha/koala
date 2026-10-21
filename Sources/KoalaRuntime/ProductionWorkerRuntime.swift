@@ -54,8 +54,26 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 executable: configuration.executable,
                 identifier: configuration.codeIdentifier)
             layout = try RuntimeLayout(root: configuration.runtimeRoot, runID: request.run.id)
+            #if os(Linux)
+            // L07D: Cloud Hypervisor and virtiofsd, pinned beside the worker.
+            plan = try await resolver.resolve(request).withHypervisorTools(.capture(
+                cloudHypervisor: configuration.cloudHypervisor, virtiofsd: configuration.virtiofsd))
+            guard layout.longestHypervisorSocketPath <= 107 else {
+                throw RuntimeProcessError.unsafeRuntimePath(
+                    "Cloud Hypervisor sockets under \(layout.hypervisorDirectory.path) would exceed 108 bytes")
+            }
+            #else
             plan = try await resolver.resolve(request)
+            #endif
             try RuntimeFiles.prepareNewRun(layout)
+            #if os(Linux)
+            let hypervisorParent = layout.hypervisorDirectory.deletingLastPathComponent()
+            guard mkdir(hypervisorParent.path, 0o700) == 0 || errno == EEXIST,
+                  mkdir(layout.hypervisorDirectory.path, 0o700) == 0 else {
+                _ = rmdir(layout.directory.path)
+                throw RuntimeProcessError.unsafeRuntimePath("create hypervisor directory errno \(errno)")
+            }
+            #endif
         } catch {
             throw WorkerLaunchFailure.definitelyNotStarted(Self.stableReason(error))
         }
@@ -110,7 +128,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             let profile = try WorkerConfinementProfile.make(
                 executable: configuration.executable, plan: plan,
                 runDirectory: layout.directory, shares: request.shareGrants,
-                syscalls: configuration.workerSyscalls)
+                hypervisorDirectory: layout.hypervisorDirectory, syscalls: configuration.workerSyscalls)
             #else
             let profile = try WorkerSandboxProfile.make(
                 executable: configuration.executable, plan: plan,
@@ -462,6 +480,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             _ = unlink(url.path)
         }
         _ = rmdir(layout.directory.path)
+        _ = rmdir(layout.hypervisorDirectory.path)
     }
 }
 

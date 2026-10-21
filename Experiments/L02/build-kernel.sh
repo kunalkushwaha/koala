@@ -1,7 +1,9 @@
 #!/bin/bash
-# L02A (ADR 0006): builds the x86_64 guest kernel from pinned inputs, with
-# containerization 0.47.0's config-x86_64 unchanged, and gates on the F08
-# options. Prints one PASS/FAIL line per check and a RESULT line.
+# L02A (ADR 0006): builds the x86_64 guest kernel from pinned inputs:
+# containerization 0.47.0's config-x86_64 plus Koala's fragment
+# (kernel-x86_64.fragment, L02B), merged with the kernel's merge_config.sh. Gates
+# on the F08 options and the fragment's. Prints one PASS/FAIL line per check and
+# a RESULT line.
 set -euo pipefail
 
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -17,7 +19,9 @@ BUILD_SHA="5e0046a7ed1c8050595c8f4b37056bc86c030d073b9a63b5b5ca2b7fc5da4ed3"   #
 OPTIONS=(CGROUPS CGROUP_BPF CGROUP_CPUACCT CFS_BANDWIDTH MEMCG CGROUP_PIDS NAMESPACES UTS_NS
          IPC_NS PID_NS NET_NS SECCOMP SECCOMP_FILTER VETH BRIDGE BRIDGE_NETFILTER NETFILTER
          NF_CONNTRACK NF_NAT NF_TABLES NFT_NAT NFT_MASQ IP_NF_IPTABLES OVERLAY_FS EXT4_FS
-         VIRTIO_BLK VIRTIO_NET VSOCKETS VIRTIO_VSOCKETS VIRTIO_BALLOON)
+         VIRTIO_BLK VIRTIO_NET VSOCKETS VIRTIO_VSOCKETS VIRTIO_BALLOON
+         # Koala's fragment (L02B): SMP under Cloud Hypervisor, AMD hosts, KVM guest.
+         CPU_SUP_AMD HYPERVISOR_GUEST PARAVIRT KVM_GUEST X86_X2APIC)
 
 pass=0 fail=0
 check() { if [ "$2" = ok ]; then echo "PASS $1"; pass=$((pass + 1)); else echo "FAIL $1${3:+: $3}"; fail=$((fail + 1)); fi; }
@@ -30,6 +34,7 @@ if [ ! -f "$WORK/source.tar.xz" ]; then curl -fsSL "$SOURCE_URL" -o "$WORK/sourc
 
 docker run --rm -v "$VOLUME":/sources:ro -v "$WORK":/out "$BUILDER" \
   cp /sources/checkouts/containerization/kernel/config-x86_64 /sources/checkouts/containerization/kernel/build.sh /out/
+cp "$HERE/kernel-x86_64.fragment" "$WORK/kernel-x86_64.fragment"
 [ "$(digest "$WORK/config-x86_64")" = "$CONFIG_SHA" ] && check "config-x86_64 sha256" ok || check "config-x86_64 sha256" no "$(digest "$WORK/config-x86_64")"
 [ "$(digest "$WORK/build.sh")" = "$BUILD_SHA" ] && check "build.sh sha256" ok || check "build.sh sha256" no "$(digest "$WORK/build.sh")"
 [ "$fail" -eq 0 ] || finish
@@ -40,7 +45,15 @@ docker run --rm -v "$WORK":/kernel "$BUILDER" bash -c '
   apt-get update -qq >/dev/null
   apt-get install -y -qq build-essential flex bison bc libelf-dev libssl-dev cpio xz-utils kmod >/dev/null
   export KBUILD_BUILD_TIMESTAMP="2026-01-01 00:00:00 UTC" KBUILD_BUILD_USER=koala KBUILD_BUILD_HOST=koala LOCALVERSION=""
+  # Upstream build.sh copies /kernel/config-x86_64 as the .config, so the
+  # merged config (upstream + fragment) is written there first; upstream
+  # build.sh itself stays unchanged and digest-checked.
+  mkdir -p /merge && tar -xf /kernel/source.tar.xz -C /merge --strip-components=1 linux-6.18.5/scripts/kconfig/merge_config.sh
+  cp /kernel/config-x86_64 /kernel/config-x86_64.upstream
+  cd /tmp && bash /merge/scripts/kconfig/merge_config.sh -m -O /tmp /kernel/config-x86_64.upstream /kernel/kernel-x86_64.fragment > /kernel/merge.log 2>&1
+  cp /tmp/.config /kernel/config-x86_64
   TARGET_ARCH=x86_64 bash /kernel/build.sh > /kernel/build.log 2>&1
+  cp /kernel/config-x86_64.upstream /kernel/config-x86_64
   cp /kbuild/.config /kernel/config.built
 ' && check "kernel build" ok || { check "kernel build" no "see $WORK/build.log"; finish; }
 
@@ -50,5 +63,6 @@ for option in "${OPTIONS[@]}"; do
 done
 echo "kernel sha256 $(digest "$WORK/vmlinuz-x86_64")"
 echo "built config sha256 $(digest "$WORK/config.built")"
+echo "fragment sha256 $(digest "$WORK/kernel-x86_64.fragment")"
 grep -m1 "^# Linux/x86" "$WORK/config.built" || true
 finish

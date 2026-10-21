@@ -17,7 +17,7 @@ import KoalaSystem
 /// Every open starts from the root with `O_NOFOLLOW`; a directory or file
 /// with the wrong owner, type or mode is refused, never repaired. Replace is
 /// atomic (temporary file, `fsync`, `renameat`, directory `fsync`).
-public struct OwnerOnlySecretFiles: Sendable {
+public struct OwnerOnlySecretFiles: SecretItemStoring {
     public enum Failure: Error, Equatable, Sendable {
         case notFound
         /// The store is not safe to use: wrong owner, mode, type, or a link.
@@ -26,6 +26,9 @@ public struct OwnerOnlySecretFiles: Sendable {
         case io(Int32)
         /// The item is not a valid record, or is too large.
         case invalid
+        /// L06D2: the Secret Service could not be used (no library, bus or
+        /// service; a locked keyring; no answer in time), with its reason.
+        case service(String)
     }
 
     public struct Item: Equatable, Sendable {

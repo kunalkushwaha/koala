@@ -210,9 +210,12 @@ let package = Package(
         ),
         // L06D1: the encrypted owner-only secret files (Linux's store without
         // a Secret Service); shared by secrets, registry logins and the broker.
+        // L06D2: the Secret Service through libsecret, loaded at run time.
+        .target(name: "CKoalaSecretService", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
         .target(
             name: "KoalaSecretFiles",
-            dependencies: ["KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
+            dependencies: ["CKoalaSecretService", "KoalaAPI", "KoalaSystem",
+                           .product(name: "Crypto", package: "swift-crypto")]
         ),
         .target(
             name: "KoalaSecrets",
@@ -709,8 +712,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaImageExtractor", "koala-image-extractor", "KoalaTransferHelper", "koala-transfer",
     // L01C5
     "KoalaManagerDaemon", "koala-manager",
-    // L06D1
-    "KoalaSecretFiles",
+    // L06D1, L06D2
+    "KoalaSecretFiles", "CKoalaSecretService",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.

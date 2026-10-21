@@ -23,6 +23,13 @@ command -v python3 >/dev/null || MISSING+=(python3)
 command -v cc >/dev/null || MISSING+=(gcc)
 # curl fetches the pinned Go toolchain that builds koala-net (L04B3).
 command -v curl >/dev/null || MISSING+=(curl ca-certificates)
+# L06D2: libsecret for every run (the main run then tests a host with the
+# library but no session bus), GNOME Keyring and a bus for the keyring phase.
+[ -e /usr/lib/x86_64-linux-gnu/libsecret-1.so.0 ] || [ -e /usr/lib/aarch64-linux-gnu/libsecret-1.so.0 ] \
+  || MISSING+=(libsecret-1-0)
+command -v gnome-keyring-daemon >/dev/null || MISSING+=(gnome-keyring)
+command -v dbus-run-session >/dev/null || MISSING+=(dbus-daemon)
+command -v dbus-send >/dev/null || MISSING+=(dbus-bin)
 if [ "${#MISSING[@]}" -gt 0 ]; then
   [ "$(id -u)" = 0 ] || { echo "check-linux: install ${MISSING[*]}" >&2; exit 1; }
   apt-get update -qq && apt-get install -y -qq "${MISSING[@]}" >/dev/null
@@ -84,9 +91,26 @@ else
   umask 022
   KOALA_NET_HELPER="$NET_HELPER" "${TEST[@]}" | tee "$LOG"
 fi
-SKIPPED=$(grep -cE 'Test .* skipped: ' "$LOG" || true)
+# L06D2: the Secret Service tests, against a real GNOME Keyring in a private
+# session bus. The main run above has no bus and tests the refusals.
+KEYRING_TEST=(env KOALA_SECRET_SERVICE=1 "$ROOT/scripts/with-test-keyring.sh" "${TEST[@]}" --filter SecretServiceKeyringTests)
+# The locked-keyring test locks the login collection, so it gets a session
+# of its own, after the others.
+LOCKED_TEST=(env KOALA_SECRET_SERVICE_LOCKED=1 "$ROOT/scripts/with-test-keyring.sh" "${TEST[@]}"
+             --filter aLockedKeyringIsRefusedNotReadAsMissing)
+echo "check-linux: Secret Service tests (GNOME Keyring in a private session)"
+for run in "${KEYRING_TEST[*]}" "${LOCKED_TEST[*]}"; do
+  if [ "$(id -u)" = 0 ]; then
+    su koala-test -c "umask 022 && cd '$ROOT' && HOME=/home/koala-test TMPDIR='$TMPDIR' $run"
+  else
+    bash -c "$run"
+  fi
+done
+
+# The keyring tests are skipped in the main run and ran just above.
+SKIPPED=$(grep -E 'Test .* skipped: ' "$LOG" | grep -cvE 'KOALA_SECRET_SERVICE(_LOCKED)?=1' || true)
 if [ "$SKIPPED" -gt 0 ]; then
   echo "check-linux: $SKIPPED tests skipped for a missing host capability:"
-  grep -E 'Test .* skipped: ' "$LOG" | sed 's/^/check-linux:   /'
+  grep -E 'Test .* skipped: ' "$LOG" | grep -vE 'KOALA_SECRET_SERVICE(_LOCKED)?=1' | sed 's/^/check-linux:   /'
 fi
 echo "check-linux: passed"

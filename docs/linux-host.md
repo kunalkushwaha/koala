@@ -269,6 +269,10 @@ credentials and broker credentials live in one of two places:
 
 - **The session's Secret Service** (GNOME Keyring, KWallet) when one is
   present: encrypted by the keyring, unlocked with the user's login.
+  L06D2 reaches it through libsecret, loaded at run time. The keyring keeps
+  only the namespace and the name in plain form. Each call is bounded
+  (30 s), and a locked keyring refuses as unavailable. The store is fixed
+  in the configuration, never detected on each call.
 - **Otherwise, owner-only files** under `$XDG_DATA_HOME/koala/secrets`: the
   directory 0700, each file 0600. This is the case on headless servers.
   - **Protection:** file permissions keep other users out, and every

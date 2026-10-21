@@ -1,22 +1,24 @@
 import Foundation
 import KoalaSecretFiles
 
-/// L06D1: registry logins in owner-only files (`OwnerOnlySecretFiles`,
-/// namespace `registry.v1`), the Linux store without a Secret Service. The
-/// record is the Keychain store's: registry and username as metadata, the
-/// password as the secret.
-public struct FileRegistryCredentialStore: RegistryCredentialStore {
+/// L06D1, L06D2: registry logins on Linux, in namespace `registry.v1` of a
+/// `SecretItemStoring`: the encrypted owner-only files or the Secret
+/// Service. The record is the Keychain store's: registry and username as
+/// metadata, the password as the secret.
+public struct ItemRegistryCredentialStore: RegistryCredentialStore {
     public static let namespace = "registry.v1"
-    private let files: OwnerOnlySecretFiles
+    private let files: any SecretItemStoring
 
     private struct Metadata: Codable {
         let registry: String
         let username: String
     }
 
-    /// `root` holds the items; `key` is the store's key file (L06D1).
+    public init(items: any SecretItemStoring) { files = items }
+
+    /// The encrypted files: `root` holds the items, `key` is the key file.
     public init(root: String, key: String) {
-        files = OwnerOnlySecretFiles(root: root, namespace: Self.namespace, keyPath: key)
+        self.init(items: OwnerOnlySecretFiles(root: root, namespace: Self.namespace, keyPath: key))
     }
 
     public func store(_ credential: RegistryCredential) throws {
@@ -40,11 +42,11 @@ public struct FileRegistryCredentialStore: RegistryCredentialStore {
     }
 
     private func map<T>(_ body: () throws -> T) throws -> T {
-        do { return try body() } catch let failure as OwnerOnlySecretFiles.Failure {
+        do { return try body() } catch let failure as SecretItemFailure {
             switch failure {
             case .notFound: throw CredentialStoreError.notFound
             case .invalid: throw CredentialStoreError.invalidMetadata
-            case .unsafe, .io: throw CredentialStoreError.unavailable
+            case .unsafe, .io, .service: throw CredentialStoreError.unavailable
             }
         }
     }

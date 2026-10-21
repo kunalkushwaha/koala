@@ -51,7 +51,7 @@ build:
 | Part | On Linux now |
 | --- | --- |
 | Storage | Disks and runtime files clone on XFS and btrfs, and are copied (holes kept) on ext4 |
-| Images | `koala image pull` from registries, through the system trust store or a pinned certificate. Images, specs and runtime bundles are the host's own architecture: `linux/amd64` on x86_64 |
+| Images | `koala image pull` from registries, through the system trust store or a pinned certificate, and through `HTTPS_PROXY` when set. Images, specs and runtime bundles are the host's own architecture: `linux/amd64` on x86_64 |
 | Secrets | `koala secret` and `koala registry login`: the desktop keyring (Secret Service) where there is one, otherwise AES-GCM-encrypted owner-only files with a separate key |
 | Broker credentials | `koala credential`: the broker's own encrypted files; the broker never uses D-Bus |
 | Broker requests | The broker relays a VM's request to its upstream with the credential injected: TLS through the system trust store or a policy's pin, streaming responses, the echo guard and every limit, and GitHub App token minting. Its sandbox allows only the TCP ports its policies name |
@@ -60,7 +60,7 @@ build:
 | Install | `koala system install`, `uninstall`, `info`, `start` and `stop` run Koala as a systemd user service in the XDG directories, and check the manager's digest before acting. A full install waits for the Linux runtime bundles (L05) |
 | Readiness | `koala system check` says whether this host can run Koala: kernel 6.12+, Landlock, `/dev/kvm`, cgroup delegation, PSI, a systemd user session, storage mode and secret store, each failure with the command that fixes it |
 | Host events | The manager watches IPv4 routes (rtnetlink) and logind's sleep and wake. A VM's network view is current, and is suspended across sleep |
-| Not yet | Runtime bundles and the runtime pull at install (L05, L06F3), proxies (L06G2), VMs (L07) |
+| Not yet | Runtime bundles and the runtime pull at install (L05, L06F3), VMs (L07) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a
 real KVM host.

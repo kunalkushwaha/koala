@@ -61,21 +61,22 @@ public final class HTTPExchange: @unchecked Sendable {
         do { context = try trust.map { try HTTPClientTLS.context($0) } } catch { throw Failure.tls(HTTPClientTLS.reason(error)) }
         let collector = Collector(exchange: self)
         self.collector = collector
+        // L06G2: HTTPS through the environment's proxy, unless NO_PROXY says not.
+        let proxy: HTTPProxy?
+        do { proxy = scheme == "https" ? try HTTPProxy.from().flatMap { $0.applies(to: bare) ? $0 : nil } : nil }
+        catch { throw Failure.connect("\(error)") }
         let channel: any Channel
         do {
-            channel = try ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-                .connectTimeout(connectTimeout)
-                .channelInitializer { channel in
-                    channel.eventLoop.makeCompletedFuture {
-                        let pipeline = channel.pipeline.syncOperations
-                        if let context, let trust {
-                            try pipeline.addHandler(HTTPClientTLS.handler(context: context, trust: trust, host: bare))
-                        }
-                        try pipeline.addHTTPClientHandlers()
-                        try pipeline.addHandler(collector)
-                    }
+            channel = try HTTPClientConnection.connect(host: bare, port: port, proxy: proxy,
+                                                       connectTimeout: connectTimeout) { channel in
+                let pipeline = channel.pipeline.syncOperations
+                if let context, let trust {
+                    try pipeline.addHandler(HTTPClientTLS.handler(context: context, trust: trust, host: bare))
                 }
-                .connect(host: bare, port: port).wait()
+                try pipeline.addHTTPClientHandlers()
+                try pipeline.addHandler(collector)
+                return channel
+            }.wait()
         } catch {
             throw Self.classify(error)
         }
@@ -165,6 +166,8 @@ public final class HTTPExchange: @unchecked Sendable {
     static func classify(_ error: any Error) -> any Error {
         switch error {
         case let failure as Failure: return failure
+        case HTTPClientConnection.Failure.proxyRefused(let code): return Failure.connect("the proxy refused the tunnel (\(code))")
+        case HTTPClientConnection.Failure.proxyBroken: return Failure.connect("the proxy's answer was not a tunnel")
         case _ where HTTPClientTLS.isTLSError(error): return Failure.tls(HTTPClientTLS.reason(error))
         case let parser as HTTPParserError: return parser == .invalidEOFState ? Failure.truncated : Failure.malformed
         case ChannelError.connectTimeout: return Failure.connect("timed out")

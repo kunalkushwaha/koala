@@ -204,6 +204,18 @@ struct BrokerConfinementTests {
         await supervisor.stop()
     }
 
+    /// L06G2: with an HTTPS proxy, its port joins the broker's TCP rule, and
+    /// the broker inherits only the proxy variables.
+    @Test func aProxysPortJoinsTheBrokersRule() throws {
+        let rig = try BrokerRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try writePolicy(rig, "openai", origin: "https://api.openai.com", auth: ["scheme": "none"])
+        let environment = ["HTTPS_PROXY": "http://proxy.corp:3128", "NO_PROXY": "internal", "AWS_SECRET": "x"]
+        #expect(BrokerSupervisor.neededPorts(directory: rig.configuration.policies, environment: environment) == [443, 3128])
+        #expect(BrokerSupervisor.neededPorts(directory: rig.configuration.policies, environment: [:]) == [443])
+        #expect(BrokerSupervisor.proxyEnvironment(environment).map(\.0).sorted() == ["HTTPS_PROXY", "NO_PROXY"])
+    }
+
     @Test func theRealBrokerRefusesToRunUnconfined() async throws {
         let rig = try BrokerRig()
         defer { try? FileManager.default.removeItem(at: rig.root) }

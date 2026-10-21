@@ -129,19 +129,17 @@ struct RegistryTransport: Sendable {
     private func connect(host: String, port: Int) async throws
         -> NIOAsyncChannel<HTTPClientResponsePart, HTTPClientRequestPart> {
         let context = context, trust = trust, idle = idleTimeout
-        return try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .connectTimeout(connectTimeout)
-            .connect(host: host, port: port) { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    let pipeline = channel.pipeline.syncOperations
-                    try pipeline.addHandler(HTTPClientTLS.handler(context: context, trust: trust, host: host))
-                    try pipeline.addHTTPClientHandlers()
-                    try pipeline.addHandler(IdleStateHandler(readTimeout: idle))
-                    try pipeline.addHandler(IdleTimeoutCloser())
-                    return try NIOAsyncChannel<HTTPClientResponsePart, HTTPClientRequestPart>(
-                        wrappingChannelSynchronously: channel)
-                }
-            }
+        // L06G2: through the environment's HTTPS proxy, unless NO_PROXY says not.
+        let proxy = try HTTPProxy.from().flatMap { $0.applies(to: host) ? $0 : nil }
+        return try await HTTPClientConnection.connect(host: host, port: port, proxy: proxy,
+                                                      connectTimeout: connectTimeout) { channel in
+            let pipeline = channel.pipeline.syncOperations
+            try pipeline.addHandler(HTTPClientTLS.handler(context: context, trust: trust, host: host))
+            try pipeline.addHTTPClientHandlers()
+            try pipeline.addHandler(IdleStateHandler(readTimeout: idle))
+            try pipeline.addHandler(IdleTimeoutCloser())
+            return try NIOAsyncChannel<HTTPClientResponsePart, HTTPClientRequestPart>(wrappingChannelSynchronously: channel)
+        }.get()
     }
 
     /// Below-HTTP failures as `RegistryTransportError`; the caller's own
@@ -149,12 +147,17 @@ struct RegistryTransport: Sendable {
     static func classify(_ error: any Error) -> any Error {
         switch error {
         case is RegistryTransportError, is ImageError, is CancellationError: return error
+        case let proxy as HTTPProxy.Failure: return RegistryTransportError.connect("\(proxy)")
         case _ where HTTPClientTLS.isTLSError(error):
             return RegistryTransportError.tls(HTTPClientTLS.reason(error))
         case let parser as HTTPParserError:
             return parser == .invalidEOFState ? RegistryTransportError.truncated : RegistryTransportError.malformedResponse
         case ChannelError.connectTimeout:
             return RegistryTransportError.connect("timed out")
+        case HTTPClientConnection.Failure.proxyRefused(let code):
+            return RegistryTransportError.connect("the proxy refused the tunnel (\(code))")
+        case HTTPClientConnection.Failure.proxyBroken:
+            return RegistryTransportError.connect("the proxy's answer was not a tunnel")
         case let channel as ChannelError where channel == .eof || channel == .ioOnClosedChannel:
             return RegistryTransportError.truncated
         default:

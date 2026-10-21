@@ -366,6 +366,14 @@ Docker and, on the first run, the network. It drives the scripts below.
   To change packages, edit `packages-*.txt`, run
   `scripts/runtime_packages.py update-lock` and review the lock diff. A list
   entry that is not locked fails the build.
+  - Pass `--snapshot YYYYMMDDTHHMMSSZ` to resolve against
+    `snapshot.ubuntu.com` at that time. Without it, the live archive can
+    break the version pins: `systemd=…8.17` no longer resolves once 8.18 is
+    published (L02C2).
+  - The Linux track also keeps an amd64 lock,
+    `runtime-packages-amd64.lock`, made with `update-lock --arch amd64` and
+    fetched with `fetch --arch amd64 DEST`. Use the same snapshot for both
+    locks so that their versions match.
 - **Guest tools:** harnesses read `busybox` and `koala-exec-status` from
   `KOALA_GUEST_TOOLS`, which defaults to `.artifacts/guest-tools/62e2810e33b6`.
   - To create them, run `build-runtime.sh` and point `KOALA_GUEST_TOOLS` at

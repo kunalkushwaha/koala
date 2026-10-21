@@ -66,17 +66,8 @@ enum ExtractorConfinement {
     /// descriptor by path (/dev/fd/N, for the ext4 formatter), which Landlock
     /// checks against the file itself, so that one file is granted.
     static func profile(executable: String, output: String?, syscalls: [String] = syscalls) -> Confinement {
-        let loaderCache: [(path: String, access: Confinement.Access)] =
-            FileManager.default.fileExists(atPath: "/etc/ld.so.cache") ? [("/etc/ld.so.cache", .read)] : []
-        // The libraries this process has mapped, and the standard library
-        // directories that exist (a debug build links Swift runtime
-        // libraries the client may not have loaded): read and execute only.
-        let standard = ["/usr/lib/swift/linux", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64"]
-            .filter { FileManager.default.fileExists(atPath: $0) }
-        let libraries = Set(mappedLibraryDirectories() + standard).sorted()
-            .map { (path: $0, access: Confinement.Access.readExecute) }
         return Confinement(
-            paths: [(executable, .readExecute)] + loaderCache + libraries
+            paths: [(executable, .readExecute)] + programLoadingPaths()
                 + (output.map { [(path: $0, access: Confinement.Access.readWrite)] } ?? []),
             tcpConnectPorts: [], syscalls: syscalls, procfsRead: true)
     }

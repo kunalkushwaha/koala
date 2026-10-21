@@ -10,6 +10,7 @@ import (
 	"os"
 	"syscall"
 
+	"github.com/koala-vm/koala/networkhelper/internal/confine"
 	"github.com/koala-vm/koala/networkhelper/internal/contract"
 	"github.com/koala-vm/koala/networkhelper/internal/faults"
 	"github.com/koala-vm/koala/networkhelper/internal/policy"
@@ -104,6 +105,15 @@ func runProduction(packetFD, lifecycleFD int) error {
 	}
 	faults.Hit("net.activation-read")
 	events := contract.NewEventWriter(lifecycle, activation.RunID, activation.RouteRevision)
+	// L04B3: confined, or no guest input is read. The activation came from
+	// the manager; the packet descriptor carries the guest's frames. "/" is
+	// never in koala-net's profile.
+	if err := verifyConfinement("/"); err != nil {
+		_ = packet.Close()
+		err = fmt.Errorf("koala-net is not confined: %w", err)
+		reportStartFailure(events, err)
+		return err
+	}
 	networkSession, err := session.New(compiled, packet, events, nil)
 	if err != nil {
 		_ = packet.Close()
@@ -159,6 +169,11 @@ func brokerChannel() (*net.UnixConn, error) {
 	}
 	return unix, nil
 }
+
+// verifyConfinement is koala-net's own check (L04B3). Only this package's
+// test binary replaces it, for its in-process stand-in helpers; the
+// production binary has no other value.
+var verifyConfinement = confine.Verify
 
 // reportStartFailure tells the manager why the session never became ready
 // (for example a publish bind collision) with a `closed` event, so the

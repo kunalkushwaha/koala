@@ -91,6 +91,20 @@ public func mappedLibraryDirectories() -> [String] {
     return directories.sorted()
 }
 
+/// What any dynamically linked program built here needs to start: read and
+/// execute on the libraries this process maps and on the standard library
+/// directories that exist (a debug build links Swift runtime libraries the
+/// caller may not have loaded), and read on the loader's cache (L04B2).
+public func programLoadingPaths() -> [(path: String, access: Confinement.Access)] {
+    let standard = ["/usr/lib/swift/linux", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64"]
+        .filter { FileManager.default.fileExists(atPath: $0) }
+    let libraries = Set(mappedLibraryDirectories() + standard).sorted()
+        .map { (path: $0, access: Confinement.Access.readExecute) }
+    let cache: [(path: String, access: Confinement.Access)] =
+        FileManager.default.fileExists(atPath: "/etc/ld.so.cache") ? [("/etc/ld.so.cache", .read)] : []
+    return cache + libraries
+}
+
 /// The kernel's Landlock ABI version (0: unavailable).
 public func landlockABI() -> Int32 { koala_landlock_abi() }
 

@@ -1,5 +1,6 @@
 import Foundation
 import KoalaLogs
+import KoalaSecrets
 
 /// `koala-manager --config PATH` (C11). Strict JSON; every path absolute.
 /// Installation (R02) writes this file; runtime trust keys come from the
@@ -34,12 +35,15 @@ struct DaemonConfiguration: Decodable {
     /// The signed `KoalaBroker.app/Contents/MacOS/koala-broker` (B01A2b).
     /// Absent: a spec with broker grants is refused with NETWORK_UNAVAILABLE.
     let brokerHelper: String?
+    /// L06D1: the Linux secret store. Absent on Linux: secrets and registry
+    /// logins refuse. Refused on macOS (the Keychain).
+    let secrets: SecretStoreSettings?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
-        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper
+        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper, secrets
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {
@@ -56,6 +60,13 @@ struct DaemonConfiguration: Decodable {
             let allowed = Set(LogSettings.CodingKeys.allCases.map(\.rawValue))
             if let unknown = Set(logs.keys).subtracting(allowed).sorted().first {
                 throw DaemonError.configuration("unknown field logs.\(unknown)")
+            }
+        }
+        if let secrets = object["secrets"] {
+            guard let secrets = secrets as? [String: Any] else { throw DaemonError.configuration("secrets") }
+            let allowed = Set(SecretStoreSettings.CodingKeys.allCases.map(\.rawValue))
+            if let unknown = Set(secrets.keys).subtracting(allowed).sorted().first {
+                throw DaemonError.configuration("unknown field secrets.\(unknown)")
             }
         }
         let value: DaemonConfiguration
@@ -80,6 +91,9 @@ struct DaemonConfiguration: Decodable {
             throw DaemonError.configuration("worker identity, trust keys and connection budget")
         }
         _ = try value.logPolicy()
+        do { try value.secrets?.validate() } catch let error as SecretStoreSettingsError {
+            throw DaemonError.configuration(error.description)
+        }
         return value
     }
 

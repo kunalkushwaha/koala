@@ -1,8 +1,7 @@
 import Foundation
 
-/// L01C5: a host with no credential store yet (Linux until L06, decision
-/// D5). Every call refuses as `UNSUPPORTED_CAPABILITY`, as registry access
-/// does on Linux (L01B2).
+/// L01C5: a Linux manager with no `secrets` setting (L06D1). Every call
+/// refuses as `UNSUPPORTED_CAPABILITY`.
 public struct UnavailableRegistryCredentialStore: RegistryCredentialStore {
     static let refusal = ImageError.unsupportedCapability("registry credential store")
     public init() {}

@@ -1,0 +1,85 @@
+import Foundation
+import KoalaSecretFiles
+
+/// L06D1: named secrets in owner-only files (`OwnerOnlySecretFiles`,
+/// namespace `guest-secret.v1`), the Linux store without a Secret Service.
+/// The metadata and value rules are the Keychain store's.
+public struct FileNamedSecretStore: NamedSecretStoring {
+    public static let namespace = "guest-secret.v1"
+    private let files: OwnerOnlySecretFiles
+
+    /// `root` holds the items; `key` is the store's key file (L06D1).
+    public init(root: String, key: String) {
+        files = OwnerOnlySecretFiles(root: root, namespace: Self.namespace, keyPath: key)
+    }
+
+    public func replace(_ secret: NamedSecretValue) throws {
+        try NamedSecretService.validate(name: secret.metadata.name)
+        guard secret.metadata.byteCount == secret.value.count,
+              Self.validVersion(secret.metadata.version),
+              Self.validTimestamp(secret.metadata.updatedAt),
+              (1...NamedSecretService.maximumValueBytes).contains(secret.value.count)
+        else { throw NamedSecretError.invalidMetadata }
+        let metadata = try Self.encode(secret.metadata)
+        try map { try files.replace(name: secret.metadata.name, .init(metadata: metadata, secret: secret.value)) }
+    }
+
+    public func metadata(name: String) throws -> NamedSecretMetadata {
+        try load(name: name).metadata
+    }
+
+    public func load(name: String) throws -> NamedSecretValue {
+        try NamedSecretService.validate(name: name)
+        let item = try map { try files.load(name: name) }
+        let metadata = try Self.decode(item.metadata, name: name)
+        guard metadata.byteCount == item.secret.count else { throw NamedSecretError.invalidMetadata }
+        return NamedSecretValue(metadata: metadata, value: item.secret)
+    }
+
+    @discardableResult
+    public func delete(name: String) throws -> Bool {
+        try NamedSecretService.validate(name: name)
+        return try map { try files.delete(name: name) }
+    }
+
+    private func map<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch let failure as OwnerOnlySecretFiles.Failure {
+            switch failure {
+            case .notFound: throw NamedSecretError.notFound
+            case .invalid: throw NamedSecretError.invalidMetadata
+            case .unsafe, .io: throw NamedSecretError.unavailable
+            }
+        }
+    }
+
+    private static func encode(_ metadata: NamedSecretMetadata) throws -> Data {
+        let object: [String: Any] = ["schemaVersion": 1, "version": metadata.version,
+                                     "updatedAt": metadata.updatedAt, "byteCount": metadata.byteCount]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+            throw NamedSecretError.invalidMetadata
+        }
+        return data
+    }
+
+    private static func decode(_ data: Data, name: String) throws -> NamedSecretMetadata {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == ["schemaVersion", "version", "updatedAt", "byteCount"],
+              object["schemaVersion"] as? Int == 1,
+              let version = object["version"] as? String, validVersion(version),
+              let updatedAt = object["updatedAt"] as? String, validTimestamp(updatedAt),
+              let byteCount = object["byteCount"] as? Int,
+              (1...NamedSecretService.maximumValueBytes).contains(byteCount)
+        else { throw NamedSecretError.invalidMetadata }
+        return NamedSecretMetadata(name: name, version: version, updatedAt: updatedAt, byteCount: byteCount)
+    }
+
+    static func validVersion(_ value: String) -> Bool {
+        UUID(uuidString: value) != nil && value == value.lowercased()
+    }
+
+    static func validTimestamp(_ value: String) -> Bool {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value) != nil
+    }
+}

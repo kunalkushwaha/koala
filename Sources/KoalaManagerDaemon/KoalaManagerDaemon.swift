@@ -57,8 +57,10 @@ struct Manager {
         #if canImport(Darwin)
         let credentials = CredentialUploadService(store: KeychainCredentialStore())
         #else
-        // L01C5: no credential store on Linux yet (L06).
-        let credentials = CredentialUploadService(store: UnavailableRegistryCredentialStore())
+        // L06D1: the configured store; without one, logins refuse (L01C5).
+        let credentials = CredentialUploadService(store: c.secrets.map {
+            FileRegistryCredentialStore(root: $0.root, key: $0.key) as any RegistryCredentialStore
+        } ?? UnavailableRegistryCredentialStore())
         #endif
         let content = try ContentStore(root: url(c.artifactRoot), state: state)
         let preparation = try ImagePreparationService(
@@ -108,8 +110,10 @@ struct Manager {
         #if canImport(Darwin)
         let named = NamedSecretService(store: KeychainNamedSecretStore())
         #else
-        // L01C5: no secret store on Linux yet (L06).
-        let named = NamedSecretService(store: UnavailableNamedSecretStore())
+        // L06D1: the configured store; without one, secrets refuse (L01C5).
+        let named = NamedSecretService(store: c.secrets.map {
+            FileNamedSecretStore(root: $0.root, key: $0.key) as any NamedSecretStoring
+        } ?? UnavailableNamedSecretStore())
         #endif
         // S01B2A: dedicated per-run network sessions, owned by the manager.
         let networkDiagnostics = url(c.stateRoot).appendingPathComponent("network-diagnostics")

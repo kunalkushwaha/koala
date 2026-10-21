@@ -381,6 +381,15 @@ public struct Installer {
                                    "\(layout.root.path) must be a directory owned by you with mode 0700")
             }
         } else {
+            #if os(Linux)
+            // L06F3: on a fresh account `~/.local/share` may not exist yet;
+            // the XDG base directory spec creates a missing one with 0700.
+            let parent = layout.root.deletingLastPathComponent()
+            if !FileManager.default.fileExists(atPath: parent.path) {
+                try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                                         attributes: [.posixPermissions: 0o700])
+            }
+            #endif
             guard mkdir(layout.root.path, 0o700) == 0 else {
                 throw InstallError("INSTALL_ROOT_UNSAFE", "cannot create \(layout.root.path): errno \(errno)")
             }

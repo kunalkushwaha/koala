@@ -57,13 +57,13 @@ build:
 | Broker requests | The broker relays a VM's request to its upstream with the credential injected: TLS through the system trust store or a policy's pin, streaming responses, the echo guard and every limit, and GitHub App token minting. Its sandbox allows only the TCP ports its policies name |
 | Sandboxes | The image extractor, `koala-net` and the broker run under Landlock and seccomp, and refuse to start unconfined |
 | Resources | Admission uses `/proc/meminfo` capped by the cgroup's memory limit, PSI memory pressure and disk space |
-| Install | `koala system install`, `uninstall`, `info`, `start` and `stop` run Koala as a systemd user service in the XDG directories, and check the manager's digest before acting. A full install waits for the Linux runtime bundles (L05) |
+| Install | `koala system install`, `uninstall`, `info`, `start` and `stop` run Koala as a systemd user service in the XDG directories, and check the manager's digest before acting. `koala system install` pulls the signed Linux runtime by digest, verifies it and imports it, as on the Mac (tested against a local registry until the runtime is published) |
 | Readiness | `koala system check` says whether this host can run Koala: kernel 6.12+, Landlock, `/dev/kvm`, cgroup delegation, PSI, a systemd user session, storage mode and secret store, each failure with the command that fixes it |
 | Host events | The manager watches IPv4 routes (rtnetlink) and logind's sleep and wake. A VM's network view is current, and is suspended across sleep |
 | Releases (maintainers) | `koala-runtime` bundles, signs, verifies, publishes and pulls runtime releases on Linux. The signing key is an owner-only file. It pulls and checks the published macOS release from ghcr.io. A release made on Linux is a Linux release (device profile 2, Landlock and seccomp); each host refuses the other's bundles and says why |
 | Runtime build | `scripts/build-runtime-linux.sh` builds the lean and full runtime for amd64 from pinned inputs, with provenance, licenses and a validator; two builds agree. The built kernel, init and roots boot on KVM in the L02 harnesses (Docker included) |
 | Signed releases | Linux runtime releases are signed with their own key, `koala-release-2` (in `packaging/trust/`), made on the Linux build host. Updating a VM's runtime between two signed Linux releases, and rolling back, works |
-| Not yet | Publishing the signed Linux runtime and pulling it at install (L05D, L06F3), VMs through Koala (L07) |
+| Not yet | Publishing the signed Linux runtime to ghcr.io (L05D), a Linux package (L09), VMs through Koala (L07) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a
 real KVM host.

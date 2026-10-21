@@ -3,12 +3,10 @@ import CKoalaSecretService
 import Foundation
 
 /// L06F2: the real host programs and stores behind `InstallTools` on Linux:
-/// `systemctl --user` for the service; the runtime pull and import come with
-/// L06F3 (after L05's Linux bundles), and refuse until then.
+/// `systemctl --user` for the service. L06F3: the runtime pull and import, as
+/// on macOS (RuntimeTools).
 public struct SystemInstallTools: InstallTools {
     static let macOSOnly = InstallError("INSTALL_UNSUPPORTED_HOST", "this step is macOS-only")
-    static let noRuntime = InstallError("INSTALL_RUNTIME_FAILED",
-                                        "the runtime pull on Linux is not available yet (it needs Linux runtime bundles)")
 
     public init() {}
 
@@ -20,10 +18,11 @@ public struct SystemInstallTools: InstallTools {
     }
 
     public func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws {
-        throw Self.noRuntime
+        try await RuntimeTools.pull(reference: reference, trust: trust, pinnedLeafSHA256: pinnedLeafSHA256, output: output)
     }
+
     public func importRuntime(release: URL, trust: [String: Data], artifactRoot: URL, stateRoot: URL) async throws -> [String: Any] {
-        throw Self.noRuntime
+        try await RuntimeTools.importRelease(release, trust: trust, artifactRoot: artifactRoot, stateRoot: stateRoot)
     }
 
     /// A purge: Koala's named secrets and registry logins in the session's

@@ -64,14 +64,17 @@ private struct Fixture {
     var installer: Installer
     let manager: Manager
 
-    init(readiness: [ReadinessCheck] = Fixture.ready()) throws {
+    init(readiness: [ReadinessCheck] = Fixture.ready(), freshAccount: Bool = false) throws {
         home = URL(fileURLWithPath: "/tmp/l06f2-\(UUID().uuidString.prefix(8).lowercased())")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         layout = InstallLayout(root: home.appendingPathComponent("data/koala"),
                                plist: home.appendingPathComponent("config/systemd/user/\(ManagerServiceUnit.name)"),
                                runtimeRoot: home.appendingPathComponent("run/koala/run"), isDefaultRoot: true,
                                keyRoot: home.appendingPathComponent("config/koala"))
-        try FileManager.default.createDirectory(at: home.appendingPathComponent("data"), withIntermediateDirectories: true)
+        // L06F3: a fresh account has no $XDG_DATA_HOME (~/.local/share) yet.
+        if !freshAccount {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent("data"), withIntermediateDirectories: true)
+        }
         // $XDG_RUNTIME_DIR, which systemd creates at login.
         try FileManager.default.createDirectory(at: home.appendingPathComponent("run"), withIntermediateDirectories: true)
         manager = Manager(unit: layout.plist, tools: tools)
@@ -111,6 +114,17 @@ private struct Fixture {
         get throws { try JSONSerialization.jsonObject(with: Data(contentsOf: layout.managerConfiguration)) as? [String: Any] ?? [:] }
     }
     func remove() { try? FileManager.default.removeItem(at: home) }
+}
+
+/// L06F3: found by the end-to-end install (test-l06f3.sh): a new user has no
+/// ~/.local/share, and the install stopped with INSTALL_ROOT_UNSAFE.
+@Test func aFreshAccountWithoutAnXDGDataDirectoryInstalls() async throws {
+    let fixture = try Fixture(freshAccount: true); defer { fixture.remove() }
+    let report = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
+    #expect(report.action == "installed")
+    var info = stat()
+    #expect(lstat(fixture.home.appendingPathComponent("data").path, &info) == 0 && info.st_mode & 0o777 == 0o700)
+    #expect(lstat(fixture.layout.root.path, &info) == 0 && info.st_mode & 0o777 == 0o700)
 }
 
 @Test func aFreshInstallStagesWritesTheUnitAndStarts() async throws {

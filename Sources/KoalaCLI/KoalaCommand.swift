@@ -122,10 +122,7 @@ struct Runner {
             default: return 2
             }
         } catch let error as ServiceControlError {
-            switch error {
-            case .notInstalled(let reason), .untrusted(let reason), .launchd(let reason):
-                say("koala: \(TerminalText.escape(reason))")
-            }
+            say("koala: \(TerminalText.escape(error.reason))")
             return 1
         } catch let error as KoalaClientError {
             say("koala: \(describe(error))")
@@ -633,13 +630,7 @@ struct Runner {
 
     func systemInfo() async -> Int32 {
         var report: [String: Any] = [:]
-        do {
-            let installation = try KoalaServiceController().verify()
-            report["installation"] = ["verified": true, "executable": installation.executable,
-                                      "configuration": installation.configuration]
-        } catch {
-            report["installation"] = ["verified": false, "reason": "\(error)"]
-        }
+        report["installation"] = ServiceInstallationReport.make { try KoalaServiceController().verify() }
         report["manager"] = await reachable() ?? NSNull()
         if command.json { emit(jsonText(report)); return 0 }
         InspectRenderer.systemInfo(report).forEach(emit)

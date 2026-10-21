@@ -7,7 +7,9 @@ import Testing
 
 /// The broker channel must wake a blocked reader when the other end closes
 /// (koala-net notices a dead koala-broker this way): a datagram pair does on
-/// Darwin, a sequenced-packet pair on Linux (L01A amendment 3).
+/// Darwin, a sequenced-packet pair on Linux (L01A amendment 3). The read
+/// then fails with ECONNRESET on Darwin and reads as end of file on Linux
+/// (L01D, measured on macOS 26.4.1).
 @Test func theBrokerChannelReportsAClosedPeer() throws {
     var pair: [Int32] = [-1, -1]
     #expect(socketpair(AF_UNIX, BrokerSupervisor.channelSocketType, 0, &pair) == 0)
@@ -19,7 +21,13 @@ import Testing
     var item = pollfd(fd: pair[0], events: Int16(POLLIN), revents: 0)
     #expect(poll(&item, 1, 2_000) == 1, "the closed peer wakes the reader")
     var byte: UInt8 = 0
-    #expect(LibC.read(pair[0], &byte, 1) == 0, "and reads as end of file")
+    let count = LibC.read(pair[0], &byte, 1)
+    #if canImport(Darwin)
+    let failure = errno
+    #expect(count == -1 && failure == ECONNRESET, "and fails as reset: \(count), errno \(failure)")
+    #else
+    #expect(count == 0, "and reads as end of file")
+    #endif
 }
 
 #if !canImport(Darwin)

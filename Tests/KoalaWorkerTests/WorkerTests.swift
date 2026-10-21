@@ -630,8 +630,12 @@ private final class TestClock: @unchecked Sendable {
 /// Only a peer with the expected UID is accepted (getpeereid on Darwin,
 /// SO_PEERCRED on Linux).
 @Test func controlSocketAcceptsOnlyTheOwnersUID() async throws {
-    let path = try temporary("owner.sock")
-    defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+    // A short directory: macOS's $TMPDIR is longer than a socket path
+    // allows (104 bytes), as other socket tests here avoid (L01D).
+    let directory = URL(fileURLWithPath: "/tmp/kwo-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("owner.sock")
     let listener = try WorkerControlServer.makeOwnerOnlyListener(at: path)
     defer { LibC.close(listener) }
     let owner = try WorkerControlServer.connect(to: path)

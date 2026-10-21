@@ -31,7 +31,7 @@ network, and gets only the access you grant it.
 | | macOS | Linux |
 | --- | --- | --- |
 | Status | **Preview, available now** | **In development**, on the `dev/linux` branch; not installable yet |
-| Host | Apple silicon, macOS 26 or newer | x86_64 first, then ARM64; Ubuntu 24.04 LTS or newer, kernel 6.8 or newer, access to `/dev/kvm` |
+| Host | Apple silicon, macOS 26 or newer | x86_64 first, then ARM64; Ubuntu 24.04 LTS or newer, kernel 6.12 or newer ([why](docs/linux-host.md#why-the-kernel-floor-is-612)), access to `/dev/kvm` |
 | Hypervisor | Apple's Virtualization framework | KVM, through Cloud Hypervisor |
 | Workloads | `linux/arm64` images | Images native to the host (`linux/amd64` on x86_64) |
 | Sandbox and service | Seatbelt, a launchd agent, the login Keychain | Landlock and seccomp, a systemd user unit, an encrypted file store |

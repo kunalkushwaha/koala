@@ -8,7 +8,10 @@ proposed in the table at the end. The requirement changes below apply on the
 Per D1 as accepted, L01 could start at once and L02 onward would wait for
 v0.1's remaining tasks (S04, R03, R04). **D1 changed (user, 2026-10-21):**
 "Yes let's change D1 and move to L02", after L01 finished on Linux. Phase L
-continues now, on `dev/linux` only, alongside v0.1. Nothing here changes the v0.1 macOS release, its gates or
+continues now, on `dev/linux` only, alongside v0.1. **D3 changed (user,
+2026-10-21):** "Raise the floor to kernel 6.12", after L04A showed the
+sandbox needs Landlock ABI 6 ([why](../linux-host.md#why-the-kernel-floor-is-612)).
+Nothing here changes the v0.1 macOS release, its gates or
 its security claims. The [Linux host design](../linux-host.md) holds the
 mechanism and the [phase L task records](../tasks/README.md#6--linux-host-adr-0006)
 the work.
@@ -144,7 +147,7 @@ or revisited with measurements in L03 and L06.
 | --- | --- | --- |
 | D1 | Accept the scope change above, and when phase L runs relative to v0.1 (S04, R03, R04). | Accept. Run phase L **after** v0.1's remaining tasks, except L01 (portability, no behavior change), which may run now. **Changed 2026-10-21 (user):** phase L continues now, on `dev/linux` only, with v0.1's gates and claims unchanged. |
 | D2 | First Linux architecture. | x86_64 first (the user's AMD hosts), ARM64 Linux second. |
-| D3 | Linux host baseline. | Ubuntu 24.04 LTS or newer, kernel 6.8 or newer (Landlock ABI 4, cgroup v2, PSI), systemd user sessions, `/dev/kvm` access. Other distributions best effort. |
+| D3 | Linux host baseline. | Ubuntu 24.04 LTS or newer, kernel 6.8 or newer (Landlock ABI 4, cgroup v2, PSI), systemd user sessions, `/dev/kvm` access. Other distributions best effort. **Changed 2026-10-21 (user):** the kernel floor is **6.12 or newer (Landlock ABI 6)**. On Ubuntu 24.04 that means the HWE kernel; the original 6.8 is refused. See [Why the kernel floor is 6.12](../linux-host.md#why-the-kernel-floor-is-612). |
 | D4 | Whether a one-time privileged setup step is acceptable if L03 finds no rootless network path. | Prefer rootless. Allow one documented `sudo` step at install, never at run time. |
 | D5 | Linux secret store. | An owner-only encrypted file store under `$XDG_DATA_HOME/koala`, with Secret Service used when a session provides it. L06 decides from measurements. |
 | D6 | How `cloud-hypervisor` and `virtiofsd` are delivered. | Pinned, verified binaries shipped with Koala's Linux package, not taken from `PATH`. |

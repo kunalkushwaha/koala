@@ -194,8 +194,8 @@ broker.
     seccomp.
   - **Allow-lists learned under the constraints enforcement adds.**
   - **`virtiofsd --inode-file-handles=never`.**
-- **Landlock ABI 6 (kernel 6.12+) is required,** which is above D3's
-  floor (see L04A Findings).
+- **Landlock ABI 6 (kernel 6.12+) is required.** D3's floor was raised to
+  match it: see [Why the kernel floor is 6.12](#why-the-kernel-floor-is-612).
 
 **Self-check.** The confined process reads `/proc/self/status` (`Seccomp: 2`,
 `NoNewPrivs: 1`) and confirms its Landlock domain by trying a probe it must
@@ -213,6 +213,47 @@ value:
 payload inside the confined `cloud-hypervisor` and `virtiofsd` that tries to
 read `~/.ssh`, the secret store and another VM's disk, and to connect out.
 Every attempt must fail.
+
+### Why the kernel floor is 6.12
+
+**Decision (user, 2026-10-21; ADR 0006 D3):** Linux hosts need kernel 6.12
+or newer. On Ubuntu 24.04 LTS that means the hardware-enablement kernel
+(`linux-generic-hwe-24.04`), not the 6.8 kernel the release first shipped
+with. On an older kernel Koala refuses to start VMs and says why. It never
+runs them with a weaker sandbox.
+
+**Why.** Every process that handles guest input (the hypervisor,
+`virtiofsd`, `koala-net`, the extractor and the broker) is confined with
+Landlock, as macOS confines them with its sandbox. That confinement is a
+large part of Koala's security claims. Code running in a compromised
+process must not be able to reach the user's files, other VMs, the
+network, or the user's other processes. Three of the Landlock features
+it uses arrived only with Landlock ABI 6, in kernel 6.12:
+
+| Landlock feature | ABI | Kernel | Without it, a compromised hypervisor could |
+| --- | --- | --- | --- |
+| Abstract Unix socket scoping | 6 | 6.12 | talk to other programs' abstract sockets (desktop session services, agents) |
+| Signal scoping | 6 | 6.12 | stop or kill the user's other processes |
+| Device ioctl control (`IOCTL_DEV`) | 5 | 6.10 | issue ioctls on any device it can open, not only `/dev/kvm` |
+| TCP bind and connect rules | 4 | 6.7 | (covered by 6.8 too) |
+
+**Measured, not assumed.** L04A's escape test ran a hostile payload under
+the real profiles on kernel 7.0. Every one of these attempts was refused.
+Unconfined, the same attempts succeeded. On kernel 6.8 the first three
+rows could not be enforced at all.
+
+**Why not support 6.8 with a weaker sandbox?**
+
+- It would split Koala's security claims by kernel version. A user could
+  not tell from "Koala runs" whether their VMs are isolated the way the
+  documentation says.
+- Ubuntu 24.04's maintained HWE kernels already meet the floor. Moving to
+  one is a supported package install, and Koala's preflight will name it.
+
+**What a user sees.** The installer's preflight and `koala-confine` check
+the Landlock ABI. On a kernel that is too old, both stop with a one-line
+error naming the kernel found, the kernel needed, and the package to
+install.
 
 ## Storage
 
@@ -234,7 +275,7 @@ Every attempt must fail.
 | Data | `~/Library/Application Support/Koala/` | `$XDG_DATA_HOME/koala/` (default `~/.local/share/koala/`) |
 | Runtime sockets | `~/.koala/run` | `$XDG_RUNTIME_DIR/koala/` |
 | Service | `~/Library/LaunchAgents/dev.koala.manager.plist`, `launchctl bootstrap gui/<uid>` | `~/.config/systemd/user/koala-manager.service`, `systemctl --user enable --now` |
-| Preflight | arm64, macOS 26 | Host baseline (D3), read and write access to `/dev/kvm`, cgroup v2 delegation, Landlock ABI, and the chosen network option's requirements |
+| Preflight | arm64, macOS 26 | Host baseline (D3: kernel 6.12+, Landlock ABI 6+), read and write access to `/dev/kvm`, cgroup v2 delegation, and the chosen network option's requirements |
 | Past logout | Out of scope for v0.1 | Out of scope; `loginctl enable-linger` is documented, not enabled by Koala |
 | Distribution | Homebrew tap, darwin-arm64 tarball | Tarball first (`linux-amd64`), then `.deb`; includes pinned `cloud-hypervisor` and `virtiofsd` (D6) |
 

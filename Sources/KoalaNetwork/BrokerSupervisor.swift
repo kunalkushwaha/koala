@@ -69,8 +69,11 @@ public enum BrokerConfinement {
         try check(identifier: signing.identifier, entitlements: signing.entitlements,
                   sandboxed: koala_sandbox_is_sandboxed(pid) == 1)
         #else
-        // L01B4: no confinement check on Linux yet (L04): the broker is refused.
-        throw refused(NetworkHelperConfinement.unavailableReason)
+        // L04B4: started confined (BrokerProfile), and the broker checked that
+        // itself before serving; the supervisor checks it too.
+        guard isConfinedChild(pid: pid) else {
+            throw refused("the process has no Koala confinement (no_new_privs and its seccomp filter)")
+        }
         #endif
     }
 
@@ -112,6 +115,8 @@ public actor BrokerSupervisor {
     }()
     private let verify: @Sendable (pid_t) throws -> Void
     private var pid: pid_t = 0
+    private let confineSpawn: Bool
+    private let spawnSyscalls: [String]?
     private var control: Int32 = -1
     private var runs: [String: Live] = [:]
     /// Live runs the restarted broker refused (for example, their policy was
@@ -125,6 +130,19 @@ public actor BrokerSupervisor {
                 verify: @escaping @Sendable (pid_t) throws -> Void = BrokerConfinement.verify) {
         self.configuration = configuration
         self.verify = verify
+        self.confineSpawn = true
+        self.spawnSyscalls = nil
+    }
+
+    /// L04B4: on Linux the broker starts confined; test stand-ins (scripts)
+    /// start without it, and learning runs pass every syscall.
+    @_spi(Testing) public init(configuration: BrokerHostConfiguration,
+                               verify: @escaping @Sendable (pid_t) throws -> Void,
+                               confineSpawn: Bool, spawnSyscalls: [String]? = nil) {
+        self.configuration = configuration
+        self.verify = verify
+        self.confineSpawn = confineSpawn
+        self.spawnSyscalls = spawnSyscalls
     }
 
     public var running: Bool { pid > 0 }
@@ -410,8 +428,16 @@ public actor BrokerSupervisor {
         #if canImport(Darwin)
         let result = posix_spawn(&child, helper, &actions, &attributes, &argv, &envp)
         #else
-        // L01B4: the same descriptor map, with every other descriptor closed.
-        let result = spawnMapped(helper, argv, envp, map: map, pid: &child)
+        // L01B4: the same descriptor map, with every other descriptor closed;
+        // L04B4: confined, or not started at all.
+        let result: Int32
+        if confineSpawn {
+            let profile = spawnSyscalls.map { BrokerProfile.profile(helper: helper, syscalls: $0) }
+                ?? BrokerProfile.profile(helper: helper)
+            result = spawnConfined(helper, argv, envp, map: map, confinement: profile, pid: &child)
+        } else {
+            result = spawnMapped(helper, argv, envp, map: map, pid: &child)
+        }
         #endif
         guard result == 0 else {
             close(pair[0])

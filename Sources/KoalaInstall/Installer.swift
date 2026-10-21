@@ -8,17 +8,49 @@ import Foundation
 public struct InstallLayout: Sendable {
     public static let label = "dev.koala.manager"
     public let root: URL
+    /// The service definition: the launchd job's plist on macOS, the systemd
+    /// user unit on Linux (L06F2).
     public let plist: URL
     public let runtimeRoot: URL
     /// Keychain items are not namespaced by root: only the default root's
     /// purge deletes them.
     public let isDefaultRoot: Bool
+    /// L06F2 (Linux): `$XDG_CONFIG_HOME/koala`, where the secret stores' keys
+    /// live, apart from the data (L06D1, L06D3a).
+    public let keyRoot: URL?
 
-    public init(root: URL, plist: URL, runtimeRoot: URL, isDefaultRoot: Bool) {
+    public init(root: URL, plist: URL, runtimeRoot: URL, isDefaultRoot: Bool, keyRoot: URL? = nil) {
         self.root = root.standardizedFileURL; self.plist = plist
-        self.runtimeRoot = runtimeRoot; self.isDefaultRoot = isDefaultRoot
+        self.runtimeRoot = runtimeRoot; self.isDefaultRoot = isDefaultRoot; self.keyRoot = keyRoot
     }
 
+    public var serviceFile: URL { plist }
+
+    #if os(Linux)
+    /// L06F2: the XDG layout. Data in `$XDG_DATA_HOME/koala`, the unit in
+    /// `$XDG_CONFIG_HOME/systemd/user`, keys in `$XDG_CONFIG_HOME/koala`,
+    /// sockets in `$XDG_RUNTIME_DIR/koala`.
+    public static func standard(root: String?) -> InstallLayout {
+        let environment = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        func xdg(_ name: String, _ fallback: String) -> URL {
+            environment[name].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+                ?? home.appendingPathComponent(fallback, isDirectory: true)
+        }
+        let data = xdg("XDG_DATA_HOME", ".local/share"), config = xdg("XDG_CONFIG_HOME", ".config")
+        let runtime = environment["XDG_RUNTIME_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/run/user/\(getuid())"
+        let defaultRoot = data.appendingPathComponent("koala", isDirectory: true)
+        let chosen = root.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultRoot
+        let isDefault = chosen.standardizedFileURL.path == defaultRoot.standardizedFileURL.path
+        return InstallLayout(
+            root: chosen,
+            plist: config.appendingPathComponent("systemd/user/\(ManagerServiceUnit.name)"),
+            runtimeRoot: URL(fileURLWithPath: runtime + "/koala/run", isDirectory: true),
+            isDefaultRoot: isDefault,
+            keyRoot: isDefault ? config.appendingPathComponent("koala", isDirectory: true)
+                               : chosen.appendingPathComponent("keys", isDirectory: true))
+    }
+    #else
     public static func standard(root: String?) -> InstallLayout {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let defaultRoot = home.appendingPathComponent("Library/Application Support/Koala", isDirectory: true)
@@ -29,6 +61,7 @@ public struct InstallLayout: Sendable {
             runtimeRoot: home.appendingPathComponent(".koala/run", isDirectory: true),
             isDefaultRoot: chosen.standardizedFileURL.path == defaultRoot.standardizedFileURL.path)
     }
+    #endif
 
     /// The longest socket a run creates: `<runtimeRoot>/<run UUID>/execution.sock`.
     public var longestSocketPath: Int { runtimeRoot.path.utf8.count + 1 + 36 + "/execution.sock".utf8.count }
@@ -49,6 +82,8 @@ public protocol InstallTools {
     /// Runs `/usr/bin/codesign`; throws on a non-zero exit; returns stdout.
     func codesign(_ arguments: [String]) throws -> Data
     func launchctl(_ arguments: [String]) -> (status: Int32, output: String)
+    /// L06F2 (Linux): runs `systemctl --user ARGUMENTS`.
+    func systemctl(_ arguments: [String]) -> (status: Int32, output: String)
     func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws
     /// Returns the `manager.json` runtime keys (R01B import).
     func importRuntime(release: URL, trust: [String: Data], artifactRoot: URL, stateRoot: URL) async throws -> [String: Any]
@@ -94,6 +129,10 @@ public struct Installer {
     public let progress: (String) -> Void
     /// Readiness bound for a newly installed manager.
     public var startTimeoutSeconds = 120
+    #if os(Linux)
+    /// L06F2: the host's readiness checks (L06F1); tests script them.
+    public var readiness: @Sendable () -> [ReadinessCheck] = { HostReadiness.checks() }
+    #endif
 
     public init(layout: InstallLayout, tools: InstallTools, manager: ManagerControl,
                 progress: @escaping (String) -> Void = { _ in }) {
@@ -198,7 +237,7 @@ public struct Installer {
         let configuration = try renderConfiguration(version: version, runtime: runtime, previous: oldObject,
                                                     registryLeafSHA256: registryLeafSHA256)
         try writeAtomically(configuration, to: layout.managerConfiguration, mode: 0o600)
-        try writeAtomically(try renderPlist(version: version), to: layout.plist, mode: 0o644)
+        try writeAtomically(try renderService(version: version), to: layout.plist, mode: 0o644)
         let (status, output) = await bootstrap()
         let started = status == 0 ? await manager.start(timeoutSeconds: startTimeoutSeconds) : false
         guard started else {
@@ -235,11 +274,15 @@ public struct Installer {
     // MARK: Uninstall
 
     public func uninstall(stopVMs: Bool, purge: Bool, confirmed: Bool) async throws -> UninstallReport {
-        guard Self.hostSupported else { throw Self.linuxUnsupported }  // L01C3: nothing on Linux yet
         guard geteuid() != 0 else { throw InstallError("INSTALL_UNSUPPORTED_HOST", "run as your user, not root") }
         if purge && !confirmed {
             var doomed = [layout.root.path]
+            #if os(Linux)
+            if let keys = layout.keyRoot { doomed.append(keys.path) }
+            if layout.isDefaultRoot { doomed.append("Koala registry logins and guest secrets in your keyring") }
+            #else
             if layout.isDefaultRoot { doomed.append("Koala registry logins and guest secrets in the login keychain") }
+            #endif
             throw InstallError("INSTALL_PURGE_NEEDS_YES",
                                "--purge deletes \(doomed.joined(separator: " and ")); add --yes to confirm")
         }
@@ -278,6 +321,10 @@ public struct Installer {
         if FileManager.default.fileExists(atPath: layout.root.path) {
             try FileManager.default.removeItem(at: layout.root); removed.append(layout.root.path)
         }
+        // L06F2: the secret stores' keys, kept apart from the data.
+        if let keys = layout.keyRoot, FileManager.default.fileExists(atPath: keys.path) {
+            try FileManager.default.removeItem(at: keys); removed.append(keys.path)
+        }
         guard layout.isDefaultRoot else {
             return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: nil,
                                    note: "keychain items are kept: they belong to the default root, not \(layout.root.path)")
@@ -287,6 +334,7 @@ public struct Installer {
 
     // MARK: Steps
 
+#if !os(Linux)
     var jobTarget: String { "gui/\(getuid())/\(InstallLayout.label)" }
 
     /// `bootout` returns before launchd has removed the job; a bootstrap in
@@ -309,18 +357,7 @@ public struct Installer {
         return result
     }
 
-    /// L01C3: the launchd installer is macOS-only; the systemd one is L06.
-    static let linuxUnsupported = InstallError("INSTALL_UNSUPPORTED_HOST", "Koala cannot be installed on Linux yet; koala system check shows what this host needs")
-    static let hostSupported: Bool = {
-        #if canImport(Darwin)
-        true
-        #else
-        false
-        #endif
-    }()
-
     func preflight() throws {
-        guard Self.hostSupported else { throw Self.linuxUnsupported }
         guard geteuid() != 0 else { throw InstallError("INSTALL_UNSUPPORTED_HOST", "run as your user, not root") }
         #if canImport(Darwin) && !arch(arm64)
         throw InstallError("INSTALL_UNSUPPORTED_HOST", "Koala needs an Apple silicon Mac")
@@ -333,6 +370,7 @@ public struct Installer {
                                "worker sockets under \(layout.runtimeRoot.path) would exceed the 104-byte socket path limit")
         }
     }
+#endif
 
     /// The root is created owner-only, or must already be owner-only.
     func prepareRoot() throws {
@@ -349,6 +387,7 @@ public struct Installer {
         }
     }
 
+#if !os(Linux)
     /// The installed version named by the plist, nil when there is no
     /// plist; a plist this layout doesn't own is refused.
     func currentVersion() throws -> String? {
@@ -432,6 +471,7 @@ public struct Installer {
             catch { throw InstallError("INSTALL_SIGNING_FAILED", "\(signing.path.lastPathComponent): \(error)") }
         }
     }
+#endif
 
     func replace(_ target: URL, with staged: URL) throws {
         if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
@@ -440,6 +480,7 @@ public struct Installer {
         }
     }
 
+#if !os(Linux)
     func renderConfiguration(version: String, runtime: [String: Any], previous: [String: Any]?,
                              registryLeafSHA256: String?) throws -> Data {
         let binaries = layout.version(version)
@@ -469,7 +510,7 @@ public struct Installer {
         return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     }
 
-    func renderPlist(version: String) throws -> Data {
+    func renderService(version: String) throws -> Data {
         try PropertyListSerialization.data(fromPropertyList: [
             "Label": InstallLayout.label,
             "ProgramArguments": [layout.version(version).appendingPathComponent("koala-manager").path,
@@ -479,6 +520,7 @@ public struct Installer {
             "StandardErrorPath": layout.logs.appendingPathComponent("manager.log").path,
         ] as [String: Any], format: .xml, options: 0)
     }
+#endif
 
     func logTail() -> String {
         guard let data = try? Data(contentsOf: layout.logs.appendingPathComponent("manager.log")) else {

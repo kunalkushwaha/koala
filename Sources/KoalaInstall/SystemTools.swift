@@ -20,6 +20,9 @@ public struct SystemInstallTools: InstallTools {
         return (status, String(decoding: output + error, as: UTF8.self))
     }
 
+    /// L06F2: systemd is Linux's; never called on macOS.
+    public func systemctl(_ arguments: [String]) -> (status: Int32, output: String) { (127, "systemctl is not on macOS") }
+
     public func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws {
         guard let at = reference.firstIndex(of: "@"), let slash = reference[..<at].firstIndex(of: "/") else {
             throw InstallError.payload("runtime reference \(reference)")

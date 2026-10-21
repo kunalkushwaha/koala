@@ -27,6 +27,10 @@ int koala_ss_lookup(const char *ns, const char *name, uint8_t **value, size_t *l
 /// FOUND when an item was removed, NOT_FOUND when there was none, or FAILED.
 int koala_ss_clear(const char *ns, const char *name, char *reason, size_t reason_size);
 
+/// L06F2: removes every item in `ns` (a purge). FOUND when any was removed,
+/// NOT_FOUND when there were none, or FAILED.
+int koala_ss_clear_namespace(const char *ns, char *reason, size_t reason_size);
+
 /// Zeroes and frees a value from koala_ss_lookup.
 void koala_ss_free(uint8_t *value, size_t length);
 

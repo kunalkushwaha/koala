@@ -209,9 +209,10 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
                                             launchctl: { _ in (0, "") })
     let expected = "no \(missing.path)"
     #else
-    // L01D: the Linux controller (L01C4) refuses every operation; issue #22's case.
-    let controller = KoalaServiceController()
-    let expected = "the Koala service is not available on Linux yet"
+    // L06F2: the systemd controller reports a missing unit the same way.
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent("koala-c17-\(UUID().uuidString)/koala-manager.service")
+    let controller = KoalaServiceController(unit: missing, systemctl: { _ in (0, "") })
+    let expected = "no \(missing.path)"
     #endif
     let report = ServiceInstallationReport.make { try controller.verify() }
     #expect(report.count == 3 && report["verified"] as? Bool == false)

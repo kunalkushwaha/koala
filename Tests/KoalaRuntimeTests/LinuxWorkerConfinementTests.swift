@@ -134,6 +134,10 @@ private struct RuntimePlanResolver: WorkerLaunchPlanResolving {
             return target
         }
         let root = try copy("alpine.ext4"), writable = try copy("writable.ext4")
+        let shares = request.shareGrants.map {
+            WorkerShareDirectory(path: $0.sourcePath, device: $0.device, inode: $0.inode,
+                                 destination: $0.destination, readOnly: $0.readOnly)
+        }
         let kernel = files.appendingPathComponent("kernel"), initial = files.appendingPathComponent("init.ext4")
         let control = files.appendingPathComponent("control.ext4")
         return WorkerLaunchPlan(
@@ -143,7 +147,7 @@ private struct RuntimePlanResolver: WorkerLaunchPlanResolving {
             rootFilesystemPath: root.path, rootFilesystemIdentity: try .capture(path: root.path),
             controlFilesystemPath: control.path, controlFilesystemIdentity: try .capture(path: control.path),
             writableFilesystemPath: writable.path, writableFilesystemIdentity: try .capture(path: writable.path),
-            cpuCount: 2, memoryMiB: 1024)
+            shareDirectories: shares, cpuCount: 2, memoryMiB: 1024)
     }
 }
 
@@ -167,7 +171,17 @@ func aConfinedWorkerBootsALeanVM() async throws {
             virtiofsd: files.appendingPathComponent("tools/virtiofsd")),
         resolver: RuntimePlanResolver(files: files, work: work), verifier: AcceptingVerifier(),
         identityReader: FixedIdentity())
-    let handle = try await runtime.launch(rig.request)
+    // L07E1: a read-write share, granted as the manager grants one.
+    let shared = work.appendingPathComponent("shared")
+    try privateDirectory(shared)
+    var shareStatus = stat(); _ = lstat(shared.path, &shareStatus)
+    let grant = ShareGrantRecord(
+        sourcePath: shared.path, destination: "/mnt/shared", readOnly: false,
+        device: UInt64(shareStatus.st_dev), inode: UInt64(shareStatus.st_ino), ownerUID: getuid(),
+        mode: 0o700, authorizedAt: "2026-10-22T00:00:00Z")
+    let request = WorkerLaunchRequest(vm: rig.request.vm, run: rig.request.run, spec: rig.request.spec,
+                                      shareGrants: [grant])
+    let handle = try await runtime.launch(request)
     // The worker's children, from every one of its threads (Foundation starts
     // Cloud Hypervisor from whichever thread runs the boot).
     func children() -> [Int32] {
@@ -197,7 +211,26 @@ func aConfinedWorkerBootsALeanVM() async throws {
     let workerStatus = try #require(confinementStatus(pid: handle.pid))
     #expect(hypervisorStatus.noNewPrivs && hypervisorStatus.seccompFilters >= workerStatus.seccompFilters,
             "the hypervisor holds the worker's filters (and its own)")
+    // An execution through the worker, as `koala exec` sends one, writing
+    // through the share (virtiofsd, inside the worker's confinement).
+    let client = UnixWorkerExecutionClient()
+    let spec = WorkerExecutionSpec(argv: ["/bin/sh", "-c", "echo confined > /mnt/shared/out && uname -m >> /mnt/shared/out"])
+    let executionID = UUID().uuidString.lowercased()
+    var status = try await client.start(handle, executionID: executionID, kind: .exec, spec: spec)
+    for _ in 0..<300 where status.state != .completed && status.state != .failed {
+        try await Task.sleep(for: .milliseconds(100))
+        status = try await client.query(handle, executionID: executionID, kind: .exec, requestDigest: try spec.digest())
+    }
+    #expect(status.state == .completed && status.exitCode == 0, "\(status)")
+    #expect(try String(contentsOf: shared.appendingPathComponent("out"), encoding: .utf8)
+        == "confined\n\(HostPlatform.hostArchitecture)\n")
+    let virtiofsd = children().first {
+        ((try? String(contentsOfFile: "/proc/\($0)/comm", encoding: .utf8)) ?? "").hasPrefix("virtiofsd")
+    }
+    #expect(virtiofsd.flatMap { confinementStatus(pid: $0) }?.noNewPrivs == true, "virtiofsd runs inside the confinement")
+    started.formUnion(children())
     let profile = try String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/sandbox.sb"), encoding: .utf8)
+    #expect(profile.contains("read-write \(shared.path)\n"), "the share is granted")
     #expect(profile.contains("device /dev/kvm\n") && profile.contains("read-execute \(files.path)/tools/cloud-hypervisor\n"))
     // SIGTERM: a graceful stop, then the worker exits.
     kill(handle.pid, SIGTERM)

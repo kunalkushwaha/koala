@@ -77,12 +77,12 @@ From a code inventory on 2026-10-20 (line numbers at commit `161e58b`):
 | VM | `ContainerizationVZBackend` (`Sources/KoalaWorker/ProductionVZWorker.swift:122`), `WorkerVMM` (:76-92), balloon and command line via `WorkerDeviceExtension` (:53-74), static guest network (:94-120) | `VirtualMachineBackend` (:42-51) and capability protocols (`NetworkReattaching`, `GuestExecutionBackend`, `GuestTransferBackend`, `GuestSecretDelivering`) | `CHBackend` using `CHVirtualMachineManager`; balloon and command line go into the Cloud Hypervisor config. |
 | Worker validation | Fixed checks for `seatbelt-per-run`, `linux/arm64` and the adapter commit (`ProductionVZWorker.swift:1200, 1222, 1230`) | none | Checked against the host's expected values, not literals. |
 | Worker spawn | `/usr/bin/sandbox-exec` + `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT` (`Sources/KoalaRuntime/ProductionWorkerRuntime.swift:188-195, 315-356`), `F_SETNOSIGPIPE` (:95) | none | New `WorkerConfinement` seam (see below); `close_range`; `MSG_NOSIGNAL`. |
-| Process identity | `proc_pidinfo` (`ProcessIdentity.swift:5-20`) | `WorkerProcessIdentityReading` (`RuntimeModels.swift:97`) | `/proc/<pid>/stat` start time plus a pidfd. |
-| Executable verification | `SecStaticCode` (`ProcessIdentity.swift:23-61`) | `WorkerExecutableVerifying` | SHA-256 of the installed executable against the package manifest. |
+| Process identity | `proc_pidinfo` (`ProcessIdentity.swift:5-20`) | `WorkerProcessIdentityReading` (`RuntimeModels.swift:97`) | **Done (L06B):** `BOOT_ID:STARTTIME`, from `/proc/sys/kernel/random/boot_id` and field 22 of `/proc/<pid>/stat`. No pidfd: the runtime never signals a worker by pid. |
+| Executable verification | `SecStaticCode` (`ProcessIdentity.swift:23-61`) | `WorkerExecutableVerifying` | **Done (L06B):** the identifier is `sha256:<hex>` of the installed `koala-manager`, taken from the verified `install.json` (written into the configuration by L06F). The file checks match macOS's; the open descriptor is hashed (0.10 s for a 204 MB debug build). |
 | Sandbox | Seatbelt profile (`WorkerSandboxProfile.swift:26-101`), private `sandbox_check` (`KoalaSandboxSupport`), manifest mechanism (`RuntimeManifestParser.swift:160-169`) | none | Landlock + seccomp + cgroup; self-check from `/proc/self/status` plus a refused probe. |
 | Network | `DedicatedNetworkSessionProvider`: `socketpair(AF_UNIX, SOCK_DGRAM)` packets, spawns `koala-net` with fds 3-5 (:430-500); confinement check via code signature (`NetworkHelperConfinement.swift:20-54`) | `NetworkSessionProvider` (`NetworkModels.swift:239-255`) | Same provider; the attachment from Cloud Hypervisor to `koala-net` is L03's decision (see Networking). |
 | Routes and sleep | `PF_ROUTE`, `sysctl NET_RT_DUMP` (`HostRoutes.swift:81-190`), IOKit power (`HostRouteMonitor.swift:169-221`) | none | New `HostEventObserving` seam: rtnetlink and logind `PrepareForSleep`. |
-| Resources | `DarwinResourceSampler`, `DarwinMemoryPressureMonitor` | `HostResourceSampling` (`ResourceModels.swift:148`) | `/proc/meminfo`, cgroup v2 `memory.current`, PSI `/proc/pressure/memory`. |
+| Resources | `DarwinResourceSampler`, `DarwinMemoryPressureMonitor` | `HostResourceSampling` (`ResourceModels.swift:148`) | **Done (L06B):** `LinuxResourceSampler`, below. |
 | Storage | `clonefile` / `copyfile(COPYFILE_DATA_SPARSE)` (`DiskStorageService.swift:458-535`), `renamex_np` (:155, 380, 431), `st_birthtimespec`, `F_FULLFSYNC` (`LogSpool.swift:399`) | none | New `DiskCloning` seam: `ioctl(FICLONE)`, else `copy_file_range` with `SEEK_DATA`/`SEEK_HOLE`; `renameat2(RENAME_NOREPLACE)`; `statx` birth time; `fsync`. |
 | Secrets | `KeychainNamedSecretStore`, `KeychainCredentialStore` | `NamedSecretStoring` (`NamedSecret.swift:40`), `RegistryCredentialStore` (`CredentialStore.swift:30`) | Linux secret store (decision D5). |
 | Broker | `BrokerCredential` uses `SecKeychainOpen`/`SecItem*` directly (`EchoGuard.swift:50-120`); `SecKey` RSA (`GitHubApp.swift:37-101`); `SecTrust` pinning (`Engine.swift:699` and three other sites) | none | New `BrokerCredentialStoring` seam; swift-crypto `_RSA`; pinning through NIOSSL / AsyncHTTPClient. |
@@ -278,6 +278,28 @@ credentials and broker credentials live in one of two places:
     Docker's `config.json` and `gh`'s `hosts.yml` work the same way. The
     documentation says so, and `koala system info` shows which store is in
     use.
+
+## Resources
+
+`LinuxResourceSampler` (L06B) feeds admission:
+
+- **Memory:** `MemTotal` and `MemAvailable` from `/proc/meminfo`, each
+  capped by the smallest cgroup v2 `memory.max` from the manager's cgroup
+  up to the root (available memory by that cgroup's `memory.max -
+  memory.current`). A limited systemd unit or slice is Koala's budget.
+- **Pressure, from PSI:** the worse of the manager's cgroup
+  `memory.pressure` and the host's `/proc/pressure/memory`.
+
+  | Level | When |
+  | --- | --- |
+  | `critical` | `full avg10 ≥ 10` (all tasks stalled on memory for 10 % of the last 10 s) |
+  | `warning` | otherwise, `some avg10 ≥ 10` |
+  | `normal` | otherwise |
+  | `unavailable` | the host's PSI cannot be read (`psi=0`); admission treats it as unsafe |
+
+  The thresholds are Koala's own choice. macOS uses the kernel's own levels.
+  PSI is read on every sample, so there is no event monitor.
+- **Disk:** `statvfs` and `stat` of the storage root.
 
 ## Storage
 

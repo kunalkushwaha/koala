@@ -31,13 +31,13 @@ struct Manager {
     let configuration: DaemonConfiguration
     let executable: URL
 
-    /// The host's resource sampler: Mach and statfs on macOS; none on Linux
-    /// yet (L06), where every sample refuses and nothing is admitted.
+    /// The host's resource sampler: Mach and statfs on macOS; /proc, cgroup
+    /// v2, PSI and statfs on Linux (L06B).
     static func hostSampler() -> any HostResourceSampling {
         #if canImport(Darwin)
         DarwinResourceSampler()
         #else
-        UnavailableResourceSampler()
+        LinuxResourceSampler()
         #endif
     }
 
@@ -330,7 +330,8 @@ struct Manager {
             Task { await admission.noteMemoryPressure(signal) }
         }
         #else
-        let monitor: Void = ()  // L01C5: the Linux monitor (PSI) is L06
+        // L06B: the Linux sampler reads PSI on every sample (below, every 5 s).
+        let monitor: Void = ()
         #endif
         let device = UInt64(status.st_dev)
         Task.detached {

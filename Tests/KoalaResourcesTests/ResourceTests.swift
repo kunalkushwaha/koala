@@ -212,7 +212,7 @@ private func run(
     await controller.noteMemoryPressure(.warning)
     let low = try await controller.inspectPressure(expectedFilesystemDevice: 7)
     #expect(low.overall == .low && low.actions.isEmpty)
-    await #expect(throws: ResourceAdmissionError.pressure(.low, cause: "macOS memory pressure is warning")) {
+    await #expect(throws: ResourceAdmissionError.pressure(.low, cause: "\(ResourceAdmissionController.memoryPressureName) is warning")) {
         _ = try await controller.admitRun(run("03"), expectedFilesystemDevice: 7)
     }
     await controller.noteMemoryPressure(.critical)
@@ -345,7 +345,7 @@ private func run(
     _ = try await controller.admitRun(run("01"), expectedFilesystemDevice: device)
     // While macOS really reports a warning, admission refuses and says why.
     level.value = 2
-    await #expect(throws: ResourceAdmissionError.pressure(.low, cause: "macOS memory pressure is warning")) {
+    await #expect(throws: ResourceAdmissionError.pressure(.low, cause: "\(ResourceAdmissionController.memoryPressureName) is warning")) {
         _ = try await controller.admitRun(run("02"), expectedFilesystemDevice: device)
     }
     // Back to normal: admitted again, without a new dispatch event.
@@ -378,14 +378,12 @@ private func run(
     #expect(ResourceAdmissionController.cause(sample: sample(), levels: (.normal, .low, .low))
             .hasPrefix("free disk space is too low"))
     #expect(ResourceAdmissionController.cause(sample: sample(pressure: .critical), levels: (.critical, .low, .critical))
-            == "macOS memory pressure is critical")
+            == "\(ResourceAdmissionController.memoryPressureName) is critical")
+    // The exact words per platform (L06B: Linux names PSI).
+    #if canImport(Darwin)
+    #expect(ResourceAdmissionController.memoryPressureName == "macOS memory pressure")
+    #else
+    #expect(ResourceAdmissionController.memoryPressureName == "Linux memory pressure (PSI)")
+    #endif
 }
 
-/// L01C5: a host with no resource sampler admits nothing and says why.
-@Test func unavailableSamplerRefusesEverySample() throws {
-    let directory = try root("unavailable-sampler")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    #expect(throws: ResourceAdmissionError.invalidSample("host resource sampling is not available on this host yet")) {
-        _ = try UnavailableResourceSampler().sample(root: directory, pressure: .normal)
-    }
-}

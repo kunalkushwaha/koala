@@ -3,6 +3,7 @@ import Foundation
 import KoalaSystem
 import KoalaAPI
 @_spi(Testing) import KoalaCore
+import KoalaRelease
 import KoalaRuntimeBundle
 @testable import KoalaRuntimeUpdate
 import Testing
@@ -497,4 +498,73 @@ private func acceptanceOutcome(
         try await Task.sleep(for: .milliseconds(10))
     }
     #expect(try await fixture.state.operation(id: receipt.operationId).state == .succeeded)
+}
+
+/// L05D (L05's AC3): two real signed releases, imported as the installer
+/// imports them, then `runtime-update` forward and back for a lean and a full
+/// VM. Runs only when KOALA_L05D_RELEASES names two release folders
+/// ("FIRST:SECOND") and KOALA_L05D_TRUST their trust file.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["KOALA_L05D_RELEASES"] != nil,
+               "needs two signed releases (KOALA_L05D_RELEASES, KOALA_L05D_TRUST)"))
+func twoSignedLinuxReleasesUpdateAndRollBack() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let releases = try #require(environment["KOALA_L05D_RELEASES"]).split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+    #expect(releases.count == 2)
+    let trust = try ReleaseTrust.load(URL(fileURLWithPath: try #require(environment["KOALA_L05D_TRUST"])))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-l05d-\(UUID().uuidString.lowercased())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let artifacts = root.appendingPathComponent("runtime"), stateRoot = root.appendingPathComponent("state")
+    var verified: [VerifiedRelease] = []
+    for release in releases {
+        _ = try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifacts, stateRoot: stateRoot)
+        verified.append(try ReleaseVerifier.verify(release, trust: trust))
+    }
+    let (first, second) = (verified[0], verified[1])
+    let firstFull = try #require(first.fullDigest), secondFull = try #require(second.fullDigest)
+    #expect(first.leanDigest != second.leanDigest && firstFull != secondFull, "two different versions")
+
+    let state = try StateStore(root: stateRoot)
+    let bundles = try RuntimeBundleStore(root: artifacts, trustStore: RuntimeTrustStore(keys: trust))
+    for digest in [first.leanDigest, second.leanDigest, firstFull, secondFull] {
+        let manifest = try bundles.verify(digest: digest).manifest
+        #expect(manifest.platform == HostPlatform.guest && manifest.deviceProfileMajor == HostPlatform.deviceProfileMajor
+            && manifest.sandboxCompatibility.workerMechanism == HostPlatform.workerMechanism)
+    }
+    let service = RuntimeUpdateService(
+        state: state, bundles: bundles,
+        capabilities: RuntimeHostCapabilityCatalog(values: [
+            "lean-v1": RuntimeHostCapabilities(profileFamily: .lean),
+            "full-v1": RuntimeHostCapabilities(
+                profileFamily: .full, additionalArtifactRoles: ["control-base-filesystem", "control-writable-template"]),
+        ]))
+    for (vm, profile, from, to) in [("vm-lean", "lean-v1", first.leanDigest, second.leanDigest),
+                                    ("vm-full", "full-v1", firstFull, secondFull)] {
+        let operation = "create-\(vm)"
+        _ = try await state.createVM(VMCreation(
+            id: vm, name: vm, mode: .environment, cleanupPolicy: .retain,
+            normalizedSpec: spec(id: vm, digest: from),
+            imageDigest: "sha256:" + String(repeating: "e", count: 64),
+            runtimeDigest: from, profileID: profile,
+            operationID: operation, createdAt: timestamp(fixedDate)))
+        _ = try await state.completeCreation(vmID: vm, operationID: operation, completedAt: timestamp(fixedDate))
+
+        let forward = try await service.accept(
+            vmID: vm, input: RuntimeUpdateInput(bundleDigest: to),
+            ifMatch: RuntimeUpdateETag.value(vmID: vm, generation: 1),
+            idempotencyKey: nil, canonicalRequest: request(to), operationID: "\(vm)-forward", now: fixedDate)
+        let updated = try await service.resume(operationID: forward.operationId, now: fixedDate)
+        #expect(updated.state == "succeeded", "\(vm) update: \(updated)")
+        #expect(try await state.currentSpec(vmID: vm).runtimeDigest == to)
+
+        let back = try await service.accept(
+            vmID: vm, input: RuntimeUpdateInput(bundleDigest: from, rollback: true),
+            ifMatch: RuntimeUpdateETag.value(vmID: vm, generation: 2),
+            idempotencyKey: nil, canonicalRequest: request(from, rollback: true),
+            operationID: "\(vm)-rollback", now: fixedDate)
+        let rolled = try await service.resume(operationID: back.operationId, now: fixedDate)
+        #expect(rolled.state == "succeeded", "\(vm) rollback: \(rolled)")
+        let selected = try await state.currentSpec(vmID: vm)
+        #expect(selected.generation == 3 && selected.runtimeDigest == from)
+    }
 }

@@ -9,7 +9,7 @@ import Testing
     aliases: [F06Alias(name: "broker.koala.internal", guestAddress: "192.0.2.10", finalAddress: "127.0.0.1")]
   )
   let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(policy)) as? [String: Any])
-  #expect(object["schemaVersion"] as? Int == 1)
+  #expect(object["schemaVersion"] as? Int == 2)  // koala-net accepts only contract v2 (S01A1, F06A)
   #expect(object["internet"] as? Bool == false)
   #expect(object["specGeneration"] as? Int == 1)
   #expect((object["grants"] as? [[String: Any]])?.count == 1)

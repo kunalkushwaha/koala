@@ -190,10 +190,12 @@ let package = Package(
         .target(
             name: "KoalaRelease",
             dependencies: [
-                "KoalaAPI", "KoalaCore", "KoalaImage", "KoalaRuntimeBundle",
+                "KoalaAPI", "KoalaCore", "KoalaImage", "KoalaRuntimeBundle", "KoalaSystem",
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
-            ],
+            // L05A: zlib's raw DEFLATE and the NIO registry transport on Linux.
+            ] + linuxZlib + linuxRegistryTransport,
             linkerSettings: [.linkedFramework("Security")]
         ),
         .executableTarget(
@@ -624,7 +626,11 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaReleaseTests",
-            dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaImage", "KoalaRelease", "KoalaRuntimeBundle"],
+            dependencies: ["KoalaConfiguration", "KoalaCore", "KoalaImage", "KoalaRelease", "KoalaRuntimeBundle",
+                           .product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport + [
+                // L05A: the test registry (KoalaTestSupport).
+                .target(name: "KoalaTestSupport", condition: .when(platforms: [.linux])),
+            ],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(
@@ -757,6 +763,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaHTTPClient", "KoalaTestSupport",
     // L06E
     "CKoalaTestSupport",
+    // L05A: the maintainer's release tool
+    "KoalaRelease", "KoalaReleaseTests", "KoalaRuntimeTool", "koala-runtime",
 ]
 // L01B1: macOS-only implementations (Keychain, launchd, Mach and dispatch
 // samplers) do not exist on Linux; their Linux adapters are L06.
@@ -779,10 +787,12 @@ let linuxExcludedSources: [String: [String]] = [
     "KoalaRuntime": ["HostPowerObserverDarwin.swift", "ProcessIdentity.swift"],
     // L01C3: the macOS InstallTools (KoalaRelease pulls, Keychain listing).
     "KoalaInstall": ["SystemTools.swift"],
+    // L05A: the macOS keychain-backed pin test (Linux: ReleaseRegistryLinuxTests).
+    "KoalaReleaseTests": ["PinnedTLSTests.swift"],
 ]
 // L01B4: macOS-only targets that a ported target names; only these are
 // dropped, so any other unported dependency is still a build error.
-let linuxDroppedDependencies: Set<String> = ["KoalaSandboxSupport", "KoalaRelease"]
+let linuxDroppedDependencies: Set<String> = ["KoalaSandboxSupport"]
 for target in package.targets {
     target.exclude += linuxExcludedSources[target.name] ?? []
     target.dependencies.removeAll { dependency in

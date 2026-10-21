@@ -1,7 +1,11 @@
 import ContainerizationEXT4
-import CryptoKit
-import Darwin
+import Crypto
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import KoalaRuntimeBundle
 import SystemPackage
 
@@ -58,7 +62,7 @@ public struct ReleaseInputs {
 /// from an R01A runtime build.
 public enum ReleaseBuilder {
     public static func build(_ inputs: ReleaseInputs, key: Curve25519.Signing.PrivateKey) throws -> ReleaseIndex {
-        guard ReleaseKeychain.validKeyID(inputs.keyID) else { throw ReleaseError.invalid("key ID") }
+        guard ReleaseKeyID.isValid(inputs.keyID) else { throw ReleaseError.invalid("key ID") }
         guard (1...64).contains(inputs.version.utf8.count),
               inputs.version.utf8.allSatisfy({ $0 > 32 && $0 < 127 && $0 != 47 }) else {
             throw ReleaseError.invalid("version must be 1-64 printable characters without '/'")

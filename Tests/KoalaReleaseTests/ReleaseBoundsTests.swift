@@ -1,12 +1,17 @@
-import CryptoKit
+import Crypto
 import Foundation
-@testable import KoalaRelease
+@_spi(Testing) @testable import KoalaRelease
+#if !canImport(Darwin)
+import KoalaTestSupport
+import NIOCore
+#endif
 import Testing
 
 // S02A2B1: release-registry responses, decompressed release files and local
 // release files are refused once they pass their limit, without reading or
 // writing the rest first.
 
+#if canImport(Darwin)
 /// A registry whose responses can stream a large body in 64 KiB pieces,
 /// without Content-Length, recording what it sent. Each test uses its own host.
 private final class ReleaseRegistryFake: URLProtocol, @unchecked Sendable {
@@ -69,6 +74,51 @@ private func client(_ host: String) -> ReleaseRegistryClient {
     ReleaseRegistryClient(registry: host, repository: "koala/runtime", credential: nil, pinnedLeafSHA256: nil,
                           protocolClasses: [ReleaseRegistryFake.self])
 }
+#else
+/// L05A: on Linux the same fake is a real HTTPS server per host (Linux
+/// Foundation cannot route the NIO client through a URLProtocol), with the
+/// same replies and records; the client pins its certificate.
+private final class ReleaseRegistryFake: @unchecked Sendable {
+    struct Request: Sendable {
+        let method: String
+        let path: String
+        var httpMethod: String? { method }
+        var url: URL? { URL(string: "https://fake\(path)") }
+    }
+    enum Reply: Sendable {
+        case data(Int, [String: String], Data)
+        case stream(Int, pieces: Int)
+    }
+    typealias Handler = @Sendable (Request) -> Reply
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var servers: [String: TestRegistryServer] = [:]
+
+    static func start() -> String {
+        let server = try! TestRegistryServer()
+        lock.withLock { servers[server.host] = server }
+        return server.host
+    }
+    static func server(_ host: String) -> TestRegistryServer { lock.withLock { servers[host]! } }
+    static func install(_ host: String, _ handler: @escaping Handler) {
+        server(host).serve { seen in
+            switch handler(Request(method: seen.method, path: seen.path)) {
+            case .data(let status, let headers, let body): .data(status, headers, body)
+            case .stream(let status, let pieces): .stream(status, pieces: pieces)
+            }
+        }
+    }
+    static func bytesSent(_ host: String) -> Int { server(host).bytesSent }
+    static func requested(_ host: String) -> [String] { server(host).requests.map(\.path) }
+}
+
+private func host() -> String { ReleaseRegistryFake.start() }
+
+private func client(_ host: String) -> ReleaseRegistryClient {
+    ReleaseRegistryClient(registry: host, repository: "koala/runtime", credential: nil,
+                          pinnedLeafSHA256: ReleaseRegistryFake.server(host).leafSHA256, additionalTrustRoots: [],
+                          connectTimeout: .seconds(5), idleTimeout: .seconds(10))
+}
+#endif
 
 private func scratch(_ tag: String) throws -> URL {
     let url = URL(fileURLWithPath: "/tmp/s02a2b1-\(tag)-\(UUID().uuidString.prefix(8).lowercased())")

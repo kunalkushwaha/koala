@@ -1,6 +1,14 @@
+#if canImport(Compression)
 import Compression
-import Darwin
+#else
+import zlib
+#endif
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// The OCI form of a release (R01C): every file DEFLATE-compressed and split
 /// into chunks of at most 32 MiB, one layer per chunk.
@@ -205,7 +213,7 @@ public enum ReleaseOCI {
                 offset += take; currentBytes += take
             }
         }
-        try stream(COMPRESSION_STREAM_ENCODE) { _ in try input.read(upToCount: 1 << 20) ?? Data() } output: { try emit($0) }
+        try stream(.encode) { _ in try input.read(upToCount: 1 << 20) ?? Data() } output: { try emit($0) }
         try current?.close()
         return chunks
     }
@@ -245,7 +253,7 @@ public enum ReleaseOCI {
         }
         var index = 0
         var handle: FileHandle? = chunks.isEmpty ? nil : try FileHandle(forReadingFrom: chunks[0])
-        try stream(COMPRESSION_STREAM_DECODE) { _ in
+        try stream(.decode) { _ in
             while let current = handle {
                 if let data = try current.read(upToCount: 1 << 20), !data.isEmpty { return data }
                 try current.close(); index += 1
@@ -259,8 +267,12 @@ public enum ReleaseOCI {
         }
     }
 
-    private static func stream(_ operation: compression_stream_operation,
+    enum Direction { case encode, decode }
+
+    #if canImport(Compression)
+    private static func stream(_ direction: Direction,
                                input: (Int) throws -> Data, output: (Data) throws -> Void) throws {
+        let operation = direction == .encode ? COMPRESSION_STREAM_ENCODE : COMPRESSION_STREAM_DECODE
         let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
         defer { stream.deallocate() }
         guard compression_stream_init(stream, operation, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
@@ -296,4 +308,50 @@ public enum ReleaseOCI {
             }
         }
     }
+    #else
+    /// L05A: zlib's raw DEFLATE (no header: window bits -15), the format
+    /// Apple's `COMPRESSION_ZLIB` reads and writes, so either platform
+    /// inflates the other's chunks.
+    private static func stream(_ direction: Direction,
+                               input: (Int) throws -> Data, output: (Data) throws -> Void) throws {
+        var stream = z_stream()
+        let size = Int32(MemoryLayout<z_stream>.size)
+        let initialized = direction == .encode
+            ? deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, size)
+            : inflateInit2_(&stream, -15, ZLIB_VERSION, size)
+        guard initialized == Z_OK else { throw ReleaseError.invalid("compression init") }
+        defer { if direction == .encode { deflateEnd(&stream) } else { inflateEnd(&stream) } }
+        let capacity = 1 << 20
+        let destination = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { destination.deallocate() }
+        var source = Data(), finished = false
+        while true {
+            if source.isEmpty && !finished {
+                source = try input(capacity)
+                if source.isEmpty { finished = true }
+            }
+            let available = source.count
+            let status: Int32 = try source.withUnsafeMutableBytes { raw in
+                stream.next_in = raw.bindMemory(to: UInt8.self).baseAddress ?? destination
+                stream.avail_in = UInt32(available)
+                stream.next_out = destination
+                stream.avail_out = UInt32(capacity)
+                let status = direction == .encode
+                    ? deflate(&stream, finished ? Z_FINISH : Z_NO_FLUSH)
+                    : inflate(&stream, Z_NO_FLUSH)
+                guard status == Z_OK || status == Z_STREAM_END || status == Z_BUF_ERROR else {
+                    throw ReleaseError.verification("corrupt compressed data")
+                }
+                return status
+            }
+            source.removeFirst(source.count - Int(stream.avail_in))
+            let produced = capacity - Int(stream.avail_out)
+            if produced > 0 { try output(Data(bytes: destination, count: produced)) }
+            if status == Z_STREAM_END { return }
+            if finished && source.isEmpty && produced == 0 && direction == .decode {
+                throw ReleaseError.verification("truncated compressed data")
+            }
+        }
+    }
+    #endif
 }

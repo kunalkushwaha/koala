@@ -437,9 +437,16 @@ never runs a privileged step itself.
   - later `*/arm64-chv`
 - **Unchanged parts.** The guest tools, `vminitd`, the package lock and the
   provenance and license records are produced the same way.
-- **Signing.** All bundles are signed under the existing trust root. The
-  manifest parser accepts `linux/amd64` and device profile 2 only on a Linux
-  host.
+- **Signing.** Linux bundles are signed on the Linux build host with
+  `koala-release-2`, which joins the trust root beside `koala-release-1`
+  (user decision, 2026-10-22). The manifest parser accepts `linux/amd64`
+  and device profile 2 only on a Linux host.
+- **The release tool** (`koala-runtime`, L05A) runs on Linux. The signing
+  key is an owner-only file, `~/.local/share/koala-release-signing/<id>.ed25519`
+  (another directory with `--key-directory`), outside Koala's data so a
+  purge never touches it. Chunks use zlib's raw DEFLATE, which Apple's
+  Compression reads. The registry client is the NIO transport (pins, proxy
+  and limits as for images).
 
 ## Validation
 

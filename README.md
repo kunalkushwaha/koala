@@ -60,6 +60,7 @@ build:
 | Install | `koala system install`, `uninstall`, `info`, `start` and `stop` run Koala as a systemd user service in the XDG directories, and check the manager's digest before acting. A full install waits for the Linux runtime bundles (L05) |
 | Readiness | `koala system check` says whether this host can run Koala: kernel 6.12+, Landlock, `/dev/kvm`, cgroup delegation, PSI, a systemd user session, storage mode and secret store, each failure with the command that fixes it |
 | Host events | The manager watches IPv4 routes (rtnetlink) and logind's sleep and wake. A VM's network view is current, and is suspended across sleep |
+| Releases (maintainers) | `koala-runtime` bundles, signs, verifies, publishes and pulls runtime releases on Linux. The signing key is an owner-only file. It pulls and checks the published macOS release from ghcr.io |
 | Not yet | Runtime bundles and the runtime pull at install (L05, L06F3), VMs (L07) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a

@@ -141,7 +141,8 @@ struct Manager {
                 BrokerHostConfiguration(
                     helper: $0, policies: brokerRoot.appendingPathComponent("policies").path,
                     audit: brokerRoot.appendingPathComponent("audit.jsonl").path,
-                    diagnostics: brokerRoot.appendingPathComponent("broker.stderr.log").path)
+                    diagnostics: brokerRoot.appendingPathComponent("broker.stderr.log").path,
+                    credentialRoot: c.brokerCredentials?.root, credentialKey: c.brokerCredentials?.key)
             })
         if c.brokerHelper != nil {
             try FileManager.default.createDirectory(

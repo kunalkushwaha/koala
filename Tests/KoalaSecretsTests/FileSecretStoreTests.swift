@@ -140,3 +140,37 @@ private func secretRoot() throws -> (parent: URL, root: String, key: String) {
     }
     #endif
 }
+
+// MARK: The `brokerCredentials` setting (L06D3a)
+
+@Test func brokerCredentialSettingsKeepTheBrokerApartFromTheManager() throws {
+    let manager = SecretStoreSettings(store: .files, root: "/h/.local/share/koala/secrets", key: "/h/.config/koala/secret.key")
+    let good = BrokerCredentialSettings(root: "/h/.local/share/koala/broker-secrets", key: "/h/.config/koala/broker/secret.key")
+    #if canImport(Darwin)
+    #expect(throws: SecretStoreSettingsError("brokerCredentials is for Linux hosts; macOS uses the Keychain")) {
+        try good.validate(secrets: manager)
+    }
+    #else
+    try good.validate(secrets: manager)
+    try good.validate(secrets: SecretStoreSettings(store: .secretService))
+    try good.validate(secrets: nil)
+    let shared = SecretStoreSettingsError("brokerCredentials must not share a directory with the manager's secrets")
+    for bad in [BrokerCredentialSettings(root: "/h/.local/share/koala/secrets", key: "/h/.config/koala/broker/secret.key"),
+                BrokerCredentialSettings(root: "/h/.local/share/koala/secrets/broker", key: "/h/.config/koala/broker/secret.key"),
+                BrokerCredentialSettings(root: "/h/.local/share/koala", key: "/h/.config/koala/broker/secret.key"),
+                // The key's directory would be the manager's: it holds the manager's key.
+                BrokerCredentialSettings(root: "/h/.local/share/koala/broker-secrets", key: "/h/.config/koala/broker-secret.key"),
+                BrokerCredentialSettings(root: "/h/.local/share/koala/broker-secrets", key: "/h/.config/broker-secret.key")] {
+        #expect(throws: shared, "\(bad)") { try bad.validate(secrets: manager) }
+    }
+    #expect(throws: SecretStoreSettingsError("brokerCredentials.key must be outside brokerCredentials.root")) {
+        try BrokerCredentialSettings(root: "/h/b", key: "/h/b/k/secret.key").validate(secrets: nil)
+    }
+    #expect(throws: SecretStoreSettingsError("brokerCredentials.root must be an absolute path without . or ..")) {
+        try BrokerCredentialSettings(root: "b", key: "/k/secret.key").validate(secrets: nil)
+    }
+    #expect(throws: SecretStoreSettingsError("brokerCredentials.key must be in a directory of its own")) {
+        try BrokerCredentialSettings(root: "/b", key: "/secret.key").validate(secrets: nil)
+    }
+    #endif
+}

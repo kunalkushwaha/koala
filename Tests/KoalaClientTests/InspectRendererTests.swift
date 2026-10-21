@@ -161,9 +161,16 @@ private func failedHermes() -> [String: Any] { [
     #expect(InspectRenderer.secret(["name": "build-token", "version": 2, "byteCount": 51, "updatedAt": "2026-10-06T01:02:03Z"], zone: utc) == [
         "build-token", "  value      51 bytes, never shown", "  version    2", "  updated    2026-10-06 01:02:03 GMT",
     ])
+    // L06D3a: where the broker keeps credentials, per host.
+    #if canImport(Darwin)
     #expect(InspectRenderer.credential(["name": "openai-main", "exists": true]) == [
         "openai-main", "  stored     yes, in your login keychain for the broker; never shown",
     ])
+    #else
+    #expect(InspectRenderer.credential(["name": "openai-main", "exists": true]) == [
+        "openai-main", "  stored     yes, in the broker's encrypted credential files; never shown",
+    ])
+    #endif
     #expect(InspectRenderer.systemInfo(["installation": ["verified": true, "executable": "/x/koala-manager"],
                                         "manager": ["serverBuild": "0.1.0"]]) == [
         "koala", "  install    verified, /x/koala-manager", "  manager    running, build 0.1.0",

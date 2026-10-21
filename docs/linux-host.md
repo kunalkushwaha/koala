@@ -177,6 +177,26 @@ broker.
   with memory, PID and CPU limits. This is accounting and containment, not the
   security boundary.
 
+**Measured ([L04A](tasks/L04A.md), 2026-10-21, for `cloud-hypervisor` and
+`virtiofsd`).**
+
+- **What was proven.** A launcher (`koala-confine`) applies all of this
+  with no privilege, and the L02 workloads ran confined. An escape payload
+  under each profile was refused every attempt: secrets, other disks,
+  writes outside the run, TCP, Unix sockets including `docker.sock`,
+  signals, `ptrace`, `mount`, user namespaces, `exec`, and setuid through a
+  share.
+- **What the design gains:**
+  - **Supervised Unix connect.** Landlock (through ABI 8) does not cover
+    `connect()` to a Unix socket path. The launcher supervises it with
+    seccomp user notification, allowing only the run's directory.
+  - **No io_uring.** io_uring is excluded, because its operations bypass
+    seccomp.
+  - **Allow-lists learned under the constraints enforcement adds.**
+  - **`virtiofsd --inode-file-handles=never`.**
+- **Landlock ABI 6 (kernel 6.12+) is required,** which is above D3's
+  floor (see L04A Findings).
+
 **Self-check.** The confined process reads `/proc/self/status` (`Seccomp: 2`,
 `NoNewPrivs: 1`) and confirms its Landlock domain by trying a probe it must
 be refused, such as opening the manager's state database. Any

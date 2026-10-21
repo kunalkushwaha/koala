@@ -4,12 +4,18 @@
 #   koala-apt resolve STAGE   In a fresh pinned base container with network:
 #                             install STAGE's package lists unpinned and print
 #                             the lock lines for every package added.
+#                             With KOALA_APT_SNAPSHOT=YYYYMMDDTHHMMSSZ the Ubuntu
+#                             archive is snapshot.ubuntu.com at that time, so a
+#                             lock resolved later (or for another architecture)
+#                             gets the same versions; it needs a CA bundle
+#                             mounted at /run/koala-ca.crt.
 #   koala-apt install STAGE   In the image build, offline: verify the
 #                             predownloaded files of STAGE against the lock,
 #                             install exactly those, and fail on anything else.
 #
 # Lock lines (tab separated): stage package version architecture sha256
-# filename origin. origin is "ubuntu" (ports archive) or "docker".
+# filename origin. origin is "ubuntu" (the Ubuntu archive: ports for arm64,
+# archive/security for amd64) or "docker".
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -34,12 +40,25 @@ docker_source() {
   install -m 0755 -d /etc/apt/keyrings
   install -m 0644 "$DIR/docker.asc" /etc/apt/keyrings/docker.asc
   printf '%s\n' 'Types: deb' 'URIs: https://download.docker.com/linux/ubuntu' 'Suites: noble' \
-    'Components: stable' 'Architectures: arm64' 'Signed-By: /etc/apt/keyrings/docker.asc' \
+    'Components: stable' "Architectures: $(dpkg --print-architecture)" 'Signed-By: /etc/apt/keyrings/docker.asc' \
     >/etc/apt/sources.list.d/docker.sources
+}
+
+snapshot_sources() {
+  [ -n "${KOALA_APT_SNAPSHOT:-}" ] || return 0
+  sed -i -E "s#^URIs: http://(archive|security|ports)\.ubuntu\.com/ubuntu(-ports)?/?\$#URIs: https://snapshot.ubuntu.com/ubuntu\2/$KOALA_APT_SNAPSHOT/#" \
+    /etc/apt/sources.list.d/ubuntu.sources
+  if grep -Eq '^URIs: http://' /etc/apt/sources.list.d/ubuntu.sources; then
+    echo "koala-apt: a source is not on the snapshot" >&2; exit 1
+  fi
+  # The base image has no CA bundle; the caller lends one at this path.
+  [ -s /run/koala-ca.crt ] || { echo "koala-apt: no CA bundle at /run/koala-ca.crt" >&2; exit 1; }
+  echo 'Acquire::https::CaInfo "/run/koala-ca.crt";' >/etc/apt/apt.conf.d/99koala-snapshot
 }
 
 resolve() {
   stage="$1"; installed >/tmp/koala-before
+  snapshot_sources
   [ "$stage" = root ] && no_service_starts
   apt-get update -qq
   for list in $(lists "$stage"); do

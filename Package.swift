@@ -594,7 +594,8 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaNetworkTests",
-            dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSystem"]
+            // L04B4: the real broker, for its confinement tests.
+            dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSystem", "KoalaBrokerDaemon"]
         ),
         .testTarget(
             name: "KoalaWorkerTests",

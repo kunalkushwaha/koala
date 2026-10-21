@@ -1,7 +1,7 @@
 import KoalaSystem
 import Foundation
 import Testing
-@testable import KoalaNetwork
+@_spi(Testing) @testable import KoalaNetwork
 
 // S04A2B3b: the broker supervisor when its broker dies. A stand-in broker
 // speaks the real control protocol (4-byte length + JSON on FD 3, a channel
@@ -70,7 +70,7 @@ private struct Rig {
                 helper: try standIn(root).path, policies: root.appendingPathComponent("policies").path,
                 audit: root.appendingPathComponent("audit.jsonl").path,
                 diagnostics: root.appendingPathComponent("broker.log").path),
-            verify: { _ in })
+            verify: { _ in }, confineSpawn: false)  // a python stand-in (L04B4)
     }
 
     func trigger(_ name: String) { FileManager.default.createFile(atPath: root.appendingPathComponent(name).path, contents: nil) }

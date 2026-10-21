@@ -29,6 +29,14 @@ guard fstat(3, &control) == 0, control.st_mode & S_IFMT == S_IFSOCK else {
     exit(2)
 }
 _ = fcntl(3, F_SETFD, FD_CLOEXEC)
+#if os(Linux)
+// L04B4: confined, or nothing is read: the control socket carries the
+// guest-facing requests. "/" is never in the broker's profile.
+do { try verifyConfined(probe: "/") } catch {
+    brokerLog("refused: koala-broker is not confined: \(error)")
+    exit(1)
+}
+#endif
 signal(SIGPIPE, SIG_IGN)
 var files = rlimit()
 #if canImport(Darwin)

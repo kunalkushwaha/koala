@@ -328,7 +328,7 @@ gates are unchanged.
 would make Koala run on Linux (KVM through Cloud Hypervisor) with the same CLI,
 API, VM spec and security claims; the [Linux host design](../linux-host.md)
 holds the mechanism. It amends R01, R18, R26 and R31 on `dev/linux`. Per D1,
-L01 runs now and L02 onward after v0.1's remaining tasks; v0.1's scope and
+L01 ran first; D1 was changed on 2026-10-21 (user), so L02 onward run now, on `dev/linux`, alongside v0.1; v0.1's scope and
 gates do not change.
 
 All phase L work happens on the branch `dev/linux` (user, 2026-10-20), through

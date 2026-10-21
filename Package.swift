@@ -12,6 +12,14 @@ let linuxSQLite: [Target.Dependency] = []
 let linuxZlib: [Target.Dependency] = []
 #endif
 
+// L06C: the Linux registry transport. Conditioned, so macOS links none of it.
+let linuxRegistryTransport: [Target.Dependency] = [
+    .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: [.linux])),
+    .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: [.linux])),
+    .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: [.linux])),
+    .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: [.linux])),
+]
+
 let package = Package(
     name: "Koala",
     platforms: [.macOS(.v26)],
@@ -129,6 +137,11 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
         // L01A: the resolved transitive version; Crypto re-exports CryptoKit on Apple platforms.
         .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.2"),
+        // L06C: the Linux registry transport (TLS with a pin callback) and its
+        // test registry's certificate; the versions containerization resolves.
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", exact: "2.37.5"),
+        .package(url: "https://github.com/apple/swift-certificates.git", exact: "1.21.0"),
+        .package(url: "https://github.com/apple/swift-asn1.git", exact: "1.7.3"),
     ],
     targets: [
         // L01A: host calls that differ between Darwin and Linux.
@@ -208,7 +221,7 @@ let package = Package(
                 .product(name: "ContainerizationArchive", package: "containerization"),
                 .product(name: "ContainerizationEXT4", package: "containerization"),
                 .product(name: "SystemPackage", package: "swift-system"),
-            ] + linuxZlib,
+            ] + linuxZlib + linuxRegistryTransport,
             linkerSettings: [.linkedFramework("Security"), .linkedLibrary("z")]
         ),
         .target(
@@ -585,7 +598,11 @@ let package = Package(
             name: "KoalaImageTests",
             // L04B2: the real extractor, for the confinement tests.
             dependencies: ["KoalaAPI", "KoalaCore", "KoalaImage", "KoalaImageExtractor",
-                           .product(name: "Crypto", package: "swift-crypto")],
+                           .product(name: "Crypto", package: "swift-crypto")] + linuxRegistryTransport + [
+                // L06C: the test registry's self-signed certificate.
+                .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.linux])),
+                .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.linux])),
+            ],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .testTarget(

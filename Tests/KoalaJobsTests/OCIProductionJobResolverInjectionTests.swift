@@ -105,8 +105,8 @@ private struct RefusingImageSource: ProductionJobImagePulling {
     }
 }
 
-/// L01C5: a job whose image the host cannot fetch (registry access on Linux
-/// until L06) fails with that reason, not as a preparation failure.
+/// L01C5: a job whose image the host cannot fetch (an image source that
+/// refuses as unsupported) fails with that reason, not as a preparation failure.
 @Test func aHostWithoutRegistryAccessFailsTheJobAsUnsupported() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
         "koala-oci-resolver-unsupported-\(UUID().uuidString.lowercased())")

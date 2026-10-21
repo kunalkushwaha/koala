@@ -262,6 +262,23 @@ the Landlock ABI. On a kernel that is too old, both stop with a one-line
 error naming the kernel found, the kernel needed, and the package to
 install.
 
+## Secrets
+
+**Decision (user, 2026-10-21; ADR 0006 D5).** Named secrets, registry
+credentials and broker credentials live in one of two places:
+
+- **The session's Secret Service** (GNOME Keyring, KWallet) when one is
+  present: encrypted by the keyring, unlocked with the user's login.
+- **Otherwise, owner-only files** under `$XDG_DATA_HOME/koala/secrets`: the
+  directory 0700, each file 0600. This is the case on headless servers.
+  - **Protection:** file permissions keep other users out, and every
+    Koala helper's Landlock sandbox keeps a compromised helper out.
+  - **Not encrypted at rest.** An encryption key would have to sit on the
+    same disk, readable by the same user, so encryption would add little.
+    Docker's `config.json` and `gh`'s `hosts.yml` work the same way. The
+    documentation says so, and `koala system info` shows which store is in
+    use.
+
 ## Storage
 
 - **Same disk format.** Disks stay raw sparse ext4 built by
@@ -270,7 +287,9 @@ install.
   on btrfs and XFS. On ext4 and other file systems they fall back to a
   sparse-preserving copy (`copy_file_range` with `SEEK_DATA`/`SEEK_HOLE`).
   `system info` reports which path the data directory uses, because density
-  differs.
+  differs. **Confirmed (user, 2026-10-21):** ext4 is supported through the
+  copy fallback. The data directory is not required to be XFS or btrfs, and
+  preflight states which mode applies.
 - **Disk identity** uses `statx` birth time where the file system records it,
   otherwise device, inode and size, as the existing `WorkerFileIdentity`
   already does.

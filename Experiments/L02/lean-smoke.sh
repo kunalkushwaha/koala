@@ -2,14 +2,14 @@
 # L02B (ADR 0006): builds LeanHarness in the pinned Swift 6.3.3 image and runs
 # it on this host's KVM as UID 1000 (kvm group only), with L02A's kernel,
 # initfs and Cloud Hypervisor and a fresh copy of the alpine:3.20 (amd64)
-# root file system. Prints PASS/FAIL lines and a RESULT line.
+# root file system. Containerization is 0.47.0 with the L02B1 fixes (fork,
+# exact revision). Prints PASS/FAIL lines and a RESULT line.
 set -uo pipefail
 
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 WORK="${L02_WORK:-$HERE/.work}"
 IMAGE="swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278"  # 6.3.3-noble
 RUNNER="koala-l02-runner:1"   # built by boot-smoke.sh
-VOLUME="${L02_SOURCES_VOLUME:-koala-linux-build}"
 KVM_GID="$(stat -c %g /dev/kvm)"
 
 pass=0 fail=0
@@ -25,14 +25,10 @@ docker run --rm -v "$HERE/LeanHarness":/src:ro -v koala-l02b-build:/build -v "$W
   cp /build/release/LeanHarness /out/LeanHarness
 ' && check "LeanHarness build" ok || { check "LeanHarness build" no "see $WORK/lean/build.log"; echo "RESULT $pass passed, $fail failed"; exit 1; }
 
-# The balloon finding is checked against upstream's source, not asserted.
-if docker run --rm -v "$VOLUME":/sources:ro "$IMAGE" grep -qi balloon \
-     /sources/checkouts/containerization/Sources/CloudHypervisor/Types/VmConfig.swift \
-     /sources/checkouts/containerization/Sources/CloudHypervisor/Types/DeviceConfigs.swift; then
-  echo "NOTE containerization's CloudHypervisor types mention a balloon; re-check L02B check 9"
-else
-  echo "NOTE containerization 0.47.0 CloudHypervisor VmConfig/DeviceConfigs: no balloon field (L02B check 9 blocked)"
-fi
+# The harness pins containerization 0.47.0 plus the two L02B1 fixes; record
+# the revision that was actually resolved.
+docker run --rm -v koala-l02b-build:/build:ro "$IMAGE" bash -c \
+  'git -C /build/checkouts/containerization rev-parse HEAD 2>/dev/null || echo unknown' | sed 's/^/NOTE containerization revision /'
 
 ROOTFS="$(find "$WORK/home" -name rootfs.ext4 | head -1)"
 [ -n "$ROOTFS" ] || { check "alpine root file system from L02A" no "run boot-smoke.sh first"; echo "RESULT $pass passed, $fail failed"; exit 1; }

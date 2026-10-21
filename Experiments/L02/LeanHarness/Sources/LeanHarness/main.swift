@@ -3,6 +3,7 @@
 // per check and a RESULT line. Feasibility only; not production code.
 //
 // Usage: LeanHarness --kernel PATH --initfs PATH --rootfs PATH --ch PATH --runtime-root DIR
+import CloudHypervisor
 import Containerization
 import ContainerizationExtras
 import Crypto
@@ -255,9 +256,79 @@ check("after the hypervisor is killed, the VM is unusable and a new VM boots",
 
 // MARK: balloon
 
-// containerization 0.47.0's CloudHypervisor.VmConfig has no balloon field, so
-// CHInstanceExtension.configureCH cannot add one. Recorded as blocked (L07).
-print("BLOCKED balloon: containerization 0.47.0's CloudHypervisor.VmConfig has no balloon device; see L02B")
+// LinuxContainer passes no VM extensions, so this manager wraps the Cloud
+// Hypervisor one: it adds a balloon to the VmConfig (CHInstanceExtension) and
+// keeps the instance, whose setBalloonSize/memoryActualSize the fork adds (F2).
+// Cloud Hypervisor's balloon size is the memory taken from the guest; VZ's
+// target is the memory the guest keeps.
+struct Balloon: CHInstanceExtension {
+    func configureCH(_ config: inout CloudHypervisor.VmConfig) throws {
+        config.balloon = CloudHypervisor.BalloonConfig(size: 0, deflateOnOom: false)
+    }
+}
+final class BalloonManager: VirtualMachineManager, @unchecked Sendable {
+    let inner: CHVirtualMachineManager
+    private(set) var instance: CHVirtualMachineInstance?
+    init(_ inner: CHVirtualMachineManager) { self.inner = inner }
+    func create(config: some VMCreationConfig) async throws -> any VirtualMachineInstance {
+        var configuration = config.configuration
+        configuration.extensions.append(Balloon())
+        let created = try await inner.create(config: StandardVMConfig(configuration: configuration))
+        instance = created as? CHVirtualMachineInstance
+        return created
+    }
+}
+
+let balloonManager = BalloonManager(manager)
+let ballooned = try LinuxContainer(
+    "l02b-balloon", rootfs: .block(format: "ext4", source: rootfsPath, destination: "/", options: []),
+    vmm: balloonManager, vm: VMResources(cpus: 2, memoryInBytes: 1024.mib() + VMResources.guestMemoryOverhead)
+) { config in
+    config.process.arguments = ["/bin/sleep", "3600"]
+    config.process.workingDirectory = "/"
+    config.cpus = 2
+    config.memoryInBytes = 1024.mib()
+}
+try await ballooned.create()
+try await ballooned.start()
+func guestMemTotalKiB() async throws -> Int {
+    Int(try await run(ballooned, "memtotal-\(UUID().uuidString.prefix(8))", ["/bin/sh", "-c", "awk '/MemTotal/ {print $2}' /proc/meminfo"])
+        .stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+}
+// The guest driver moves pages at its own pace; poll until the host's figure settles.
+func settle(_ vm: CHVirtualMachineInstance, to expected: UInt64) async throws -> (UInt64, Double) {
+    let started = Date()
+    var actual = try await vm.memoryActualSize() ?? 0
+    while Date().timeIntervalSince(started) < 30 {
+        actual = try await vm.memoryActualSize() ?? 0
+        if actual <= expected + 16.mib() && actual + 16.mib() >= expected { break }
+        try await Task.sleep(for: .milliseconds(200))
+    }
+    return (actual, Date().timeIntervalSince(started))
+}
+if let vm = balloonManager.instance {
+    let full = try await vm.memoryActualSize() ?? 0
+    let fullKiB = try await guestMemTotalKiB()
+    try await vm.setBalloonSize(512.mib())
+    let (inflated, inflateSeconds) = try await settle(vm, to: full > 512.mib() ? full - 512.mib() : 0)
+    let inflatedKiB = try await guestMemTotalKiB()
+    try await vm.setBalloonSize(0)
+    let (deflated, deflateSeconds) = try await settle(vm, to: full)
+    let deflatedKiB = try await guestMemTotalKiB()
+    let mib = { (bytes: UInt64) in bytes / 1_048_576 }
+    note("host memory_actual_size: \(mib(full)) MiB, balloon 512 MiB: \(mib(inflated)) MiB "
+         + String(format: "(%.1f s)", inflateSeconds) + ", balloon 0: \(mib(deflated)) MiB " + String(format: "(%.1f s)", deflateSeconds))
+    note("guest MemTotal: \(fullKiB) KiB, \(inflatedKiB) KiB, \(deflatedKiB) KiB")
+    let tolerance: UInt64 = 16.mib()
+    check("the balloon inflates by 512 MiB and deflates again (host and guest agree)",
+          full > 0 && inflated + 512.mib() <= full + tolerance && inflated + 512.mib() + tolerance >= full
+            && deflated + tolerance >= full
+            && fullKiB - inflatedKiB > 500 * 1024 && fullKiB - inflatedKiB < 540 * 1024 && deflatedKiB + 16 * 1024 >= fullKiB,
+          "host \(full) -> \(inflated) -> \(deflated) bytes, guest \(fullKiB) -> \(inflatedKiB) -> \(deflatedKiB) KiB")
+} else {
+    check("the balloon inflates by 512 MiB and deflates again (host and guest agree)", false, "no Cloud Hypervisor instance")
+}
+try await ballooned.stop()
 
 print("RESULT \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

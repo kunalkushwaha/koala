@@ -26,7 +26,7 @@ SWIFT="swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e3
 RUNNER="koala-l02-runner:1"
 ALPINE="ghcr.io/linuxcontainers/alpine@sha256:28a33e0390da2b341d05e53803c6766977039baedfc8a82a4910d5acc4755b66"  # as F02
 KERNEL_OUTPUT_SHA="6771a63fc04e08b7323426e2656bd6fcc9299dc5dfd8e1b94f2978f4aa3ecf91"  # L02B: vmlinuz-x86_64
-ADAPTER_COMMIT="bc994b88df46207fad7775b0eabc51947e315881"  # containerization 0.47.0, as Package.resolved
+ADAPTER_COMMIT="bc994b88df46207fad7775b0eabc51947e315881"  # containerization 0.47.0 (GuestAdapter.commit)
 NO_CACHE="${KOALA_RUNTIME_NO_CACHE:+--no-cache}"
 
 [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || { echo "build-runtime-linux: needs x86_64 Linux" >&2; exit 1; }
@@ -39,10 +39,20 @@ echo "build-runtime-linux: $OUT" >&2
 fail() { echo "build-runtime-linux: $1; see $OUT/logs" >&2; exit 1; }
 step() { local name="$1"; shift; "$@" >"$OUT/logs/$name.txt" 2>&1 || fail "$name failed"; }
 
-# The source checkout the recipes read (koala-linux-build, as check-linux.sh
-# resolves it) must be the pinned containerization.
-commit="$(docker run --rm -v koala-linux-build:/build:ro "$SWIFT" cat /build/checkouts/containerization/.git/HEAD 2>/dev/null || true)"
-[[ "$commit" == "$ADAPTER_COMMIT" ]] || fail "the containerization checkout is $commit, not $ADAPTER_COMMIT (run check-linux.sh)"
+# The guest agent's source: apple/containerization 0.47.0, in its own volume.
+# (L07B: Koala's own checkout is now the fork with host-side fixes; vminitd
+# embeds its source commit and tag, so it is built from 0.47.0 itself.)
+SOURCES=koala-runtime-sources
+docker volume create "$SOURCES" >/dev/null
+docker run --rm -v "$SOURCES":/sources "$SWIFT" bash -c '
+  set -e
+  C=/sources/checkouts/containerization
+  if [ "$(git -C $C rev-parse HEAD 2>/dev/null)" != "'"$ADAPTER_COMMIT"'" ]; then
+    rm -rf $C && mkdir -p /sources/checkouts
+    git clone -q --branch 0.47.0 https://github.com/apple/containerization.git $C
+  fi' >"$OUT/logs/sources.txt" 2>&1 || fail "fetching containerization 0.47.0"
+commit="$(docker run --rm -v "$SOURCES":/sources:ro "$SWIFT" git -C /sources/checkouts/containerization rev-parse HEAD 2>/dev/null || true)"
+[[ "$commit" == "$ADAPTER_COMMIT" ]] || fail "the containerization source is $commit, not $ADAPTER_COMMIT"
 # The runner: the pinned Swift image plus the libraries RootPack links against.
 if ! docker image inspect "$RUNNER" >/dev/null 2>&1; then
   printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq libarchive13t64 libbz2-1.0 liblzma5 libssl3t64 e2fsprogs >/dev/null\n' "$SWIFT" \
@@ -50,7 +60,7 @@ if ! docker image inspect "$RUNNER" >/dev/null 2>&1; then
 fi
 
 # 1-3. L02's recipes, each into this build's work directory.
-export L02_WORK="$WORK" KOALA_F08_DOCKER_FLAGS="$NO_CACHE"
+export L02_WORK="$WORK" L02_SOURCES_VOLUME="$SOURCES" KOALA_F08_DOCKER_FLAGS="$NO_CACHE"
 step kernel "$L02/build-kernel.sh"
 step initfs "$L02/build-initfs.sh"
 step full-root "$L02/build-full-root.sh"

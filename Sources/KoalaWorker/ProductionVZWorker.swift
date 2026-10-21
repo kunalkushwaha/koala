@@ -270,8 +270,8 @@ public actor ProductionVZWorker {
               validID(bootstrap.vmId), validID(bootstrap.runId),
               validID(bootstrap.workerInstanceId), bootstrap.specGeneration > 0,
               bootstrap.protocolVersion.major == 1, bootstrap.protocolVersion.minor >= 2,
-              bootstrap.deviceProfileMajor == 1,
-              bootstrap.sandbox.mechanism == "seatbelt-per-run",
+              bootstrap.deviceProfileMajor == Int(HostPlatform.deviceProfileMajor),
+              bootstrap.sandbox.mechanism == HostPlatform.workerMechanism,
               Self.isLowerHex(bootstrap.sandbox.profileSHA256, count: 64) else {
             throw WorkerError.invalidBootstrap("identity or protocol")
         }
@@ -301,7 +301,7 @@ public actor ProductionVZWorker {
               plan.guestProtocolMinimum.minor <= 0,
               plan.guestProtocolMaximum.major == 1,
               plan.guestProtocolMaximum.minor >= 0,
-              plan.adapterCommit == "bc994b88df46207fad7775b0eabc51947e315881" else {
+              plan.adapterCommit == GuestAdapter.commit else {
             throw WorkerError.incompatible("device, guest protocol, or adapter identity")
         }
     }

@@ -87,7 +87,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         guard bundle.manifest.runtimeDigest == request.spec.runtimeDigest,
               bundle.manifest.profileFamily == policy.capabilities.profileFamily,
               bundle.manifest.upstreamAdapter.commit
-                == "bc994b88df46207fad7775b0eabc51947e315881" else {
+                == GuestAdapter.commit else {
             throw RuntimeProcessError.invalidConfiguration("runtime selection identity")
         }
         try RuntimeCompatibilityPolicy.validate(

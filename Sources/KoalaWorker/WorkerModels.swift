@@ -71,9 +71,11 @@ public struct WorkerBootstrap: Codable, Equatable, Sendable {
         self.specGeneration = specGeneration
         self.protocolVersion = .init(major: 1, minor: 2)
         self.requiredFeatures = requiredFeatures; self.runtimeDigest = runtimeDigest
-        self.deviceProfileMajor = 1
+        // L07B: this host's contract (VZ and Seatbelt on macOS; Cloud
+        // Hypervisor and Landlock with seccomp on Linux).
+        self.deviceProfileMajor = Int(HostPlatform.deviceProfileMajor)
         self.sandbox = .init(
-            mechanism: "seatbelt-per-run", profileSHA256: sandboxProfileSHA256)
+            mechanism: HostPlatform.workerMechanism, profileSHA256: sandboxProfileSHA256)
         self.descriptors = descriptors
     }
 }
@@ -184,8 +186,8 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         bootTimeoutSeconds: Int = 30,
         guestProtocolMinimum: WorkerProtocolVersion = .init(),
         guestProtocolMaximum: WorkerProtocolVersion = .init(),
-        deviceProfileMajor: Int = 1,
-        adapterCommit: String = "bc994b88df46207fad7775b0eabc51947e315881",
+        deviceProfileMajor: Int = Int(HostPlatform.deviceProfileMajor),
+        adapterCommit: String = GuestAdapter.commit,
         runtimeProfile: WorkerProfile? = nil, platform: String = HostPlatform.guest
     ) {
         self.schemaVersion = !shareDirectories.isEmpty ? 4 : volumeFilesystems.isEmpty ? 2 : 3

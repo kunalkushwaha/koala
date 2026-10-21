@@ -122,17 +122,11 @@ struct Manager {
         // until a complete snapshot exists.
         var initialRouteFailure: String?
         let initialRoutes: HostRouteClassification
-        #if canImport(Darwin)
+        // L06E: the same on Linux (rtnetlink), where L01C5 held routes uncertain.
         do { initialRoutes = try HostRouteScanner.classify() } catch {
             initialRoutes = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [])
             initialRouteFailure = "initial route scan failed: \(error)"
         }
-        #else
-        // L01C5: no route observer on Linux yet (L06): the failed-scan path,
-        // so sessions start uncertain and new host dials stay suspended.
-        initialRoutes = .unobserved
-        initialRouteFailure = "no host route observer on this host yet"
-        #endif
         let brokerRoot = url(c.stateRoot).appendingPathComponent("broker")
         let network = try DaemonNetworkSessions(
             helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics,
@@ -150,7 +144,6 @@ struct Manager {
                 attributes: [.posixPermissions: 0o700])
         }
         if c.networkHelper == nil { log("no network helper configured: VMs boot without a NIC") }
-        #if canImport(Darwin)
         let routeMonitor = HostRouteMonitor(initial: initialRoutes) { event in
             switch event {
             case .uncertain(let reason): log("host routes uncertain (\(reason)): sessions suspended")
@@ -160,16 +153,10 @@ struct Manager {
             await network.routeEvent(event)
         }
         if c.networkHelper != nil {
-            try await routeMonitor.start()
+            try await routeMonitor.start(log: { log($0) })
             log("host routes revision 1: \(initialRoutes.prohibitedPrefixes.joined(separator: ",")); host \(initialRoutes.hostPrefixes.joined(separator: ",")); vpn [\(initialRoutes.vpnInterfaces.joined(separator: ","))]")
             if let initialRouteFailure { await network.routeEvent(.uncertain(initialRouteFailure)); await routeMonitor.rescanNow() }
         }
-        #else
-        if c.networkHelper != nil, let initialRouteFailure {
-            log("host routes uncertain (\(initialRouteFailure)): sessions suspended")
-            await network.routeEvent(.uncertain(initialRouteFailure))
-        }
-        #endif
         let lifecycle = LifecycleManager(
             store: state, admission: admission, runtime: runtime,
             primary: PrimaryExecutionCoordinator(

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// S01C1: the host's IPv4 routing environment, normalized into the three
 /// prefix classes a session's helper enforces. It carries no user permission.
@@ -38,9 +41,9 @@ extension HostRouteClassification {
     /// The Koala guest/gateway pool: the one definition (L01C5).
     public static let protectedPool = ["192.168.127.0/24"]
 
-    /// L01C5: a host with no route observer yet (Linux until L06). Nothing
-    /// is known to be prohibited or host-reachable, so sessions start
-    /// `uncertain`, with new host dials suspended.
+    /// L01C5: a host with no route observer. Nothing is known to be
+    /// prohibited or host-reachable, so sessions start `uncertain`, with new
+    /// host dials suspended. (Linux observes routes since L06E.)
     public static let unobserved = HostRouteClassification(
         prohibitedPrefixes: [], protectedPrefixes: protectedPool, hostPrefixes: [], vpnInterfaces: [])
 }
@@ -66,6 +69,69 @@ public struct HostRouteRevisions: Sendable {
             routeRevision: current.routeRevision + 1, prohibitedPrefixes: value.prohibitedPrefixes,
             protectedPrefixes: value.protectedPrefixes, hostPrefixes: value.hostPrefixes)
         return current
+    }
+}
+
+/// S01C1, L06E: interfaces and routes to the three prefix classes. Shared;
+/// only which routes count, and the VPN interface names, differ by host.
+public enum HostRouteClassifier {
+    /// The Koala guest/gateway pool.
+    public static let protectedPrefixes = HostRouteClassification.protectedPool
+
+    #if canImport(Darwin)
+    /// Interfaces whose routes are VPN-like (diagnostics only).
+    static let vpnInterfacePrefixes = ["utun", "ipsec", "ppp"]
+
+    /// An up route that is not cloned, link-layer, broadcast or multicast.
+    static func counts(_ route: HostRouteEntry) -> Bool {
+        route.flags & RTF_UP != 0
+            && route.flags & (RTF_WASCLONED | RTF_LLINFO | RTF_BROADCAST | RTF_MULTICAST) == 0
+    }
+    #else
+    /// L06E: Linux names for the same (tunnels, WireGuard, Tailscale, PPP).
+    static let vpnInterfacePrefixes = ["tun", "wg", "ppp", "tailscale", "vti", "ipsec"]
+
+    /// `flags` on Linux: the scanner sets this for a unicast route outside
+    /// the `local` table (HostRoutesLinux.swift).
+    public static let linuxUsableRoute: Int32 = 1
+
+    static func counts(_ route: HostRouteEntry) -> Bool { route.flags & linuxUsableRoute != 0 }
+    #endif
+
+    public static func classify(
+        interfaces: [HostInterfaceAddress], routes: [HostRouteEntry]
+    ) -> HostRouteClassification {
+        var hosts: Set<String> = [], prohibited: Set<String> = [], vpn: Set<String> = []
+        let local = Set(interfaces.map(\.address))
+        for item in interfaces where !ignored(item.address) {
+            hosts.insert("\(format(item.address))/32")
+            let length = item.mask.nonzeroBitCount
+            if length >= 8 && length < 32 {
+                prohibited.insert("\(format(item.address & item.mask))/\(length)")
+            }
+        }
+        for route in routes {
+            guard counts(route), (1...32).contains(route.prefixLength) else { continue }
+            let mask = route.prefixLength == 32 ? UInt32.max : ~(UInt32.max >> UInt32(route.prefixLength))
+            let network = route.destination & mask
+            guard !ignored(network), !(route.prefixLength == 32 && local.contains(network)) else { continue }
+            prohibited.insert("\(format(network))/\(route.prefixLength)")
+            if vpnInterfacePrefixes.contains(where: route.interface.hasPrefix) { vpn.insert(route.interface) }
+        }
+        return HostRouteClassification(
+            prohibitedPrefixes: prohibited.sorted(), protectedPrefixes: protectedPrefixes,
+            hostPrefixes: hosts.sorted(), vpnInterfaces: vpn.sorted())
+    }
+
+    /// Loopback, link-local, multicast and limited broadcast are never
+    /// reachable through a session regardless of routes.
+    static func ignored(_ address: UInt32) -> Bool {
+        address >> 24 == 127 || address >> 16 == 0xA9FE || address >> 28 == 0xE || address == UInt32.max
+            || address == 0
+    }
+
+    public static func format(_ value: UInt32) -> String {
+        [24, 16, 8, 0].map { String((value >> UInt32($0)) & 0xff) }.joined(separator: ".")
     }
 }
 

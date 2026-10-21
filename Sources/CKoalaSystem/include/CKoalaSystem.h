@@ -1,6 +1,8 @@
 #ifndef CKOALASYSTEM_H
 #define CKOALASYSTEM_H
 
+#include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 /// Credentials of the peer of a connected Unix socket, as they were at
@@ -126,6 +128,36 @@ int koala_sparse_copy(int input, int output);
 /// L01B1: the birth time of an open file. Returns 0, 1 when the file system
 /// does not report one, or -1 with errno set.
 int koala_birth_time(int descriptor, long long *seconds, long *nanoseconds);
+
+/// L06E: one IPv4 route from the kernel (rtnetlink), destination in host
+/// byte order.
+struct koala_route {
+    uint32_t destination;
+    uint8_t prefix_length;
+    uint8_t type;      // RTN_UNICAST is 1
+    uint32_t table;    // RT_TABLE_LOCAL is 255
+    int output_interface;
+};
+
+/// L06E: every IPv4 route (one RTM_GETROUTE dump). Fills at most `capacity`
+/// entries and returns how many there are (more than `capacity`: call again
+/// with room), or -1 with errno set. Never a partial table.
+int koala_route_dump(struct koala_route *routes, int capacity);
+
+/// L06E: a NETLINK_ROUTE socket that receives IPv4 route, IPv4 address and
+/// link changes. Returns the descriptor, or -1 with errno set.
+int koala_route_monitor_open(void);
+
+/// L06E: logind's PrepareForSleep, from the system bus (libsystemd's sd-bus,
+/// loaded at run time). Only the bus name org.freedesktop.login1 is heard.
+/// Returns a handle, or NULL with a reason in `reason`.
+void *koala_sleep_monitor_open(char *reason, size_t reason_size);
+
+/// Waits up to `timeout_ms`: 1 the host is about to sleep, 0 it woke, 2
+/// nothing yet, -1 the bus failed.
+int koala_sleep_monitor_next(void *monitor, int timeout_ms);
+
+void koala_sleep_monitor_close(void *monitor);
 #endif
 
 #endif

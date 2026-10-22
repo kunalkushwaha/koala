@@ -8,6 +8,7 @@
 #   unixConnectsAreSupervisedToTheProfilesDirectories  koala-confine's supervision
 #   sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt   its signals
 #   aKilledWorkerLeavesNoHypervisorBehind              recovery reaps the run (L07G1)
+#   aKilledHypervisorStopsTheVM                        the instance follows CH's exit (L07G4)
 #     (a container's default seccomp refuses pidfd_getfd, so check-linux skips both)
 # The files: RUNTIME_BUILD's kernel, init, Alpine base, writable template and
 # full root; the lean control filesystem from RELEASE's lean bundle; L02's
@@ -66,7 +67,7 @@ docker run --rm --device /dev/kvm --security-opt seccomp=unconfined -e KVM_GID="
     su "$U" -s /bin/bash -c "umask 022 && cd /src && HOME=/tmp TMPDIR=/build/tmp KOALA_L07D_DIR=$D \
       KOALA_NET_HELPER=$D/tools/koala-net-session KOALA_NET_DEVICE=$D/tools/koala-net \
       swift test --skip-build --no-parallel --build-path /build \
-        --filter \"aLeanVMBootsExecsAndDrainsOnCloudHypervisor|aFullVMBootsSystemdAndPowersOffOnCloudHypervisor|aConfinedWorkerBootsALeanVM|unixConnectsAreSupervisedToTheProfilesDirectories|sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt|aKilledWorkerLeavesNoHypervisorBehind\"" \
+        --filter \"aLeanVMBootsExecsAndDrainsOnCloudHypervisor|aFullVMBootsSystemdAndPowersOffOnCloudHypervisor|aConfinedWorkerBootsALeanVM|unixConnectsAreSupervisedToTheProfilesDirectories|sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt|aKilledWorkerLeavesNoHypervisorBehind|aKilledHypervisorStopsTheVM\"" \
       > /out/test.log 2>&1
   fi
   chown -R "$OWNER" /out'
@@ -79,7 +80,7 @@ fi
 passed=0; failed=0
 for test in aLeanVMBootsExecsAndDrainsOnCloudHypervisor aFullVMBootsSystemdAndPowersOffOnCloudHypervisor aConfinedWorkerBootsALeanVM \
             unixConnectsAreSupervisedToTheProfilesDirectories sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt \
-            aKilledWorkerLeavesNoHypervisorBehind; do
+            aKilledWorkerLeavesNoHypervisorBehind aKilledHypervisorStopsTheVM; do
   if grep -q "✔ Test $test() passed" "$EVIDENCE/test.log"; then echo "PASS $test"; passed=$((passed+1))
   else echo "FAIL $test"; failed=$((failed+1)); fi
 done

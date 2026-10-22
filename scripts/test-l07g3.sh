@@ -15,6 +15,7 @@ lsh_init l07g3 "${1:-}" "${2:-}"
 # The fault build, in its own path (the regular build is never a fault one).
 docker run --rm -v "$ROOT":/src -v koala-linux-build:/build "$IMAGE" bash -c '
   apt-get update -qq >/dev/null && apt-get install -y -qq libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null 2>&1
+  git config --global --add safe.directory "*"  # the volume'"'"'s checkouts may belong to the test user
   cd /src && swift build --build-path /build/fault -Xswiftc -DKOALA_FAULT_POINTS --product koala-manager 2>&1 | tail -3' \
   >"$OUT/fault-build.log" 2>&1
 grep -q "Build of product .koala-manager. complete\|Build complete" "$OUT/fault-build.log" \

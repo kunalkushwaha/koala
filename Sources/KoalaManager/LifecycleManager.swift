@@ -132,10 +132,13 @@ public actor LifecycleManager {
             throw CancellationError()
         } catch let failure as WorkerLaunchFailure {
             switch failure {
-            case .definitelyNotStarted:
+            case .definitelyNotStarted(let reason):
+                // L07G2: the reason is kept and logged; without it a refused
+                // launch (a missing tool, a profile error) cannot be told apart.
+                FileHandle.standardError.write(Data("[koala-manager] run \(run.id): worker not started: \(reason)\n".utf8))
                 return try await confirm(
                     run: run, operationID: request.run.operationID,
-                    evidence: Self.evidence(source: "launch"),
+                    evidence: Self.evidence(source: "launch", detail: reason),
                     disposition: .failed, failureCode: "WORKER_NOT_STARTED")
             case .outcomeUnknown(let reason):
                 return try await makeUnknown(

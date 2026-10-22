@@ -88,10 +88,11 @@ private struct Fixture {
     }
 
     /// A Linux payload: plain executables and LICENSE, with install.json.
-    func payload(_ version: String, broker: Bool = true, tamper: String? = nil) throws -> InstallPayload {
+    func payload(_ version: String, broker: Bool = true, tamper: String? = nil,
+                 tools: [String] = []) throws -> InstallPayload {
         let prefix = home.appendingPathComponent("payload-\(version)")
         var files: [String: String] = [:]
-        for relative in InstallPayload.requiredFiles + (broker ? [InstallPayload.linuxBroker] : []) {
+        for relative in InstallPayload.requiredFiles + (broker ? [InstallPayload.linuxBroker] : []) + tools {
             let url = prefix.appendingPathComponent(relative)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let body = Data("#!/bin/sh\n# \(relative) \(version)\n".utf8)
@@ -152,6 +153,25 @@ private struct Fixture {
             == ["root": fixture.layout.root.appendingPathComponent("broker-secrets").path,
                 "key": fixture.home.appendingPathComponent("config/koala/broker/secret.key").path])
     #expect(try FileManager.default.attributesOfItem(atPath: fixture.layout.managerConfiguration.path)[.posixPermissions] as? Int == 0o600)
+}
+
+/// L07G2: found by the whole-manager run (test-l07g2.sh): the worker looks for
+/// cloud-hypervisor, virtiofsd and koala-confine beside the manager, and the
+/// install did not stage them. A payload that lists all three gets them,
+/// private; one that lists only some is refused.
+@Test func thePayloadsVMProgramsAreStagedBesideTheManager() async throws {
+    let fixture = try Fixture(); defer { fixture.remove() }
+    _ = try await fixture.installer.install(try fixture.payload("1.0.0", tools: InstallPayload.linuxHypervisorTools),
+                                            stopVMs: false, registryLeafSHA256: nil)
+    for name in ["cloud-hypervisor", "virtiofsd", "koala-confine"] {
+        let attributes = try FileManager.default.attributesOfItem(atPath: fixture.layout.version("1.0.0").appendingPathComponent(name).path)
+        #expect(attributes[.posixPermissions] as? Int == 0o700, "\(name)")
+    }
+    let partial = try fixture.payload("1.0.1", tools: [InstallPayload.linuxHypervisorTools[0]])
+    await #expect(throws: InstallError.self) {
+        _ = try await fixture.installer.install(partial, stopVMs: false, registryLeafSHA256: nil)
+    }
+    #expect(!FileManager.default.fileExists(atPath: fixture.layout.version("1.0.1").path))
 }
 
 @Test func aKeyringIsChosenOnFirstInstallAndAChoiceIsKept() async throws {

@@ -122,6 +122,11 @@ def tar(entries):
     return output.getvalue()
 
 
+# L07G2: the platform of the images built from --busybox; arm64 unless
+# --architecture says otherwise (a Linux host's harness asks for amd64).
+PLATFORM = {"os": "linux", "architecture": "arm64", "variant": "v8"}
+
+
 def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_media=None, process=None):
     compressed = [gzip.compress(layer, compresslevel=6, mtime=0) for layer in layer_tars]
     if trailing_gzip: compressed[-1] += b"koala-trailing-data"
@@ -131,7 +136,7 @@ def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_medi
     diffids = ["sha256:" + hashlib.sha256(layer).hexdigest() for layer in layer_tars]
     if bad_diffid: diffids[-1] = "sha256:" + "0" * 64
     config = encoded({
-        "architecture": "arm64", "os": "linux", "config": process or {},
+        "architecture": PLATFORM["architecture"], "os": "linux", "config": process or {},
         "rootfs": {"type": "layers", "diff_ids": diffids},
     })
     config_desc = descriptor("application/vnd.oci.image.config.v1+json", config)
@@ -142,8 +147,7 @@ def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_medi
         "layers": layer_descs,
     }, sort_keys=True, indent=1).encode()
     manifest_desc = descriptor(
-        "application/vnd.oci.image.manifest.v1+json", manifest,
-        {"os": "linux", "architecture": "arm64", "variant": "v8"})
+        "application/vnd.oci.image.manifest.v1+json", manifest, dict(PLATFORM))
     index = encoded({
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.index.v1+json",
@@ -528,7 +532,10 @@ def main():
     # from a file so it never appears in this process's arguments.
     parser.add_argument("--password-file")
     parser.add_argument("--fault-file")
+    parser.add_argument("--architecture", choices=("arm64", "amd64"), default="arm64")
     args = parser.parse_args()
+    if args.architecture == "amd64":
+        PLATFORM.clear(); PLATFORM.update({"os": "linux", "architecture": "amd64"})
     global PASSWORD, FAULT_FILE
     FAULT_FILE = args.fault_file
     if args.password_file:

@@ -135,11 +135,12 @@ let package = Package(
     dependencies: [
         // L07B: containerization 0.47.0 with L02B1's fixes (stdio relay, balloon,
         // sparse ext4 reads, vhost-user NetConfig; L07G4: the VM stops when
-        // cloud-hypervisor exits; L08B: the root overlay with xino=on), each reported
-        // upstream but the last (Koala's guest agent needs it). The
+        // cloud-hypervisor exits; L08B: the root overlay with xino=on; L08C5: stdio
+        // vsock listeners bound per stream), each reported upstream but the
+        // xino one (Koala's guest agent needs it). The
         // guest agent stays 0.47.0's (GuestAdapter.commit).
         .package(url: "https://github.com/kunalkushwaha/containerization.git",
-                 revision: "988f0c522e0114afaf8889ec84f7f9bb713153a3"),
+                 revision: "cb75d7a01338a3019ef2affff4ad0213b2ca26aa"),
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.103.0"),
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
         // L01A: the resolved transitive version; Crypto re-exports CryptoKit on Apple platforms.

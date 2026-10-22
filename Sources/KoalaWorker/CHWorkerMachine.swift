@@ -69,7 +69,11 @@ public struct CHWorkerMachine: WorkerMachine {
             base: try CHVirtualMachineManager(
                 kernel: Kernel(path: URL(fileURLWithPath: plan.kernelPath), platform: platform),
                 initialFilesystem: initialFilesystem,
-                chBinary: hypervisor, virtiofsdBinary: files, runtimeRoot: runtimeRoot),
+                chBinary: hypervisor, virtiofsdBinary: files, runtimeRoot: runtimeRoot,
+                // L08C5: each stdio port is bound only while its stream waits
+                // for the guest, so the guest cannot connect to an idle one
+                // (upstream's pool keeps 64 bound for the VM's life).
+                stdioListeners: .perStream),
             full: plan.profile == .full)
     }
 

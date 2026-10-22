@@ -4,25 +4,43 @@
 # carries the worker's) and the worker, its child. So a supervisor whose
 # child also matched is left out: the answer names the worker, as on the
 # Mac. A supervisor without a matching child (a leak) is still reported.
-# Everything else is the real pgrep's. This script's own process and its
-# subshell carry the pattern in their command lines too; they are dropped.
+# This script's own processes carry the pattern too, and are dropped.
+# Otherwise the real pgrep's answer, in its own format: -l and -a lines are
+# kept whole, and -c counts what remains (L08C5: flag clusters such as -fl).
 self=$$
+count=0; args=()
+for arg in "$@"; do
+  if [ "$arg" = -- ]; then break; fi
+  case "$arg" in
+    --count) count=1; continue ;;
+    --*) ;;
+    -*c*) count=1; arg="${arg//c/}"; [ "$arg" = - ] && continue ;;
+  esac
+  args+=("$arg")
+done
+# Everything from "--" on, unchanged.
+seen=0; for arg in "$@"; do [ $seen = 1 ] && args+=("$arg"); [ "$arg" = -- ] && seen=1 && args+=(--); done
 mine() {  # PID: this script or one of its descendants
   local p=$1
-  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
     [ "$p" = "$self" ] && return 0
     p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
   done
   return 1
 }
-out=$(/usr/bin/pgrep "$@" | while read -r pid; do mine "$pid" || echo "$pid"; done)
-[ -n "$out" ]; status=$?
-[ $status -eq 0 ] || exit 1
-case " $* " in *" -l "*|*" -a "*|*" -c "*|*" --count "*) printf '%s\n' "$out"; exit 0 ;; esac
-for pid in $out; do
+lines=$(/usr/bin/pgrep "${args[@]}" | while IFS= read -r line; do
+  pid=${line%% *}; mine "$pid" || printf '%s\n' "$line"
+done)
+pids=$(printf '%s\n' "$lines" | awk 'NF {print $1}')
+kept=$(printf '%s\n' "$lines" | while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  pid=${line%% *}
   if [ "$(cat /proc/$pid/comm 2>/dev/null)" = koala-confine ]; then
-    child=$(cat /proc/$pid/task/*/children 2>/dev/null | tr ' ' '\n' | grep -x -F -f <(printf '%s\n' $out) | head -1)
+    child=$(cat /proc/$pid/task/*/children 2>/dev/null | tr ' ' '\n' | grep -x -F -f <(printf '%s\n' $pids) | head -1)
     [ -n "$child" ] && continue
   fi
-  echo "$pid"
-done
+  printf '%s\n' "$line"
+done)
+n=$(printf '%s' "$kept" | grep -c .)
+if [ $count = 1 ]; then echo "$n"; else [ -n "$kept" ] && printf '%s\n' "$kept"; fi
+[ "$n" -gt 0 ]

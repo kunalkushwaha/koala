@@ -34,10 +34,17 @@
 # ~/fixtures. The body's own validator decides; this prints its output and
 # its exit.
 #
-#   l08_run_suite.sh SUITE        (w09a1, …)
+#   l08_run_suite.sh SUITE [PROFILE]   (w09a1, …; PROFILE lean|full for the
+#                                      suites that take one, as their argument)
 set -uo pipefail
-SUITE="${1:?usage: l08_run_suite.sh SUITE}"
+SUITE="${1:?usage: l08_run_suite.sh SUITE [PROFILE]}"
+PROFILE="${2:-}"
 SUBST=""  # per suite: OLD=NEW replacements in the body, each recorded here
+# L08C5: per suite, a block inside the body (from the line matching
+# BLOCK_FROM to the next line matching BLOCK_TO) replaced by
+# scripts/l08-preludes/SUITE.block.sh: a macOS setup that the suite runs
+# between its helpers and its cases.
+BLOCK_FROM=""; BLOCK_TO=""
 case "$SUITE" in
   w09a1) FROM='^cli\(\) \{'; FAST=KOALA_W09A1_FAST ;;
   w09a2a) FROM='^cli\(\) \{'; FAST=KOALA_W09A2A_FAST ;;
@@ -60,16 +67,26 @@ case "$SUITE" in
     SUBST='tools/busybox:v1=tools/probes:v1,/run/koala-control/usr/local/bin/koala-=/usr/local/bin/koala-' ;;
   s01c2) FROM='^cli\(\) \{'; FAST=KOALA_S01C2_FAST
     SUBST='tools/busybox:v1=tools/probes:v1,/run/koala-control/usr/local/bin/koala-=/usr/local/bin/koala-' ;;
+  # S02B1, S02B2: each installs Koala its own macOS way per profile inside
+  # its body; the block becomes its Linux equivalent (L08C5).
+  s02b1|s02b2) FROM='^cli\(\) \{'; FAST=KOALA_$(echo "$SUITE" | tr a-z A-Z)_FAST
+    BLOCK_FROM='^# ---- Profile-specific setup'; BLOCK_TO='^fi$'
+    [ "$PROFILE" = lean ] || [ "$PROFILE" = full ] || { echo "usage: l08_run_suite.sh $SUITE lean|full" >&2; exit 2; } ;;
   *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 . "$(dirname -- "$0")/linux_system_harness.sh"
-lsh_init "l08-$SUITE"
+lsh_init "l08-$SUITE${PROFILE:+-$PROFILE}"
 SCRIPT="$ROOT/scripts/test-$SUITE.sh"
 [ -f "$SCRIPT" ] || { echo "FAIL no $SCRIPT"; exit 1; }
-python3 -I - "$SCRIPT" "$FROM" "$OUT/body.sh" "$SUBST" <<'PY'
+python3 -I - "$SCRIPT" "$FROM" "$OUT/body.sh" "$SUBST" "$BLOCK_FROM" "$BLOCK_TO" "$ROOT/scripts/l08-preludes/$SUITE.block.sh" <<'PY'
 import re, sys
 lines = open(sys.argv[1]).read().splitlines(keepends=True)
 start = next(i for i, line in enumerate(lines) if re.match(sys.argv[2], line))
+if sys.argv[5]:
+    first = next(i for i in range(start, len(lines)) if re.match(sys.argv[5], lines[i]))
+    last = next(i for i in range(first + 1, len(lines)) if re.match(sys.argv[6], lines[i]))
+    print(f"block: lines {first + 1}-{last + 1} replaced by {sys.argv[7].rsplit('/', 1)[-1]}")
+    lines[first:last + 1] = [open(sys.argv[7]).read()]
 # A VM image's platform, in JSON or a Python dict, with any spacing.
 body = re.sub(r'("platform"\s*:\s*)"linux/arm64"', r'\1"linux/amd64"', "".join(lines[start:]))
 # The fixture's full catalog is the signed release's: ubuntu-24.04, as a
@@ -134,6 +151,7 @@ INSTALLED=1; REGISTRY_PID=""
 # removed after the evidence is copied out, is the cleanup (L08C1).
 cleanup() { :; }
 export $FAST=1
+PROFILE=$PROFILE
 mkdir -p /home/koala-test/evidence/api /home/koala-test/evidence/cli /home/koala-test/evidence/probes /home/koala-test/evidence/cases
 ENV
   mkdir -p -m 700 evidence

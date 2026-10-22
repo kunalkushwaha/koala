@@ -33,6 +33,7 @@ type frontend struct {
 	kick    [2]int
 	call    [2]int
 	frames  *net.UnixConn // the test's end of the frames socket
+	device  *Device
 	done    chan result
 	nextBuf uint64
 }
@@ -55,8 +56,9 @@ func newFrontend(t *testing.T) *frontend {
 	}
 	backendFrames := unixConn(t, framePair[0])
 	f := &frontend{t: t, fd: pair[0], frames: unixConn(t, framePair[1]), done: make(chan result, 1), nextBuf: 0x10000}
+	f.device = NewDevice(backendConn, backendFrames)
 	go func() {
-		stats, err := Serve(backendConn, backendFrames)
+		stats, err := f.device.Run()
 		f.done <- result{stats, err}
 	}()
 	t.Cleanup(func() { _ = unix.Close(f.fd); _ = f.frames.Close() })
@@ -156,20 +158,31 @@ func (f *frontend) setup() {
 	_ = unix.Close(memfd)
 
 	for q := 0; q < 2; q++ {
-		f.send(reqSetVringNum, 0, state(uint32(q), qsize))
-		f.send(reqSetVringBase, 0, state(uint32(q), 0))
-		addr := make([]byte, 40)
-		binary.LittleEndian.PutUint32(addr, uint32(q))
-		binary.LittleEndian.PutUint64(addr[8:], userBase+ringOffsets[q][0])
-		binary.LittleEndian.PutUint64(addr[16:], userBase+ringOffsets[q][2])
-		binary.LittleEndian.PutUint64(addr[24:], userBase+ringOffsets[q][1])
-		f.send(reqSetVringAddr, 0, addr)
-		f.call[q], f.kick[q] = eventfd(f.t), eventfd(f.t)
-		f.send(reqSetVringCall, 0, le64(uint64(q)), f.call[q])
-		f.send(reqSetVringKick, 0, le64(uint64(q)), f.kick[q])
-		f.send(reqSetVringEnable, 0, state(uint32(q), 1))
+		f.setupQueue(q, 0)
 	}
-	// A round trip proves every message above was accepted.
+	f.sync()
+}
+
+// setupQueue sets queue q up at position base, with new eventfds, enabled.
+func (f *frontend) setupQueue(q int, base uint32) {
+	f.t.Helper()
+	f.send(reqSetVringNum, 0, state(uint32(q), qsize))
+	f.send(reqSetVringBase, 0, state(uint32(q), base))
+	addr := make([]byte, 40)
+	binary.LittleEndian.PutUint32(addr, uint32(q))
+	binary.LittleEndian.PutUint64(addr[8:], userBase+ringOffsets[q][0])
+	binary.LittleEndian.PutUint64(addr[16:], userBase+ringOffsets[q][2])
+	binary.LittleEndian.PutUint64(addr[24:], userBase+ringOffsets[q][1])
+	f.send(reqSetVringAddr, 0, addr)
+	f.call[q], f.kick[q] = eventfd(f.t), eventfd(f.t)
+	f.send(reqSetVringCall, 0, le64(uint64(q)), f.call[q])
+	f.send(reqSetVringKick, 0, le64(uint64(q)), f.kick[q])
+	f.send(reqSetVringEnable, 0, state(uint32(q), 1))
+}
+
+// sync is a round trip: every message sent before it was handled.
+func (f *frontend) sync() {
+	f.t.Helper()
 	f.send(reqGetFeatures, 0, nil)
 	f.reply(reqGetFeatures)
 }
@@ -366,5 +379,187 @@ func TestMemoryTableIsCheckedBeforeUse(t *testing.T) {
 	_ = unix.Close(memfd)
 	if r := f.wait(); r.err == nil || !strings.Contains(r.err.Error(), "memory table") {
 		t.Fatalf("Serve returned %v", r.err)
+	}
+}
+
+// transmitOne offers a header-and-frame chain in tx slot slot (descriptors
+// 2*slot and 2*slot+1) and kicks.
+func (f *frontend) transmitOne(slot uint16, sent []byte) {
+	f.t.Helper()
+	d := 2 * (slot % (qsize / 2))
+	f.descriptor(txQueue, d, f.buffer(make([]byte, netHeaderSize), netHeaderSize), netHeaderSize, descNext, d+1)
+	f.descriptor(txQueue, d+1, f.buffer(sent, len(sent)), uint32(len(sent)), 0, 0)
+	f.offer(txQueue, slot, d)
+}
+
+// expectFrame reads one frame from the session side within 5 s.
+func (f *frontend) expectFrame(want []byte) {
+	f.t.Helper()
+	_ = f.frames.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got := make([]byte, 70000)
+	n, err := f.frames.Read(got)
+	if err != nil || !bytes.Equal(got[:n], want) {
+		f.t.Fatalf("frame on the session side: %d bytes, %v", n, err)
+	}
+}
+
+// expectNoFrame checks that nothing reaches the session side for 200 ms.
+func (f *frontend) expectNoFrame() {
+	f.t.Helper()
+	_ = f.frames.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	got := make([]byte, 70000)
+	if n, err := f.frames.Read(got); err == nil {
+		f.t.Fatalf("a %d-byte frame reached the session side", n)
+	}
+}
+
+// receiveInto offers one 2048-byte receive buffer in rx slot slot and returns
+// its guest address.
+func (f *frontend) receiveInto(slot uint16) uint64 {
+	rx := f.buffer(nil, 2048)
+	f.descriptor(rxQueue, slot%qsize, rx, 2048, descWrite, 0)
+	f.offer(rxQueue, slot, slot%qsize)
+	return rx
+}
+
+func (f *frontend) vringBase(q uint32) uint32 {
+	f.t.Helper()
+	f.send(reqGetVringBase, 0, state(q, 0))
+	r := f.reply(reqGetVringBase)
+	if binary.LittleEndian.Uint32(r) != q {
+		f.t.Fatalf("GET_VRING_BASE replied for queue %d", binary.LittleEndian.Uint32(r))
+	}
+	return binary.LittleEndian.Uint32(r[4:])
+}
+
+// L07F1 AC1: GET_VRING_BASE stops the ring before it replies, with the final
+// position; buffers posted afterwards are not consumed.
+func TestGetVringBaseStopsTheRingFirst(t *testing.T) {
+	f := newFrontend(t)
+	f.setup()
+	f.transmitOne(0, frame(100))
+	f.expectFrame(frame(100))
+	f.waitUsed(txQueue, 1)
+	if got := f.vringBase(txQueue); got != 1 {
+		t.Fatalf("tx position %d, want 1", got)
+	}
+	f.transmitOne(1, frame(200))
+	f.expectNoFrame()
+	if idx, _, _ := f.used(txQueue); idx != 1 {
+		t.Fatalf("tx used.idx %d after the ring stopped", idx)
+	}
+	if got := f.vringBase(rxQueue); got != 0 {
+		t.Fatalf("rx position %d, want 0", got)
+	}
+	f.receiveInto(0)
+	if _, err := f.frames.Write(frame(64)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if idx, _, _ := f.used(rxQueue); idx != 0 {
+		t.Fatalf("rx used.idx %d after the ring stopped", idx)
+	}
+	_ = unix.Close(f.fd)
+	if r := f.wait(); r.err != nil {
+		t.Fatalf("Run: %v", r.err)
+	}
+}
+
+// L07F1 AC2: a stopped ring set up again (a device reset) moves frames again,
+// from the position given.
+func TestAStoppedRingRestarts(t *testing.T) {
+	f := newFrontend(t)
+	f.setup()
+	f.transmitOne(0, frame(100))
+	f.expectFrame(frame(100))
+	f.waitUsed(txQueue, 1)
+	base := f.vringBase(txQueue)
+	f.vringBase(rxQueue)
+	// A running ring may not be set up again; both are stopped now.
+	f.setupQueue(txQueue, base)
+	f.setupQueue(rxQueue, 0)
+	f.sync()
+	f.transmitOne(1, frame(300))
+	f.expectFrame(frame(300))
+	f.waitUsed(txQueue, 2)
+	rx := f.receiveInto(0)
+	if _, err := f.frames.Write(frame(80)); err != nil {
+		t.Fatal(err)
+	}
+	if _, length := f.waitUsed(rxQueue, 1); int(length) != netHeaderSize+80 {
+		t.Fatalf("rx length %d", length)
+	}
+	if !bytes.Equal(f.mem[rx-guestBase+netHeaderSize:][:80], frame(80)) {
+		t.Fatal("received frame wrong after the restart")
+	}
+	_ = unix.Close(f.fd)
+	if r := f.wait(); r.err != nil || r.stats.TxFrames != 2 || r.stats.RxFrames != 1 {
+		t.Fatalf("Run: %+v %v", r.stats, r.err)
+	}
+}
+
+// L07F1 AC3: a disabled transmit ring sends nothing until enabled, then sends
+// what was posted; a frame for a disabled receive ring is dropped.
+func TestDisabledRingsMoveNothing(t *testing.T) {
+	f := newFrontend(t)
+	f.setup()
+	f.send(reqSetVringEnable, 0, state(txQueue, 0))
+	f.send(reqSetVringEnable, 0, state(rxQueue, 0))
+	f.sync()
+	f.transmitOne(0, frame(120))
+	f.expectNoFrame()
+	if idx, _, _ := f.used(txQueue); idx != 0 {
+		t.Fatalf("tx used.idx %d while disabled", idx)
+	}
+	f.send(reqSetVringEnable, 0, state(txQueue, 1))
+	f.expectFrame(frame(120))
+	f.receiveInto(0)
+	if _, err := f.frames.Write(frame(90)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if idx, _, _ := f.used(rxQueue); idx != 0 {
+		t.Fatalf("rx used.idx %d while disabled", idx)
+	}
+	_ = unix.Close(f.fd)
+	if r := f.wait(); r.err != nil || r.stats.RxDropped != 1 || r.stats.TxFrames != 1 {
+		t.Fatalf("Run: %+v %v", r.stats, r.err)
+	}
+}
+
+// L07F1 AC4: the session's end of the frames socket closing leaves the device
+// running (transmitted frames complete and are dropped); a replacement
+// restores frames both ways.
+func TestTheDeviceOutlivesItsFramesSocket(t *testing.T) {
+	f := newFrontend(t)
+	f.setup()
+	_ = f.frames.Close() // koala-net's session ended
+	f.transmitOne(0, frame(100))
+	f.waitUsed(txQueue, 1) // completed to the guest
+	f.transmitOne(1, frame(110))
+	f.waitUsed(txQueue, 2)
+
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.device.ReplaceFrames(unixConn(t, pair[0]))
+	f.frames = unixConn(t, pair[1])
+	f.transmitOne(2, frame(130))
+	f.expectFrame(frame(130))
+	rx := f.receiveInto(0)
+	if _, err := f.frames.Write(frame(70)); err != nil {
+		t.Fatal(err)
+	}
+	if _, length := f.waitUsed(rxQueue, 1); int(length) != netHeaderSize+70 {
+		t.Fatalf("rx length %d", length)
+	}
+	if !bytes.Equal(f.mem[rx-guestBase+netHeaderSize:][:70], frame(70)) {
+		t.Fatal("received frame wrong after the replacement")
+	}
+	_ = unix.Close(f.fd)
+	r := f.wait()
+	if r.err != nil || r.stats.TxDropped < 1 || r.stats.TxFrames != 1 || r.stats.RxFrames != 1 {
+		t.Fatalf("Run: %+v %v", r.stats, r.err)
 	}
 }

@@ -6,6 +6,13 @@
 // the device's two split virtqueues and a connected SOCK_DGRAM socket, one
 // frame per datagram, which koala-net's unchanged session reads.
 //
+// L07F1: the device outlives its frames socket. When the session's end
+// fails, the device detaches (transmitted frames are dropped, nothing is
+// received) until ReplaceFrames gives it a new one, as VZ's NIC stays up while
+// the manager reattaches a session. GET_VRING_BASE stops its ring before
+// replying, a stopped ring may be set up again, and SET_VRING_ENABLE gates
+// each ring.
+//
 // The guest is hostile. Every address the guest or the frontend supplies is
 // translated through the regions of SET_MEM_TABLE and bounds-checked; a
 // malformed descriptor chain, an oversized frame or an unexpected message
@@ -86,9 +93,9 @@ const (
 // aLongTimeAgo, as a deadline, unblocks a pending read at once.
 var aLongTimeAgo = time.Unix(1, 0)
 
-// Stats counts what the backend did; read it after Serve returns.
+// Stats counts what the device did; read it after Run returns.
 type Stats struct {
-	TxFrames, RxFrames, RxDropped uint64
+	TxFrames, RxFrames, RxDropped, TxDropped uint64
 }
 
 type region struct {
@@ -97,41 +104,61 @@ type region struct {
 	offset                    uint64
 }
 
+// A queue's ring fields (size, addresses, positions, kick) belong to the
+// message loop while the queue is stopped and to the queue's loop while it
+// runs; the message loop changes them only after stopping the loop.
 type queue struct {
 	size                uint16
 	desc, avail, used   []byte
 	lastAvail, usedIdx  uint16
 	kick                *os.File
-	call                atomic.Pointer[os.File] // replaceable while the loops run
-	ready, enabled      bool
+	call                atomic.Pointer[os.File] // replaceable while the loop runs
+	enabled             atomic.Bool
+	running             bool
+	stop, finished      chan struct{}
 	descAddr, availAddr uint64
 	usedAddr            uint64
 }
 
-type backend struct {
+// Device is a vhost-user-net device for one frontend connection.
+type Device struct {
 	conn     *net.UnixConn
-	frames   *net.UnixConn
 	mu       sync.Mutex // guards regions, queues and features against the message loop
 	regions  []region
 	queues   [2]queue
 	features uint64
 	protocol uint64
-	started  bool
 	done     chan struct{}
 	failOnce sync.Once
 	failure  error
-	wg       sync.WaitGroup
 	stats    Stats
+
+	framesMu      sync.Mutex
+	frames        *net.UnixConn // nil while detached
+	rxStopping    bool
+	framesChanged chan struct{} // a replacement arrived (capacity 1)
 }
 
-// Serve runs the device for one frontend connection until the frontend
-// disconnects, the frames socket fails, or the guest or frontend violates the
-// protocol. It returns nil only on a clean frontend disconnect.
-func Serve(conn *net.UnixConn, frames *net.UnixConn) (Stats, error) {
-	b := &backend{conn: conn, frames: frames, done: make(chan struct{})}
+// NewDevice serves conn (the frontend) with frames, a connected SOCK_DGRAM
+// socket carrying one Ethernet frame per datagram. The device owns both.
+func NewDevice(conn, frames *net.UnixConn) *Device {
+	return &Device{conn: conn, frames: frames, done: make(chan struct{}), framesChanged: make(chan struct{}, 1)}
+}
+
+// Serve runs a device until it ends (L03A's form).
+func Serve(conn, frames *net.UnixConn) (Stats, error) { return NewDevice(conn, frames).Run() }
+
+// Run serves the frontend until it disconnects (nil) or the guest or the
+// frontend violates the protocol (an error). A failing frames socket does not
+// end it.
+func (b *Device) Run() (Stats, error) {
 	err := b.messageLoop()
 	b.fail(err)
-	b.wg.Wait()
+	b.mu.Lock()
+	for i := range b.queues {
+		b.stopQueue(i)
+	}
+	b.mu.Unlock()
 	b.release()
 	if errors.Is(b.failure, io.EOF) {
 		return b.snapshot(), nil
@@ -139,42 +166,125 @@ func Serve(conn *net.UnixConn, frames *net.UnixConn) (Stats, error) {
 	return b.snapshot(), b.failure
 }
 
-func (b *backend) snapshot() Stats {
-	return Stats{TxFrames: atomic.LoadUint64(&b.stats.TxFrames), RxFrames: atomic.LoadUint64(&b.stats.RxFrames),
-		RxDropped: atomic.LoadUint64(&b.stats.RxDropped)}
+// ReplaceFrames gives the device a new frames socket (the manager reattached
+// a session) and closes the previous one, if any.
+func (b *Device) ReplaceFrames(frames *net.UnixConn) {
+	b.framesMu.Lock()
+	old := b.frames
+	b.frames = frames
+	if b.rxStopping {
+		_ = frames.SetReadDeadline(aLongTimeAgo)
+	}
+	b.framesMu.Unlock()
+	if old != nil {
+		_ = old.Close() // the receive loop's read on it returns
+	}
+	select {
+	case b.framesChanged <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.done: // the device already ended: nothing will use it
+		b.detach(frames)
+	default:
+	}
 }
 
-func (b *backend) fail(err error) {
+// detach drops frames if it is still the device's frames socket.
+func (b *Device) detach(frames *net.UnixConn) {
+	b.framesMu.Lock()
+	if b.frames == frames {
+		b.frames = nil
+		_ = frames.Close()
+	}
+	b.framesMu.Unlock()
+}
+
+func (b *Device) currentFrames() *net.UnixConn {
+	b.framesMu.Lock()
+	defer b.framesMu.Unlock()
+	return b.frames
+}
+
+func (b *Device) snapshot() Stats {
+	return Stats{TxFrames: atomic.LoadUint64(&b.stats.TxFrames), RxFrames: atomic.LoadUint64(&b.stats.RxFrames),
+		RxDropped: atomic.LoadUint64(&b.stats.RxDropped), TxDropped: atomic.LoadUint64(&b.stats.TxDropped)}
+}
+
+// fail records the first failure and ends the message loop; Run then stops
+// the queues.
+func (b *Device) fail(err error) {
 	b.failOnce.Do(func() {
 		b.failure = err
 		close(b.done)
 		_ = b.conn.SetReadDeadline(aLongTimeAgo)
-		_ = b.frames.SetReadDeadline(aLongTimeAgo)
-		b.mu.Lock()
-		for i := range b.queues {
-			if b.queues[i].kick != nil {
-				_ = b.queues[i].kick.Close() // unblocks the transmit loop
-			}
-		}
-		b.mu.Unlock()
 	})
 }
 
-func (b *backend) release() {
+// stopQueue stops queue i's loop, if it runs, and waits for it. Called with
+// mu held; the loops never take mu.
+func (b *Device) stopQueue(i int) {
+	q := &b.queues[i]
+	if !q.running {
+		return
+	}
+	close(q.stop)
+	if i == txQueue {
+		_ = q.kick.Close() // unblocks the kick read
+	} else {
+		b.framesMu.Lock()
+		b.rxStopping = true
+		if b.frames != nil {
+			_ = b.frames.SetReadDeadline(aLongTimeAgo)
+		}
+		b.framesMu.Unlock()
+	}
+	<-q.finished
+	if i == rxQueue {
+		_ = q.kick.Close()
+		b.framesMu.Lock()
+		b.rxStopping = false
+		if b.frames != nil {
+			_ = b.frames.SetReadDeadline(time.Time{})
+		}
+		b.framesMu.Unlock()
+	}
+	q.kick = nil
+	q.running = false
+	q.enabled.Store(false) // a restarted ring starts disabled again
+}
+
+func (b *Device) release() {
 	for i := range b.queues {
 		if call := b.queues[i].call.Swap(nil); call != nil {
 			_ = call.Close()
 		}
 	}
+	b.unmap()
+	b.framesMu.Lock()
+	if b.frames != nil {
+		_ = b.frames.Close()
+		b.frames = nil
+	}
+	b.framesMu.Unlock()
+}
+
+// unmap drops the memory table and every ring view into it.
+func (b *Device) unmap() {
 	for _, r := range b.regions {
 		_ = unix.Munmap(r.mapping)
 	}
 	b.regions = nil
+	for i := range b.queues {
+		b.queues[i].desc, b.queues[i].avail, b.queues[i].used = nil, nil, nil
+	}
 }
+
+func (b *Device) anyRunning() bool { return b.queues[rxQueue].running || b.queues[txQueue].running }
 
 // MARK: messages
 
-func (b *backend) messageLoop() error {
+func (b *Device) messageLoop() error {
 	buf := make([]byte, headerSize+maxPayload)
 	oob := make([]byte, unix.CmsgSpace(4*maxRegions))
 	for {
@@ -266,7 +376,7 @@ func u64Reply(v uint64) []byte {
 	return out
 }
 
-func (b *backend) handle(request uint32, payload []byte, fds []int) ([]byte, error) {
+func (b *Device) handle(request uint32, payload []byte, fds []int) ([]byte, error) {
 	takesFD := request == reqSetMemTable || request == reqSetVringKick || request == reqSetVringCall ||
 		request == reqSetVringErr
 	if !takesFD && len(fds) > 0 {
@@ -318,19 +428,28 @@ func (b *backend) handle(request uint32, payload []byte, fds []int) ([]byte, err
 		q := &b.queues[index]
 		switch request {
 		case reqSetVringNum:
-			if num == 0 || num > maxQueueSize || num&(num-1) != 0 || b.started {
+			if num == 0 || num > maxQueueSize || num&(num-1) != 0 || q.running {
 				return nil, fmt.Errorf("queue size %d", num)
 			}
 			q.size = uint16(num)
+			q.desc, q.avail, q.used = nil, nil, nil // the addresses come again, for this size
 		case reqSetVringBase:
-			if num > 0xffff || b.started {
+			if num > 0xffff || q.running {
 				return nil, fmt.Errorf("queue base %d", num)
 			}
 			q.lastAvail, q.usedIdx = uint16(num), uint16(num)
 		case reqSetVringEnable:
-			q.enabled = num == 1
+			if num > 1 {
+				return nil, fmt.Errorf("vring enable %d", num)
+			}
+			q.enabled.Store(num == 1)
+			if num == 1 && index == txQueue && q.running {
+				kickOnce(q.kick) // buffers posted while disabled
+			}
 		case reqGetVringBase:
-			// The frontend is stopping the ring: the session ends here.
+			// The frontend stops the ring: its loop ends before the reply, so
+			// the position is final.
+			b.stopQueue(int(index))
 			out := make([]byte, 8)
 			binary.LittleEndian.PutUint32(out, index)
 			binary.LittleEndian.PutUint32(out[4:], uint32(q.lastAvail))
@@ -346,11 +465,12 @@ func (b *backend) handle(request uint32, payload []byte, fds []int) ([]byte, err
 	}
 }
 
-func (b *backend) setMemTable(payload []byte, fds []int) error {
+func (b *Device) setMemTable(payload []byte, fds []int) error {
 	defer closeAll(fds)
-	if b.started || len(b.regions) > 0 {
+	if b.anyRunning() {
 		return errors.New("memory table replaced while running")
 	}
+	b.unmap() // a stopped device may get a new table
 	if len(payload) < 8 {
 		return errors.New("short memory table")
 	}
@@ -380,7 +500,7 @@ func (b *backend) setMemTable(payload []byte, fds []int) error {
 }
 
 // guest translates a guest physical range to the backend's mapping.
-func (b *backend) guest(addr, length uint64) ([]byte, error) {
+func (b *Device) guest(addr, length uint64) ([]byte, error) {
 	for _, r := range b.regions {
 		if addr >= r.guestAddr && addr-r.guestAddr <= r.size && length <= r.size-(addr-r.guestAddr) {
 			start := r.offset + (addr - r.guestAddr)
@@ -391,7 +511,7 @@ func (b *backend) guest(addr, length uint64) ([]byte, error) {
 }
 
 // user translates a frontend virtual address range (vring addresses).
-func (b *backend) user(addr, length uint64) ([]byte, error) {
+func (b *Device) user(addr, length uint64) ([]byte, error) {
 	for _, r := range b.regions {
 		if addr >= r.userAddr && addr-r.userAddr <= r.size && length <= r.size-(addr-r.userAddr) {
 			start := r.offset + (addr - r.userAddr)
@@ -401,12 +521,12 @@ func (b *backend) user(addr, length uint64) ([]byte, error) {
 	return nil, fmt.Errorf("frontend range %#x+%d outside guest memory", addr, length)
 }
 
-func (b *backend) setVringAddr(payload []byte) error {
+func (b *Device) setVringAddr(payload []byte) error {
 	if len(payload) != 40 {
 		return fmt.Errorf("vring address %d bytes", len(payload))
 	}
 	index := binary.LittleEndian.Uint32(payload)
-	if index > txQueue || b.started {
+	if index > txQueue || b.queues[index].running {
 		return fmt.Errorf("vring address for queue %d", index)
 	}
 	q := &b.queues[index]
@@ -433,7 +553,7 @@ func (b *backend) setVringAddr(payload []byte) error {
 	return nil
 }
 
-func (b *backend) setVringFD(request uint32, payload []byte, fds []int) error {
+func (b *Device) setVringFD(request uint32, payload []byte, fds []int) error {
 	v, err := u64(payload)
 	if err != nil {
 		closeAll(fds)
@@ -469,14 +589,20 @@ func (b *backend) setVringFD(request uint32, payload []byte, fds []int) error {
 		return fmt.Errorf("kick for queue %d out of order", index)
 	}
 	q.kick = file
-	q.ready = true
-	if b.queues[rxQueue].ready && b.queues[txQueue].ready && !b.started {
-		b.started = true
-		b.wg.Add(2)
-		go b.transmitLoop()
-		go b.receiveLoop()
+	q.running = true
+	q.stop, q.finished = make(chan struct{}), make(chan struct{})
+	if index == txQueue {
+		go b.transmitLoop(q)
+	} else {
+		go b.receiveLoop(q)
 	}
 	return nil
+}
+
+func kickOnce(kick *os.File) {
+	var one [8]byte
+	binary.LittleEndian.PutUint64(one[:], 1)
+	_, _ = kick.Write(one[:])
 }
 
 // MARK: virtqueues
@@ -533,7 +659,7 @@ func (q *queue) notify() {
 
 // chain walks a descriptor chain, checking every link against the queue and
 // every buffer against guest memory.
-func (b *backend) chain(q *queue, head uint16, write bool, visit func([]byte) error) error {
+func (b *Device) chain(q *queue, head uint16, write bool, visit func([]byte) error) error {
 	i, steps, total := head, 0, uint64(0)
 	for {
 		if steps++; steps > int(q.size) {
@@ -566,15 +692,24 @@ func (b *backend) chain(q *queue, head uint16, write bool, visit func([]byte) er
 	}
 }
 
-func (b *backend) transmitLoop() {
-	defer b.wg.Done()
-	q := &b.queues[txQueue]
+
+// transmitLoop moves the guest's frames to the frames socket until its queue
+// is stopped or the device fails.
+func (b *Device) transmitLoop(q *queue) {
+	defer close(q.finished)
 	var event [8]byte
 	frame := make([]byte, 0, MaxFrame+netHeaderSize)
 	for {
 		if _, err := q.kick.Read(event[:]); err != nil {
-			b.fail(fmt.Errorf("transmit kick: %w", err))
+			select {
+			case <-q.stop:
+			default:
+				b.fail(fmt.Errorf("transmit kick: %w", err))
+			}
 			return
+		}
+		if !q.enabled.Load() {
+			continue // posted buffers wait; enabling the ring kicks it
 		}
 		for {
 			head, ok, err := q.pop()
@@ -599,32 +734,62 @@ func (b *backend) transmitLoop() {
 			}
 			q.push(head, 0)
 			if len(frame) > netHeaderSize {
-				if _, err := b.frames.Write(frame[netHeaderSize:]); err != nil {
-					b.fail(fmt.Errorf("frames socket: %w", err))
-					return
-				}
-				atomic.AddUint64(&b.stats.TxFrames, 1)
+				b.send(frame[netHeaderSize:])
 			}
 		}
 		q.notify()
 	}
 }
 
-func (b *backend) receiveLoop() {
-	defer b.wg.Done()
-	q := &b.queues[rxQueue]
+// send writes one frame to the frames socket. While detached, or if the write
+// fails (the session ended), the frame is dropped and the socket detached.
+func (b *Device) send(frame []byte) {
+	frames := b.currentFrames()
+	if frames == nil {
+		atomic.AddUint64(&b.stats.TxDropped, 1)
+		return
+	}
+	if _, err := frames.Write(frame); err != nil {
+		b.detach(frames)
+		atomic.AddUint64(&b.stats.TxDropped, 1)
+		return
+	}
+	atomic.AddUint64(&b.stats.TxFrames, 1)
+}
+
+// receiveLoop moves frames from the frames socket into the guest's receive
+// buffers until its queue is stopped or the device fails.
+func (b *Device) receiveLoop(q *queue) {
+	defer close(q.finished)
 	frame := make([]byte, MaxFrame+1)
 	for {
-		n, err := b.frames.Read(frame)
-		if err != nil {
-			select {
-			case <-b.done:
-			default:
-				b.fail(fmt.Errorf("frames socket: %w", err))
-			}
+		select {
+		case <-q.stop:
 			return
+		case <-b.done:
+			return
+		default:
 		}
-		if n > MaxFrame {
+		frames := b.currentFrames()
+		if frames == nil { // detached: wait for a replacement
+			select {
+			case <-b.framesChanged:
+			case <-q.stop:
+				return
+			case <-b.done:
+				return
+			}
+			continue
+		}
+		n, err := frames.Read(frame)
+		if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) || b.currentFrames() != frames {
+				continue // stopping (checked above), or replaced
+			}
+			b.detach(frames) // the session's end closed or failed
+			continue
+		}
+		if n > MaxFrame || !q.enabled.Load() {
 			atomic.AddUint64(&b.stats.RxDropped, 1)
 			continue
 		}

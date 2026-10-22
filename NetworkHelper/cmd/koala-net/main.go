@@ -25,11 +25,18 @@ func run(arguments []string) error {
 	policyFD := flags.Int("policy-fd", 5, "immutable policy descriptor")
 	lifecycleFD := flags.Int("lifecycle-fd", 4, "production lifecycle descriptor")
 	production := flags.Bool("production", false, "use frozen production lifecycle protocol")
+	vhostUser := flags.Bool("vhost-user", false, "serve a VM's vhost-user network device (Linux, L07F1)")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	if *vhostUser {
+		if *production {
+			return fmt.Errorf("--vhost-user and --production are separate processes")
+		}
+		return runVhostUser()
 	}
 	if *production {
 		return runProduction(*packetFD, *lifecycleFD)

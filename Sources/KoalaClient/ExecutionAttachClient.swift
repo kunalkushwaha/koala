@@ -1,7 +1,6 @@
 import Crypto
 import Foundation
 import NIOCore
-import NIOHTTP1
 import NIOPosix
 import NIOWebSocket
 

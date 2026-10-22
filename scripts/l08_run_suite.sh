@@ -8,7 +8,8 @@
 #   - the body sees the same variables: KOALA (the CLI), SOCK, MANAGER (the
 #     installed koala-manager, as the service runs it), REGISTRY, EVIDENCE,
 #     RUN, TOKEN, STAMP, SCRIPT_DIR, ROOT, JOB; the manager's runtimeRoot is
-#     $RUN/rt, and its network helper is koala-net at
+#     $RUN/rt, its stateRoot $RUN/roots/state (the install's state, moved),
+#     and its network helper is koala-net at
 #     $RUN/KoalaNet.app/Contents/MacOS/koala-net, where the fixture put them,
 #     so that the body's own pgrep patterns find the real processes;
 #   - scripts/l08-shims first on PATH: launchctl (systemctl --user), BSD stat
@@ -19,7 +20,8 @@
 #   - the host's koala-transfer is at $RUN/koala-transfer, where the setup
 #     staged it;
 #   - `--catalog fixture-full` (the fixture's full catalog) is the signed
-#     release's full catalog, `--catalog ubuntu-24.04`.
+#     release's full catalog, `--catalog ubuntu-24.04`;
+#   - the registry's audit log starts empty, as a suite's own fixture did.
 # A suite whose setup did more (fixture servers, keychains) has a prelude,
 # scripts/l08-preludes/SUITE.sh, sourced before its body: what it defines is
 # that suite's recorded translation. The fixtures built on Linux are in

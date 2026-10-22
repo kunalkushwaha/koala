@@ -243,6 +243,20 @@ public actor ProductionVZWorker {
         FaultPoints.hit("worker.network-reattached")
     }
 
+    /// L07G3: whether the running machine exited on its own (its hypervisor
+    /// was killed or crashed). If so, journals it, cleans up with a forced
+    /// stop and returns true: the worker process then ends, and the manager
+    /// records the run as lost. Only while ready; a stop in progress is the
+    /// stop's own business.
+    public func checkMachineExited() async -> Bool {
+        guard phase == .ready || phase == .degraded,
+              let backend = backend as? any MachineExitObserving,
+              await backend.machineExited(), phase == .ready || phase == .degraded else { return false }
+        _ = try? journal.append(kind: "machine-exited", payload: [:], durable: true)
+        _ = await stop(force: true)
+        return true
+    }
+
     public func observation() -> WorkerObservation {
         let snapshot = serial.snapshot
         return WorkerObservation(

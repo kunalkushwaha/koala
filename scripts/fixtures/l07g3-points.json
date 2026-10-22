@@ -1,0 +1,193 @@
+{
+ "schemaVersion": 1,
+ "task": "L07G3",
+ "note": "S04A2A's lean cases and S04A1's manager points for start, stop and exec, on Linux, plus ch-kill and manager-kill. A manager point's expect is the state after the relaunch and the retried command. knownGap: as in S04A2A's manifest, C15 (deferred by the user's decision, 2026-10-18): after a worker crash during an execution the lean VM's unjournaled disk can be damaged and a command then never finishes; those checks are reported as KNOWN-GAP, not failures.",
+ "cases": [
+  {
+   "point": "worker.lease-held",
+   "scenario": "start",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.starting",
+   "scenario": "start",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.ready",
+   "scenario": "start",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": "worker.execution-intent",
+   "scenario": "exec",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST",
+    "execution": {
+     "state": "failed",
+     "reason": "lost"
+    }
+   },
+   "knownGap": {
+    "task": "C15",
+    "checks": [
+     "the VM starts again and runs a command"
+    ]
+   }
+  },
+  {
+   "point": "worker.execution-started",
+   "scenario": "exec",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST",
+    "execution": {
+     "state": "failed",
+     "reason": "lost"
+    }
+   },
+   "knownGap": {
+    "task": "C15",
+    "checks": [
+     "the VM starts again and runs a command"
+    ]
+   }
+  },
+  {
+   "point": "worker.execution-result",
+   "scenario": "exec",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST",
+    "execution": {
+     "state": "completed",
+     "reason": "exited",
+     "exitCode": 0
+    }
+   },
+   "knownGap": {
+    "task": "C15",
+    "checks": [
+     "the VM starts again and runs a command"
+    ]
+   }
+  },
+  {
+   "point": "worker.stopping",
+   "scenario": "stop",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": "worker.stopped",
+   "scenario": "stop",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": "worker.network-reattached",
+   "scenario": "manager-restart",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": null,
+   "scenario": "idle-kill",
+   "expect": {
+    "vm": "Failed",
+    "code": "WORKER_LOST"
+   }
+  },
+  {
+   "point": null,
+   "scenario": "ch-kill",
+   "expect": {
+    "vm": "Failed"
+   }
+  },
+  {
+   "point": null,
+   "scenario": "manager-kill",
+   "expect": {
+    "vm": "Running"
+   }
+  },
+  {
+   "point": "start.admitted",
+   "scenario": "start",
+   "expect": {
+    "vm": "Running"
+   }
+  },
+  {
+   "point": "start.network-recorded",
+   "scenario": "start",
+   "expect": {
+    "vm": "Running"
+   }
+  },
+  {
+   "point": "start.launched",
+   "scenario": "start",
+   "expect": {
+    "vm": "Running"
+   }
+  },
+  {
+   "point": "start.identity-bound",
+   "scenario": "start",
+   "expect": {
+    "vm": "Running"
+   }
+  },
+  {
+   "point": "start.ready",
+   "scenario": "start",
+   "expect": {
+    "vm": "Running"
+   }
+  },
+  {
+   "point": "stop.begun",
+   "scenario": "stop",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": "stop.worker-stopped",
+   "scenario": "stop",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": "termination.confirmed",
+   "scenario": "stop",
+   "expect": {
+    "vm": "Stopped"
+   }
+  },
+  {
+   "point": "exec.finished",
+   "scenario": "exec",
+   "expect": {
+    "vm": "Running"
+   }
+  }
+ ]
+}

@@ -68,6 +68,13 @@ private actor FakeBackend: VirtualMachineBackend {
         return state
     }
     func stopCount() -> Int { gracefulStopCount }
+    /// L07G3: the hypervisor process dies under the running machine.
+    var hypervisorDied = false
+    func killHypervisor() { hypervisorDied = true }
+}
+
+extension FakeBackend: MachineExitObserving {
+    func machineExited() async -> Bool { hypervisorDied }
 }
 
 private actor RevocationFlag {
@@ -148,6 +155,24 @@ private actor AbsentBackend: VirtualMachineBackend {
     let evidence = await uncertain.stop(force: true)
     #expect(!evidence.confirmed)
     #expect(await uncertain.observation().phase == .terminationUnknown)
+}
+
+/// L07G3: a machine that exits on its own (its hypervisor killed) is noticed
+/// only while ready, journalled once, and cleaned up with a forced stop.
+@Test func aMachineThatExitsOnItsOwnIsJournalledAndStoppedOnce() async throws {
+    let journalURL = try temporary("machine-exited.jsonl")
+    let backend = FakeBackend()
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: journalURL, backend: backend)
+    _ = try await worker.start()
+    #expect(await worker.checkMachineExited() == false, "a running machine is not reported")
+    await backend.killHypervisor()
+    #expect(await worker.checkMachineExited())
+    #expect(await worker.checkMachineExited() == false, "reported once: the worker is no longer ready")
+    let text = try String(contentsOf: journalURL, encoding: .utf8)
+    #expect(text.components(separatedBy: "\"kind\":\"machine-exited\"").count - 1 == 1)
+    #expect(text.range(of: "machine-exited")!.lowerBound < text.range(of: "\"kind\":\"stopping\"")!.lowerBound)
+    #expect(text.contains("\"forced\":\"true\""))
 }
 
 @Test func concurrentStopRequestsCoalesceOneTeardown() async throws {

@@ -8,7 +8,8 @@
 #   - the body sees the same variables: KOALA (the CLI), SOCK, MANAGER (the
 #     installed koala-manager, as the service runs it), REGISTRY, EVIDENCE,
 #     RUN, TOKEN, STAMP, SCRIPT_DIR, ROOT, JOB; the manager's runtimeRoot is
-#     $RUN/rt, its stateRoot $RUN/roots/state (the install's state, moved),
+#     $RUN/rt, its stateRoot $RUN/roots/state and storageRoot $RUN/roots/storage
+#     (the install's, moved),
 #     and its network helper is koala-net at
 #     $RUN/KoalaNet.app/Contents/MacOS/koala-net, where the fixture put them,
 #     so that the body's own pgrep patterns find the real processes;
@@ -67,6 +68,13 @@ case "$SUITE" in
     SUBST='tools/busybox:v1=tools/probes:v1,/run/koala-control/usr/local/bin/koala-=/usr/local/bin/koala-' ;;
   s01c2) FROM='^cli\(\) \{'; FAST=KOALA_S01C2_FAST
     SUBST='tools/busybox:v1=tools/probes:v1,/run/koala-control/usr/local/bin/koala-=/usr/local/bin/koala-' ;;
+  # B01A2B: its App Sandbox probe (sandbox_check through ctypes) becomes the
+  # Linux sandbox's: the broker under koala-confine's seccomp filter (L08D1).
+  b01a2b) FROM='^K\(\) \{'; FAST=KOALA_B01A2B_FAST
+    BLOCK_FROM='^python3 -c .import ctypes,sys; l=ctypes.CDLL'; BLOCK_TO='^  >"\$EVIDENCE/broker/sandbox-check.txt"' ;;
+  b01a2c) FROM='^K\(\) \{'; FAST=KOALA_B01A2C_FAST ;;
+  b01b2) FROM='^K\(\) \{'; FAST=KOALA_B01B2_FAST ;;
+  b01c1) FROM='^K\(\) \{'; FAST=KOALA_B01C1_FAST ;;
   # S02B1, S02B2: each installs Koala its own macOS way per profile inside
   # its body; the block becomes its Linux equivalent (L08C5).
   s02b1|s02b2) FROM='^cli\(\) \{'; FAST=KOALA_$(echo "$SUITE" | tr a-z A-Z)_FAST
@@ -130,7 +138,10 @@ lsh_user "
   systemctl --user stop koala-manager.service
   mkdir -p -m 700 \$RUN/roots
   mv \"\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"stateRoot\"])' \"\$CONFIG\")\" \$RUN/roots/state
-  python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c[\"registryLeafSHA256\"]=sys.argv[2]; c[\"runtimeRoot\"]=sys.argv[3]; c[\"networkHelper\"]=sys.argv[4]; c[\"stateRoot\"]=sys.argv[5]; json.dump(c, open(sys.argv[1],\"w\"), indent=2, sort_keys=True)' \"\$CONFIG\" \"\$PIN\" \"\$RUN/rt\" \"\$RUN/KoalaNet.app/Contents/MacOS/koala-net\" \"\$RUN/roots/state\"
+  # L08D1: the storage root too (VM disks and volumes), which the bodies scan.
+  STORAGE=\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"storageRoot\"])' \"\$CONFIG\")
+  if [ -d \"\$STORAGE\" ]; then mv \"\$STORAGE\" \$RUN/roots/storage; else mkdir -p -m 700 \$RUN/roots/storage; fi
+  python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c[\"registryLeafSHA256\"]=sys.argv[2]; c[\"runtimeRoot\"]=sys.argv[3]; c[\"networkHelper\"]=sys.argv[4]; c[\"stateRoot\"]=sys.argv[5]; c[\"storageRoot\"]=sys.argv[6]; json.dump(c, open(sys.argv[1],\"w\"), indent=2, sort_keys=True)' \"\$CONFIG\" \"\$PIN\" \"\$RUN/rt\" \"\$RUN/KoalaNet.app/Contents/MacOS/koala-net\" \"\$RUN/roots/state\" \"\$RUN/roots/storage\"
   # Where the fixture wrote the config; bodies edit it there (L08C1).
   ln -sf \"\$CONFIG\" \$RUN/manager.json
   systemctl --user restart koala-manager.service

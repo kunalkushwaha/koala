@@ -50,7 +50,7 @@ lsh_start() {
       # The packages, retried: a mirror that fails once must not leave a
     # container without systemd (L08B: one run lost loginctl).
     for attempt in 1 2 3; do
-      apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq systemd systemd-sysv dbus dbus-user-session python3 openssl curl uuid-runtime lsof procps sqlite3 iproute2 \
+      apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq systemd systemd-sysv dbus dbus-user-session python3 openssl curl uuid-runtime lsof procps sqlite3 iproute2 python3-pip \
         libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null 2>&1 && break
       sleep 10
     done

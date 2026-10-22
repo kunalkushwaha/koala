@@ -1,0 +1,1226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How Koala starts and confines an AI agent</title>
+<!-- dg:preview-wrapper:start -->
+<style>
+  html,body{margin:0;min-height:100%}
+  body{background:#FFFFFF;display:grid;place-items:center;padding:48px 40px;box-sizing:border-box}
+  .dg{max-width:1200px}
+</style>
+<!-- dg:preview-wrapper:end -->
+</head>
+<body>
+
+<!-- ============ EMBEDDABLE FRAGMENT START ============ -->
+<div class="dg dg--stack" data-dg-id="koala" data-dg-mode="auto" data-dg-delay="1700"
+     data-dg-settle-hold="1200" data-dg-keys
+     role="img"
+     aria-label="How Koala starts and confines an AI agent, in the real order. The CLI asks the manager over a private socket; the manager reads granted secrets from the Keychain. koala-net starts with the compiled network policy before any VM exists. The manager clones the VM's disks and starts the worker under a per-run Seatbelt sandbox with no network. The worker boots the VM with Apple's Virtualization framework; each virtual device ends at a host-side check. Linux boots and only the worker opens vsock to the guest agent, which can only answer. Granted secrets land in a root-only in-memory file. Then the agent starts; its traffic leaves only through koala-net, which allows the internet and blocks the Mac. With the broker, the key stays on the Mac. The guest cannot reach the manager, name a host path or command, or read a broker key.">
+
+<style data-dg-core>
+.dg {
+
+  --dg-bg:              #FFFFFF;
+  --dg-surface:         #FFFFFF;
+  --dg-surface-raised:  #FFFFFF;
+  --dg-surface-sunken:  #F5F7FA;
+  --dg-border:          rgba(16, 22, 33, 0.13);
+  --dg-border-strong:   rgba(16, 22, 33, 0.26);
+  --dg-grid:            rgba(16, 22, 33, 0.055);
+  --dg-inset:           rgba(16, 22, 33, 0.04);
+  --dg-lift:            drop-shadow(0 1px 2px rgba(16, 22, 33, 0.07));
+
+  --dg-text:            #171B22;
+  --dg-text-dim:        #4E5766;
+  --dg-text-muted:      #68707E;
+
+  --dg-accent:          #1D6FE0;
+  --dg-accent-bright:   #1557C0;
+  --dg-accent-2:        #0E7490;
+  --dg-accent-soft:     rgba(29, 111, 224, 0.09);
+  --dg-accent-edge:     rgba(29, 111, 224, 0.40);
+
+  --dg-success:         #087443;
+  --dg-warn:            #A15C07;
+  --dg-danger:          #C0331F;
+
+  --dg-line:            #AEB6C2;
+  --dg-line-strong:     #7A8494;
+
+  --dg-dur-fast:        180ms;
+  --dg-dur-base:        320ms;
+  --dg-dur-slow:        600ms;
+  --dg-stagger:          70ms;
+  --dg-ease-out:        cubic-bezier(0.22, 1, 0.36, 1);
+  --dg-ease-inout:      cubic-bezier(0.65, 0, 0.35, 1);
+
+  --dg-font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+  Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --dg-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  display: block;
+  position: relative;
+  width: 100%;
+  font-family: var(--dg-font);
+  color: var(--dg-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.dg--dark {
+  --dg-bg:              #0B0D10;
+  --dg-surface:         #14171C;
+  --dg-surface-raised:  #1C2027;
+  --dg-surface-sunken:  #101317;
+  --dg-border:          rgba(255, 255, 255, 0.10);
+  --dg-border-strong:   rgba(255, 255, 255, 0.20);
+  --dg-grid:            rgba(255, 255, 255, 0.045);
+  --dg-inset:           rgba(255, 255, 255, 0.06);
+  --dg-lift:            none;
+
+  --dg-text:            #E9ECF1;
+  --dg-text-dim:        #99A2B0;
+  --dg-text-muted:      #7B8493;
+
+  --dg-accent:          #3B82F6;
+  --dg-accent-bright:   #60A5FA;
+  --dg-accent-2:        #22D3EE;
+  --dg-accent-soft:     rgba(59, 130, 246, 0.14);
+  --dg-accent-edge:     rgba(59, 130, 246, 0.45);
+
+  --dg-success:         #34D399;
+  --dg-warn:            #FBBF24;
+  --dg-danger:          #F87171;
+
+  --dg-line:            #454E5C;
+  --dg-line-strong:     #6B7383;
+}
+
+.dg-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  font-family: var(--dg-font);
+}
+
+.dg-t-label   { font-size: 14px; font-weight: 500; fill: var(--dg-text); }
+.dg-t-sub     { font-size: 12px; font-weight: 400; fill: var(--dg-text-dim); }
+.dg-t-eyebrow { font-size: 10px; font-weight: 600; fill: var(--dg-text-muted);
+  letter-spacing: 0.09em; text-transform: uppercase; }
+.dg-t-num     { font-size: 26px; font-weight: 600; fill: var(--dg-text);
+  font-variant-numeric: tabular-nums; }
+.dg-t-mono    { font-family: var(--dg-font-mono); font-size: 12px;
+  fill: var(--dg-text-dim); font-variant-numeric: tabular-nums; }
+.dg-t-title   { font-size: 17px; font-weight: 600; fill: var(--dg-text); }
+.dg-t-accent  { fill: var(--dg-accent-bright); }
+
+.dg-panel {
+  fill: var(--dg-surface);
+  stroke: var(--dg-border);
+  stroke-width: 1;
+  filter: var(--dg-lift);
+}
+.dg-panel--raised { fill: var(--dg-surface-raised); stroke: var(--dg-border-strong); }
+.dg-panel--sunken { fill: var(--dg-surface-sunken); filter: none; }
+.dg-panel--group  { fill: var(--dg-surface-sunken); stroke: var(--dg-border); filter: none; }
+
+.dg-inset { stroke: var(--dg-inset); stroke-width: 1; fill: none; }
+
+.dg-node .dg-panel { transition: fill var(--dg-dur-fast) linear,
+  stroke var(--dg-dur-fast) linear; }
+.dg-node.is-active .dg-panel {
+  fill: var(--dg-surface-raised);
+  stroke: var(--dg-accent-edge);
+}
+
+.dg-chip {
+  fill: var(--dg-accent-soft);
+  stroke: var(--dg-accent-edge);
+  stroke-width: 1;
+}
+.dg-chip--ok {
+  fill:   color-mix(in oklab, var(--dg-success) 11%, transparent);
+  stroke: color-mix(in oklab, var(--dg-success) 42%, transparent);
+}
+.dg-chip--warn {
+  fill:   color-mix(in oklab, var(--dg-warn) 13%, transparent);
+  stroke: color-mix(in oklab, var(--dg-warn) 42%, transparent);
+}
+.dg-chip--bad {
+  fill:   color-mix(in oklab, var(--dg-danger) 11%, transparent);
+  stroke: color-mix(in oklab, var(--dg-danger) 42%, transparent);
+}
+.dg-t-ok   { fill: var(--dg-success); }
+.dg-t-warn { fill: var(--dg-warn); }
+.dg-t-bad  { fill: var(--dg-danger); }
+
+.dg-link {
+  fill: none;
+  stroke: var(--dg-line);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dg-link--active { stroke: var(--dg-accent); stroke-width: 2; }
+.dg-link--alt    { stroke: var(--dg-accent-2); }
+.dg-link--ghost  { stroke: var(--dg-line); stroke-dasharray: 3 5; stroke-opacity: 0.7; }
+
+.dg-icon { fill: none; stroke: var(--dg-text-dim); stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; }
+.dg-icon--accent { stroke: var(--dg-accent-bright); }
+.dg-glyph { fill: none; stroke: var(--dg-text-dim); stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; }
+
+.dg-grid-line { stroke: var(--dg-grid); stroke-width: 1; }
+
+.dg[data-dg-ready] .dg-reveal {
+  opacity: 0;
+  transform: translateY(8px);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity var(--dg-dur-base) var(--dg-ease-out),
+  transform var(--dg-dur-base) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-reveal.is-on { opacity: 1; transform: none; }
+
+.dg[data-dg-ready] .dg-scale {
+  opacity: 0;
+  transform: scale(0.94);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity var(--dg-dur-base) var(--dg-ease-out),
+  transform var(--dg-dur-base) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-scale.is-on { opacity: 1; transform: none; }
+
+.dg[data-dg-ready] .dg-draw {
+  stroke-dasharray: var(--dg-len);
+  stroke-dashoffset: var(--dg-len);
+  transition: stroke-dashoffset var(--dg-dur-slow) var(--dg-ease-inout);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-draw.is-on { stroke-dashoffset: 0; }
+
+.dg[data-dg-ready] .dg-fillx {
+  transform: scaleX(0);
+  transform-box: fill-box;
+  transform-origin: left center;
+  transition: transform var(--dg-dur-slow) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-fillx.is-on { transform: scaleX(1); }
+
+.dg .dg-dimmable { transition: opacity var(--dg-dur-base) var(--dg-ease-out),
+  filter var(--dg-dur-base) var(--dg-ease-out); }
+.dg .dg-dimmable.is-dim { opacity: 0.30; filter: saturate(0.30); }
+
+.dg.is-instant .dg-reveal,
+.dg.is-instant .dg-scale,
+.dg.is-instant .dg-draw,
+.dg.is-instant .dg-fillx,
+.dg.is-instant .dg-dimmable { transition: none; }
+
+.dg-glow    { filter: drop-shadow(0 0 5px color-mix(in oklab, var(--dg-accent) 40%, transparent)); }
+.dg-glow--2 { filter: drop-shadow(0 0 5px color-mix(in oklab, var(--dg-accent-2) 40%, transparent)); }
+.dg--dark .dg-glow    { filter: drop-shadow(0 0 6px color-mix(in oklab, var(--dg-accent) 55%, transparent)); }
+.dg--dark .dg-glow--2 { filter: drop-shadow(0 0 6px color-mix(in oklab, var(--dg-accent-2) 55%, transparent)); }
+
+.dg-hit { fill: transparent; cursor: default; }
+.dg-hoverable { transition: opacity var(--dg-dur-fast) linear; }
+.dg-hoverable:focus-visible { outline: 2px solid var(--dg-accent-bright); outline-offset: 3px; border-radius: 4px; }
+.dg-tip { opacity: 0; pointer-events: none; transition: opacity var(--dg-dur-fast) linear; }
+.dg-hoverable:hover .dg-tip,
+.dg-hoverable:focus-visible .dg-tip { opacity: 1; }
+.dg-tip-bg { fill: var(--dg-surface-raised); stroke: var(--dg-border-strong); stroke-width: 1; }
+
+.dg-caption {
+  margin: 14px 2px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dg-text-dim);
+}
+.dg-caption b { color: var(--dg-text); font-weight: 600; }
+
+.dg-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 14px 2px 0; }
+.dg-legend-item { display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--dg-text-dim); }
+.dg-legend-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none;
+  background: var(--dg-line); }
+
+.dg-sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+.dg--sketch {
+  --dg-bg:              #FBFAF6;
+  --dg-surface:         #FFFEFA;
+  --dg-surface-raised:  #FFFFFF;
+  --dg-surface-sunken:  #F3F1EA;
+  --dg-graphite:        #3A3E47;
+  --dg-graphite-soft:   #767B86;
+  --dg-border:          rgba(58, 62, 71, 0.22);
+  --dg-border-strong:   rgba(58, 62, 71, 0.38);
+  --dg-text:            #23262C;
+  --dg-text-dim:        #565C67;
+  --dg-text-muted:      #6E747F;
+  --dg-line:            #9AA0AB;
+  --dg-line-strong:     #6E747F;
+  --dg-accent:          #1B5FBE;
+  --dg-accent-bright:   #17469A;
+  --dg-accent-soft:     rgba(27, 95, 190, 0.10);
+  --dg-accent-edge:     rgba(27, 95, 190, 0.42);
+  --dg-lift:            none;
+  --dg-font-hand: "DG Hand", "Bradley Hand", "Segoe Print", "Chalkboard SE", "Comic Sans MS",
+  ui-rounded, var(--dg-font);
+}
+
+.dg--sketch .dg-canvas { font-family: var(--dg-font-hand); }
+.dg-hand { font-family: var(--dg-font-hand); }
+
+.dg-pencil       { fill: none; stroke: var(--dg-graphite); stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; }
+.dg-pencil--thin { stroke-width: 1.1; stroke: var(--dg-graphite-soft); }
+.dg-pencil--bold { stroke-width: 2.6; }
+.dg-pencil--blue { stroke: var(--dg-accent); }
+.dg-pencil--dash { stroke-dasharray: 7 6; }
+.dg-paper        { fill: var(--dg-surface); }
+.dg-paper--tint  { fill: var(--dg-surface-sunken); }
+
+.dg-scene3d {
+  position: absolute;
+  inset: 0;
+  perspective: 125cqw;
+  perspective-origin: 50% 42%;
+}
+
+.dg-stack3d {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46.7cqw;
+  height: 31.7cqw;
+  transform-style: preserve-3d;
+  transform: translate(-50%, -50%)
+  rotateX(calc(58deg + var(--dg-tilt-x, 0deg)))
+  rotateZ(calc(-36deg + var(--dg-tilt-y, 0deg)))
+  scaleZ(var(--dg-explode, 1));
+  transition: transform 140ms linear;
+}
+
+.dg-layer3d {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+
+  transform: translateZ(calc(var(--dg-z, 0) * 0.0833cqw));
+}
+
+.dg[data-dg-ready] .dg-layer3d {
+  opacity: 0;
+  transform: translateZ(0);
+  transition: opacity var(--dg-dur-slow) var(--dg-ease-out),
+  transform var(--dg-dur-slow) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-layer3d.is-on {
+  opacity: 1;
+  transform: translateZ(calc(var(--dg-z, 0) * 0.0833cqw));
+}
+
+.dg-layer3d > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+.dg-layer3d.is-merged {
+  transform: translateZ(calc(var(--dg-z-merged, 0) * 0.0833cqw));
+}
+.dg[data-dg-ready] .dg-layer3d.is-on.is-merged {
+  opacity: 1;
+  transform: translateZ(calc(var(--dg-z-merged, 0) * 0.0833cqw));
+}
+.dg-layer3d .dg-merge-hide { transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+.dg-layer3d.is-merged .dg-merge-hide { opacity: 0; }
+.dg-layer3d .dg-merge-show { opacity: 0; transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+.dg-layer3d.is-merged .dg-merge-show { opacity: 1; }
+
+.dg-face {
+  position: absolute;
+  transform-style: preserve-3d;
+  transform: rotateZ(36deg) rotateX(-58deg);
+  transform-origin: 0 50%;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg-stack3d { transition: none; }
+}
+
+@media print {
+  .dg[data-dg-ready] .dg-layer3d { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+
+  .dg-flow {
+  fill: none;
+  stroke: var(--dg-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 5 11;
+  animation: dg-flow-move 1.1s linear infinite;
+  }
+  .dg-flow--alt  { stroke: var(--dg-accent-2); }
+  .dg-flow--slow { animation-duration: 2.2s; }
+  @keyframes dg-flow-move { to { stroke-dashoffset: -16; } }
+
+  .dg-packet {
+  fill: var(--dg-accent-bright);
+  offset-rotate: 0deg;
+  animation: dg-packet-move 2.4s linear infinite;
+  }
+  .dg-packet--alt { fill: var(--dg-accent-2); }
+  @keyframes dg-packet-move {
+  0%   { offset-distance: 0%;   opacity: 0; }
+  8%   { opacity: 1; }
+  92%  { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+  }
+
+  .dg-pulse {
+  fill: none;
+  stroke: var(--dg-accent);
+  stroke-width: 1.5;
+  animation: dg-pulse-ring 2.4s var(--dg-ease-out) infinite;
+  }
+  @keyframes dg-pulse-ring {
+  0%   { r: 6;  opacity: 0.55; }
+  70%  { opacity: 0; }
+  100% { r: 26; opacity: 0; }
+  }
+
+  .dg-belt {
+  animation: dg-belt-move 1.4s linear infinite;
+  }
+  @keyframes dg-belt-move { to { transform: translateX(-24px); } }
+
+  .dg-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dg-spin-rot 6s linear infinite;
+  }
+  .dg-spin--rev { animation-direction: reverse; }
+  @keyframes dg-spin-rot { to { transform: rotate(360deg); } }
+
+  .dg-breathe { animation: dg-breathe-op 2.8s var(--dg-ease-inout) infinite; }
+  @keyframes dg-breathe-op { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+
+  .dg.is-paused .dg-flow,
+  .dg.is-paused .dg-packet,
+  .dg.is-paused .dg-pulse,
+  .dg.is-paused .dg-belt,
+  .dg.is-paused .dg-spin,
+  .dg.is-paused .dg-breathe { animation-play-state: paused; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg[data-dg-ready] .dg-reveal,
+  .dg[data-dg-ready] .dg-scale,
+  .dg[data-dg-ready] .dg-draw,
+  .dg[data-dg-ready] .dg-fillx,
+  .dg .dg-dimmable { transition-duration: 1ms; transition-delay: 0ms; }
+  .dg-flow { fill: none; stroke: var(--dg-accent); stroke-width: 2; }
+  .dg-packet { fill: var(--dg-accent-bright); offset-distance: 60%; }
+  .dg-pulse { fill: none; stroke: var(--dg-accent); stroke-width: 1.5; r: 10; opacity: 0.4; }
+}
+
+@media print {
+  .dg[data-dg-ready] .dg-reveal,
+  .dg[data-dg-ready] .dg-scale { opacity: 1; transform: none; }
+  .dg[data-dg-ready] .dg-draw  { stroke-dashoffset: 0; }
+  .dg[data-dg-ready] .dg-fillx { transform: scaleX(1); }
+  .dg .dg-dimmable.is-dim { opacity: 1; filter: none; }
+  .dg-glow, .dg-glow--2 { filter: none; }
+}
+
+</style>
+
+<style>
+  .dg[data-dg-id="koala"] { --k-l1: #1D6FE0; --k-l2: #0E7490; --k-l3: #6D28D9; --k-l4: #BE185D; }
+  .dg[data-dg-id="koala"] .k-h1 { font-size: 22px; font-weight: 600; fill: var(--dg-text); }
+  .dg[data-dg-id="koala"] .k-c1 { fill: var(--k-l1); }
+  .dg[data-dg-id="koala"] .k-c2 { fill: var(--k-l2); }
+  .dg[data-dg-id="koala"] .k-c3 { fill: var(--k-l3); }
+  .dg[data-dg-id="koala"] .k-c4 { fill: var(--k-l4); }
+  .dg[data-dg-id="koala"] .k-ring { stroke-width: 2; }
+  .dg[data-dg-id="koala"] .k-ring3 { fill: rgba(109,40,217,.045); stroke: var(--k-l3); }
+  .dg[data-dg-id="koala"] .k-ring2 { fill: rgba(14,116,144,.06); stroke: var(--k-l2); stroke-dasharray: 7 4; }
+  .dg[data-dg-id="koala"] .k-ring1 { fill: rgba(29,111,224,.08); stroke: var(--k-l1); }
+  .dg[data-dg-id="koala"] .k-door { fill: var(--dg-surface); stroke: var(--k-l2); stroke-width: 1.5; }
+  .dg[data-dg-id="koala"] .k-band4 { fill: var(--k-l4); }
+  .dg[data-dg-id="koala"] .k-key { stroke: var(--k-l3); }
+  .dg[data-dg-id="koala"] .k-deny { stroke: var(--dg-danger); }
+  .dg[data-dg-id="koala"] .k-x { fill: none; stroke: var(--dg-danger); stroke-width: 2; stroke-linecap: round; }
+  .dg[data-dg-id="koala"] .k-never { fill: rgba(192,51,31,.05); stroke: rgba(192,51,31,.35); stroke-width: 1; }
+  .dg[data-dg-id="koala"] .k-tag { fill: var(--dg-surface); stroke: var(--k-l2); stroke-width: 1.5; }
+  .dg[data-dg-id="koala"] .k-p2 { animation-delay: 1.1s; }
+  .dg[data-dg-id="koala"] .k-only8 { opacity: 0; }
+  .dg[data-dg-id="koala"][data-dg-state="step-8"] .k-only8 { opacity: 1; }
+
+  .dg[data-dg-id="koala"] .k-say { opacity: 0; transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+  .dg[data-dg-id="koala"][data-dg-state="step-1"] .k-say-1,
+  .dg[data-dg-id="koala"][data-dg-state="step-2"] .k-say-2,
+  .dg[data-dg-id="koala"][data-dg-state="step-3"] .k-say-3,
+  .dg[data-dg-id="koala"][data-dg-state="step-4"] .k-say-4,
+  .dg[data-dg-id="koala"][data-dg-state="step-5"] .k-say-5,
+  .dg[data-dg-id="koala"][data-dg-state="step-6"] .k-say-6,
+  .dg[data-dg-id="koala"][data-dg-state="step-7"] .k-say-7,
+  .dg[data-dg-id="koala"][data-dg-state="step-8"] .k-say-8,
+  .dg[data-dg-id="koala"][data-dg-state="settled"] .k-say-9,
+  .dg[data-dg-id="koala"]:not([data-dg-ready]) .k-say-9 { opacity: 1; }
+
+  .dg[data-dg-id="koala"][data-dg-ready] .dg-reveal:not(.is-on),
+  .dg[data-dg-id="koala"][data-dg-ready] .dg-scale:not(.is-on) { opacity: 0; }
+  .dg[data-dg-id="koala"][data-dg-ready] .dg-dimmable.is-dim.is-on { opacity: .3; }
+</style>
+
+<svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden"><defs>
+<symbol id="dgi-key-round" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /> <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></g></symbol>
+</defs></svg>
+<svg class="dg-canvas" viewBox="0 0 1200 675" xmlns="http://www.w3.org/2000/svg"
+     preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">
+
+  <defs>
+    <marker id="dgTick-k" viewBox="0 0 8 8" refX="6.5" refY="4"
+            markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M1,1 L6.5,4 L1,7" fill="none" stroke="context-stroke" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <text class="dg-t-eyebrow" x="40" y="40">Koala · security model</text>
+  <text class="k-h1" x="40" y="68">How Koala starts and confines an AI agent</text>
+
+    <g text-anchor="end">
+    <g class="k-say k-say-1"><text class="dg-t-eyebrow" x="1160" y="40">Step 1 of 8 · you ask for a VM</text>
+      <text class="dg-t-label" x="1160" y="64">koala start: the manager checks the spec and grants, and reads granted secrets.</text></g>
+    <g class="k-say k-say-2"><text class="dg-t-eyebrow k-c4" x="1160" y="40">Step 2 of 8 · Layer 4 · network policy first</text>
+      <text class="dg-t-label" x="1160" y="64">koala-net starts with the compiled policy, before any VM exists.</text></g>
+    <g class="k-say k-say-3"><text class="dg-t-eyebrow k-c3" x="1160" y="40">Step 3 of 8 · Layer 3 · Seatbelt sandbox</text>
+      <text class="dg-t-label" x="1160" y="64">The manager clones the disks and starts the worker under a per-run profile.</text></g>
+    <g class="k-say k-say-4"><text class="dg-t-eyebrow k-c2" x="1160" y="40">Step 4 of 8 · Layer 2 · Apple Virtualization</text>
+      <text class="dg-t-label" x="1160" y="64">The worker boots the VM. Each virtual device ends at a host-side check.</text></g>
+    <g class="k-say k-say-5"><text class="dg-t-eyebrow k-c1" x="1160" y="40">Step 5 of 8 · Layer 1 · Linux boots</text>
+      <text class="dg-t-label" x="1160" y="64">Only the worker opens vsock to the guest agent, which can only answer.</text></g>
+    <g class="k-say k-say-6"><text class="dg-t-eyebrow k-c3" x="1160" y="40">Step 6 of 8 · secrets delivered</text>
+      <text class="dg-t-label" x="1160" y="64">A granted secret lands in a root-only in-memory file, never on disk.</text></g>
+    <g class="k-say k-say-7"><text class="dg-t-eyebrow k-c1" x="1160" y="40">Step 7 of 8 · the agent starts</text>
+      <text class="dg-t-label" x="1160" y="64">Its traffic leaves only through koala-net: the internet yes, your Mac no.</text></g>
+    <g class="k-say k-say-8"><text class="dg-t-eyebrow k-c4" x="1160" y="40">Step 8 of 8 · or the broker</text>
+      <text class="dg-t-label" x="1160" y="64">The key stays on your Mac. The broker adds it to allowed calls.</text></g>
+    <g class="k-say k-say-9"><text class="dg-t-eyebrow" x="1160" y="40">Four layers · every exit checked on the host</text>
+      <text class="dg-t-label" x="1160" y="64">Each layer is built as if the one inside it had already failed.</text></g>
+  </g>
+
+    <g class="dg-reveal dg-dimmable" data-dg-step="1" data-dg-focus="1">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="1" style="--dg-delay:150ms"
+          d="M210,124 H246" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link k-key dg-draw" data-dg-step="1" style="--dg-delay:400ms"
+          d="M640,124 H444" marker-end="url(#dgTick-k)"/>
+    <text class="dg-t-sub" x="452" y="116">granted secrets, at VM start</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1">
+    <rect class="dg-panel" x="40" y="92" width="170" height="64" rx="10"/>
+    <text class="dg-t-label" x="56" y="114">koala CLI</text>
+    <text class="dg-t-sub" x="56" y="132">Private Unix socket</text>
+    <text class="dg-t-sub" x="56" y="148">mode 0600, UID checked</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1" style="--dg-delay:120ms">
+    <rect class="dg-panel" x="250" y="92" width="190" height="64" rx="10"/>
+    <text class="dg-t-label" x="266" y="114">koala-manager</text>
+    <text class="dg-t-sub" x="266" y="132">Owns state and grants</text>
+    <text class="dg-t-sub" x="266" y="148">never runs guest code</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="640" y="92" width="240" height="64" rx="10"/>
+    <use href="#dgi-key-round" x="850" y="100" width="20" height="20" style="color:var(--k-l3)"/>
+    <text class="dg-t-label" x="656" y="114">Login Keychain</text>
+    <text class="dg-t-sub" x="656" y="132">Secrets: read by the manager</text>
+    <text class="dg-t-sub" x="656" y="148">Broker keys: broker only</text>
+  </g>
+
+    <g class="dg-reveal" data-dg-step="2">
+    <text class="dg-t-eyebrow k-c4" x="640" y="256">Layer 4 · checks on the host</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="2" data-dg-focus="2">
+    <rect class="dg-panel dg-panel--raised" x="640" y="395" width="240" height="50" rx="10"/>
+    <rect class="k-band4" x="640" y="395" width="4" height="50" rx="2"/>
+    <text class="dg-t-label" x="656" y="416">koala-net · App Sandbox</text>
+    <text class="dg-t-sub" x="656" y="434">Checks every final address</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="2" data-dg-focus="2" style="--dg-delay:200ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="2" style="--dg-delay:200ms"
+          d="M880,412 H936" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link k-deny dg-draw" data-dg-step="2" style="--dg-delay:300ms"
+          d="M880,430 H900 Q910,430 910,440 V489 Q910,499 918,499"/>
+    <path class="k-x" d="M924,494 L934,504 M934,494 L924,504"/>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="2" data-dg-focus="2" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="940" y="388" width="220" height="56" rx="10"/>
+    <text class="dg-t-eyebrow dg-t-ok" x="956" y="406">Allowed</text>
+    <text class="dg-t-label" x="956" y="428">Internet · public addresses</text>
+    <rect class="dg-panel" x="940" y="462" width="220" height="74" rx="10"/>
+    <text class="dg-t-eyebrow dg-t-bad" x="956" y="480">Blocked by default</text>
+    <text class="dg-t-label" x="956" y="500">Your Mac &amp; local network</text>
+    <text class="dg-t-sub" x="956" y="520">localhost, LAN, VPN, metadata</text>
+  </g>
+
+    <g class="dg-reveal dg-dimmable" data-dg-step="3" data-dg-focus="3">
+    <rect class="k-ring k-ring3" x="40" y="196" width="560" height="448" rx="14"/>
+    <text class="dg-t-eyebrow k-c3" x="58" y="216">Layer 3 · Seatbelt sandbox · the worker</text>
+    <text class="dg-t-sub" x="58" y="234">Per-run profile: only this VM's files · no network</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="3" data-dg-focus="3" style="--dg-delay:200ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="3" style="--dg-delay:200ms"
+          d="M400,156 V192" marker-end="url(#dgTick-k)"/>
+    <text class="dg-t-sub" x="410" y="186">starts the worker, sandboxed</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="3" data-dg-focus="3" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="640" y="455" width="240" height="50" rx="10"/>
+    <rect class="k-band4" x="640" y="455" width="4" height="50" rx="2"/>
+    <text class="dg-t-label" x="656" y="476">Its own disks</text>
+    <text class="dg-t-sub" x="656" y="494">A fresh clone for this run</text>
+    <rect class="dg-panel" x="640" y="515" width="240" height="50" rx="10"/>
+    <rect class="k-band4" x="640" y="515" width="4" height="50" rx="2"/>
+    <text class="dg-t-label" x="656" y="536">Granted folders only</text>
+    <text class="dg-t-sub" x="656" y="554">Nothing else is shared</text>
+  </g>
+
+    <g class="dg-reveal dg-dimmable" data-dg-step="4" data-dg-focus="4">
+    <rect class="k-ring k-ring2" x="58" y="250" width="524" height="376" rx="12"/>
+    <text class="dg-t-eyebrow k-c2" x="76" y="270">Layer 2 · Apple Virtualization</text>
+    <text class="dg-t-sub" x="76" y="288">Hardware-isolated · only virtual devices</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="4" data-dg-focus="4" style="--dg-delay:200ms">
+    <rect class="k-door" x="470" y="404" width="90" height="32" rx="7"/>
+    <text class="dg-t-mono" x="480" y="425">virtio-net</text>
+    <rect class="k-door" x="470" y="464" width="90" height="32" rx="7"/>
+    <text class="dg-t-mono" x="480" y="485">virtio-blk</text>
+    <rect class="k-door" x="470" y="524" width="90" height="32" rx="7"/>
+    <text class="dg-t-mono" x="480" y="545">virtio-fs</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="4" data-dg-focus="4" style="--dg-delay:400ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:400ms"
+          d="M560,420 H636" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:500ms"
+          d="M560,480 H636" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:600ms"
+          d="M560,540 H636" marker-end="url(#dgTick-k)"/>
+  </g>
+
+    <g class="dg-scale dg-dimmable" data-dg-step="5" data-dg-focus="5">
+    <rect class="k-ring k-ring1" x="76" y="304" width="488" height="304" rx="12"/>
+    <text class="dg-t-eyebrow k-c1" x="94" y="324">Layer 1 · Linux VM, untrusted</text>
+    <text class="dg-t-sub" x="94" y="342">Root here is not root on your Mac</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="5" data-dg-focus="5" style="--dg-delay:250ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="5" style="--dg-delay:250ms"
+          d="M400,200 V352" marker-end="url(#dgTick-k)"/>
+    <rect class="k-tag" x="410" y="256" width="46" height="22" rx="6"/>
+    <text class="dg-t-mono k-c2" x="415" y="272">vsock</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="5" data-dg-focus="5" style="--dg-delay:500ms">
+    <rect class="dg-panel" x="94" y="356" width="346" height="44" rx="10"/>
+    <text class="dg-t-label" x="110" y="376">Guest agent</text>
+    <text class="dg-t-sub" x="110" y="392">Runs commands for the host · can only answer</text>
+  </g>
+
+    <g class="dg-reveal dg-dimmable" data-dg-step="6" data-dg-focus="6">
+    <path class="dg-link k-key dg-draw" data-dg-step="6" style="--dg-delay:400ms"
+          d="M150,400 V410" marker-end="url(#dgTick-k)"/>
+    <g class="dg-reveal" data-dg-step="6">
+      <circle class="dg-packet" r="4" cx="0" cy="0"
+              style="fill:var(--k-l3);offset-path:path('M640,124 H400 V400')"/>
+    </g>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="6" data-dg-focus="6" style="--dg-delay:500ms">
+    <rect class="dg-panel" x="94" y="414" width="190" height="46" rx="10" stroke="var(--k-l3)"/>
+    <text class="dg-t-mono" x="110" y="434">/run/secrets/NAME</text>
+    <text class="dg-t-sub" x="110" y="451">In memory · root-only</text>
+  </g>
+
+    <g class="dg-reveal dg-dimmable" data-dg-step="7" data-dg-focus="7">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="7"
+          d="M380,400 V472" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link k-key dg-draw" data-dg-step="7" style="--dg-delay:100ms"
+          d="M150,460 V472" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-draw" data-dg-step="7" style="--dg-delay:300ms"
+          d="M400,520 C433,520 433,420 462,420" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-draw" data-dg-step="7" style="--dg-delay:370ms"
+          d="M400,520 C433,520 433,480 462,480" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-draw" data-dg-step="7" style="--dg-delay:440ms"
+          d="M400,520 C433,520 433,540 462,540" marker-end="url(#dgTick-k)"/>
+    <g class="dg-reveal" data-dg-step="7" style="--dg-delay:600ms">
+      <path class="dg-flow" d="M564,420 H630"/>
+      <path class="dg-flow" d="M884,412 H930"/>
+    </g>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="7" data-dg-focus="7" style="--dg-delay:150ms">
+    <rect class="dg-panel dg-panel--raised" x="94" y="476" width="306" height="116" rx="10"
+          stroke="var(--k-l1)"/>
+    <text class="dg-t-eyebrow" x="110" y="498">Workload</text>
+    <text class="dg-t-label" x="110" y="520">AI agent</text>
+    <text class="dg-t-sub" x="110" y="540">OpenClaw · Hermes · your code</text>
+    <text class="dg-t-mono" x="110" y="560">NAME.broker.koala.internal</text>
+    <text class="dg-t-sub" x="110" y="578">a broker address, not a real key</text>
+  </g>
+
+    <g class="dg-reveal dg-dimmable" data-dg-step="8" data-dg-focus="8">
+    <path class="dg-link k-key dg-draw" data-dg-step="8"
+          d="M860,156 V266" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="8" style="--dg-delay:200ms"
+          d="M700,395 V334" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="8" style="--dg-delay:350ms"
+          d="M880,300 H936" marker-end="url(#dgTick-k)"/>
+    <g class="k-only8">
+      <rect class="dg-panel dg-panel--raised" x="640" y="395" width="240" height="50" rx="10"/>
+      <rect class="k-band4" x="640" y="395" width="4" height="50" rx="2"/>
+      <text class="dg-t-label" x="656" y="416">koala-net · relays the request</text>
+      <text class="dg-t-sub" x="656" y="434">on a private per-VM channel</text>
+    </g>
+    <g class="dg-reveal" data-dg-step="8" style="--dg-delay:600ms">
+      <circle class="dg-packet" r="4" cx="0" cy="0"
+              style="offset-path:path('M400,520 C433,520 433,420 466,420 H700 V300 H936')"/>
+      <circle class="dg-packet k-p2" r="4" cx="0" cy="0"
+              style="offset-path:path('M400,520 C433,520 433,420 466,420 H700 V300 H936')"/>
+    </g>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="8" data-dg-focus="8" style="--dg-delay:120ms">
+    <rect class="dg-panel dg-panel--raised" x="640" y="270" width="240" height="60" rx="10"/>
+    <rect class="k-band4" x="640" y="270" width="4" height="60" rx="2"/>
+    <text class="dg-t-label" x="656" y="294">koala-broker · App Sandbox</text>
+    <text class="dg-t-sub" x="656" y="314">Checks your policy, adds the key</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="8" data-dg-focus="8" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="940" y="270" width="220" height="60" rx="10"/>
+    <text class="dg-t-label" x="956" y="294">Provider API</text>
+    <text class="dg-t-sub" x="956" y="314">Gets the key, the VM doesn't</text>
+  </g>
+
+    <g class="dg-reveal" data-dg-step="9">
+    <rect class="k-never" x="940" y="556" width="220" height="88" rx="10"/>
+    <text class="dg-t-eyebrow dg-t-bad" x="956" y="576">The guest can't</text>
+    <text class="dg-t-sub" x="956" y="596">reach the manager's socket</text>
+    <text class="dg-t-sub" x="956" y="614">name a host path or command</text>
+    <text class="dg-t-sub" x="956" y="632">or read a broker key</text>
+  </g>
+</svg>
+
+<p class="dg-caption">
+  <b>Koala builds the cage before the agent exists.</b> The network policy is live before any VM;
+  the worker starts under a Seatbelt profile that allows only this VM's files (3); it boots the VM
+  with Apple's Virtualization framework (2); Linux boots inside, and only the worker opens vsock to
+  it (1). Every way out ends at a check on the host (4). A key reaches the VM only if you grant it,
+  and with the broker it never does. A compromised agent can still use what you granted, within
+  your limits, but it can't take the key.
+</p>
+
+<ol class="dg-sr">
+  <li>The CLI asks the manager over a private socket; the manager checks the spec and grants and reads granted secrets from the Keychain.</li>
+  <li>koala-net starts with the compiled network policy before any VM exists: internet allowed, the Mac and local network blocked unless granted.</li>
+  <li>The manager clones the VM's disks and starts the worker under a per-run Seatbelt profile with no network.</li>
+  <li>The worker boots the VM with Apple's Virtualization framework; each virtual device ends at a host-side check.</li>
+  <li>Linux boots; only the worker opens vsock to the guest agent, which can only answer.</li>
+  <li>Granted secrets land in a root-only in-memory file.</li>
+  <li>The agent starts; its traffic leaves only through koala-net.</li>
+  <li>With the broker the key stays on the Mac: koala-broker checks the policy, adds the key and calls the provider.</li>
+  <li>The guest can't reach the manager's socket, name a host path or command, or read a broker key.</li>
+</ol>
+
+<script data-dg-core>
+(function () {
+  'use strict';
+
+  var cores = document.querySelectorAll('style[data-dg-core]');
+  for (var i = 1; i < cores.length; i++) { cores[i].remove(); }
+
+  if (window.__dg) { window.__dg.scan(); return; }
+
+  var REDUCE = window.matchMedia
+  ? window.matchMedia('(prefers-reduced-motion: reduce)')
+  : { matches: false, addEventListener: function () {} };
+
+  var registry = new Map();
+
+  function seedFrom(str) {
+  var h = 2166136261;
+  for (var i = 0; i < str.length; i++) {
+  h ^= str.charCodeAt(i);
+  h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+  }
+
+  function prng(seed) {
+  var a = seed >>> 0;
+  return function () {
+  a = (a + 0x6D2B79F5) | 0;
+  var t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  }
+
+  function easeOutExpo(t) { return t === 1 ? 1 : 1 - Math.pow(2, -10 * t); }
+
+  function num(el, attr, dflt) {
+  var v = parseFloat(el.getAttribute(attr));
+  return isNaN(v) ? dflt : v;
+  }
+
+  function group(nodes, attr) {
+  var max = 0;
+  nodes.forEach(function (el) {
+  var n = parseInt(el.getAttribute(attr), 10);
+  if (!isNaN(n) && n > max) max = n;
+  });
+  return max;
+  }
+
+  function Diagram(root) {
+  var self = this;
+  this.root = root;
+  this.id = root.getAttribute('data-dg-id') ||
+  ('dg-' + Math.random().toString(36).slice(2, 8));
+  root.setAttribute('data-dg-id', this.id);
+
+  this.rand = prng(seedFrom(this.id));
+  this.mode = root.getAttribute('data-dg-mode') === 'manual' ? 'manual' : 'auto';
+  this.stepDelay = num(root, 'data-dg-delay', 900);
+  this.settleHold = num(root, 'data-dg-settle-hold', 900);
+  this.cur = 0;
+  this.armed = true;
+  this.visible = false;
+  this.timers = [];
+  this.handlers = {};
+
+  this.stepEls  = Array.prototype.slice.call(root.querySelectorAll('[data-dg-step]'));
+  this.focusEls = Array.prototype.slice.call(root.querySelectorAll('[data-dg-focus]'));
+  this.counters = Array.prototype.slice.call(root.querySelectorAll('[data-dg-count]'));
+  this.steps = Math.max(1, group(this.stepEls, 'data-dg-step'));
+
+  this.mergeEls = Array.prototype.slice.call(root.querySelectorAll('[data-dg-merge-at]'));
+  this.scrub = root.hasAttribute('data-dg-scrub');
+
+  this.namespace();
+  this.measure();
+  this.parallax();
+
+  root.setAttribute('data-dg-ready', '');
+  root.classList.add('is-instant');
+  this.goTo(0, true);
+
+  if (this.scrub) this.bindScrub();
+
+  requestAnimationFrame(function () {
+  requestAnimationFrame(function () { root.classList.remove('is-instant'); });
+  });
+
+  root.addEventListener('dg:play', function () { self.play(); });
+
+  if (this.mode === 'manual' && !root.hasAttribute('data-dg-noclick')) {
+  root.addEventListener('click', function () {
+  if (self.cur >= self.steps) self.reset(); else self.next();
+  });
+  }
+
+  if (root.hasAttribute('data-dg-keys')) {
+  document.addEventListener('keydown', function (e) {
+  if (!self.visible) return;
+  if (e.key === 'ArrowRight' || e.key === ' ') { self.next(); e.preventDefault(); }
+  else if (e.key === 'ArrowLeft') { self.prev(); e.preventDefault(); }
+  });
+  }
+
+  if ('IntersectionObserver' in window) {
+  this.io = new IntersectionObserver(function (entries) {
+  entries.forEach(function (en) {
+  self.visible = en.isIntersecting;
+  root.classList.toggle('is-paused', !en.isIntersecting);
+  if (self.scrub) return;
+  if (en.isIntersecting) {
+  if (self.armed) { self.armed = false; self.play(); }
+  } else {
+
+  self.armed = true;
+  self.reset();
+  }
+  });
+  }, { threshold: 0.35 });
+  this.io.observe(root);
+  } else {
+  this.visible = true;
+  this.play();
+  }
+
+  var slide = root.closest && root.closest('.slide, section, [data-slide]');
+  if (slide && 'MutationObserver' in window) {
+  var wasActive = isActive(slide);
+  this.mo = new MutationObserver(function () {
+  var now = isActive(slide);
+  if (now && !wasActive) { self.armed = false; self.play(); }
+  if (!now && wasActive) { self.armed = true; self.reset(); }
+  wasActive = now;
+  });
+  this.mo.observe(slide, { attributes: true, attributeFilter: ['class', 'aria-hidden', 'hidden'] });
+  }
+
+  REDUCE.addEventListener && REDUCE.addEventListener('change', function () {
+  if (REDUCE.matches) self.finish();
+  });
+  }
+
+  function isActive(el) {
+  return el.classList.contains('active') ||
+  el.classList.contains('current') ||
+  el.classList.contains('present') ||
+  el.classList.contains('is-active');
+  }
+
+  var RE_ESC = /[.*+?^${}()|[\]\\]/g;
+
+  Diagram.prototype.namespace = function () {
+  var self = this, root = this.root;
+  var sel = 'defs [id], symbol[id], marker[id], pattern[id], mask[id], ' +
+  'filter[id], clipPath[id], linearGradient[id], radialGradient[id]';
+  var defs = root.querySelectorAll(sel);
+  if (!defs.length) return;
+
+  var map = Object.create(null), keys = [];
+  Array.prototype.forEach.call(defs, function (el) {
+  if (!el.id || el.id.indexOf('--' + self.id) > -1) return;
+  var next = el.id + '--' + self.id;
+  map[el.id] = next;
+  keys.push(el.id);
+  el.id = next;
+  });
+  if (!keys.length) return;
+
+  var re = new RegExp(
+  'url\\(\\s*[\'"]?#(' +
+  keys.map(function (k) { return k.replace(RE_ESC, '\\$&'); }).join('|') +
+  ')[\'"]?\\s*\\)', 'g');
+
+  var nodes = root.querySelectorAll('*');
+  Array.prototype.forEach.call(nodes, function (el) {
+  for (var i = 0; i < el.attributes.length; i++) {
+  var a = el.attributes[i];
+  if (a.value.indexOf('url(') > -1) {
+  var v = a.value.replace(re, function (_m, g) { return 'url(#' + map[g] + ')'; });
+  if (v !== a.value) a.value = v;
+  } else if ((a.name === 'href' || a.name === 'xlink:href') &&
+  a.value.charAt(0) === '#' && map[a.value.slice(1)]) {
+  a.value = '#' + map[a.value.slice(1)];
+  }
+  }
+  });
+  };
+
+  Diagram.prototype.measure = function () {
+  var paths = this.root.querySelectorAll('.dg-draw');
+  for (var i = 0; i < paths.length; i++) {
+  var p = paths[i];
+  if (typeof p.getTotalLength !== 'function') continue;
+  var len = 0;
+  try { len = p.getTotalLength(); } catch (e) { len = 0; }
+  if (len > 0) p.style.setProperty('--dg-len', Math.ceil(len + 1));
+  }
+  };
+
+  Diagram.prototype.parallax = function () {
+  var self = this, root = this.root;
+  var raw = root.getAttribute('data-dg-parallax');
+  if (raw === null || REDUCE.matches) return;
+
+  var modes = raw.split(/\s+/);
+  var wantMouse  = modes.indexOf('mouse')  > -1 || raw.trim() === '';
+  var wantScroll = modes.indexOf('scroll') > -1 || raw.trim() === '';
+  var maxTilt = num(root, 'data-dg-tilt', 7);
+
+  var tgtX = 0, tgtY = 0, tgtE = 1;
+  var curX = 0, curY = 0, curE = 1;
+  var running = false, pointer = false;
+
+  function tick() {
+  curX += (tgtX - curX) * 0.12;
+  curY += (tgtY - curY) * 0.12;
+  curE += (tgtE - curE) * 0.12;
+  root.style.setProperty('--dg-tilt-x', curX.toFixed(2) + 'deg');
+  root.style.setProperty('--dg-tilt-y', curY.toFixed(2) + 'deg');
+  root.style.setProperty('--dg-explode', curE.toFixed(3));
+  if (Math.abs(tgtX - curX) + Math.abs(tgtY - curY) + Math.abs(tgtE - curE) > 0.002) {
+  requestAnimationFrame(tick);
+  } else {
+  running = false;
+  }
+  }
+  function kick() { if (!running) { running = true; requestAnimationFrame(tick); } }
+
+  if (wantMouse) {
+  root.addEventListener('pointermove', function (e) {
+  if (e.pointerType === 'touch') return;
+  var r = root.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  pointer = true;
+  tgtX = -((e.clientY - r.top) / r.height - 0.5) * 2 * maxTilt;
+  tgtY =  ((e.clientX - r.left) / r.width  - 0.5) * 2 * maxTilt;
+  kick();
+  });
+  root.addEventListener('pointerleave', function () {
+  pointer = false; tgtX = 0; tgtY = 0; kick();
+  });
+  }
+
+  if (wantScroll) {
+  var onScroll = function () {
+  var r = root.getBoundingClientRect();
+  var vh = window.innerHeight || 800;
+  if (r.bottom < 0 || r.top > vh) return;
+
+  var p = 1 - Math.min(1, Math.abs((r.top + r.height / 2) - vh / 2) / (vh / 2 + r.height / 2));
+  tgtE = 0.80 + p * 0.28;
+  if (!pointer) {
+
+  tgtX = (p - 0.5) * maxTilt * 0.5;
+  }
+  kick();
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll, { passive: true });
+  this.on('step', onScroll);
+  onScroll();
+  }
+
+  self.repark = kick;
+  };
+
+  Diagram.prototype.bindScrub = function () {
+  var self = this, root = this.root;
+  var track = root.closest && root.closest('[data-dg-track]');
+  if (!track || REDUCE.matches) {
+
+  this.scrub = false;
+  return;
+  }
+
+  var HYST = 0.08;
+  var ticking = false;
+
+  function progress() {
+  var r = track.getBoundingClientRect();
+  var vh = window.innerHeight || 800;
+  var runway = r.height - vh;
+  if (runway <= 0) return 1;
+  return Math.max(0, Math.min(1, -r.top / runway));
+  }
+
+  function apply() {
+  ticking = false;
+  var p = progress();
+  root.style.setProperty('--dg-scrub', p.toFixed(4));
+
+  var exact = 1 + p * (self.steps - 1);
+  var target = Math.round(exact);
+
+  if (target !== self.cur && Math.abs(exact - self.cur) > 0.5 + HYST) {
+  self.goTo(target);
+  }
+  }
+
+  function onScroll() {
+  if (!ticking) { ticking = true; requestAnimationFrame(apply); }
+  }
+
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll, { passive: true });
+  apply();
+  };
+
+  Diagram.prototype.clearTimers = function () {
+  this.timers.forEach(clearTimeout);
+  this.timers = [];
+  };
+
+  Diagram.prototype.goTo = function (n, instant) {
+  var self = this;
+  n = Math.max(0, Math.min(this.steps, n));
+  this.cur = n;
+
+  this.stepEls.forEach(function (el) {
+  var s = parseInt(el.getAttribute('data-dg-step'), 10) || 1;
+  el.classList.toggle('is-on', s <= n);
+  });
+
+  this.mergeEls.forEach(function (el) {
+  var m = parseInt(el.getAttribute('data-dg-merge-at'), 10) || 1;
+  el.classList.toggle('is-merged', m <= n);
+  });
+
+  var settled = n >= this.steps;
+  var hasFocus = this.focusEls.some(function (el) {
+  return (parseInt(el.getAttribute('data-dg-focus'), 10) || 0) === n;
+  });
+  var dim = hasFocus && !(settled && (instant || REDUCE.matches));
+  this.focusEls.forEach(function (el) {
+  var f = parseInt(el.getAttribute('data-dg-focus'), 10) || 0;
+  el.classList.toggle('is-dim', dim && f !== n);
+  });
+  if (settled && dim) {
+  this.timers.push(setTimeout(function () {
+  self.focusEls.forEach(function (el) { el.classList.remove('is-dim'); });
+  self.emit('released', n);
+  }, this.settleHold));
+  }
+
+  this.counters.forEach(function (c) {
+  var s = parseInt(c.getAttribute('data-dg-step'), 10) || 1;
+  if (s <= n) self.count(c, instant); else self.uncount(c);
+  });
+
+  this.root.setAttribute('data-dg-state',
+  n === 0 ? 'idle' : (n >= this.steps ? 'settled' : 'step-' + n));
+  this.emit('step', n);
+  return this;
+  };
+
+  Diagram.prototype.play = function () {
+  var self = this;
+  this.clearTimers();
+  if (REDUCE.matches) return this.finish();
+  this.goTo(0);
+
+  requestAnimationFrame(function () {
+  for (var s = 1; s <= self.steps; s++) {
+  if (self.mode === 'manual' && s > 1) break;
+  (function (step) {
+  self.timers.push(setTimeout(function () { self.goTo(step); },
+  (step - 1) * self.stepDelay + 60));
+  })(s);
+  }
+  });
+  return this;
+  };
+
+  Diagram.prototype.next   = function () { this.clearTimers(); return this.goTo(this.cur + 1); };
+  Diagram.prototype.prev   = function () { this.clearTimers(); return this.goTo(this.cur - 1); };
+  Diagram.prototype.reset  = function () { this.clearTimers(); return this.goTo(0); };
+
+  Diagram.prototype.finish = function () {
+  var self = this;
+  this.clearTimers();
+  this.root.classList.add('is-instant');
+  this.goTo(this.steps, true);
+  requestAnimationFrame(function () {
+  requestAnimationFrame(function () { self.root.classList.remove('is-instant'); });
+  });
+  return this;
+  };
+
+  Diagram.prototype.count = function (el, instant) {
+  if (el.__dgCounting || el.__dgDone) return;
+  var target   = parseFloat(el.getAttribute('data-dg-count')) || 0;
+  var decimals = parseInt(el.getAttribute('data-dg-decimals'), 10) || 0;
+  var prefix   = el.getAttribute('data-dg-prefix') || '';
+  var suffix   = el.getAttribute('data-dg-suffix') || '';
+  var dur      = num(el, 'data-dg-count-dur', 1100);
+
+  function render(v) {
+  el.textContent = prefix +
+  v.toLocaleString('en-US', { minimumFractionDigits: decimals,
+  maximumFractionDigits: decimals }) + suffix;
+  }
+
+  if (instant || REDUCE.matches || dur <= 0) {
+  render(target); el.__dgDone = true; return;
+  }
+
+  el.__dgCounting = true;
+  var t0 = null;
+  function frame(ts) {
+  if (t0 === null) t0 = ts;
+  var p = Math.min(1, (ts - t0) / dur);
+  render(target * easeOutExpo(p));
+  if (p < 1) { requestAnimationFrame(frame); }
+  else { el.__dgCounting = false; el.__dgDone = true; }
+  }
+  requestAnimationFrame(frame);
+  };
+
+  Diagram.prototype.uncount = function (el) {
+  el.__dgDone = false;
+  el.__dgCounting = false;
+  var decimals = parseInt(el.getAttribute('data-dg-decimals'), 10) || 0;
+  var prefix   = el.getAttribute('data-dg-prefix') || '';
+  var suffix   = el.getAttribute('data-dg-suffix') || '';
+  el.textContent = prefix + (0).toFixed(decimals) + suffix;
+  };
+
+  Diagram.prototype.on = function (evt, fn) {
+  (this.handlers[evt] = this.handlers[evt] || []).push(fn);
+  return this;
+  };
+  Diagram.prototype.emit = function (evt, payload) {
+  (this.handlers[evt] || []).forEach(function (fn) { fn(payload); });
+  this.root.dispatchEvent(new CustomEvent('dg:' + evt, { detail: payload }));
+  };
+  Object.defineProperty(Diagram.prototype, 'current', {
+  get: function () { return this.cur; }
+  });
+
+  function scan() {
+  var roots = document.querySelectorAll('.dg[data-dg-id]:not([data-dg-ready])');
+  for (var i = 0; i < roots.length; i++) {
+  var d = new Diagram(roots[i]);
+  registry.set(d.id, d);
+  }
+  }
+
+  window.__dg = {
+  scan: scan,
+  get: function (id) { return registry.get(id); },
+  all: function () { return Array.prototype.slice.call(registry.values()); }
+  };
+
+  if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', scan);
+  } else {
+  scan();
+  }
+})();
+
+</script>
+</div>
+<!-- ============ EMBEDDABLE FRAGMENT END ============ -->
+
+</body>
+</html>

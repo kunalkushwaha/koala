@@ -1,0 +1,786 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg class="dg dg--stack" data-dg-id="koala" viewBox="0 0 1200 675" width="1200" height="675" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="koala-title">
+<title id="koala-title">How Koala starts and confines an AI agent</title>
+<style><![CDATA[
+/* ==========================================================================
+   dg-core.css — animated-diagrams core stylesheet
+   Charcoal + blue. Inline this into every generated diagram inside a
+   style element carrying the data-dg-core attribute. Duplicate copies
+   are removed at runtime by dg-core.js.
+   Rules:
+     - every class is `dg-` prefixed (namespace against the host deck)
+     - no !important, no :root, no bare element selectors, no body rules
+     - all infinite animation lives inside prefers-reduced-motion:no-preference
+   ========================================================================== */
+
+.dg {
+  /* ---- surfaces — light page, charcoal ink (default) ---- */
+  --dg-bg:              #FFFFFF;
+  --dg-surface:         #FFFFFF;
+  --dg-surface-raised:  #FFFFFF;
+  --dg-surface-sunken:  #F5F7FA;
+  --dg-border:          rgba(16, 22, 33, 0.13);
+  --dg-border-strong:   rgba(16, 22, 33, 0.26);
+  --dg-grid:            rgba(16, 22, 33, 0.055);
+  --dg-inset:           rgba(16, 22, 33, 0.04);
+  --dg-lift:            drop-shadow(0 1px 2px rgba(16, 22, 33, 0.07));
+
+  /* ---- text — charcoal, all >= 4.5:1 on --dg-surface ---- */
+  --dg-text:            #171B22;
+  --dg-text-dim:        #4E5766;
+  --dg-text-muted:      #68707E;
+
+  /* ---- accents: blue primary, max two hues per diagram ---- */
+  --dg-accent:          #1D6FE0;   /* 4.8:1 on white */
+  --dg-accent-bright:   #1557C0;   /* stronger, for accent text  6.7:1 */
+  --dg-accent-2:        #0E7490;   /* 5.4:1 */
+  --dg-accent-soft:     rgba(29, 111, 224, 0.09);
+  --dg-accent-edge:     rgba(29, 111, 224, 0.40);
+
+  /* ---- semantic (use sparingly, never as decoration) ---- */
+  --dg-success:         #087443;   /* 5.9:1 */
+  --dg-warn:            #A15C07;   /* 5.1:1 */
+  --dg-danger:          #C0331F;   /* 5.6:1 */
+
+  /* ---- lines ---- */
+  --dg-line:            #AEB6C2;   /* inactive connector */
+  --dg-line-strong:     #7A8494;
+
+  /* ---- motion ---- */
+  --dg-dur-fast:        180ms;
+  --dg-dur-base:        320ms;
+  --dg-dur-slow:        600ms;
+  --dg-stagger:          70ms;
+  --dg-ease-out:        cubic-bezier(0.22, 1, 0.36, 1);
+  --dg-ease-inout:      cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* ---- type ---- */
+  --dg-font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+             Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --dg-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  display: block;
+  position: relative;
+  width: 100%;
+  font-family: var(--dg-font);
+  color: var(--dg-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Dark variant — opt in with <div class="dg dg--dark">. Same geometry, same
+   motion, inverted surfaces. Use when the host slide is already dark. */
+.dg--dark {
+  --dg-bg:              #0B0D10;
+  --dg-surface:         #14171C;
+  --dg-surface-raised:  #1C2027;
+  --dg-surface-sunken:  #101317;
+  --dg-border:          rgba(255, 255, 255, 0.10);
+  --dg-border-strong:   rgba(255, 255, 255, 0.20);
+  --dg-grid:            rgba(255, 255, 255, 0.045);
+  --dg-inset:           rgba(255, 255, 255, 0.06);
+  --dg-lift:            none;
+
+  --dg-text:            #E9ECF1;
+  --dg-text-dim:        #99A2B0;
+  --dg-text-muted:      #7B8493;
+
+  --dg-accent:          #3B82F6;
+  --dg-accent-bright:   #60A5FA;
+  --dg-accent-2:        #22D3EE;
+  --dg-accent-soft:     rgba(59, 130, 246, 0.14);
+  --dg-accent-edge:     rgba(59, 130, 246, 0.45);
+
+  --dg-success:         #34D399;
+  --dg-warn:            #FBBF24;
+  --dg-danger:          #F87171;
+
+  --dg-line:            #454E5C;
+  --dg-line-strong:     #6B7383;
+}
+
+/* A deck can also just override --dg-accent on .dg to its own brand hue. */
+
+.dg-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  font-family: var(--dg-font);
+}
+
+/* ------------------------------------------------------------------ text */
+
+.dg-t-label   { font-size: 14px; font-weight: 500; fill: var(--dg-text); }
+.dg-t-sub     { font-size: 12px; font-weight: 400; fill: var(--dg-text-dim); }
+.dg-t-eyebrow { font-size: 10px; font-weight: 600; fill: var(--dg-text-muted);
+                letter-spacing: 0.09em; text-transform: uppercase; }
+.dg-t-num     { font-size: 26px; font-weight: 600; fill: var(--dg-text);
+                font-variant-numeric: tabular-nums; }
+.dg-t-mono    { font-family: var(--dg-font-mono); font-size: 12px;
+                fill: var(--dg-text-dim); font-variant-numeric: tabular-nums; }
+.dg-t-title   { font-size: 17px; font-weight: 600; fill: var(--dg-text); }
+.dg-t-accent  { fill: var(--dg-accent-bright); }
+
+/* --------------------------------------------------------------- surfaces */
+
+.dg-panel {
+  fill: var(--dg-surface);
+  stroke: var(--dg-border);
+  stroke-width: 1;
+  filter: var(--dg-lift);
+}
+.dg-panel--raised { fill: var(--dg-surface-raised); stroke: var(--dg-border-strong); }
+.dg-panel--sunken { fill: var(--dg-surface-sunken); filter: none; }
+.dg-panel--group  { fill: var(--dg-surface-sunken); stroke: var(--dg-border); filter: none; }
+
+/* 1px top edge line — a highlight on dark, a hairline shade on light */
+.dg-inset { stroke: var(--dg-inset); stroke-width: 1; fill: none; }
+
+.dg-node .dg-panel { transition: fill var(--dg-dur-fast) linear,
+                                 stroke var(--dg-dur-fast) linear; }
+.dg-node.is-active .dg-panel {
+  fill: var(--dg-surface-raised);
+  stroke: var(--dg-accent-edge);
+}
+
+.dg-chip {
+  fill: var(--dg-accent-soft);
+  stroke: var(--dg-accent-edge);
+  stroke-width: 1;
+}
+.dg-chip--ok {
+  fill:   color-mix(in oklab, var(--dg-success) 11%, transparent);
+  stroke: color-mix(in oklab, var(--dg-success) 42%, transparent);
+}
+.dg-chip--warn {
+  fill:   color-mix(in oklab, var(--dg-warn) 13%, transparent);
+  stroke: color-mix(in oklab, var(--dg-warn) 42%, transparent);
+}
+.dg-chip--bad {
+  fill:   color-mix(in oklab, var(--dg-danger) 11%, transparent);
+  stroke: color-mix(in oklab, var(--dg-danger) 42%, transparent);
+}
+.dg-t-ok   { fill: var(--dg-success); }
+.dg-t-warn { fill: var(--dg-warn); }
+.dg-t-bad  { fill: var(--dg-danger); }
+
+/* ------------------------------------------------------------- connectors */
+
+.dg-link {
+  fill: none;
+  stroke: var(--dg-line);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dg-link--active { stroke: var(--dg-accent); stroke-width: 2; }
+.dg-link--alt    { stroke: var(--dg-accent-2); }
+.dg-link--ghost  { stroke: var(--dg-line); stroke-dasharray: 3 5; stroke-opacity: 0.7; }
+
+.dg-icon { fill: none; stroke: var(--dg-text-dim); stroke-width: 1.5;
+           stroke-linecap: round; stroke-linejoin: round; }
+.dg-icon--accent { stroke: var(--dg-accent-bright); }
+.dg-glyph { fill: none; stroke: var(--dg-text-dim); stroke-width: 1.5;
+            stroke-linecap: round; stroke-linejoin: round; }
+
+/* backdrop grid */
+.dg-grid-line { stroke: var(--dg-grid); stroke-width: 1; }
+
+/* ------------------------------------------------- reveal / build machinery
+   Default (no JS yet): fully visible. JS sets [data-dg-ready] and takes over,
+   so the diagram is readable even if the script never runs.               */
+
+.dg[data-dg-ready] .dg-reveal {
+  opacity: 0;
+  transform: translateY(8px);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity var(--dg-dur-base) var(--dg-ease-out),
+              transform var(--dg-dur-base) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-reveal.is-on { opacity: 1; transform: none; }
+
+.dg[data-dg-ready] .dg-scale {
+  opacity: 0;
+  transform: scale(0.94);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity var(--dg-dur-base) var(--dg-ease-out),
+              transform var(--dg-dur-base) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-scale.is-on { opacity: 1; transform: none; }
+
+/* stroke draw-in — JS measures getTotalLength() into --dg-len */
+.dg[data-dg-ready] .dg-draw {
+  stroke-dasharray: var(--dg-len);
+  stroke-dashoffset: var(--dg-len);
+  transition: stroke-dashoffset var(--dg-dur-slow) var(--dg-ease-inout);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-draw.is-on { stroke-dashoffset: 0; }
+
+/* horizontal fill (bars, progress rails) */
+.dg[data-dg-ready] .dg-fillx {
+  transform: scaleX(0);
+  transform-box: fill-box;
+  transform-origin: left center;
+  transition: transform var(--dg-dur-slow) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-fillx.is-on { transform: scaleX(1); }
+
+/* focus / dim for narrated build steps */
+.dg .dg-dimmable { transition: opacity var(--dg-dur-base) var(--dg-ease-out),
+                               filter var(--dg-dur-base) var(--dg-ease-out); }
+.dg .dg-dimmable.is-dim { opacity: 0.30; filter: saturate(0.30); }
+
+/* instant jump — used by finish(), print and reduced motion */
+.dg.is-instant .dg-reveal,
+.dg.is-instant .dg-scale,
+.dg.is-instant .dg-draw,
+.dg.is-instant .dg-fillx,
+.dg.is-instant .dg-dimmable { transition: none; }
+
+/* --------------------------------------------------------------- emphasis */
+
+.dg-glow    { filter: drop-shadow(0 0 5px color-mix(in oklab, var(--dg-accent) 40%, transparent)); }
+.dg-glow--2 { filter: drop-shadow(0 0 5px color-mix(in oklab, var(--dg-accent-2) 40%, transparent)); }
+.dg--dark .dg-glow    { filter: drop-shadow(0 0 6px color-mix(in oklab, var(--dg-accent) 55%, transparent)); }
+.dg--dark .dg-glow--2 { filter: drop-shadow(0 0 6px color-mix(in oklab, var(--dg-accent-2) 55%, transparent)); }
+
+/* -------------------------------------------------------------- hover/kbd
+   Strictly additive. Nothing essential may live behind hover.            */
+
+.dg-hit { fill: transparent; cursor: default; }
+.dg-hoverable { transition: opacity var(--dg-dur-fast) linear; }
+.dg-hoverable:focus-visible { outline: 2px solid var(--dg-accent-bright); outline-offset: 3px; border-radius: 4px; }
+.dg-tip { opacity: 0; pointer-events: none; transition: opacity var(--dg-dur-fast) linear; }
+.dg-hoverable:hover .dg-tip,
+.dg-hoverable:focus-visible .dg-tip { opacity: 1; }
+.dg-tip-bg { fill: var(--dg-surface-raised); stroke: var(--dg-border-strong); stroke-width: 1; }
+
+/* --------------------------------------------------------------- captions */
+
+.dg-caption {
+  margin: 14px 2px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dg-text-dim);
+}
+.dg-caption b { color: var(--dg-text); font-weight: 600; }
+
+.dg-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 14px 2px 0; }
+.dg-legend-item { display: flex; align-items: center; gap: 8px;
+                  font-size: 12px; color: var(--dg-text-dim); }
+.dg-legend-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none;
+                    background: var(--dg-line); }
+
+.dg-sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ============================================================= sketch mode
+   Pencil-on-paper variant. Opt in with <div class="dg dg--sketch">.
+   Pairs with the rough filter and hatch pattern defined per diagram.      */
+
+.dg--sketch {
+  --dg-bg:              #FBFAF6;   /* paper */
+  --dg-surface:         #FFFEFA;
+  --dg-surface-raised:  #FFFFFF;
+  --dg-surface-sunken:  #F3F1EA;
+  --dg-graphite:        #3A3E47;   /* the pencil */
+  --dg-graphite-soft:   #767B86;
+  --dg-border:          rgba(58, 62, 71, 0.22);
+  --dg-border-strong:   rgba(58, 62, 71, 0.38);
+  --dg-text:            #23262C;
+  --dg-text-dim:        #565C67;
+  --dg-text-muted:      #6E747F;
+  --dg-line:            #9AA0AB;
+  --dg-line-strong:     #6E747F;
+  --dg-accent:          #1B5FBE;
+  --dg-accent-bright:   #17469A;
+  --dg-accent-soft:     rgba(27, 95, 190, 0.10);
+  --dg-accent-edge:     rgba(27, 95, 190, 0.42);
+  --dg-lift:            none;
+  --dg-font-hand: "DG Hand", "Bradley Hand", "Segoe Print", "Chalkboard SE", "Comic Sans MS",
+                  ui-rounded, var(--dg-font);
+}
+
+.dg--sketch .dg-canvas { font-family: var(--dg-font-hand); }
+.dg-hand { font-family: var(--dg-font-hand); }
+
+/* graphite strokes — always paired with filter="url(#dgRough-…)" in the markup,
+   because a CSS url() reference cannot be namespaced per instance */
+.dg-pencil       { fill: none; stroke: var(--dg-graphite); stroke-width: 1.7;
+                   stroke-linecap: round; stroke-linejoin: round; }
+.dg-pencil--thin { stroke-width: 1.1; stroke: var(--dg-graphite-soft); }
+.dg-pencil--bold { stroke-width: 2.6; }
+.dg-pencil--blue { stroke: var(--dg-accent); }
+.dg-pencil--dash { stroke-dasharray: 7 6; }
+.dg-paper        { fill: var(--dg-surface); }
+.dg-paper--tint  { fill: var(--dg-surface-sunken); }
+
+/* ================================================================= 3D mode
+   A stack of flat planes in real CSS 3D. Tilt and spread are driven from
+   dg-core.js as --dg-tilt-x / --dg-tilt-y / --dg-explode.                 */
+
+.dg-scene3d {
+  position: absolute;
+  inset: 0;
+  perspective: 125cqw;
+  perspective-origin: 50% 42%;
+}
+
+.dg-stack3d {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46.7cqw;
+  height: 31.7cqw;
+  transform-style: preserve-3d;
+  transform: translate(-50%, -50%)
+             rotateX(calc(58deg + var(--dg-tilt-x, 0deg)))
+             rotateZ(calc(-36deg + var(--dg-tilt-y, 0deg)))
+             scaleZ(var(--dg-explode, 1));
+  transition: transform 140ms linear;
+}
+
+.dg-layer3d {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  /* --dg-z is in canvas px; 0.0833cqw == 1px on the 1200-wide design canvas */
+  transform: translateZ(calc(var(--dg-z, 0) * 0.0833cqw));
+}
+
+.dg[data-dg-ready] .dg-layer3d {
+  opacity: 0;
+  transform: translateZ(0);
+  transition: opacity var(--dg-dur-slow) var(--dg-ease-out),
+              transform var(--dg-dur-slow) var(--dg-ease-out);
+  transition-delay: var(--dg-delay, 0ms);
+}
+.dg[data-dg-ready] .dg-layer3d.is-on {
+  opacity: 1;
+  transform: translateZ(calc(var(--dg-z, 0) * 0.0833cqw));
+}
+
+.dg-layer3d > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+/* Merging layers — the inverse of the explode. A layer carrying
+   data-dg-merge-at="n" folds down onto the base plane (translateZ→0) once the
+   build passes step n. --dg-z-merged overrides the landing height so several
+   layers can stack into a thin deck instead of one infinitely flat plane.
+   Ancillary bits inside the layer marked .dg-merge-hide fade as it lands. */
+.dg-layer3d.is-merged {
+  transform: translateZ(calc(var(--dg-z-merged, 0) * 0.0833cqw));
+}
+.dg[data-dg-ready] .dg-layer3d.is-on.is-merged {
+  opacity: 1;
+  transform: translateZ(calc(var(--dg-z-merged, 0) * 0.0833cqw));
+}
+.dg-layer3d .dg-merge-hide { transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+.dg-layer3d.is-merged .dg-merge-hide { opacity: 0; }
+.dg-layer3d .dg-merge-show { opacity: 0; transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+.dg-layer3d.is-merged .dg-merge-show { opacity: 1; }
+
+/* a label that stays legible by undoing the stack's rotation */
+.dg-face {
+  position: absolute;
+  transform-style: preserve-3d;
+  transform: rotateZ(36deg) rotateX(-58deg);
+  transform-origin: 0 50%;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg-stack3d { transition: none; }
+}
+
+@media print {
+  .dg[data-dg-ready] .dg-layer3d { opacity: 1; }
+}
+
+/* ================================================================ ambient
+   Every infinite animation is gated behind no-preference. Nothing to undo
+   later, so no !important is ever needed.                               */
+
+@media (prefers-reduced-motion: no-preference) {
+
+  /* traffic dashes riding an already-drawn connector */
+  .dg-flow {
+    fill: none;
+    stroke: var(--dg-accent);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-dasharray: 5 11;
+    animation: dg-flow-move 1.1s linear infinite;
+  }
+  .dg-flow--alt  { stroke: var(--dg-accent-2); }
+  .dg-flow--slow { animation-duration: 2.2s; }
+  @keyframes dg-flow-move { to { stroke-dashoffset: -16; } }
+
+  /* discrete packet riding an offset-path (set per element inline) */
+  .dg-packet {
+    fill: var(--dg-accent-bright);
+    offset-rotate: 0deg;
+    animation: dg-packet-move 2.4s linear infinite;
+  }
+  .dg-packet--alt { fill: var(--dg-accent-2); }
+  @keyframes dg-packet-move {
+    0%   { offset-distance: 0%;   opacity: 0; }
+    8%   { opacity: 1; }
+    92%  { opacity: 1; }
+    100% { offset-distance: 100%; opacity: 0; }
+  }
+
+  /* health-check / event heartbeat */
+  .dg-pulse {
+    fill: none;
+    stroke: var(--dg-accent);
+    stroke-width: 1.5;
+    animation: dg-pulse-ring 2.4s var(--dg-ease-out) infinite;
+  }
+  @keyframes dg-pulse-ring {
+    0%   { r: 6;  opacity: 0.55; }
+    70%  { opacity: 0; }
+    100% { r: 26; opacity: 0; }
+  }
+
+  /* conveyor / stream surface */
+  .dg-belt {
+    animation: dg-belt-move 1.4s linear infinite;
+  }
+  @keyframes dg-belt-move { to { transform: translateX(-24px); } }
+
+  /* rotating mechanism */
+  .dg-spin {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: dg-spin-rot 6s linear infinite;
+  }
+  .dg-spin--rev { animation-direction: reverse; }
+  @keyframes dg-spin-rot { to { transform: rotate(360deg); } }
+
+  /* soft breathing emphasis for the current subject */
+  .dg-breathe { animation: dg-breathe-op 2.8s var(--dg-ease-inout) infinite; }
+  @keyframes dg-breathe-op { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+
+  /* off-screen: stop burning frames */
+  .dg.is-paused .dg-flow,
+  .dg.is-paused .dg-packet,
+  .dg.is-paused .dg-pulse,
+  .dg.is-paused .dg-belt,
+  .dg.is-paused .dg-spin,
+  .dg.is-paused .dg-breathe { animation-play-state: paused; }
+}
+
+/* Reduced motion: ambient never existed; entrances collapse to nothing. */
+@media (prefers-reduced-motion: reduce) {
+  .dg[data-dg-ready] .dg-reveal,
+  .dg[data-dg-ready] .dg-scale,
+  .dg[data-dg-ready] .dg-draw,
+  .dg[data-dg-ready] .dg-fillx,
+  .dg .dg-dimmable { transition-duration: 1ms; transition-delay: 0ms; }
+  .dg-flow { fill: none; stroke: var(--dg-accent); stroke-width: 2; }
+  .dg-packet { fill: var(--dg-accent-bright); offset-distance: 60%; }
+  .dg-pulse { fill: none; stroke: var(--dg-accent); stroke-width: 1.5; r: 10; opacity: 0.4; }
+}
+
+/* Print / PDF export: settled, flat, no glow. */
+@media print {
+  .dg[data-dg-ready] .dg-reveal,
+  .dg[data-dg-ready] .dg-scale { opacity: 1; transform: none; }
+  .dg[data-dg-ready] .dg-draw  { stroke-dashoffset: 0; }
+  .dg[data-dg-ready] .dg-fillx { transform: scaleX(1); }
+  .dg .dg-dimmable.is-dim { opacity: 1; filter: none; }
+  .dg-glow, .dg-glow--2 { filter: none; }
+}
+
+
+  .dg[data-dg-id="koala"] { --k-l1: #1D6FE0; --k-l2: #0E7490; --k-l3: #6D28D9; --k-l4: #BE185D; }
+  .dg[data-dg-id="koala"] .k-h1 { font-size: 22px; font-weight: 600; fill: var(--dg-text); }
+  .dg[data-dg-id="koala"] .k-c1 { fill: var(--k-l1); }
+  .dg[data-dg-id="koala"] .k-c2 { fill: var(--k-l2); }
+  .dg[data-dg-id="koala"] .k-c3 { fill: var(--k-l3); }
+  .dg[data-dg-id="koala"] .k-c4 { fill: var(--k-l4); }
+  .dg[data-dg-id="koala"] .k-ring { stroke-width: 2; }
+  .dg[data-dg-id="koala"] .k-ring3 { fill: rgba(109,40,217,.045); stroke: var(--k-l3); }
+  .dg[data-dg-id="koala"] .k-ring2 { fill: rgba(14,116,144,.06); stroke: var(--k-l2); stroke-dasharray: 7 4; }
+  .dg[data-dg-id="koala"] .k-ring1 { fill: rgba(29,111,224,.08); stroke: var(--k-l1); }
+  .dg[data-dg-id="koala"] .k-door { fill: var(--dg-surface); stroke: var(--k-l2); stroke-width: 1.5; }
+  .dg[data-dg-id="koala"] .k-band4 { fill: var(--k-l4); }
+  .dg[data-dg-id="koala"] .k-key { stroke: var(--k-l3); }
+  .dg[data-dg-id="koala"] .k-deny { stroke: var(--dg-danger); }
+  .dg[data-dg-id="koala"] .k-x { fill: none; stroke: var(--dg-danger); stroke-width: 2; stroke-linecap: round; }
+  .dg[data-dg-id="koala"] .k-never { fill: rgba(192,51,31,.05); stroke: rgba(192,51,31,.35); stroke-width: 1; }
+  .dg[data-dg-id="koala"] .k-tag { fill: var(--dg-surface); stroke: var(--k-l2); stroke-width: 1.5; }
+  .dg[data-dg-id="koala"] .k-p2 { animation-delay: 1.1s; }
+  .dg[data-dg-id="koala"] .k-only8 { opacity: 0; }
+  .dg[data-dg-id="koala"][data-dg-state="step-8"] .k-only8 { opacity: 1; }
+
+  .dg[data-dg-id="koala"] .k-say { opacity: 0; transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+  .dg[data-dg-id="koala"][data-dg-state="step-1"] .k-say-1,
+  .dg[data-dg-id="koala"][data-dg-state="step-2"] .k-say-2,
+  .dg[data-dg-id="koala"][data-dg-state="step-3"] .k-say-3,
+  .dg[data-dg-id="koala"][data-dg-state="step-4"] .k-say-4,
+  .dg[data-dg-id="koala"][data-dg-state="step-5"] .k-say-5,
+  .dg[data-dg-id="koala"][data-dg-state="step-6"] .k-say-6,
+  .dg[data-dg-id="koala"][data-dg-state="step-7"] .k-say-7,
+  .dg[data-dg-id="koala"][data-dg-state="step-8"] .k-say-8,
+  .dg[data-dg-id="koala"][data-dg-state="settled"] .k-say-9,
+  .dg[data-dg-id="koala"]:not([data-dg-ready]) .k-say-9 { opacity: 1; }
+
+  .dg[data-dg-id="koala"][data-dg-ready] .dg-reveal:not(.is-on),
+  .dg[data-dg-id="koala"][data-dg-ready] .dg-scale:not(.is-on) { opacity: 0; }
+  .dg[data-dg-id="koala"][data-dg-ready] .dg-dimmable.is-dim.is-on { opacity: .3; }
+]]></style>
+
+  <defs>
+    <symbol id="dgi-key-round" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /> <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></g></symbol>
+    <marker id="dgTick-k" viewBox="0 0 8 8" refX="6.5" refY="4"
+            markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M1,1 L6.5,4 L1,7" fill="none" stroke="context-stroke" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <text class="dg-t-eyebrow" x="40" y="40">Koala · security model</text>
+  <text class="k-h1" x="40" y="68">How Koala starts and confines an AI agent</text>
+
+  <!-- narration -->
+  <g text-anchor="end">
+    <g class="k-say k-say-1"><text class="dg-t-eyebrow" x="1160" y="40">Step 1 of 8 · you ask for a VM</text>
+      <text class="dg-t-label" x="1160" y="64">koala start: the manager checks the spec and grants, and reads granted secrets.</text></g>
+    <g class="k-say k-say-2"><text class="dg-t-eyebrow k-c4" x="1160" y="40">Step 2 of 8 · Layer 4 · network policy first</text>
+      <text class="dg-t-label" x="1160" y="64">koala-net starts with the compiled policy, before any VM exists.</text></g>
+    <g class="k-say k-say-3"><text class="dg-t-eyebrow k-c3" x="1160" y="40">Step 3 of 8 · Layer 3 · Seatbelt sandbox</text>
+      <text class="dg-t-label" x="1160" y="64">The manager clones the disks and starts the worker under a per-run profile.</text></g>
+    <g class="k-say k-say-4"><text class="dg-t-eyebrow k-c2" x="1160" y="40">Step 4 of 8 · Layer 2 · Apple Virtualization</text>
+      <text class="dg-t-label" x="1160" y="64">The worker boots the VM. Each virtual device ends at a host-side check.</text></g>
+    <g class="k-say k-say-5"><text class="dg-t-eyebrow k-c1" x="1160" y="40">Step 5 of 8 · Layer 1 · Linux boots</text>
+      <text class="dg-t-label" x="1160" y="64">Only the worker opens vsock to the guest agent, which can only answer.</text></g>
+    <g class="k-say k-say-6"><text class="dg-t-eyebrow k-c3" x="1160" y="40">Step 6 of 8 · secrets delivered</text>
+      <text class="dg-t-label" x="1160" y="64">A granted secret lands in a root-only in-memory file, never on disk.</text></g>
+    <g class="k-say k-say-7"><text class="dg-t-eyebrow k-c1" x="1160" y="40">Step 7 of 8 · the agent starts</text>
+      <text class="dg-t-label" x="1160" y="64">Its traffic leaves only through koala-net: the internet yes, your Mac no.</text></g>
+    <g class="k-say k-say-8"><text class="dg-t-eyebrow k-c4" x="1160" y="40">Step 8 of 8 · or the broker</text>
+      <text class="dg-t-label" x="1160" y="64">The key stays on your Mac. The broker adds it to allowed calls.</text></g>
+    <g class="k-say k-say-9"><text class="dg-t-eyebrow" x="1160" y="40">Four layers · every exit checked on the host</text>
+      <text class="dg-t-label" x="1160" y="64">Each layer is built as if the one inside it had already failed.</text></g>
+  </g>
+
+  <!-- step 1: you ask for a VM -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="1" data-dg-focus="1">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="1" style="--dg-delay:150ms"
+          d="M210,124 H246" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link k-key dg-draw" data-dg-step="1" style="--dg-delay:400ms"
+          d="M640,124 H444" marker-end="url(#dgTick-k)"/>
+    <text class="dg-t-sub" x="452" y="116">granted secrets, at VM start</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1">
+    <rect class="dg-panel" x="40" y="92" width="170" height="64" rx="10"/>
+    <text class="dg-t-label" x="56" y="114">koala CLI</text>
+    <text class="dg-t-sub" x="56" y="132">Private Unix socket</text>
+    <text class="dg-t-sub" x="56" y="148">mode 0600, UID checked</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1" style="--dg-delay:120ms">
+    <rect class="dg-panel" x="250" y="92" width="190" height="64" rx="10"/>
+    <text class="dg-t-label" x="266" y="114">koala-manager</text>
+    <text class="dg-t-sub" x="266" y="132">Owns state and grants</text>
+    <text class="dg-t-sub" x="266" y="148">never runs guest code</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="640" y="92" width="240" height="64" rx="10"/>
+    <use href="#dgi-key-round" x="850" y="100" width="20" height="20" style="color:var(--k-l3)"/>
+    <text class="dg-t-label" x="656" y="114">Login Keychain</text>
+    <text class="dg-t-sub" x="656" y="132">Secrets: read by the manager</text>
+    <text class="dg-t-sub" x="656" y="148">Broker keys: broker only</text>
+  </g>
+
+  <!-- step 2: network policy first -->
+  <g class="dg-reveal" data-dg-step="2">
+    <text class="dg-t-eyebrow k-c4" x="640" y="256">Layer 4 · checks on the host</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="2" data-dg-focus="2">
+    <rect class="dg-panel dg-panel--raised" x="640" y="395" width="240" height="50" rx="10"/>
+    <rect class="k-band4" x="640" y="395" width="4" height="50" rx="2"/>
+    <text class="dg-t-label" x="656" y="416">koala-net · App Sandbox</text>
+    <text class="dg-t-sub" x="656" y="434">Checks every final address</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="2" data-dg-focus="2" style="--dg-delay:200ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="2" style="--dg-delay:200ms"
+          d="M880,412 H936" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link k-deny dg-draw" data-dg-step="2" style="--dg-delay:300ms"
+          d="M880,430 H900 Q910,430 910,440 V489 Q910,499 918,499"/>
+    <path class="k-x" d="M924,494 L934,504 M934,494 L924,504"/>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="2" data-dg-focus="2" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="940" y="388" width="220" height="56" rx="10"/>
+    <text class="dg-t-eyebrow dg-t-ok" x="956" y="406">Allowed</text>
+    <text class="dg-t-label" x="956" y="428">Internet · public addresses</text>
+    <rect class="dg-panel" x="940" y="462" width="220" height="74" rx="10"/>
+    <text class="dg-t-eyebrow dg-t-bad" x="956" y="480">Blocked by default</text>
+    <text class="dg-t-label" x="956" y="500">Your Mac &amp; local network</text>
+    <text class="dg-t-sub" x="956" y="520">localhost, LAN, VPN, metadata</text>
+  </g>
+
+  <!-- step 3: Seatbelt, disks, the worker -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="3" data-dg-focus="3">
+    <rect class="k-ring k-ring3" x="40" y="196" width="560" height="448" rx="14"/>
+    <text class="dg-t-eyebrow k-c3" x="58" y="216">Layer 3 · Seatbelt sandbox · the worker</text>
+    <text class="dg-t-sub" x="58" y="234">Per-run profile: only this VM's files · no network</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="3" data-dg-focus="3" style="--dg-delay:200ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="3" style="--dg-delay:200ms"
+          d="M400,156 V192" marker-end="url(#dgTick-k)"/>
+    <text class="dg-t-sub" x="410" y="186">starts the worker, sandboxed</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="3" data-dg-focus="3" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="640" y="455" width="240" height="50" rx="10"/>
+    <rect class="k-band4" x="640" y="455" width="4" height="50" rx="2"/>
+    <text class="dg-t-label" x="656" y="476">Its own disks</text>
+    <text class="dg-t-sub" x="656" y="494">A fresh clone for this run</text>
+    <rect class="dg-panel" x="640" y="515" width="240" height="50" rx="10"/>
+    <rect class="k-band4" x="640" y="515" width="4" height="50" rx="2"/>
+    <text class="dg-t-label" x="656" y="536">Granted folders only</text>
+    <text class="dg-t-sub" x="656" y="554">Nothing else is shared</text>
+  </g>
+
+  <!-- step 4: Apple Virtualization and its devices -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="4" data-dg-focus="4">
+    <rect class="k-ring k-ring2" x="58" y="250" width="524" height="376" rx="12"/>
+    <text class="dg-t-eyebrow k-c2" x="76" y="270">Layer 2 · Apple Virtualization</text>
+    <text class="dg-t-sub" x="76" y="288">Hardware-isolated · only virtual devices</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="4" data-dg-focus="4" style="--dg-delay:200ms">
+    <rect class="k-door" x="470" y="404" width="90" height="32" rx="7"/>
+    <text class="dg-t-mono" x="480" y="425">virtio-net</text>
+    <rect class="k-door" x="470" y="464" width="90" height="32" rx="7"/>
+    <text class="dg-t-mono" x="480" y="485">virtio-blk</text>
+    <rect class="k-door" x="470" y="524" width="90" height="32" rx="7"/>
+    <text class="dg-t-mono" x="480" y="545">virtio-fs</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="4" data-dg-focus="4" style="--dg-delay:400ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:400ms"
+          d="M560,420 H636" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:500ms"
+          d="M560,480 H636" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:600ms"
+          d="M560,540 H636" marker-end="url(#dgTick-k)"/>
+  </g>
+
+  <!-- step 5: Linux boots, vsock -->
+  <g class="dg-scale dg-dimmable" data-dg-step="5" data-dg-focus="5">
+    <rect class="k-ring k-ring1" x="76" y="304" width="488" height="304" rx="12"/>
+    <text class="dg-t-eyebrow k-c1" x="94" y="324">Layer 1 · Linux VM, untrusted</text>
+    <text class="dg-t-sub" x="94" y="342">Root here is not root on your Mac</text>
+  </g>
+
+  <g class="dg-reveal dg-dimmable" data-dg-step="5" data-dg-focus="5" style="--dg-delay:250ms">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="5" style="--dg-delay:250ms"
+          d="M400,200 V352" marker-end="url(#dgTick-k)"/>
+    <rect class="k-tag" x="410" y="256" width="46" height="22" rx="6"/>
+    <text class="dg-t-mono k-c2" x="415" y="272">vsock</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="5" data-dg-focus="5" style="--dg-delay:500ms">
+    <rect class="dg-panel" x="94" y="356" width="346" height="44" rx="10"/>
+    <text class="dg-t-label" x="110" y="376">Guest agent</text>
+    <text class="dg-t-sub" x="110" y="392">Runs commands for the host · can only answer</text>
+  </g>
+
+  <!-- step 6: secrets delivered -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="6" data-dg-focus="6">
+    <path class="dg-link k-key dg-draw" data-dg-step="6" style="--dg-delay:400ms"
+          d="M150,400 V410" marker-end="url(#dgTick-k)"/>
+    <g class="dg-reveal" data-dg-step="6">
+    </g>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="6" data-dg-focus="6" style="--dg-delay:500ms">
+    <rect class="dg-panel" x="94" y="414" width="190" height="46" rx="10" stroke="var(--k-l3)"/>
+    <text class="dg-t-mono" x="110" y="434">/run/secrets/NAME</text>
+    <text class="dg-t-sub" x="110" y="451">In memory · root-only</text>
+  </g>
+
+  <!-- step 7: the agent starts -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="7" data-dg-focus="7">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="7"
+          d="M380,400 V472" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link k-key dg-draw" data-dg-step="7" style="--dg-delay:100ms"
+          d="M150,460 V472" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-draw" data-dg-step="7" style="--dg-delay:300ms"
+          d="M400,520 C433,520 433,420 462,420" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-draw" data-dg-step="7" style="--dg-delay:370ms"
+          d="M400,520 C433,520 433,480 462,480" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-draw" data-dg-step="7" style="--dg-delay:440ms"
+          d="M400,520 C433,520 433,540 462,540" marker-end="url(#dgTick-k)"/>
+    <g class="dg-reveal" data-dg-step="7" style="--dg-delay:600ms">
+    </g>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="7" data-dg-focus="7" style="--dg-delay:150ms">
+    <rect class="dg-panel dg-panel--raised" x="94" y="476" width="306" height="116" rx="10"
+          stroke="var(--k-l1)"/>
+    <text class="dg-t-eyebrow" x="110" y="498">Workload</text>
+    <text class="dg-t-label" x="110" y="520">AI agent</text>
+    <text class="dg-t-sub" x="110" y="540">OpenClaw · Hermes · your code</text>
+    <text class="dg-t-mono" x="110" y="560">NAME.broker.koala.internal</text>
+    <text class="dg-t-sub" x="110" y="578">a broker address, not a real key</text>
+  </g>
+
+  <!-- step 8: the broker -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="8" data-dg-focus="8">
+    <path class="dg-link k-key dg-draw" data-dg-step="8"
+          d="M860,156 V266" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="8" style="--dg-delay:200ms"
+          d="M700,395 V334" marker-end="url(#dgTick-k)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="8" style="--dg-delay:350ms"
+          d="M880,300 H936" marker-end="url(#dgTick-k)"/>
+    <g class="k-only8">
+      <rect class="dg-panel dg-panel--raised" x="640" y="395" width="240" height="50" rx="10"/>
+      <rect class="k-band4" x="640" y="395" width="4" height="50" rx="2"/>
+      <text class="dg-t-label" x="656" y="416">koala-net · relays the request</text>
+      <text class="dg-t-sub" x="656" y="434">on a private per-VM channel</text>
+    </g>
+    <g class="dg-reveal" data-dg-step="8" style="--dg-delay:600ms">
+    </g>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="8" data-dg-focus="8" style="--dg-delay:120ms">
+    <rect class="dg-panel dg-panel--raised" x="640" y="270" width="240" height="60" rx="10"/>
+    <rect class="k-band4" x="640" y="270" width="4" height="60" rx="2"/>
+    <text class="dg-t-label" x="656" y="294">koala-broker · App Sandbox</text>
+    <text class="dg-t-sub" x="656" y="314">Checks your policy, adds the key</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="8" data-dg-focus="8" style="--dg-delay:300ms">
+    <rect class="dg-panel" x="940" y="270" width="220" height="60" rx="10"/>
+    <text class="dg-t-label" x="956" y="294">Provider API</text>
+    <text class="dg-t-sub" x="956" y="314">Gets the key, the VM doesn't</text>
+  </g>
+
+  <!-- settled: what the guest can't do -->
+  <g class="dg-reveal" data-dg-step="9">
+    <rect class="k-never" x="940" y="556" width="220" height="88" rx="10"/>
+    <text class="dg-t-eyebrow dg-t-bad" x="956" y="576">The guest can't</text>
+    <text class="dg-t-sub" x="956" y="596">reach the manager's socket</text>
+    <text class="dg-t-sub" x="956" y="614">name a host path or command</text>
+    <text class="dg-t-sub" x="956" y="632">or read a broker key</text>
+  </g>
+</svg>

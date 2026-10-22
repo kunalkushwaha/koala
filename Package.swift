@@ -704,7 +704,7 @@ let package = Package(
         .testTarget(
             name: "KoalaRuntimeTests",
             dependencies: [
-                "KoalaCore", "KoalaManager", "KoalaRuntime", "KoalaRuntimeBundle",
+                "KoalaCore", "KoalaManager", "KoalaNetwork", "KoalaRuntime", "KoalaRuntimeBundle",
                 "KoalaStorage", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto"), "KoalaWorker",
             ]
         ),

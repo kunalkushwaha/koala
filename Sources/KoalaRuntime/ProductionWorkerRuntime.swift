@@ -58,7 +58,9 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             // L07D: Cloud Hypervisor and virtiofsd, pinned beside the worker.
             plan = try await resolver.resolve(request).withHypervisorTools(.capture(
                 cloudHypervisor: configuration.cloudHypervisor, virtiofsd: configuration.virtiofsd,
-                confine: configuration.koalaConfine, learning: configuration.workerSyscalls != nil))
+                confine: configuration.koalaConfine, learning: configuration.workerSyscalls != nil,
+                // L07F2: koala-net, the device, for a run with a network.
+                networkDevice: request.network == nil ? nil : configuration.koalaNet))
             guard layout.longestHypervisorSocketPath <= 107 else {
                 throw RuntimeProcessError.unsafeRuntimePath(
                     "Cloud Hypervisor sockets under \(layout.hypervisorDirectory.path) would exceed 108 bytes")

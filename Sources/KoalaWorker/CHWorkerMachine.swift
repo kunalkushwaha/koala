@@ -14,8 +14,11 @@
 // and `.../virtiofsd`, links to koala-confine, which reads the profile beside
 // the link, confines itself and runs the real program under it, supervising
 // its Unix connects (only into the runtime root). virtiofsd's namespace
-// sandbox stays off (it cannot be set up unprivileged under this). Guest
-// networking is L07F.
+// sandbox stays off (it cannot be set up unprivileged under this).
+// L07F2: guest networking is `koala-net --vhost-user`, the worker's child under
+// its own profile: Cloud Hypervisor connects to `<runtime root>/bin/net.sock`,
+// and the device moves frames to and from the run's packet socket. Reattach
+// replaces only that socket.
 #if os(Linux)
 import CloudHypervisor
 import Containerization
@@ -29,6 +32,7 @@ public struct CHWorkerMachine: WorkerMachine {
     let runtimeRoot: URL
     let console: URL
     private let relay: ConsoleRelay
+    private let device = NetworkDeviceProcess()
 
     /// `runDirectory` is the worker's own (RuntimeLayout.directory), and
     /// `hypervisorDirectory` the run's runtime root for Cloud Hypervisor, an
@@ -72,10 +76,7 @@ public struct CHWorkerMachine: WorkerMachine {
     /// L07E2: `bin/cloud-hypervisor` and `bin/virtiofsd` in the runtime root,
     /// links to koala-confine, with the profile each runs under.
     private func writeConfinedLaunchers(plan: WorkerLaunchPlan) throws -> (URL, URL) {
-        let bin = runtimeRoot.appendingPathComponent("bin", isDirectory: true)
-        guard mkdir(bin.path, 0o700) == 0 || errno == EEXIST else {
-            throw WorkerError.backend("hypervisor launchers: errno \(errno)")
-        }
+        let bin = try binDirectory()
         // The console exists before Cloud Hypervisor opens it: its profile
         // grants the file, not the run directory.
         let made = open(console.path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -105,22 +106,34 @@ public struct CHWorkerMachine: WorkerMachine {
         ]
         files += libraries.map { "rx \($0)" }
         files += (tools.learning ? learningSyscalls : VirtiofsdSyscallList.syscalls).map { "syscall \($0)" }
-        let launchers = [("cloud-hypervisor", hypervisor), ("virtiofsd", files)]
-        for (name, profile) in launchers {
-            let link = bin.appendingPathComponent(name)
-            unlink(link.path)
-            guard symlink(tools.confinePath, link.path) == 0 else {
-                throw WorkerError.backend("hypervisor launcher \(name): errno \(errno)")
-            }
-            let text = Data((profile.joined(separator: "\n") + "\n").utf8)
-            let profileURL = bin.appendingPathComponent(name + ".profile")
-            unlink(profileURL.path)
-            guard FileManager.default.createFile(atPath: profileURL.path, contents: text,
-                                                 attributes: [.posixPermissions: 0o600]) else {
-                throw WorkerError.backend("hypervisor profile \(name)")
-            }
+        return (try writeLauncher("cloud-hypervisor", profile: hypervisor, in: bin),
+                try writeLauncher("virtiofsd", profile: files, in: bin))
+    }
+
+    /// `<runtime root>/bin`, private, for the launchers and the device socket.
+    private func binDirectory() throws -> URL {
+        let bin = runtimeRoot.appendingPathComponent("bin", isDirectory: true)
+        guard mkdir(bin.path, 0o700) == 0 || errno == EEXIST else {
+            throw WorkerError.backend("hypervisor launchers: errno \(errno)")
         }
-        return (bin.appendingPathComponent("cloud-hypervisor"), bin.appendingPathComponent("virtiofsd"))
+        return bin
+    }
+
+    /// `bin/<name>`, a link to koala-confine, with the profile beside it.
+    private func writeLauncher(_ name: String, profile: [String], in bin: URL) throws -> URL {
+        let link = bin.appendingPathComponent(name)
+        unlink(link.path)
+        guard symlink(tools.confinePath, link.path) == 0 else {
+            throw WorkerError.backend("hypervisor launcher \(name): errno \(errno)")
+        }
+        let text = Data((profile.joined(separator: "\n") + "\n").utf8)
+        let profileURL = bin.appendingPathComponent(name + ".profile")
+        unlink(profileURL.path)
+        guard FileManager.default.createFile(atPath: profileURL.path, contents: text,
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw WorkerError.backend("hypervisor profile \(name)")
+        }
+        return link
     }
 
     public func bootLog(serialOutput: FileHandle) throws -> BootLog {
@@ -128,18 +141,39 @@ public struct CHWorkerMachine: WorkerMachine {
         return .file(path: console, append: true)
     }
 
+    /// L07F2: starts the run's network device, `koala-net --vhost-user` under
+    /// its own profile, listening at `bin/net.sock` for Cloud Hypervisor, with
+    /// the run's packet socket as its frames socket.
     public func interface(network: WorkerNetworkAttachment) throws -> any Interface {
-        throw WorkerError.backend("guest networking on Linux is not available yet")
+        guard let program = tools.networkDevicePath else {
+            throw WorkerError.backend("network: the plan names no network device")
+        }
+        let bin = try binDirectory()
+        var profile = [
+            "program \(program)", "arg --vhost-user", "rx \(program)",
+            // Its own check reads /proc/self/status; the run is refused.
+            "ro /proc", "deny-probe \(console.deletingLastPathComponent().path)",
+        ]
+        profile += (tools.learning ? allSyscallNames().filter { !$0.hasPrefix("io_uring") }
+                                   : KoalaNetDeviceSyscallList.syscalls).map { "syscall \($0)" }
+        let launcher = try writeLauncher("koala-net", profile: profile, in: bin)
+        let socketPath = bin.appendingPathComponent("net.sock").path
+        try device.start(launcher: launcher.path, socket: socketPath, packet: network.fileHandle.fileDescriptor)
+        return try VhostUserInterface(socket: socketPath)
     }
 
+    /// L07F2: the device's frames socket becomes the new session's packet
+    /// socket; Cloud Hypervisor's connection and the guest are untouched.
     public func reattachNetwork(_ instance: any VirtualMachineInstance, fileHandle: FileHandle) async throws {
-        throw WorkerError.backend("network reattach: guest networking on Linux is not available yet")
+        try device.replace(packet: fileHandle.fileDescriptor)
     }
 
     public func stopped() async {
         relay.stop()
+        device.stop()
         let bin = runtimeRoot.appendingPathComponent("bin")
-        for name in ["cloud-hypervisor", "cloud-hypervisor.profile", "virtiofsd", "virtiofsd.profile"] {
+        for name in ["cloud-hypervisor", "cloud-hypervisor.profile", "virtiofsd", "virtiofsd.profile",
+                     "koala-net", "koala-net.profile", "net.sock"] {
             unlink(bin.appendingPathComponent(name).path)
         }
         rmdir(bin.path)
@@ -166,6 +200,146 @@ public struct CHWorkerMachine: WorkerMachine {
         return withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+            }
+        }
+    }
+}
+
+/// L07F2: a vhost-user-net interface. Cloud Hypervisor connects to the
+/// device's socket (client mode); vminitd configures the guest from the
+/// `Interface` fields, which are VZ's WorkerInterface's. The device offers no
+/// MTU feature, so the guest's MTU is this 1500.
+private struct VhostUserInterface: CHInterface, Interface, Sendable {
+    let socket: String
+    let ipv4Address: CIDRv4
+    let ipv4Gateway: IPv4Address?
+    let macAddress: MACAddress?
+    let mtu: UInt32 = 1500
+
+    init(socket: String) throws {
+        self.socket = socket
+        ipv4Address = try CIDRv4("192.168.127.2/24")
+        ipv4Gateway = try IPv4Address("192.168.127.1")
+        macAddress = try MACAddress("5a:94:ef:e4:0c:ee")
+    }
+
+    func chNetConfig() throws -> CloudHypervisor.NetConfig {
+        CloudHypervisor.NetConfig(mac: macAddress?.description, vhostUser: true, vhostSocket: socket, vhostMode: .client)
+    }
+}
+
+/// L07F2: the run's `koala-net --vhost-user`: its control socket (FD 5 in
+/// the device), and a thread that reaps it.
+private final class NetworkDeviceProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var control: Int32 = -1
+
+    /// Binds `socket`, then starts `launcher` with the listener as FD 3,
+    /// `packet` as FD 4 and its end of a SOCK_SEQPACKET pair as FD 5; stdin
+    /// is /dev/null and stdout and stderr the worker's stderr (Go's runtime
+    /// will not start with them closed), and nothing else is inherited.
+    func start(launcher: String, socket path: String, packet: Int32) throws {
+        let listener = try Self.listen(path)
+        defer { close(listener) }
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, Int32(SOCK_SEQPACKET.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0, &pair) == 0 else {
+            throw WorkerError.backend("network device control: errno \(errno)")
+        }
+        defer { close(pair[1]) }
+        let null = open("/dev/null", O_RDONLY | O_CLOEXEC)
+        guard null >= 0 else {
+            close(pair[0])
+            throw WorkerError.backend("network device: /dev/null errno \(errno)")
+        }
+        defer { close(null) }
+        var argv: [UnsafeMutablePointer<CChar>?] = [strdup(launcher), nil]
+        defer { argv.forEach { free($0) } }
+        let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+        var pid: pid_t = 0
+        let status = spawnMapped(launcher, argv, envp,
+                                 map: [(null, 0), (2, 1), (2, 2), (listener, 3), (packet, 4), (pair[1], 5)], pid: &pid)
+        guard status == 0 else {
+            close(pair[0])
+            throw WorkerError.backend("network device: spawn errno \(status)")
+        }
+        lock.withLock { control = pair[0] }
+        let child = pid
+        let reaper = Thread {
+            var exit: Int32 = 0
+            while waitpid(child, &exit, 0) < 0 && errno == EINTR {}
+        }
+        reaper.name = "koala-network-device-reaper"
+        reaper.start()
+    }
+
+    /// Sends `R` with `packet` and waits up to 5 s for `A`.
+    func replace(packet: Int32) throws {
+        try lock.withLock {
+            guard control >= 0 else { throw WorkerError.backend("network reattach: no network device") }
+            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(control, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            guard Self.send(byte: UInt8(ascii: "R"), passing: packet, on: control) else {
+                throw WorkerError.backend("network reattach: send errno \(errno)")
+            }
+            var answer: UInt8 = 0
+            guard recv(control, &answer, 1, 0) == 1, answer == UInt8(ascii: "A") else {
+                throw WorkerError.backend("network reattach: the device refused the new socket")
+            }
+        }
+    }
+
+    /// Closes the control socket: a device still running ends.
+    func stop() {
+        lock.withLock {
+            if control >= 0 { close(control); control = -1 }
+        }
+    }
+
+    private static func listen(_ path: String) throws -> Int32 {
+        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
+        guard fd >= 0 else { throw WorkerError.backend("network device socket: errno \(errno)") }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            close(fd)
+            throw WorkerError.backend("network device socket path too long")
+        }
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            for (index, byte) in bytes.enumerated() { buffer[index] = byte }
+        }
+        unlink(path)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard bound == 0, Glibc.listen(fd, 1) == 0 else {
+            let failure = errno
+            close(fd)
+            throw WorkerError.backend("network device socket: errno \(failure)")
+        }
+        return fd
+    }
+
+    private static func send(byte: UInt8, passing descriptor: Int32, on socket: Int32) -> Bool {
+        var payload = byte
+        let space = MemoryLayout<cmsghdr>.stride + MemoryLayout<Int32>.stride * 2
+        let control = UnsafeMutableRawPointer.allocate(byteCount: space, alignment: 8)
+        defer { control.deallocate() }
+        memset(control, 0, space)
+        let header = control.assumingMemoryBound(to: cmsghdr.self)
+        header.pointee.cmsg_len = MemoryLayout<cmsghdr>.stride + MemoryLayout<Int32>.size
+        header.pointee.cmsg_level = SOL_SOCKET
+        header.pointee.cmsg_type = Int32(SCM_RIGHTS)
+        control.advanced(by: MemoryLayout<cmsghdr>.stride).storeBytes(of: descriptor, as: Int32.self)
+        return withUnsafeMutablePointer(to: &payload) { byte in
+            var vector = iovec(iov_base: byte, iov_len: 1)
+            return withUnsafeMutablePointer(to: &vector) { vector in
+                var message = msghdr()
+                message.msg_iov = vector
+                message.msg_iovlen = 1
+                message.msg_control = control
+                message.msg_controllen = MemoryLayout<cmsghdr>.stride + MemoryLayout<Int32>.stride * 2
+                return sendmsg(socket, &message, Int32(MSG_NOSIGNAL)) == 1
             }
         }
     }

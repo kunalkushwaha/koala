@@ -3,7 +3,8 @@
 # build's own files. In the pinned Swift image, as a user in the kvm group:
 #   aLeanVMBootsExecsAndDrainsOnCloudHypervisor       the backend, lean
 #   aFullVMBootsSystemdAndPowersOffOnCloudHypervisor   the backend, full
-#   aConfinedWorkerBootsALeanVM                        the real worker, confined
+#   aConfinedWorkerBootsALeanVM                        the real worker, confined, with a
+#                                                      koala-net session through its vhost-user device
 #   unixConnectsAreSupervisedToTheProfilesDirectories  koala-confine's supervision
 #   sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt   its signals
 #     (a container's default seccomp refuses pidfd_getfd, so check-linux skips both)
@@ -45,6 +46,9 @@ docker run --rm --device /dev/kvm --security-opt seccomp=unconfined -e KVM_GID="
   cp --sparse=always /rb/full/root-8192.ext4 $D/full-root.ext4
   cp --sparse=always /rel/bundles/sha256/'"$LEAN"'/blobs/sha256/'"$CONTROL"' $D/control.ext4
   cp /tools/bin/cloud-hypervisor /tools/virtiofsd/virtiofsd $D/tools/
+  # L07F2: koala-net as check-linux built it: one copy runs the session, the
+  # other the VM'"'"'s device (so a learning trace tells them apart).
+  cp /build/koala-net $D/tools/koala-net-session; cp /build/koala-net $D/tools/koala-net
   U=$(getent passwd 1000 | cut -d: -f1)
   groupadd -g "$KVM_GID" kvmhost 2>/dev/null; usermod -aG "$(getent group "$KVM_GID" | cut -d: -f1)" "$U"
   chown -R "$U" $D; chmod 700 $D; chmod 600 $D/*.ext4 $D/kernel; chmod 755 $D/tools $D/tools/*
@@ -54,10 +58,12 @@ docker run --rm --device /dev/kvm --security-opt seccomp=unconfined -e KVM_GID="
   if [ -n "$LEARN" ]; then
     chmod 777 /out
     su "$U" -s /bin/bash -c "umask 022 && cd /src && HOME=/tmp TMPDIR=/build/tmp KOALA_L07D_DIR=$D KOALA_L07C_LEARN_SYSCALLS=1 \
+      KOALA_NET_HELPER=$D/tools/koala-net-session KOALA_NET_DEVICE=$D/tools/koala-net \
       strace -f -qq -o /out/trace swift test --skip-build --no-parallel --build-path /build \
         --filter aConfinedWorkerBootsALeanVM" > /out/test.log 2>&1
   else
     su "$U" -s /bin/bash -c "umask 022 && cd /src && HOME=/tmp TMPDIR=/build/tmp KOALA_L07D_DIR=$D \
+      KOALA_NET_HELPER=$D/tools/koala-net-session KOALA_NET_DEVICE=$D/tools/koala-net \
       swift test --skip-build --no-parallel --build-path /build \
         --filter \"aLeanVMBootsExecsAndDrainsOnCloudHypervisor|aFullVMBootsSystemdAndPowersOffOnCloudHypervisor|aConfinedWorkerBootsALeanVM|unixConnectsAreSupervisedToTheProfilesDirectories|sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt\"" \
       > /out/test.log 2>&1

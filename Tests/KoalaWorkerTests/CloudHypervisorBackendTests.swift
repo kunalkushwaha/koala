@@ -234,4 +234,35 @@ func aFullVMBootsSystemdAndPowersOffOnCloudHypervisor() async throws {
 private extension GuestExecutionObservation {
     var exitCode: Int32? { if case .exited(let code, _) = self { code } else { nil } }
 }
+// L07F2: the network device is part of the plan's tools. A networked VM whose
+// plan names no device is refused before anything starts, and a device
+// program replaced after the plan was captured fails the tools' check.
+@Test func aNetworkWithoutItsDeviceIsRefusedAndAReplacedDeviceIsCaught() throws {
+    let root = URL(fileURLWithPath: "/tmp/kch-\(UUID().uuidString.prefix(8).lowercased())")
+    let hypervisor = root.appendingPathComponent("c")
+    for url in [root, hypervisor] {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    }
+    defer { try? FileManager.default.removeItem(at: root) }
+    let program = URL(fileURLWithPath: "/bin/true")
+    let plain = try WorkerHypervisorTools.capture(cloudHypervisor: program, virtiofsd: program, confine: program)
+    let machine = try CHWorkerMachine(tools: plain, runDirectory: root, hypervisorDirectory: hypervisor)
+    var pair: [Int32] = [-1, -1]
+    #expect(socketpair(AF_UNIX, Int32(SOCK_DGRAM.rawValue), 0, &pair) == 0)
+    defer { close(pair[1]) }
+    let network = WorkerNetworkAttachment(fileHandle: FileHandle(fileDescriptor: pair[0], closeOnDealloc: true), activated: true)
+    #expect(throws: WorkerError.backend("network: the plan names no network device")) {
+        _ = try machine.interface(network: network)
+    }
+    #expect(!FileManager.default.fileExists(atPath: hypervisor.appendingPathComponent("bin/net.sock").path))
+
+    let device = root.appendingPathComponent("koala-net")
+    try FileManager.default.copyItem(at: program, to: device)
+    let tools = try WorkerHypervisorTools.capture(cloudHypervisor: program, virtiofsd: program, confine: program,
+                                                  networkDevice: device)
+    try tools.verify()
+    try FileManager.default.removeItem(at: device)
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/false"), to: device)
+    #expect(throws: WorkerError.self) { try tools.verify() }
+}
 #endif

@@ -117,6 +117,7 @@ public struct WorkerConfinementProfile: Sendable {
         "rt_sigreturn",
         "rt_sigsuspend",
         "sched_getaffinity",
+        "sched_yield",
         "seccomp",
         "sendmsg",
         "sendto",
@@ -174,6 +175,10 @@ public struct WorkerConfinementProfile: Sendable {
             paths.append((try WorkerSandboxProfile.resolved(tools.cloudHypervisorPath, type: S_IFREG), .readExecute))
             paths.append((try WorkerSandboxProfile.resolved(tools.virtiofsdPath, type: S_IFREG), .readExecute))
             paths.append((try WorkerSandboxProfile.resolved(tools.confinePath, type: S_IFREG), .readExecute))
+            // L07F2: the network device a networked run starts.
+            if let device = tools.networkDevicePath {
+                paths.append((try WorkerSandboxProfile.resolved(device, type: S_IFREG), .readExecute))
+            }
             paths.append(("/dev/kvm", .device))
             // Foundation's Process gives the hypervisor /dev/null as stdin;
             // randomness and the CPU topology (Cloud Hypervisor's vCPUs).

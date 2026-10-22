@@ -110,6 +110,32 @@ private func client(_ socket: URL, timeout: Int64 = 2_000) -> KoalaClient {
     }
 }
 
+/// L07G5: found by the runtime-update journey (test-l07g5.sh). An upgrade asks
+/// a manager that has already stopped: its socket file remains, nothing
+/// listens. The request is refused as unavailable, and no promise is left
+/// pending (NIO traps on that in debug builds: the CLI crashed).
+@Test func aStaleSocketIsUnavailableAndLeavesNothingPending() async throws {
+    let directory = try privateDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("manager.sock")
+    let fd = socket(AF_UNIX, LibC.streamSocket, 0)
+    var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+        for (index, byte) in path.path.utf8.enumerated() { buffer[index] = byte }
+    }
+    let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    #expect(bound == 0)
+    close(fd)  // the file stays; nothing listens
+    chmod(path.path, 0o600)
+    for _ in 0..<3 {
+        await #expect(throws: KoalaClientError.self) {
+            _ = try await client(path).send(method: "GET", path: "/v1/system")
+        }
+    }
+}
+
 @Test func responsesAreBoundedAndFailClosed() async throws {
     let directory = try privateDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

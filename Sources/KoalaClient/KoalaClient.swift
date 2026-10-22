@@ -121,7 +121,12 @@ public final class KoalaClient: Sendable {
                 }
                 .connect(unixDomainSocketPath: configuration.socket.path).get()
         } catch {
-            throw KoalaClientError.unavailable("cannot connect to the manager: \(error)")
+            // L07G5: the collector's promise is completed on every path; a
+            // stale socket (a manager that stopped) left it pending, and NIO
+            // traps on a leaked promise in debug builds.
+            let failure = KoalaClientError.unavailable("cannot connect to the manager: \(error)")
+            collector.fail(failure)
+            throw failure
         }
         let timeout = channel.eventLoop.scheduleTask(in: configuration.requestTimeout) {
             collector.fail(KoalaClientError.timeout)

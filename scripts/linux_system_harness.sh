@@ -11,6 +11,14 @@
 #   lsh_setup [MANAGER [VERSION]]             user, registry, release, payload
 #                                             (MANAGER: the koala-manager to
 #                                             ship, a path in the container)
+#   lsh_publish RELEASE TAG TRUST             (L07G5) a release directory in the
+#                                             container, published to the
+#                                             registry as TAG; its reference in
+#                                             ~/reference-TAG
+#   lsh_payload VERSION TAG [TRUST]           (L07G5) ~/payload-VERSION: the same
+#                                             programs, naming TAG's release,
+#                                             trusting both release keys and
+#                                             TRUST (a key create output)
 #   lsh_user SCRIPT                           SCRIPT as the user, in a login's
 #                                             systemd session
 #   lsh_collect                               logs into the evidence directory
@@ -37,7 +45,7 @@ lsh_init() {
 
 lsh_start() {
   docker run -d --name "$NAME" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
-    -v "$ROOT":/src:ro -v koala-linux-build:/build -v "$RELEASE":/release:ro -v "$TOOLS":/tools:ro \
+    -v "$ROOT":/src:ro -v koala-linux-build:/build -v "$RELEASE":/release:ro -v "$TOOLS":/tools:ro -v "$BUILD":/runtime-build:ro -v "$ROOT/.artifacts/release-linux":/releases:ro \
     -v "$BUILD/guest-tools":/guest-tools:ro "$IMAGE" bash -c '
       apt-get update -qq >/dev/null && apt-get install -y -qq systemd systemd-sysv dbus dbus-user-session python3 openssl \
         libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null 2>&1
@@ -114,6 +122,45 @@ PY
   chown koala-test /home/koala-test/pin /home/koala-test/reference /home/koala-test/registry /home/koala-test/procs.py
 ' >"$OUT/setup.log" 2>&1 \
   || { echo "FAIL setup (see $OUT/setup.log)"; tail -5 "$OUT/setup.log"; echo "RESULT 0 passed, 1 failed"; exit 1; }
+}
+
+lsh_publish() {
+  docker exec -e RELEASE_DIR="$1" -e TAG="$2" -e TRUST="$3" "$NAME" bash -c '
+  set -e
+  R=/root/registry; REGISTRY=$(cat /home/koala-test/registry)
+  # The bundle store accepts only folders owned by the caller.
+  setpriv --reuid "$(stat -c %u "$RELEASE_DIR")" --regid "$(stat -c %g "$RELEASE_DIR")" --clear-groups env HOME=/tmp \
+    /build/debug/koala-runtime publish --release "$RELEASE_DIR" --trust "$TRUST" \
+    --repository $REGISTRY/koala/runtime --tag "$TAG" --username developer --password-stdin \
+    --pin-leaf-sha256 $(cat $R/pin) < $R/password > $R/publish-$TAG.json
+  python3 -c "import json,sys;print(json.load(open(sys.argv[1]))[\"reference\"])" $R/publish-$TAG.json > /home/koala-test/reference-$TAG
+  chown koala-test /home/koala-test/reference-$TAG' >>"$OUT/setup.log" 2>&1 \
+    || { echo "FAIL publish $2 (see $OUT/setup.log)"; echo "RESULT 0 passed, 1 failed"; exit 1; }
+}
+
+lsh_payload() {
+  docker exec -e VERSION="$1" -e TAG="$2" -e EXTRA_TRUST="${3:-}" "$NAME" bash -c '
+  set -e
+  P=/home/koala-test/payload-$VERSION; rm -rf $P; cp -a /home/koala-test/payload $P
+  rm -f $P/share/koala/install.json
+  (cd $P && python3 - "$(cat /home/koala-test/reference-$TAG)" <<PY
+import hashlib, json, os, sys
+trust = json.load(open("/src/packaging/trust/koala-release-1.json"))
+trust.update(json.load(open("/src/packaging/trust/koala-release-2.json")))
+if os.environ["EXTRA_TRUST"]:
+    trust.update(json.load(open(os.environ["EXTRA_TRUST"])))
+files = {}
+for d, _, names in os.walk("."):
+    for n in names:
+        p = os.path.join(d, n)[2:]
+        files[p] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+json.dump({"schemaVersion": 1, "version": os.environ["VERSION"], "files": files,
+           "runtime": {"reference": sys.argv[1]}, "trust": trust},
+          open("share/koala/install.json", "w"), sort_keys=True)
+PY
+  )
+  chown -R koala-test $P' >>"$OUT/setup.log" 2>&1 \
+    || { echo "FAIL payload $1 (see $OUT/setup.log)"; echo "RESULT 0 passed, 1 failed"; exit 1; }
 }
 
 lsh_user() {

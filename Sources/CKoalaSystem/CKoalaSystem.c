@@ -355,7 +355,8 @@ int koala_confinement_canary(void) {
 }
 
 int koala_landlock_abi(void) {
-    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, 1U /* LANDLOCK_CREATE_RULESET_VERSION */);
+    // The size is a size_t, and must be exactly 0 for the version query (L08C4).
+    long abi = syscall(SYS_landlock_create_ruleset, NULL, (size_t)0, 1U /* LANDLOCK_CREATE_RULESET_VERSION */);
     return abi < 0 ? 0 : (int)abi;
 }
 
@@ -536,7 +537,10 @@ static int supervised_path_allowed(const char *path) {
 /// Both need ptrace access to the child, which its parent has.
 static int read_child(pid_t pid, void *local, uintptr_t remote, size_t length) {
     struct iovec mine = {local, length}, theirs = {(void *)remote, length};
-    if (syscall(SYS_process_vm_readv, pid, &mine, 1, &theirs, 1, 0) == (ssize_t)length) return 0;
+    // L08C4: syscall() is variadic; the counts and flags are unsigned long,
+    // so they are passed as such (an int 0 left the flags' upper half to
+    // whatever the stack slot held, and the read failed with EINVAL).
+    if (syscall(SYS_process_vm_readv, pid, &mine, 1UL, &theirs, 1UL, 0UL) == (ssize_t)length) return 0;
     char path[48];
     snprintf(path, sizeof path, "/proc/%d/mem", (int)pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC);

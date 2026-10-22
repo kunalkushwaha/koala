@@ -4,6 +4,7 @@
 // L07E2: `connect-unix PATH` (`@NAME` for an abstract address) connects to a
 // Unix socket and prints `connected` or `errno N`; `exit N` exits with N;
 // `child-connect-unix PATH` does the connect in a child process (L07E3).
+// `connect-unix-each PATH...` connects to each in turn, one process (L08C4).
 // `wait-term` waits for SIGTERM and exits 9 (L07E3).
 // `signal-source` handles SIGINT through installSignalSource and exits 130 (L08A).
 import KoalaSystem
@@ -14,20 +15,33 @@ import Glibc
 
 #if os(Linux)
 let arguments = CommandLine.arguments
-if arguments.count == 3, arguments[1] == "connect-unix" {
+/// `connected` or `errno N`, for one connect on a new socket.
+func connectUnix(_ path: String, fullLength: Bool = false) -> String {
     let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+    defer { close(fd) }
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
-    var bytes = Array(arguments[2].utf8)
+    var bytes = Array(path.utf8)
     if bytes.first == UInt8(ascii: "@") { bytes[0] = 0 }  // abstract
     withUnsafeMutableBytes(of: &address.sun_path) { buffer in
         for (index, byte) in bytes.prefix(buffer.count - 1).enumerated() { buffer[index] = byte }
     }
-    let length = socklen_t(MemoryLayout<sa_family_t>.size + bytes.count + (bytes.first == 0 ? 0 : 1))
+    // C programs often pass the whole structure (the escape probe does).
+    let length = fullLength ? socklen_t(MemoryLayout<sockaddr_un>.size)
+        : socklen_t(MemoryLayout<sa_family_t>.size + bytes.count + (bytes.first == 0 ? 0 : 1))
     let result = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) }
     }
-    print(result == 0 ? "connected" : "errno \(errno)")
+    return result == 0 ? "connected" : "errno \(errno)"
+}
+if arguments.count == 3, arguments[1] == "connect-unix" {
+    print(connectUnix(arguments[2]))
+    exit(0)
+}
+// L08C4: several connects from one process, one line each (the supervisor
+// must decide every one, not only the first).
+if arguments.count >= 3, arguments[1] == "connect-unix-each" {
+    for path in arguments.dropFirst(2) { print(connectUnix(path, fullLength: true)) }
     exit(0)
 }
 if arguments.count == 3, arguments[1] == "exit", let code = Int32(arguments[2]) { exit(code) }

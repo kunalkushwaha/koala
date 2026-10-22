@@ -76,6 +76,15 @@ func unixConnectsAreSupervisedToTheProfilesDirectories() throws {
         == "connected\n")
     #expect(try confine(profile, ["child-connect-unix", outside.appendingPathComponent("s").path], in: root).output
         == "errno \(EACCES)\n")
+    // L08C4: one process's connects are each decided. A refusal must not
+    // turn the next connects into EFAULT (the supervisor's memory read once
+    // passed process_vm_readv's flags as an int, so its upper half was
+    // whatever the register held).
+    let sequence = try confine(profile, ["connect-unix-each", outside.appendingPathComponent("s").path,
+                                         allowed.appendingPathComponent("s").path, outside.appendingPathComponent("s").path,
+                                         allowed.appendingPathComponent("s").path, allowed.appendingPathComponent("missing").path],
+                               in: root)
+    #expect(sequence.output == "errno \(EACCES)\nconnected\nerrno \(EACCES)\nconnected\nerrno \(ENOENT)\n", "\(sequence)")
     // The program's exit status is the launcher's.
     #expect(try confine(profile, ["exit", "7"], in: root).status == 7)
     // Without unix-connect lines, connect is not supervised at all, but a

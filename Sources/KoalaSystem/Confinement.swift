@@ -105,6 +105,10 @@ public func programLoadingPaths() -> [(path: String, access: Confinement.Access)
     return cache + libraries
 }
 
+/// L07E2: whether pidfd_getfd works here (koala-confine's connect supervision
+/// needs it; a container's default seccomp profile refuses it).
+public func pidfdGetfdAvailable() -> Bool { koala_pidfd_getfd_available() == 1 }
+
 /// The kernel's Landlock ABI version (0: unavailable).
 public func landlockABI() -> Int32 { koala_landlock_abi() }
 

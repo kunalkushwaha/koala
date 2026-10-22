@@ -185,8 +185,8 @@ broker.
   namespace).** No outbound network for `cloud-hypervisor`, `virtiofsd` and
   the worker. Only `koala-net` and the broker reach the host network.
 - **Syscalls (seccomp).** An allow-list per process, plus `no_new_privs`.
-  Cloud Hypervisor's own built-in seccomp filters stay enabled as an extra
-  layer.
+  (Built, L07E2: containerization starts Cloud Hypervisor with `--seccomp
+  false`, so its built-in filters are off; Koala's per-VM list applies.)
 - **Resources (cgroup v2).** One leaf per run under the user's systemd slice,
   with memory, PID and CPU limits. This is accounting and containment, not the
   security boundary.
@@ -217,6 +217,18 @@ and crashes the process if it can't. Landlock's ptrace scoping still refuses
 other processes' `environ`, `mem`, `maps` and `fd`. Their `cmdline`, `status`
 and `stat` stay readable, which is what `ps` shows any user. macOS's sandbox
 hides those too. This is a recorded Linux difference.
+
+**Built (L07C–L07E2).**
+
+- **The worker:** it runs under its per-run profile (L07C).
+- **`cloud-hypervisor` and `virtiofsd`:** each runs under its own per-VM
+  profile through `koala-confine`, inside the worker's (L07E2).
+  - Cloud Hypervisor's Unix connects are supervised into its runtime root.
+  - `virtiofsd` gets only its share, with the setuid filter and
+    `--inode-file-handles=never`.
+- **Open (L07E3):** the worker's own Unix connects are not yet supervised.
+- **Containers:** Docker's default seccomp profile refuses `pidfd_getfd`,
+  so Koala's VMs need a host, or a container without that profile.
 
 **Self-check.** The confined process reads `/proc/self/status` (`Seccomp: 2`,
 `NoNewPrivs: 1`) and confirms its Landlock domain by trying a probe it must

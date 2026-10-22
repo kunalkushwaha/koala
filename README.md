@@ -55,7 +55,7 @@ build:
 | Secrets | `koala secret` and `koala registry login`: the desktop keyring (Secret Service) where there is one, otherwise AES-GCM-encrypted owner-only files with a separate key |
 | Broker credentials | `koala credential`: the broker's own encrypted files; the broker never uses D-Bus |
 | Broker requests | The broker relays a VM's request to its upstream with the credential injected: TLS through the system trust store or a policy's pin, streaming responses, the echo guard and every limit, and GitHub App token minting. Its sandbox allows only the TCP ports its policies name |
-| Sandboxes | The image extractor, `koala-net` and the broker run under Landlock and seccomp, and refuse to start unconfined |
+| Sandboxes | The image extractor, `koala-net`, the broker and the VM worker run under Landlock and seccomp, and refuse to start unconfined. Each VM's `cloud-hypervisor` and `virtiofsd` get their own narrower sandbox, with Unix-socket connects limited to their own run |
 | Resources | Admission uses `/proc/meminfo` capped by the cgroup's memory limit, PSI memory pressure and disk space |
 | Install | `koala system install`, `uninstall`, `info`, `start` and `stop` run Koala as a systemd user service in the XDG directories, and check the manager's digest before acting. `koala system install` pulls the signed Linux runtime by digest, verifies it and imports it, as on the Mac (tested against a local registry until the runtime is published) |
 | Readiness | `koala system check` says whether this host can run Koala: kernel 6.12+, Landlock, `/dev/kvm`, cgroup delegation, PSI, a systemd user session, storage mode and secret store, each failure with the command that fixes it |

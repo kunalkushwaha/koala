@@ -9,8 +9,12 @@
 //     (Cloud Hypervisor cannot write a console to a file handle);
 //   - a balloon device, and for the full profile a writable root disk and
 //     systemd's kernel command line (L02C3's FullBoot), as VZ's extension has.
-// virtiofsd runs inside the worker's Landlock and seccomp confinement (L07C),
-// so its own namespace sandbox is off; its per-VM profile is L07E. Guest
+// L07E2: each hypervisor process runs under its own per-VM profile, inside
+// the worker's: containerization starts `<runtime root>/bin/cloud-hypervisor`
+// and `.../virtiofsd`, links to koala-confine, which reads the profile beside
+// the link, confines itself and runs the real program under it, supervising
+// its Unix connects (only into the runtime root). virtiofsd's namespace
+// sandbox stays off (it cannot be set up unprivileged under this). Guest
 // networking is L07F.
 #if os(Linux)
 import CloudHypervisor
@@ -56,14 +60,67 @@ public struct CHWorkerMachine: WorkerMachine {
     public func manager(plan: WorkerLaunchPlan, initialFilesystem: Containerization.Mount) throws
         -> any VirtualMachineManager {
         let platform: SystemPlatform = HostPlatform.guestArchitecture == "amd64" ? .linuxAmd : .linuxArm
+        let (hypervisor, files) = try writeConfinedLaunchers(plan: plan)
         return CHWorkerVMM(
             base: try CHVirtualMachineManager(
                 kernel: Kernel(path: URL(fileURLWithPath: plan.kernelPath), platform: platform),
                 initialFilesystem: initialFilesystem,
-                chBinary: URL(fileURLWithPath: tools.cloudHypervisorPath),
-                virtiofsdBinary: URL(fileURLWithPath: tools.virtiofsdPath),
-                runtimeRoot: runtimeRoot),
+                chBinary: hypervisor, virtiofsdBinary: files, runtimeRoot: runtimeRoot),
             full: plan.profile == .full)
+    }
+
+    /// L07E2: `bin/cloud-hypervisor` and `bin/virtiofsd` in the runtime root,
+    /// links to koala-confine, with the profile each runs under.
+    private func writeConfinedLaunchers(plan: WorkerLaunchPlan) throws -> (URL, URL) {
+        let bin = runtimeRoot.appendingPathComponent("bin", isDirectory: true)
+        guard mkdir(bin.path, 0o700) == 0 || errno == EEXIST else {
+            throw WorkerError.backend("hypervisor launchers: errno \(errno)")
+        }
+        // The console exists before Cloud Hypervisor opens it: its profile
+        // grants the file, not the run directory.
+        let made = open(console.path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard made >= 0 else { throw WorkerError.backend("console file: errno \(errno)") }
+        close(made)
+        let runDirectory = console.deletingLastPathComponent().path
+        let learningSyscalls = allSyscallNames().filter { !$0.hasPrefix("io_uring") }
+        var hypervisor = [
+            "program \(tools.cloudHypervisorPath)", "rx \(tools.cloudHypervisorPath)",
+            "ro \(plan.kernelPath)",
+        ]
+        hypervisor += plan.diskAttachments.map { "\($0.readOnly ? "ro" : "rw") \($0.path)" }
+        hypervisor += [
+            "rw \(runtimeRoot.path)", "rw \(console.path)",
+            "dev /dev/kvm", "ro /dev/urandom", "ro /sys/devices/system/cpu",
+            "unix-connect \(runtimeRoot.path)", "deny-probe \(runDirectory)",
+        ]
+        hypervisor += (tools.learning ? learningSyscalls : CloudHypervisorSyscallList.syscalls).map { "syscall \($0)" }
+        let libraries = ["/lib64", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu",
+                         "/usr/lib/aarch64-linux-gnu"].filter { FileManager.default.fileExists(atPath: $0) }
+        var files = [
+            "program \(tools.virtiofsdPath)", "rx \(tools.virtiofsdPath)",
+            // L04A: file handles would reopen the share's mount point.
+            "arg --inode-file-handles=never", "derive-virtiofsd", "deny-setuid-modes",
+            "ro /proc/sys/fs/nr_open", "ro /proc/sys/kernel/cap_last_cap", "ro /etc/ld.so.cache",
+            "deny-probe \(runDirectory)",
+        ]
+        files += libraries.map { "rx \($0)" }
+        files += (tools.learning ? learningSyscalls : VirtiofsdSyscallList.syscalls).map { "syscall \($0)" }
+        let launchers = [("cloud-hypervisor", hypervisor), ("virtiofsd", files)]
+        for (name, profile) in launchers {
+            let link = bin.appendingPathComponent(name)
+            unlink(link.path)
+            guard symlink(tools.confinePath, link.path) == 0 else {
+                throw WorkerError.backend("hypervisor launcher \(name): errno \(errno)")
+            }
+            let text = Data((profile.joined(separator: "\n") + "\n").utf8)
+            let profileURL = bin.appendingPathComponent(name + ".profile")
+            unlink(profileURL.path)
+            guard FileManager.default.createFile(atPath: profileURL.path, contents: text,
+                                                 attributes: [.posixPermissions: 0o600]) else {
+                throw WorkerError.backend("hypervisor profile \(name)")
+            }
+        }
+        return (bin.appendingPathComponent("cloud-hypervisor"), bin.appendingPathComponent("virtiofsd"))
     }
 
     public func bootLog(serialOutput: FileHandle) throws -> BootLog {
@@ -79,12 +136,19 @@ public struct CHWorkerMachine: WorkerMachine {
         throw WorkerError.backend("network reattach: guest networking on Linux is not available yet")
     }
 
-    public func stopped() async { relay.stop() }
+    public func stopped() async {
+        relay.stop()
+        let bin = runtimeRoot.appendingPathComponent("bin")
+        for name in ["cloud-hypervisor", "cloud-hypervisor.profile", "virtiofsd", "virtiofsd.profile"] {
+            unlink(bin.appendingPathComponent(name).path)
+        }
+        rmdir(bin.path)
+    }
 
     /// Cloud Hypervisor exits when its guest powers off, so its API socket
     /// (`<runtime root>/<VM id>/api.sock`) stops accepting connections.
     public func guestPoweredOff() async -> Bool {
-        let machines = (try? FileManager.default.contentsOfDirectory(atPath: runtimeRoot.path)) ?? []
+        let machines = ((try? FileManager.default.contentsOfDirectory(atPath: runtimeRoot.path)) ?? []).filter { $0 != "bin" }
         return !machines.contains { Self.accepts(runtimeRoot.appendingPathComponent("\($0)/api.sock").path) }
     }
 

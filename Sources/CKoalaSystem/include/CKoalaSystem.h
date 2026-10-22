@@ -85,6 +85,26 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
                          const int *sources, const int *targets, int count,
                          const struct koala_confinement *confinement, pid_t *pid);
 
+/// L07E2: confines this process as `confinement` says (no_new_privs, the
+/// Landlock domain), checks that `deny_probe` (if any) and a TCP connect (if
+/// TCP is handled with no port) are refused, then runs `path` under the
+/// seccomp allow-list. With `unix_dir_count` > 0 every connect() of the
+/// program goes to this process, which stays as its parent: a Unix path is
+/// allowed only inside one of `unix_dirs` (abstract addresses, `.` and `..`
+/// forms are refused with EACCES), TCP stays under the Landlock rules, and
+/// the connect is made on the program's own socket from the address read
+/// once. The program dies with this process (PR_SET_PDEATHSIG), and this
+/// process forwards SIGTERM, SIGINT and SIGHUP and exits with the program's
+/// status. Returns an errno value only if the program never ran.
+int koala_exec_supervised(const char *path, char *const argv[], char *const envp[],
+                          const struct koala_confinement *confinement, const char *deny_probe,
+                          const char *const *unix_dirs, int unix_dir_count);
+
+/// L07E2: whether this process may take another process's descriptor with
+/// pidfd_getfd (the supervisor's connect needs it; a container's default
+/// seccomp profile refuses it): 1 or 0.
+int koala_pidfd_getfd_available(void);
+
 /// L04B1: an O_PATH | O_CLOEXEC descriptor for `path` (a Landlock rule's
 /// parent), or -1 with errno set.
 int koala_open_path(const char *path);

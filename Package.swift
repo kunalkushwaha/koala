@@ -470,7 +470,8 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaNetworkFixture",
-            dependencies: ["KoalaNetwork", "KoalaConfiguration", "KoalaSandboxSupport"]
+            dependencies: ["KoalaNetwork", "KoalaConfiguration",
+                           .target(name: "KoalaSandboxSupport", condition: .when(platforms: [.macOS]))]
         ),
         .executableTarget(
             name: "KoalaWorkerFixture",
@@ -762,6 +763,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaBroker", "KoalaBrokerTests",
     // L01B4
     "KoalaNetwork", "KoalaNetworkTests",
+    // L08C3: the network fixture (S01A2, S01B1, S01C1)
+    "KoalaNetworkFixture", "koala-network-fixture",
     // L01C1
     "KoalaWorker", "KoalaWorkerTests", "KoalaManager", "KoalaManagerTests",
     // L01C2

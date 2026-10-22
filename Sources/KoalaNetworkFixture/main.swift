@@ -1,8 +1,39 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import KoalaConfiguration
 @_spi(Testing) import KoalaNetwork
+#if os(macOS)
 import KoalaSandboxSupport
+#endif
+
+// L08C3: the host's live IPv4 routes, as the classifier reads them here.
+private func hostRoutes() throws -> [HostRouteEntry] {
+    #if os(macOS)
+    try HostRouteTableParser.parse(try HostRouteScanner.routeTable(), interfaceName: HostRouteScanner.interfaceName)
+    #else
+    HostRouteScanner.entries(try HostRouteScanner.kernelRoutes(), interfaceName: HostRouteScanner.interfaceName)
+    #endif
+}
+
+// L08C3: a VPN-like route (10.250.0.0/16), named and flagged as this host's
+// classifier sees one: utun on macOS, tun on Linux.
+#if os(macOS)
+private let vpnRoute = HostRouteEntry(destination: 0x0AFA_0000, prefixLength: 16, flags: RTF_UP | RTF_STATIC, interface: "utun9")
+#else
+private let vpnRoute = HostRouteEntry(destination: 0x0AFA_0000, prefixLength: 16,
+                                      flags: HostRouteClassifier.linuxUsableRoute, interface: "tun9")
+#endif
+
+// L08C3: lsof's path on this host.
+#if os(macOS)
+private let lsofPath = "/usr/sbin/lsof"
+#else
+private let lsofPath = "/usr/bin/lsof"
+#endif
 
 private struct SuiteReport: Codable {
     let schemaVersion: Int
@@ -45,6 +76,7 @@ private struct SuiteReport: Codable {
                     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
                 return
             }
+            #if os(macOS)
             if arguments.count >= 4, arguments[0] == "confinement" {
                 let report = try await confinement(
                     sandboxed: URL(fileURLWithPath: arguments[1]), bare: URL(fileURLWithPath: arguments[2]),
@@ -53,6 +85,7 @@ private struct SuiteReport: Codable {
                     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) + Data([0x0a]))
                 return
             }
+            #endif
             if arguments.count == 1, arguments[0] == "routes-snapshot" {
                 FileHandle.standardOutput.write(try routesSnapshot() + Data([0x0a]))
                 return
@@ -92,9 +125,10 @@ private struct SuiteReport: Codable {
 
     /// S01C1: the live host scan (unprivileged), for independent comparison
     /// with `netstat -rn -f inet` and `ifconfig`.
+    /// L08C3: on Linux the kernel's IPv4 table comes from rtnetlink, for
+    /// comparison with `ip -4 route` and `ip -4 addr`.
     private static func routesSnapshot() throws -> Data {
-        let routes = try HostRouteTableParser.parse(
-            try HostRouteScanner.routeTable(), interfaceName: HostRouteScanner.interfaceName)
+        let routes = try hostRoutes()
         let value = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: routes)
         let object: [String: Any] = [
             "prohibitedPrefixes": value.prohibitedPrefixes, "hostPrefixes": value.hostPrefixes,
@@ -151,9 +185,7 @@ private struct SuiteReport: Codable {
         }
         var steps: [[String: Any]] = [await phase("activated")]
         // A VPN-like route appears: revision 2 everywhere, acknowledged.
-        let vpn = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [
-            HostRouteEntry(destination: 0x0AFA_0000, prefixLength: 16, flags: RTF_UP | RTF_STATIC, interface: "utun9"),
-        ] + (try HostRouteTableParser.parse(try HostRouteScanner.routeTable(), interfaceName: HostRouteScanner.interfaceName)))
+        let vpn = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [vpnRoute] + (try hostRoutes()))
         await table.routeEvent(.snapshot(revisions.next(vpn, afterUncertainty: false)!))
         await table.settle()
         steps.append(await phase("revision-2"))
@@ -175,7 +207,7 @@ private struct SuiteReport: Codable {
         steps.append(await phase("revision-4"))
         await table.close(runID: "run-a"); await table.close(runID: "run-b"); await table.close(runID: "run-c")
         return ["steps": steps, "failedRuns": failed, "killedPID": killedPID,
-                "killedAlive": Darwin.kill(pid_t(killedPID), 0) == 0,
+                "killedAlive": kill(pid_t(killedPID), 0) == 0,
                 "vpnPrefixPresent": vpn.prohibitedPrefixes.contains("10.250.0.0/16")]
     }
 
@@ -265,15 +297,22 @@ private struct SuiteReport: Codable {
         ])
         let active = try result.get()
         let ports = describe(active.published)
-        let ownedWhileActive = try process("/usr/sbin/lsof", ["-nP", "-a", "-p", "\(active.helperPID)", "-i"])
+        let ownedWhileActive = try process(lsofPath, ["-nP", "-a", "-p", "\(active.helperPID)", "-i"])
         try await provider.closeSession(opened.handle)
         try await Task.sleep(nanoseconds: 300_000_000)
-        let ownedAfterClose = (try? process("/usr/sbin/lsof", ["-nP", "-a", "-p", "\(active.helperPID)", "-i"])) ?? ""
+        let ownedAfterClose = (try? process(lsofPath, ["-nP", "-a", "-p", "\(active.helperPID)", "-i"])) ?? ""
 
         // A collision: the first entry is free, the second is held.
+        #if os(macOS)
         let holder = socket(AF_INET, SOCK_STREAM, 0)
+        #else
+        let holder = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #endif
         var address = sockaddr_in(); address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1"); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        #if os(macOS)
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(holder, $0, length) } }
         _ = listen(holder, 1)
@@ -300,6 +339,7 @@ private struct SuiteReport: Codable {
         ]
     }
 
+    #if os(macOS)
     /// C06A: a session with the App Sandboxed helper (publishing a loopback
     /// port, which needs `network.server`) activates; while it runs, the
     /// kernel's sandbox check denies it each TARGET, which this unsandboxed
@@ -370,6 +410,7 @@ private struct SuiteReport: Codable {
         try? await bareProvider.closeSession(bareOpened.handle)
         return report
     }
+    #endif
 
     private static func suite(helper: URL, work: URL) async throws -> SuiteReport {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
@@ -449,7 +490,7 @@ private struct SuiteReport: Codable {
         do { _ = try await provider.openSession(unsupported) }
         catch NetworkProviderError.invalidActivation { unsupportedGrantRejected = true }
 
-        let lsof = try process("/usr/sbin/lsof", ["-p", "\(first.helperPID)"])
+        let lsof = try process(lsofPath, ["-p", "\(first.helperPID)"])
         let descriptorCanaryAbsent = !lsof.contains(canary.path)
 
         try await provider.killHelper(first.handle)
@@ -529,7 +570,7 @@ private struct SuiteReport: Codable {
 
     private static func maliciousHelper() throws {
         var activation = Data(), byte: UInt8 = 0
-        while Darwin.read(4, &byte, 1) == 1, byte != 0x0a {
+        while read(4, &byte, 1) == 1, byte != 0x0a {
             activation.append(byte)
             if activation.count > 1 << 20 { exit(2) }
         }
@@ -537,7 +578,7 @@ private struct SuiteReport: Codable {
         guard let runID = object?["runId"] as? String else { exit(2) }
         let event = Data("{\"schemaVersion\":1,\"runId\":\"\(runID)\",\"sequence\":1,\"kind\":\"ready\",\"routeRevision\":1.5}\n".utf8)
         try event.withUnsafeBytes { bytes in
-            guard Darwin.write(4, bytes.baseAddress, bytes.count) == bytes.count else {
+            guard write(4, bytes.baseAddress, bytes.count) == bytes.count else {
                 throw NetworkProviderError.system("malicious event", errno)
             }
         }

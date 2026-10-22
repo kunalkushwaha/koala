@@ -10,9 +10,9 @@ import KoalaWorker
 /// inputs. It names only this run's resources: the worker's executable and
 /// the libraries it loads, this run's directory, the plan's disks (writable
 /// ones writable), the granted shares as granted, and /proc (L04B2). No TCP,
-/// no setuid modes, and a learned syscall allow-list. Its canonical text is
-/// written to the run's `sandbox-profile` and its digest goes in the
-/// bootstrap, as on macOS.
+/// no setuid modes, and a learned syscall allow-list. Its text, a
+/// koala-confine profile (L07E3), is written to the run's `sandbox.sb` and
+/// its digest goes in the bootstrap, as on macOS.
 public struct WorkerConfinementProfile: Sendable {
     public let confinement: Confinement
     public let text: String
@@ -66,7 +66,6 @@ public struct WorkerConfinementProfile: Sendable {
         "geteuid",
         "getpeername",
         "getpid",
-        "getppid",
         "getrandom",
         "getsockname",
         "getsockopt",
@@ -96,15 +95,12 @@ public struct WorkerConfinementProfile: Sendable {
         "open",
         "openat",
         "openat2",
-        "pidfd_getfd",
-        "pidfd_open",
         "pipe2",
         "poll",
         "prctl",
         "pread64",
         "preadv2",
         "prlimit64",
-        "process_vm_readv",
         "pwrite64",
         "pwritev2",
         "read",
@@ -199,10 +195,16 @@ public struct WorkerConfinementProfile: Sendable {
         let syscalls = override ?? syscalls
         let confinement = Confinement(paths: rules, tcpConnectPorts: [], syscalls: syscalls,
                                       denySetuidModes: true, procfsRead: true)
-        var lines = ["koala-worker-confinement v1"]
-        lines += rules.map { "\(name($0.access)) \($0.path)" }
-        lines += ["procfs read", "tcp none", "deny setuid-modes",
-                  "syscalls " + syscalls.sorted().joined(separator: " ")]
+        // L07E3: the text is koala-confine's profile, which the manager starts
+        // the worker under (it stays as the worker's parent and supervises
+        // its Unix connects: only into the run's hypervisor directory).
+        var lines = ["# koala-worker-confinement v1 (koala-confine profile; TCP: none)"]
+        lines += rules.map { "\(koalaConfineKind($0.access)) \($0.path)" }
+        lines += ["ro /proc", "deny-setuid-modes", "deny-probe \(runDirectory.deletingLastPathComponent().path)"]
+        if plan.hypervisorTools != nil, let hypervisorDirectory {
+            lines.append("unix-connect \(hypervisorDirectory.path)")
+        }
+        lines += syscalls.sorted().map { "syscall \($0)" }
         return WorkerConfinementProfile(confinement: confinement, text: lines.joined(separator: "\n") + "\n")
     }
 
@@ -211,12 +213,12 @@ public struct WorkerConfinementProfile: Sendable {
         try WorkerSandboxProfile(text: text).write(to: url)
     }
 
-    private static func name(_ access: Confinement.Access) -> String {
+    private static func koalaConfineKind(_ access: Confinement.Access) -> String {
         switch access {
-        case .read: "read"
-        case .readExecute: "read-execute"
-        case .readWrite: "read-write"
-        case .device: "device"
+        case .read: "ro"
+        case .readExecute: "rx"
+        case .readWrite: "rw"
+        case .device: "dev"
         }
     }
 

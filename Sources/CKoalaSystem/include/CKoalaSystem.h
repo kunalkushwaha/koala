@@ -95,7 +95,10 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
 /// the connect is made on the program's own socket from the address read
 /// once. The program dies with this process (PR_SET_PDEATHSIG), and this
 /// process forwards SIGTERM, SIGINT and SIGHUP and exits with the program's
-/// status. Returns an errno value only if the program never ran.
+/// status. Inside a program that is already supervised (an ancestor's filter
+/// has the listener; the kernel allows one), the program runs under its own
+/// domain and filter and its connects stay with that supervisor. Returns an
+/// errno value only if the program never ran.
 int koala_exec_supervised(const char *path, char *const argv[], char *const envp[],
                           const struct koala_confinement *confinement, const char *deny_probe,
                           const char *const *unix_dirs, int unix_dir_count);

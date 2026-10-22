@@ -509,6 +509,10 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
 
 // MARK: L07E2: supervised execution (unix connect)
 
+// pidfd_open's PIDFD_THREAD (Linux 6.9; Koala needs 6.12): a pidfd for one
+// thread, as a seccomp notification names the calling thread.
+#define KOALA_PIDFD_THREAD O_EXCL
+
 static const char *const *supervised_dirs;
 static int supervised_dir_count;
 static pid_t supervised_child;
@@ -556,6 +560,15 @@ static void supervise_connects(pid_t child, int listener) {
     sigaction(SIGTERM, &forward, NULL);
     sigaction(SIGINT, &forward, NULL);
     sigaction(SIGHUP, &forward, NULL);
+    // L07E3: a launcher started from a Swift thread inherits a mask that
+    // blocks almost every signal; these must reach the handler. The program
+    // keeps the mask it was started with (unblocked only here, after fork).
+    sigset_t forwarded;
+    sigemptyset(&forwarded);
+    sigaddset(&forwarded, SIGTERM);
+    sigaddset(&forwarded, SIGINT);
+    sigaddset(&forwarded, SIGHUP);
+    sigprocmask(SIG_UNBLOCK, &forwarded, NULL);
     int pidfd = (int)syscall(SYS_pidfd_open, child, 0);
     struct seccomp_notif_sizes sizes;
     if (pidfd < 0 || syscall(SYS_seccomp, SECCOMP_GET_NOTIF_SIZES, 0, &sizes) != 0) {
@@ -609,13 +622,27 @@ static void supervise_connects(pid_t child, int listener) {
                 }
                 if (allowed) {
                     // TCP and allowed paths connect from here, under the same
-                    // Landlock domain (the parent restricted itself first).
-                    int fd = (int)syscall(SYS_pidfd_getfd, pidfd, (int)request->data.args[0], 0);
-                    if (fd < 0) {
-                        result = -EBADF;
+                    // Landlock domain (the parent restricted itself first),
+                    // on the socket of the exact task that called: any
+                    // descendant of the program may (L07E3: the worker's
+                    // children), and request->pid names that thread. The
+                    // notification is checked again after the pidfd is open,
+                    // so a reused ID cannot name another task.
+                    int caller = (int)syscall(SYS_pidfd_open, request->pid, KOALA_PIDFD_THREAD);
+                    if (caller < 0) {
+                        result = -ESRCH;
+                    } else if (ioctl(listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &request->id) != 0) {
+                        close(caller);
+                        result = -ESRCH;
                     } else {
-                        result = connect(fd, (struct sockaddr *)&address, (socklen_t)length) == 0 ? 0 : -errno;
-                        close(fd);
+                        int fd = (int)syscall(SYS_pidfd_getfd, caller, (int)request->data.args[0], 0);
+                        close(caller);
+                        if (fd < 0) {
+                            result = -EBADF;
+                        } else {
+                            result = connect(fd, (struct sockaddr *)&address, (socklen_t)length) == 0 ? 0 : -errno;
+                            close(fd);
+                        }
                     }
                 } else {
                     result = -EACCES;
@@ -675,6 +702,24 @@ static int receive_descriptor(int socket) {
     return fd;
 }
 
+/// Whether an ancestor's filter already has a user-notification listener
+/// (then the kernel refuses another: EBUSY). A throwaway child tries.
+static int ancestor_supervises_connects(void) {
+    pid_t child = fork();
+    if (child < 0) return 0;
+    if (child == 0) {
+        struct sock_filter allow = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+        struct sock_fprog program = {1, &allow};
+        long listener = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &program);
+        _exit(listener < 0 && errno == EBUSY ? 1 : 0);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) return 0;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 1;
+}
+
 int koala_exec_supervised(const char *path, char *const argv[], char *const envp[],
                           const struct koala_confinement *c, const char *deny_probe,
                           const char *const *unix_dirs, int unix_dir_count) {
@@ -715,6 +760,19 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
         int error = errno;
         close(s);
         if (connected == 0 || error != EACCES) return EPERM;
+    }
+    // L07E3: inside a supervised program (a hypervisor started by the
+    // supervised worker), every connect already goes to that supervisor: an
+    // inner ALLOW never overrides an outer USER_NOTIF, and the kernel allows
+    // one listener per filter chain. The program runs under its own domain
+    // and filter, without a second supervisor; the outer one's directories
+    // apply (for Koala's hypervisors, the same run directory).
+    if (unix_dir_count > 0 && ancestor_supervises_connects()) {
+        length = 0;
+        failure = build_filter(c, 0, filter, &length);
+        if (failure != 0) return failure;
+        program.len = (unsigned short)length;
+        unix_dir_count = 0;
     }
     if (unix_dir_count == 0) {
         if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &program) != 0) return errno;

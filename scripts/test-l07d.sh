@@ -5,7 +5,8 @@
 #   aFullVMBootsSystemdAndPowersOffOnCloudHypervisor   the backend, full
 #   aConfinedWorkerBootsALeanVM                        the real worker, confined
 #   unixConnectsAreSupervisedToTheProfilesDirectories  koala-confine's supervision
-#     (a container's default seccomp refuses pidfd_getfd, so check-linux skips it)
+#   sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt   its signals
+#     (a container's default seccomp refuses pidfd_getfd, so check-linux skips both)
 # The files: RUNTIME_BUILD's kernel, init, Alpine base, writable template and
 # full root; the lean control filesystem from RELEASE's lean bundle; L02's
 # pinned cloud-hypervisor (v52.0) and virtiofsd (v1.13.3), checked by digest.
@@ -47,6 +48,9 @@ docker run --rm --device /dev/kvm --security-opt seccomp=unconfined -e KVM_GID="
   U=$(getent passwd 1000 | cut -d: -f1)
   groupadd -g "$KVM_GID" kvmhost 2>/dev/null; usermod -aG "$(getent group "$KVM_GID" | cut -d: -f1)" "$U"
   chown -R "$U" $D; chmod 700 $D; chmod 600 $D/*.ext4 $D/kernel; chmod 755 $D/tools $D/tools/*
+  # check-linux leaves the build world-writable for its test user; the plan
+  # refuses a hypervisor tool others can write, koala-confine included.
+  chmod 755 "$(readlink -f /build/debug/koala-confine)"
   if [ -n "$LEARN" ]; then
     chmod 777 /out
     su "$U" -s /bin/bash -c "umask 022 && cd /src && HOME=/tmp TMPDIR=/build/tmp KOALA_L07D_DIR=$D KOALA_L07C_LEARN_SYSCALLS=1 \
@@ -55,11 +59,11 @@ docker run --rm --device /dev/kvm --security-opt seccomp=unconfined -e KVM_GID="
   else
     su "$U" -s /bin/bash -c "umask 022 && cd /src && HOME=/tmp TMPDIR=/build/tmp KOALA_L07D_DIR=$D \
       swift test --skip-build --no-parallel --build-path /build \
-        --filter \"aLeanVMBootsExecsAndDrainsOnCloudHypervisor|aFullVMBootsSystemdAndPowersOffOnCloudHypervisor|aConfinedWorkerBootsALeanVM|unixConnectsAreSupervisedToTheProfilesDirectories\"" \
+        --filter \"aLeanVMBootsExecsAndDrainsOnCloudHypervisor|aFullVMBootsSystemdAndPowersOffOnCloudHypervisor|aConfinedWorkerBootsALeanVM|unixConnectsAreSupervisedToTheProfilesDirectories|sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt\"" \
       > /out/test.log 2>&1
   fi
   chown -R "$OWNER" /out'
-grep -E "^(✔|✘|➜) Test (a|the)" "$EVIDENCE/test.log" | sed "s/ after .*//"
+grep -E "^(✔|✘|➜) Test (a|the|unix|sigterm)" "$EVIDENCE/test.log" | sed "s/ after .*//"
 if [ -n "${KOALA_L07D_LEARN:-}" ]; then
   grep -q "✔ Test aConfinedWorkerBootsALeanVM() passed" "$EVIDENCE/test.log" && echo "learning run passed: $EVIDENCE/trace" \
     || { echo "learning run failed: $EVIDENCE/test.log"; exit 1; }
@@ -67,7 +71,7 @@ if [ -n "${KOALA_L07D_LEARN:-}" ]; then
 fi
 passed=0; failed=0
 for test in aLeanVMBootsExecsAndDrainsOnCloudHypervisor aFullVMBootsSystemdAndPowersOffOnCloudHypervisor aConfinedWorkerBootsALeanVM \
-            unixConnectsAreSupervisedToTheProfilesDirectories; do
+            unixConnectsAreSupervisedToTheProfilesDirectories sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt; do
   if grep -q "✔ Test $test() passed" "$EVIDENCE/test.log"; then echo "PASS $test"; passed=$((passed+1))
   else echo "FAIL $test"; failed=$((failed+1)); fi
 done

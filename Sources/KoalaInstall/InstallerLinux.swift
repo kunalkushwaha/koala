@@ -66,6 +66,7 @@ extension Installer {
     static func staged(_ payload: InstallPayload) -> [String] {
         [InstallPayload.manager, InstallPayload.linuxNetworkHelper, InstallPayload.linuxExtractor]
             + (payload.hasBroker ? [InstallPayload.linuxBroker] : [])
+            + (payload.hasHypervisorTools ? InstallPayload.linuxHypervisorTools : [])
     }
 
     /// Each staged executable: a private regular file whose SHA-256 is the

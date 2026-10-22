@@ -106,6 +106,12 @@ public struct InstallPayload: Sendable {
     public static let linuxNetworkHelper = "libexec/koala/koala-net"
     public static let linuxExtractor = "libexec/koala/koala-image-extractor"
     public static let linuxBroker = "libexec/koala/koala-broker"
+    /// L07G2: the VM programs a Linux worker runs, staged beside the manager
+    /// (where the worker looks for them). Optional until L09 packages them:
+    /// a payload has them only when all three are listed.
+    public static let linuxHypervisorTools = [
+        "libexec/koala/cloud-hypervisor", "libexec/koala/virtiofsd", "libexec/koala/koala-confine",
+    ]
     public static let requiredFiles = ["bin/koala", "bin/koala-transfer", manager, linuxNetworkHelper, linuxExtractor, "LICENSE"]
     #else
     public static let requiredFiles = [
@@ -150,12 +156,27 @@ public struct InstallPayload: Sendable {
         #endif
     }
 
+    #if os(Linux)
+    /// L07G2: the payload carries cloud-hypervisor, virtiofsd and
+    /// koala-confine (all three listed).
+    public var hasHypervisorTools: Bool {
+        Self.linuxHypervisorTools.allSatisfy { manifest.files[$0] != nil }
+    }
+    #endif
+
     /// Every listed file is a regular file reached without symlinks, and
     /// matches its hash; every required file is listed.
     public func verify() throws {
         for required in Self.requiredFiles where manifest.files[required] == nil {
             throw InstallError.payload("install.json does not list \(required)")
         }
+        #if os(Linux)
+        // L07G2: all of the VM programs, or none (an older payload).
+        let tools = Self.linuxHypervisorTools.filter { manifest.files[$0] != nil }
+        guard tools.isEmpty || tools.count == Self.linuxHypervisorTools.count else {
+            throw InstallError.payload("install.json lists only some of cloud-hypervisor, virtiofsd and koala-confine")
+        }
+        #endif
         for (relative, expected) in manifest.files.sorted(by: { $0.key < $1.key }) {
             var path = prefix.path
             for component in relative.split(separator: "/") {

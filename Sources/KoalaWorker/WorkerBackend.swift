@@ -35,6 +35,13 @@ public protocol NetworkReattaching: Sendable {
     func reattachNetwork(fileHandle: FileHandle) async throws
 }
 
+/// L07G3: a backend that can tell its running machine has exited on its own
+/// (Cloud Hypervisor killed or crashed: containerization's state does not
+/// follow the process, so the API socket is asked).
+public protocol MachineExitObserving: Sendable {
+    func machineExited() async -> Bool
+}
+
 public protocol VirtualMachineBackend: Sendable {
     func boot(
         plan: WorkerLaunchPlan, serialOutput: FileHandle,

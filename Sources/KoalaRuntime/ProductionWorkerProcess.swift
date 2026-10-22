@@ -205,11 +205,24 @@ public enum ProductionWorkerProcess {
             await awaitObservedFailure(completion)
             throw error
         }
+        #if os(Linux)
+        // L07G3: Cloud Hypervisor is its own process; if it dies, nothing
+        // else tells the worker (VZ's machine reports its own stop).
+        let watchdog = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if await worker.checkMachineExited() { await completion.resolve(.machineExited); return }
+            }
+        }
+        defer { watchdog.cancel() }
+        #endif
         switch await completion.wait() {
         case .signal, .controlFailure:
             _ = await worker.stop(force: false)
         case .stopped, .bootFailure:
             break
+        case .machineExited:
+            throw RuntimeProcessError.process("the virtual machine exited on its own")
         }
     }
 
@@ -225,7 +238,7 @@ public enum ProductionWorkerProcess {
         timeout.cancel()
     }
 
-    private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure }
+    private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure, machineExited }
 
     private actor WorkerProcessCompletion {
         private var value: Completion?

@@ -40,7 +40,7 @@ public protocol WorkerMachine: Sendable {
 
 public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBackend,
     GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend,
-    GuestSecretDelivering, NetworkReattaching {
+    GuestSecretDelivering, NetworkReattaching, MachineExitObserving {
     private struct GuestProcessRecord: Sendable {
         var process: LinuxProcess?
         let input: GuestExecutionInput
@@ -549,6 +549,14 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
     public func reattachNetwork(fileHandle: FileHandle) async throws {
         guard let virtualMachine else { throw WorkerError.backend("network reattach: no running VM") }
         try await machine.reattachNetwork(virtualMachine, fileHandle: fileHandle)
+    }
+
+    /// L07G3: the machine is gone (only once booted): its state is stopped,
+    /// or the hypervisor no longer answers.
+    public func machineExited() async -> Bool {
+        guard virtualMachine != nil else { return false }
+        if (try? await observedState()) == "stopped" { return true }
+        return await machine.guestPoweredOff()
     }
 
     public func observedState() async throws -> String {

@@ -6,7 +6,8 @@
 #                           Linux koala-secrets-fixture `check` takes in those
 #                           places
 #   start_images N          an empty image cache, so a pull authenticates
-#                           again: the pulled image removed, the manager
+#                           again: the pulled image (private/busybox, the
+#                           runner's SUBST for private/demo) removed, the manager
 #                           restarted (the fixture was restarted with a fresh
 #                           cache)
 #   IMG_PID                 a placeholder the body kills before start_images
@@ -37,7 +38,7 @@ json.dump({name: value.hex() for name, value in values.items()}, open(os.path.jo
 PY
 sleep 86400 & IMG_PID=$!
 start_images() {
-  "$KOALA" --socket "$SOCK" image rm "$REGISTRY/private/demo:v1" >/dev/null 2>&1 || true
+  "$KOALA" --socket "$SOCK" image rm "$REGISTRY/private/busybox:v1" >/dev/null 2>&1 || true
   systemctl --user restart koala-manager.service
   for _ in $(seq 100); do "$KOALA" --socket "$SOCK" list >/dev/null 2>&1 && break; sleep 0.2; done
 }

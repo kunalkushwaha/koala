@@ -39,7 +39,9 @@ def main():
                 break
             shown += chunk
         if not typed and prompt.encode() in shown:
-            for key, flag in (("args", "-o args= -ww"), ("env", "-E -o args= -ww")):
+            # The environment: BSD ps's -E; procps spells it "e" (-E is refused).
+            env_flag = "e -o args= -ww" if sys.platform.startswith("linux") else "-E -o args= -ww"
+            for key, flag in (("args", "-o args= -ww"), ("env", env_flag)):
                 captures[key] = subprocess.run(["/bin/ps", *flag.split(), "-p", str(pid)],
                                                capture_output=True, text=True).stdout
             os.write(fd, secret + b"\n")

@@ -33,7 +33,17 @@ def descriptor(media_type, body, platform=None):
     return value
 
 
-CONFIG = encoded({"architecture": "arm64", "os": "linux", "config": {}})
+# L08B: the host architecture the served images are for: arm64 (the Mac)
+# unless --architecture amd64. Read before the constants below, which are
+# built at import; the decoy entry (a manifest that does not exist) is then
+# the other architecture, so platform selection is tested on either host.
+import sys as _sys
+ARCH = "amd64" if "--architecture" in _sys.argv[:-1] and \
+    _sys.argv[_sys.argv.index("--architecture") + 1] == "amd64" else "arm64"
+OTHER_ARCH = "arm64" if ARCH == "amd64" else "amd64"
+ARCH_PLATFORM = {"os": "linux", "architecture": "arm64", "variant": "v8"} if ARCH == "arm64" \
+    else {"os": "linux", "architecture": "amd64"}
+CONFIG = encoded({"architecture": ARCH, "os": "linux", "config": {}})
 LAYER = b"koala-c03-layer\n" * 4096
 CONFIG_DESC = descriptor("application/vnd.oci.image.config.v1+json", CONFIG)
 LAYER_DESC = descriptor("application/vnd.oci.image.layer.v1.tar+gzip", LAYER)
@@ -44,13 +54,12 @@ MANIFEST = json.dumps({
     "layers": [LAYER_DESC],
 }, sort_keys=True, indent=1).encode()
 MANIFEST_DESC = descriptor(
-    "application/vnd.oci.image.manifest.v1+json", MANIFEST,
-    {"os": "linux", "architecture": "arm64", "variant": "v8"})
-AMD_DESC = {
+    "application/vnd.oci.image.manifest.v1+json", MANIFEST, dict(ARCH_PLATFORM))
+AMD_DESC = {  # the decoy: the other architecture's manifest, which does not exist
     "mediaType": "application/vnd.oci.image.manifest.v1+json",
     "digest": "sha256:" + "d" * 64,
     "size": 123,
-    "platform": {"os": "linux", "architecture": "amd64"},
+    "platform": {"os": "linux", "architecture": OTHER_ARCH},
 }
 INDEX = encoded({
     "schemaVersion": 2,
@@ -83,7 +92,7 @@ TRUNCATED_MANIFEST = encoded({
 })
 TRUNCATED_MANIFEST_DESC = descriptor(
     "application/vnd.oci.image.manifest.v1+json", TRUNCATED_MANIFEST,
-    {"os": "linux", "architecture": "arm64"})
+    {"os": "linux", "architecture": ARCH})
 TRUNCATED_INDEX = encoded({
     "schemaVersion": 2,
     "mediaType": "application/vnd.oci.image.index.v1+json",
@@ -124,7 +133,7 @@ def tar(entries):
 
 # L07G2: the platform of the images built from --busybox; arm64 unless
 # --architecture says otherwise (a Linux host's harness asks for amd64).
-PLATFORM = {"os": "linux", "architecture": "arm64", "variant": "v8"}
+PLATFORM = dict(ARCH_PLATFORM)
 
 
 def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_media=None, process=None):
@@ -534,8 +543,7 @@ def main():
     parser.add_argument("--fault-file")
     parser.add_argument("--architecture", choices=("arm64", "amd64"), default="arm64")
     args = parser.parse_args()
-    if args.architecture == "amd64":
-        PLATFORM.clear(); PLATFORM.update({"os": "linux", "architecture": "amd64"})
+    assert args.architecture == ARCH  # read from argv at import
     global PASSWORD, FAULT_FILE
     FAULT_FILE = args.fault_file
     if args.password_file:

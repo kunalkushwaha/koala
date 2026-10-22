@@ -64,7 +64,7 @@ build:
 | Runtime build | `scripts/build-runtime-linux.sh` builds the lean and full runtime for amd64 from pinned inputs, with provenance, licenses and a validator; two builds agree. The built kernel, init and roots boot on KVM in the L02 harnesses (Docker included) |
 | Signed releases | Linux runtime releases are signed with their own key, `koala-release-2` (in `packaging/trust/`), made on the Linux build host. Updating a VM's runtime between two signed Linux releases, and rolling back, works |
 | VMs (in progress) | The worker runs confined (Landlock, seccomp) and boots lean and full VMs with Cloud Hypervisor on KVM: executions, file transfer, shared folders (virtiofs) and systemd with Docker work, and `systemctl poweroff` stops the VM. Each VM's hypervisor and shared-folder server have their own sandbox. Not yet through `koala start`: networking, then the lifecycle and recovery suites, come next (L07F, L07G) |
-| Not yet | Publishing the signed Linux runtime to ghcr.io (L05D), guest networking on Linux (L07F), a Linux package (L09) |
+| Not yet | Publishing the signed Linux runtime to ghcr.io (L05D), guest networking on Linux (L07F2: `koala-net`'s vhost-user device is built, the worker does not use it yet), a Linux package (L09) |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a
 real KVM host.

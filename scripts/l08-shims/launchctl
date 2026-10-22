@@ -8,7 +8,11 @@ case "${1:-}" in
   kickstart) [ "${2:-}" = -k ] && exec systemctl --user restart "$unit"; exec systemctl --user start "$unit" ;;
   bootout) exec systemctl --user stop "$unit" ;;
   bootstrap) exec systemctl --user start "$unit" ;;
-  print) systemctl --user show -p MainPID -p ActiveState "$unit" | sed 's/MainPID=/pid = /; s/ActiveState=/state = /'
-         systemctl --user is-active --quiet "$unit" ;;
+  # As macOS prints it: tab-indented; the pid only while the job runs.
+  print) pid=$(systemctl --user show -p MainPID --value "$unit")
+         if systemctl --user is-active --quiet "$unit"; then
+           printf '\tstate = running\n'; [ "${pid:-0}" != 0 ] && printf '\tpid = %s\n' "$pid"; exit 0
+         fi
+         printf '\tstate = not running\n'; exit 1 ;;
   *) echo "launchctl shim: unsupported: $*" >&2; exit 64 ;;
 esac

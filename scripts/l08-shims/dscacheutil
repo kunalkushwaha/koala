@@ -1,0 +1,5 @@
+#!/bin/bash
+# L08C1: dscacheutil -q host -a name NAME, from the system resolver (getent).
+[ "${1:-}" = -q ] && [ "${2:-}" = host ] && [ "${3:-}" = -a ] && [ "${4:-}" = name ] && [ -n "${5:-}" ] \
+  || { echo "dscacheutil shim: only -q host -a name NAME" >&2; exit 64; }
+getent ahostsv4 "$5" | awk -v name="$5" '!seen[$1]++ { printf "name: %s\nip_address: %s\n\n", name, $1 }'

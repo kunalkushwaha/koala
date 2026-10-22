@@ -1,0 +1,6 @@
+#!/bin/bash
+# L08C1: ipconfig getifaddr IFACE: the host's primary IPv4, the source
+# address of its default route (in the harness, the container's own network).
+[ "${1:-}" = getifaddr ] || { echo "ipconfig shim: only getifaddr" >&2; exit 64; }
+address=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+[ -n "$address" ] && echo "$address"

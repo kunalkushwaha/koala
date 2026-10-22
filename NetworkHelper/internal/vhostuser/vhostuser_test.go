@@ -273,9 +273,19 @@ func TestFramesMoveBothWays(t *testing.T) {
 	if id, _ := f.waitUsed(txQueue, 1); id != 0 {
 		t.Fatalf("tx used id %d", id)
 	}
+	// The call follows used.idx (the device notifies after draining), and the
+	// eventfd is non-blocking (the device set it so, on the shared file).
 	var calls [8]byte
-	if _, err := unix.Read(f.call[txQueue], calls[:]); err != nil {
-		t.Fatalf("tx call not signalled: %v", err)
+	signalled := false
+	for deadline := time.Now().Add(5 * time.Second); !signalled && time.Now().Before(deadline); {
+		if _, err := unix.Read(f.call[txQueue], calls[:]); err == nil {
+			signalled = true
+		} else {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if !signalled {
+		t.Fatal("tx call not signalled")
 	}
 
 	// Receive: one writable buffer, then a frame from the session side.

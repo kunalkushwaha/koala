@@ -236,30 +236,38 @@ public struct WorkerHypervisorTools: Codable, Equatable, Sendable {
     /// L07E2, testing only: the hypervisors' profiles allow every syscall
     /// (but io_uring), so that a learning run sees what they make.
     public let learning: Bool
+    /// L07F2: `koala-net`, run as the VM's vhost-user network device
+    /// (`--vhost-user`); only for a run with a network.
+    public let networkDevicePath: String?
+    public let networkDeviceIdentity: WorkerFileIdentity?
 
     public init(cloudHypervisorPath: String, cloudHypervisorIdentity: WorkerFileIdentity,
                 virtiofsdPath: String, virtiofsdIdentity: WorkerFileIdentity,
-                confinePath: String, confineIdentity: WorkerFileIdentity, learning: Bool = false) {
+                confinePath: String, confineIdentity: WorkerFileIdentity, learning: Bool = false,
+                networkDevicePath: String? = nil, networkDeviceIdentity: WorkerFileIdentity? = nil) {
         self.cloudHypervisorPath = cloudHypervisorPath; self.cloudHypervisorIdentity = cloudHypervisorIdentity
         self.virtiofsdPath = virtiofsdPath; self.virtiofsdIdentity = virtiofsdIdentity
         self.confinePath = confinePath; self.confineIdentity = confineIdentity; self.learning = learning
+        self.networkDevicePath = networkDevicePath; self.networkDeviceIdentity = networkDeviceIdentity
     }
 
-    /// The three programs at these paths, which must be executable regular
-    /// files writable only by their owner (the user, or root for a package).
+    /// The programs at these paths, which must be executable regular files
+    /// writable only by their owner (the user, or root for a package).
     public static func capture(cloudHypervisor: URL, virtiofsd: URL, confine: URL,
-                               learning: Bool = false) throws -> WorkerHypervisorTools {
+                               learning: Bool = false, networkDevice: URL? = nil) throws -> WorkerHypervisorTools {
         WorkerHypervisorTools(
             cloudHypervisorPath: cloudHypervisor.path, cloudHypervisorIdentity: try program(cloudHypervisor.path),
             virtiofsdPath: virtiofsd.path, virtiofsdIdentity: try program(virtiofsd.path),
-            confinePath: confine.path, confineIdentity: try program(confine.path), learning: learning)
+            confinePath: confine.path, confineIdentity: try program(confine.path), learning: learning,
+            networkDevicePath: networkDevice?.path, networkDeviceIdentity: try networkDevice.map { try program($0.path) })
     }
 
     /// Checks that each program is still the one captured.
     public func verify() throws {
         guard try Self.program(cloudHypervisorPath) == cloudHypervisorIdentity,
               try Self.program(virtiofsdPath) == virtiofsdIdentity,
-              try Self.program(confinePath) == confineIdentity else {
+              try Self.program(confinePath) == confineIdentity,
+              try networkDevicePath.map({ try Self.program($0) }) == networkDeviceIdentity else {
             throw WorkerError.invalidPlan("hypervisor tools changed")
         }
     }

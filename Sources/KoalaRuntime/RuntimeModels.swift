@@ -37,11 +37,15 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
     public let virtiofsd: URL
     /// L07E2, Linux: koala-confine, by default beside the worker's executable.
     public let koalaConfine: URL
+    /// L07F2, Linux: `koala-net`, a networked VM's vhost-user device; by
+    /// default beside the worker's executable, where the installer puts it.
+    public let koalaNet: URL
 
     public init(runtimeRoot: URL, executable: URL, codeIdentifier: String,
                 secretDeliveryDeadline: Duration = .seconds(10),
                 secretDeliveryDelay: Duration = .zero, workerSyscalls: [String]? = nil,
-                cloudHypervisor: URL? = nil, virtiofsd: URL? = nil, koalaConfine: URL? = nil) {
+                cloudHypervisor: URL? = nil, virtiofsd: URL? = nil, koalaConfine: URL? = nil,
+                koalaNet: URL? = nil) {
         self.runtimeRoot = runtimeRoot
         self.executable = executable
         self.codeIdentifier = codeIdentifier
@@ -52,6 +56,7 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
         self.cloudHypervisor = cloudHypervisor ?? tools.appendingPathComponent("cloud-hypervisor")
         self.virtiofsd = virtiofsd ?? tools.appendingPathComponent("virtiofsd")
         self.koalaConfine = koalaConfine ?? tools.appendingPathComponent("koala-confine")
+        self.koalaNet = koalaNet ?? tools.appendingPathComponent("koala-net")
     }
 }
 

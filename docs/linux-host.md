@@ -167,6 +167,25 @@ privilege.**
 L03 also re-runs the F06 and S01 network policy suites unchanged against the
 chosen attachment. The policy tests are the acceptance gate, not the plumbing.
 
+**Built ([L07F1](tasks/L07F1.md), [L07F2](tasks/L07F2.md)).**
+
+- **The manager's side is the macOS one.** It opens the session (`koala-net
+  --production`) and passes the worker its end of the packet socketpair,
+  one frame per datagram.
+- **The worker starts the VM's device,** `koala-net --vhost-user`, as its
+  own child under `koala-confine`.
+  - Its profile names no path but its program and `/proc`, and allows no
+    Unix connect and no TCP.
+  - It inherits the listening socket, which the worker binds in the run's
+    hypervisor directory; the packet socket; and a control socket.
+- **Cloud Hypervisor connects** to the device as a vhost-user frontend. The
+  guest gets `192.168.127.2/24` and MTU 1500, as on macOS. There is no TAP,
+  so L02C3's MTU failure cannot happen.
+- **Reattach replaces only the device's frames socket.** The VM and Cloud
+  Hypervisor's connection are untouched, as VZ's NIC stays up.
+- **When the session ends, the device detaches:** it drops frames, and
+  never invents connectivity.
+
 ## Confinement
 
 Every process that parses guest-controlled input runs inside a per-run

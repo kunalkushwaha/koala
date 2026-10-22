@@ -65,12 +65,13 @@ private struct Rig {
     let runtimeRoot: URL
     let disks: URL
     let request: WorkerLaunchRequest
+    let store: StateStore
 
     init(_ label: String) async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-l07c-\(label)-\(UUID().uuidString.prefix(8))")
         runtimeRoot = root.appendingPathComponent("runtime"); disks = root.appendingPathComponent("disks")
         for url in [root, runtimeRoot, disks] { try privateDirectory(url) }
-        let store = try StateStore(root: root.appendingPathComponent("state"))
+        store = try StateStore(root: root.appendingPathComponent("state"))
         let created = "2026-10-22T04:00:00Z"
         _ = try await store.createVM(VMCreation(
             id: "vm-1", name: "vm-1", mode: .service, cleanupPolicy: .retain,
@@ -383,6 +384,68 @@ func theSupervisedWorkerCheckCountsOnlyTheConfinedWorker() throws {
     defer { stop(unconfined) }
     #expect(!ProductionWorkerRuntime.supervisedWorkerIsConfined(supervisor: unconfined, executable: probe),
             "an unconfined child")
+}
+
+/// L07G1: a SIGKILLed supervisor takes the worker with it, but Cloud
+/// Hypervisor (the worker's child, started from a pool thread, so no death
+/// signal can tie it) keeps running. The runtime confirms the worker absent
+/// only after it has reaped every process of the run.
+@Test(.enabled(if: l07dDirectory != nil && hasKVM, "needs KVM and KOALA_L07D_DIR (scripts/test-l07d.sh)"))
+func aKilledWorkerLeavesNoHypervisorBehind() async throws {
+    let rig = try await Rig("reap"); defer { rig.remove() }
+    let files = URL(fileURLWithPath: try #require(l07dDirectory))
+    let work = files.appendingPathComponent("work-\(UUID().uuidString.prefix(8).lowercased())")
+    try privateDirectory(work); defer { try? FileManager.default.removeItem(at: work) }
+    let runtime = try ProductionWorkerRuntime(
+        configuration: ProductionWorkerRuntimeConfiguration(
+            runtimeRoot: rig.runtimeRoot, executable: URL(fileURLWithPath: try products("koala-manager")),
+            codeIdentifier: "test",
+            cloudHypervisor: files.appendingPathComponent("tools/cloud-hypervisor"),
+            virtiofsd: files.appendingPathComponent("tools/virtiofsd"),
+            koalaConfine: URL(fileURLWithPath: try products("koala-confine"))),
+        resolver: RuntimePlanResolver(files: files, work: work), verifier: AcceptingVerifier(),
+        identityReader: LinuxWorkerProcessIdentityReader())
+    let handle = try await runtime.launch(rig.request)
+    let hypervisorDirectory = try RuntimeLayout(root: rig.runtimeRoot, runID: "run-1").hypervisorDirectory.path + "/"
+    func namingTheRun() -> [Int32] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []).compactMap(Int32.init).filter { pid in
+            let line = (try? String(contentsOfFile: "/proc/\(pid)/cmdline", encoding: .utf8)) ?? ""
+            let state = (try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8))?
+                .split(separator: ")").last?.split(separator: " ").first
+            return line.contains(hypervisorDirectory) && state != "Z"
+        }
+    }
+    defer { for pid in namingTheRun() { kill(pid, SIGKILL) }; kill(handle.pid, SIGKILL) }
+    func journal() -> String { (try? String(contentsOf: handle.journal, encoding: .utf8)) ?? "" }
+    for _ in 0..<900 where !journal().contains("\"ready\"") && !journal().contains("boot-failed") {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(journal().contains("\"ready\""), "journal: \(journal().suffix(400))")
+    let hypervisor = namingTheRun().first {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\($0)/exe"))
+            == files.appendingPathComponent("tools/cloud-hypervisor").path
+    }
+    #expect(hypervisor != nil, "Cloud Hypervisor runs for the run")
+
+    kill(handle.pid, SIGKILL)  // the supervisor; the worker dies with it
+    let identities = LinuxWorkerProcessIdentityReader()
+    for _ in 0..<100 where (try? identities.identity(pid: handle.pid)) != .some(nil) {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect((try? identities.identity(pid: handle.pid)) == .some(nil), "the supervisor is gone")
+    #expect(hypervisor.map { kill($0, 0) == 0 } == true, "the hypervisor outlived its worker (reaped below)")
+
+    let snapshot = try #require(try await rig.store.recoveryInventory().first { $0.run.id == "run-1" })
+    var result = await runtime.locate(snapshot)
+    for _ in 0..<50 {
+        if case .confirmedAbsent = result { break }
+        try await Task.sleep(for: .milliseconds(100))
+        result = await runtime.locate(snapshot)
+    }
+    guard case .confirmedAbsent = result else {
+        Issue.record("locate: \(result)"); return
+    }
+    #expect(namingTheRun().isEmpty, "processes still name the run: \(namingTheRun())")
 }
 
 @Test func theWorkerProfileGrantsOnlyItsRun() async throws {

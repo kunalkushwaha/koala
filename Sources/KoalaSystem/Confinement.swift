@@ -109,6 +109,15 @@ public func programLoadingPaths() -> [(path: String, access: Confinement.Access)
 /// needs it; a container's default seccomp profile refuses it).
 public func pidfdGetfdAvailable() -> Bool { koala_pidfd_getfd_available() == 1 }
 
+/// L07G1: SIGKILLs every process of this user (not this one) whose command
+/// line names `needle`, and waits up to `timeout` for them to exit. Returns
+/// the number killed; throws if one could not be signalled or did not exit.
+public func reapProcesses(naming needle: String, timeoutMilliseconds timeout: Int32 = 5_000) throws -> Int {
+    let result = koala_reap_matching(needle, geteuid(), timeout)
+    guard result >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: -result) ?? .EIO) }
+    return Int(result)
+}
+
 /// The kernel's Landlock ABI version (0: unavailable).
 public func landlockABI() -> Int32 { koala_landlock_abi() }
 

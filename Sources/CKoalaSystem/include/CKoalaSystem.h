@@ -115,6 +115,12 @@ int koala_pidfd_getfd_available(void);
 /// the number killed, or -errno; -ETIMEDOUT if one has not exited.
 int koala_reap_matching(const char *needle, uid_t uid, int timeout_ms);
 
+/// L08A: handles `signo` with a handler that writes the signal's number (one
+/// byte) to `fd`, a non-blocking pipe, so that any thread that takes the
+/// signal hands it on at once (async-signal-safe). Returns 0 or an errno value.
+/// With `fd` -1, stops writing (set the disposition back first).
+int koala_signal_to_pipe(int signo, int fd);
+
 /// L04B1: an O_PATH | O_CLOEXEC descriptor for `path` (a Landlock rule's
 /// parent), or -1 with errno set.
 int koala_open_path(const char *path);

@@ -349,11 +349,7 @@ struct Manager {
 }
 
 nonisolated func installTermination(_ handler: @escaping @Sendable () -> Void) -> DispatchSourceSignal {
-    signal(SIGTERM, SIG_IGN)
-    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-    source.setEventHandler(handler: handler)
-    source.activate()
-    return source
+    installSignalSource(SIGTERM, handler: handler)
 }
 
 @main

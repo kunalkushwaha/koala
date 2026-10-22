@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""L08A: BSD stat's -f FORMAT, as the macOS suites call it, on GNU stat."""
+import os, subprocess, sys
+args = sys.argv[1:]
+if "-f" not in args:
+    os.execv("/usr/bin/stat", ["stat"] + args)
+i = args.index("-f"); fmt = args[i + 1]; rest = args[:i] + args[i + 2:]
+for bsd, gnu in (("%Lp", "%a"), ("%Su", "%U"), ("%Sg", "%G"), ("%z", "%s"), ("%m", "%Y"), ("%N", "%n")):
+    fmt = fmt.replace(bsd, gnu)
+sys.exit(subprocess.call(["/usr/bin/stat", "-c", fmt] + rest))

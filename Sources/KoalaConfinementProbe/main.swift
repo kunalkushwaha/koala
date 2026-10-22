@@ -5,8 +5,10 @@
 // Unix socket and prints `connected` or `errno N`; `exit N` exits with N;
 // `child-connect-unix PATH` does the connect in a child process (L07E3).
 // `wait-term` waits for SIGTERM and exits 9 (L07E3).
+// `signal-source` handles SIGINT through installSignalSource and exits 130 (L08A).
 import KoalaSystem
 #if os(Linux)
+import Dispatch
 import Glibc
 #endif
 
@@ -53,6 +55,24 @@ if arguments.count == 2, arguments[1] == "wait-term" {
     sigprocmask(SIG_UNBLOCK, &term, nil)
     _ = "ready\n".withCString { write(1, $0, 6) }
     while true { pause() }
+}
+// L08A: `signal-source` is a program as a shell starts it (nothing blocked
+// on its main thread) that handles SIGINT with installSignalSource from a
+// background task, then idles in dispatchMain; on SIGINT it exits 130.
+// `signal-source-blocked` starts with every signal blocked on the main
+// thread; observed (/proc), Swift's pool threads then block SIGINT and the
+// main thread does not: the state `koala exec` runs in (L08A's W09A1 run).
+if arguments.count == 2, arguments[1] == "signal-source" || arguments[1] == "signal-source-blocked" {
+    var mask = sigset_t()
+    if arguments[1] == "signal-source" { sigemptyset(&mask) } else { sigfillset(&mask) }
+    pthread_sigmask(SIG_SETMASK, &mask, nil)
+    Task.detached {
+        // Kept for the process's life, as every caller keeps its source.
+        let source = installSignalSource(SIGINT) { _exit(130) }
+        _ = "ready\n".withCString { write(1, $0, 6) }
+        while true { try? await Task.sleep(for: .seconds(3600)); _ = source }
+    }
+    dispatchMain()
 }
 guard arguments.count == 2 else {
     print("usage: KoalaConfinementProbe PROBE_PATH | connect-unix PATH | exit N")

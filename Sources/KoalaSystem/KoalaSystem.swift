@@ -196,6 +196,63 @@ public func ignoreSigPipe() {
     #endif
 }
 
+/// L08A: runs `handler` on `queue` for each `signalNumber`, whose default
+/// action is turned off. On Darwin, a dispatch signal source (kqueue sees the
+/// signal whatever the masks). On Linux, libdispatch reads signals through
+/// `signalfd`, which sees a signal only while no thread takes it: in a program
+/// started from a shell some thread does, and the source fired only once that
+/// thread woke (a `koala exec` ignored Ctrl-C until its command ended). So a
+/// handler writes each signal to a pipe that a read source drains, for any
+/// thread that takes it; and the dispatch source stays, for a process in
+/// which every thread blocks it (a worker started from a Swift thread). Each
+/// signal reaches one of the two. Keep the returned source; cancelling it
+/// stops both.
+public func installSignalSource(
+    _ signalNumber: Int32, queue: DispatchQueue = .global(),
+    handler: @escaping @Sendable () -> Void
+) -> DispatchSourceSignal {
+    #if canImport(Darwin)
+    signal(signalNumber, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: queue)
+    source.setEventHandler(handler: handler)
+    source.activate()
+    return source
+    #else
+    // The dispatch source first: activating it installs libdispatch's own
+    // handler, which the pipe's handler below then replaces.
+    let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: queue)
+    source.setEventHandler(handler: handler)
+    source.activate()
+    var ends: [Int32] = [-1, -1]
+    let piped = pipe(&ends) == 0 && ends.allSatisfy {
+        fcntl($0, F_SETFD, FD_CLOEXEC) == 0 && fcntl($0, F_SETFL, fcntl($0, F_GETFL) | O_NONBLOCK) == 0
+    }
+    guard piped, koala_signal_to_pipe(signalNumber, ends[1]) == 0 else {
+        signal(signalNumber, SIG_IGN)  // the dispatch source alone, as before
+        return source
+    }
+    let readEnd = ends[0], writeEnd = ends[1]
+    let reader = DispatchSource.makeReadSource(fileDescriptor: readEnd, queue: queue)
+    reader.setCancelHandler { close(readEnd) }
+    reader.setEventHandler {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        while true {
+            let count = bytes.withUnsafeMutableBytes { read(readEnd, $0.baseAddress, $0.count) }
+            guard count > 0 else { break }
+            for _ in 0..<count { handler() }
+        }
+    }
+    reader.activate()
+    source.setCancelHandler {
+        signal(signalNumber, SIG_IGN)
+        _ = koala_signal_to_pipe(signalNumber, -1)
+        close(writeEnd)
+        reader.cancel()
+    }
+    return source
+    #endif
+}
+
 /// L01C4: flushes standard output: `fflush(stdout)` on Darwin; on Linux
 /// `fflush(nil)` (every output stream), because Glibc's `stdout` is a
 /// mutable global that Swift 6's concurrency checking refuses.

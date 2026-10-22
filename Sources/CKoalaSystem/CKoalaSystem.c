@@ -752,6 +752,34 @@ int koala_reap_matching(const char *needle, uid_t uid, int timeout_ms) {
     return exited ? count : -ETIMEDOUT;
 }
 
+// L08A: one pipe per signal number; 0 means none (the stored value is fd + 1).
+static volatile sig_atomic_t signal_pipes[65];
+
+static void signal_to_pipe(int signo) {
+    int saved = errno;
+    if (signo > 0 && signo <= 64 && signal_pipes[signo] > 0) {
+        unsigned char number = (unsigned char)signo;
+        ssize_t written = write((int)signal_pipes[signo] - 1, &number, 1);
+        (void)written;
+    }
+    errno = saved;
+}
+
+int koala_signal_to_pipe(int signo, int fd) {
+    if (signo <= 0 || signo > 64) return EINVAL;
+    if (fd < 0) {  // stop writing: the caller has set the disposition back
+        signal_pipes[signo] = 0;
+        return 0;
+    }
+    signal_pipes[signo] = fd + 1;
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = signal_to_pipe;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    return sigaction(signo, &action, NULL) == 0 ? 0 : errno;
+}
+
 static int send_descriptor(int socket, int fd) {
     char byte = 0, control[CMSG_SPACE(sizeof(int))];
     memset(control, 0, sizeof control);

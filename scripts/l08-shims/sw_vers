@@ -1,0 +1,3 @@
+#!/bin/bash
+# L08A: what the suites record as the host: the Linux distribution and kernel.
+. /etc/os-release; echo "ProductName: $NAME"; echo "ProductVersion: $VERSION_ID"; echo "Kernel: $(uname -r)"

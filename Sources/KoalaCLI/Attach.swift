@@ -368,11 +368,7 @@ struct AttachLoop {
                 try? shared.current?.sendBlocking(.resize(columns: size.columns, rows: size.rows))
             }),
         ] as [(Int32, @Sendable () -> Void)] {
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-            source.setEventHandler(handler: action)
-            source.activate()
-            sources.append(source)
+            sources.append(installSignalSource(number, handler: action))
         }
         return sources
     }

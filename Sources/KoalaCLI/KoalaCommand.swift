@@ -872,10 +872,5 @@ struct KoalaCommand {
 /// SIGINT only marks the interrupt; the handler runs on a global queue and
 /// must not be main-actor isolated.
 nonisolated func installInterruptHandler() -> DispatchSourceSignal {
-    signal(SIGINT, SIG_IGN)
-    let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-    let handler: @Sendable () -> Void = { interrupt.raise() }
-    source.setEventHandler(handler: handler)
-    source.activate()
-    return source
+    installSignalSource(SIGINT) { interrupt.raise() }
 }

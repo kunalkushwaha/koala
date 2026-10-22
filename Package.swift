@@ -135,10 +135,11 @@ let package = Package(
     dependencies: [
         // L07B: containerization 0.47.0 with L02B1's fixes (stdio relay, balloon,
         // sparse ext4 reads, vhost-user NetConfig; L07G4: the VM stops when
-        // cloud-hypervisor exits), each reported upstream. The
+        // cloud-hypervisor exits; L08B: the root overlay with xino=on), each reported
+        // upstream but the last (Koala's guest agent needs it). The
         // guest agent stays 0.47.0's (GuestAdapter.commit).
         .package(url: "https://github.com/kunalkushwaha/containerization.git",
-                 revision: "67282490c6f6dc390934aa297970b3da7217a286"),
+                 revision: "988f0c522e0114afaf8889ec84f7f9bb713153a3"),
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.103.0"),
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
         // L01A: the resolved transitive version; Crypto re-exports CryptoKit on Apple platforms.
@@ -621,7 +622,8 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaClientTests",
-            dependencies: ["KoalaSystem", "KoalaClient", "KoalaAPI", "KoalaConfiguration"]
+            dependencies: ["KoalaSystem", "KoalaClient", "KoalaAPI", "KoalaConfiguration",
+                           .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "KoalaAPITests",
@@ -738,6 +740,8 @@ let package = Package(
 // unported module is a build error rather than a runtime stub. Each L01 child
 // extends this list.
 let linuxPortedTargets: Set<String> = [
+    // L08B: W09A3's secret check, against the file store (only `check` on Linux).
+    "KoalaSecretsFixture", "koala-secrets-fixture",
     "CKoalaSystem", "KoalaSystem", "KoalaSystemTests", "SQLite3",
     "KoalaConfinementProbe",  // L04B1
     "KoalaCore", "KoalaCoreTests",

@@ -47,10 +47,19 @@ lsh_start() {
   docker run -d --name "$NAME" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
     -v "$ROOT":/src:ro -v koala-linux-build:/build -v "$RELEASE":/release:ro -v "$TOOLS":/tools:ro -v "$BUILD":/runtime-build:ro -v "$ROOT/.artifacts/release-linux":/releases:ro \
     -v "$BUILD/guest-tools":/guest-tools:ro "$IMAGE" bash -c '
-      apt-get update -qq >/dev/null && apt-get install -y -qq systemd systemd-sysv dbus dbus-user-session python3 openssl curl uuid-runtime lsof procps \
-        libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null 2>&1
+      # The packages, retried: a mirror that fails once must not leave a
+    # container without systemd (L08B: one run lost loginctl).
+    for attempt in 1 2 3; do
+      apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq systemd systemd-sysv dbus dbus-user-session python3 openssl curl uuid-runtime lsof procps \
+        libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null 2>&1 && break
+      sleep 10
+    done
       exec /lib/systemd/systemd' >/dev/null
-  for i in $(seq 180); do docker exec "$NAME" systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+  # Up to 15 min: the packages come first, and a slow mirror (L08B saw
+  # 1.3 MB/s) takes minutes; setup must not start before systemd runs.
+  for i in $(seq 900); do docker exec "$NAME" systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+  docker exec "$NAME" systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" \
+    || { echo "FAIL the container never ran systemd (its packages did not install)"; echo "RESULT 0 passed, 1 failed"; exit 1; }
 }
 
 # Setup, as root: the user (kvm group), the registry with the busybox image,

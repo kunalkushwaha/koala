@@ -1,0 +1,12 @@
+#!/bin/bash
+# L08B: xattr -c FILE... clears each file's extended attributes (the ones
+# an unprivileged user can remove: user.*). Other forms are refused.
+[ "${1:-}" = "-c" ] && [ $# -ge 2 ] || { echo "xattr shim: only -c FILE... is supported" >&2; exit 2; }
+shift
+exec python3 -I -c '
+import os, sys
+for path in sys.argv[1:]:
+    for name in os.listxattr(path):
+        if name.startswith("user."):
+            os.removexattr(path, name)
+' "$@"

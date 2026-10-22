@@ -1,0 +1,5 @@
+#!/bin/bash
+# L08B: bsdtar's --no-mac-metadata (no AppleDouble files) has no GNU tar
+# form and nothing to drop on Linux; every other argument reaches GNU tar.
+args=(); for a in "$@"; do [ "$a" = "--no-mac-metadata" ] || args+=("$a"); done
+exec /usr/bin/tar "${args[@]}"

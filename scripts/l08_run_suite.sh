@@ -8,18 +8,36 @@
 #   - the body sees the same variables: KOALA (the CLI), SOCK, MANAGER (the
 #     installed koala-manager, as the service runs it), REGISTRY, EVIDENCE,
 #     RUN, TOKEN, STAMP, SCRIPT_DIR, ROOT, JOB; the manager's runtimeRoot is
-#     $RUN/rt, as the fixture prepared it;
+#     $RUN/rt, and its network helper is koala-net at
+#     $RUN/KoalaNet.app/Contents/MacOS/koala-net, where the fixture put them,
+#     so that the body's own pgrep patterns find the real processes;
 #   - scripts/l08-shims first on PATH: launchctl (systemctl --user), BSD stat
-#     -f, shasum, sw_vers;
-#   - a VM image's "platform":"linux/arm64" is linux/amd64, the host's own
-#     architecture.
-# The body's own validator decides; this prints its output and its exit.
+#     -f, shasum, sw_vers, security (Koala's Keychain items: the encrypted
+#     secret files), sysctl (memory pressure from PSI);
+#   - a VM image's "platform": "linux/arm64" (any spacing) is linux/amd64, the
+#     host's own architecture;
+#   - the host's koala-transfer is at $RUN/koala-transfer, where the setup
+#     staged it;
+#   - `--catalog fixture-full` (the fixture's full catalog) is the signed
+#     release's full catalog, `--catalog ubuntu-24.04`.
+# A suite whose setup did more (fixture servers, keychains) has a prelude,
+# scripts/l08-preludes/SUITE.sh, sourced before its body: what it defines is
+# that suite's recorded translation. The fixtures built on Linux are in
+# ~/fixtures. The body's own validator decides; this prints its output and
+# its exit.
 #
 #   l08_run_suite.sh SUITE        (w09a1, …)
 set -uo pipefail
 SUITE="${1:?usage: l08_run_suite.sh SUITE}"
 case "$SUITE" in
   w09a1) FROM='^cli\(\) \{'; FAST=KOALA_W09A1_FAST ;;
+  w09a2a) FROM='^cli\(\) \{'; FAST=KOALA_W09A2A_FAST ;;
+  w09a2b) FROM='^cli\(\) \{'; FAST=KOALA_W09A2B_FAST ;;
+  w09b1) FROM='^cli\(\) \{'; FAST=KOALA_W09B1_FAST ;;
+  w09b2) FROM='^cli\(\) \{'; FAST=KOALA_W09B2_FAST ;;
+  w09a3) FROM='^kcase\(\) \{'; FAST=KOALA_W09A3_FAST ;;
+  w09b4) FROM='^cli\(\) \{'; FAST=KOALA_W09B4_FAST ;;
+  w09b3) FROM='^cli\(\) \{'; FAST=KOALA_W09B3_FAST ;;
   *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 . "$(dirname -- "$0")/linux_system_harness.sh"
@@ -30,13 +48,21 @@ python3 -I - "$SCRIPT" "$FROM" "$OUT/body.sh" <<'PY'
 import re, sys
 lines = open(sys.argv[1]).read().splitlines(keepends=True)
 start = next(i for i, line in enumerate(lines) if re.match(sys.argv[2], line))
-body = "".join(lines[start:]).replace('"platform":"linux/arm64"', '"platform":"linux/amd64"')
+# A VM image's platform, in JSON or a Python dict, with any spacing.
+body = re.sub(r'("platform"\s*:\s*)"linux/arm64"', r'\1"linux/amd64"', "".join(lines[start:]))
+# The fixture's full catalog is the signed release's: ubuntu-24.04.
+body = body.replace("--catalog fixture-full", "--catalog ubuntu-24.04")
 open(sys.argv[3], "w").write(body)
 print(f"body: {len(lines) - start} lines from line {start + 1}")
 PY
 lsh_start
 lsh_setup
-docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scripts/l08-shims/* /opt/koala-shims/'
+docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scripts/l08-shims/* /opt/koala-shims/
+  install -d -o koala-test /home/koala-test/fixtures
+  for f in koala-secrets-fixture; do [ -x /build/debug/$f ] && install -o koala-test -m 0755 /build/debug/$f /home/koala-test/fixtures/; done
+  # The registry'"'"'s password and its audit log, readable to the suites.
+  install -o koala-test -m 0600 /root/registry/password /home/koala-test/registry-password
+  chmod 755 /root /root/registry && chmod 644 /root/registry/audit.jsonl'
 docker cp "$OUT/body.sh" "$NAME:/home/koala-test/body.sh" && docker exec "$NAME" chown koala-test /home/koala-test/body.sh
 
 # Install, pin the registry, put the runtime root where the fixture had it,
@@ -44,10 +70,12 @@ docker cp "$OUT/body.sh" "$NAME:/home/koala-test/body.sh" && docker exec "$NAME"
 lsh_user "
   set -e
   PIN=\$(cat pin); TOKEN=\$(uuidgen | tr A-Z a-z); RUN=/tmp/koala-$SUITE-\${TOKEN:0:8}
-  mkdir -p -m 700 \$RUN \$RUN/rt
+  mkdir -p -m 700 \$RUN \$RUN/rt \$RUN/KoalaNet.app/Contents/MacOS
+  install -m 0700 payload/bin/koala-transfer \$RUN/koala-transfer
   payload/bin/koala system install --registry-leaf-sha256 \$PIN >install.log 2>&1
   CONFIG=\$(find ~/.config ~/.local -name manager.json | head -1)
-  python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c[\"registryLeafSHA256\"]=sys.argv[2]; c[\"runtimeRoot\"]=sys.argv[3]; json.dump(c, open(sys.argv[1],\"w\"), indent=2, sort_keys=True)' \"\$CONFIG\" \"\$PIN\" \"\$RUN/rt\"
+  install -m 0700 \$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"networkHelper\"])' \"\$CONFIG\") \$RUN/KoalaNet.app/Contents/MacOS/koala-net
+  python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c[\"registryLeafSHA256\"]=sys.argv[2]; c[\"runtimeRoot\"]=sys.argv[3]; c[\"networkHelper\"]=sys.argv[4]; json.dump(c, open(sys.argv[1],\"w\"), indent=2, sort_keys=True)' \"\$CONFIG\" \"\$PIN\" \"\$RUN/rt\" \"\$RUN/KoalaNet.app/Contents/MacOS/koala-net\"
   systemctl --user restart koala-manager.service
   for i in \$(seq 100); do [ -S \$XDG_RUNTIME_DIR/koala/manager.sock ] && break; sleep 0.2; done
   MANAGER=\$(systemctl --user show -p ExecStart --value koala-manager.service | sed -n 's/.*path=\\([^ ;]*\\).*/\\1/p')
@@ -65,7 +93,9 @@ export $FAST=1
 mkdir -p /home/koala-test/evidence/api /home/koala-test/evidence/cli /home/koala-test/evidence/probes /home/koala-test/evidence/cases
 ENV
   mkdir -p -m 700 evidence
-  cat env.sh body.sh > suite.sh
+  cat env.sh > suite.sh
+  [ -f /src/scripts/l08-preludes/$SUITE.sh ] && cat /src/scripts/l08-preludes/$SUITE.sh >> suite.sh
+  cat body.sh >> suite.sh
   set +e; bash suite.sh > suite.log 2>&1; echo \"suite exit \$?\" >> suite.log
 " >"$OUT/runner.log" 2>&1
 docker exec "$NAME" bash -c 'cd /home/koala-test && tar -cf - evidence suite.log env.sh install.log' | tar -xf - -C "$OUT" 2>/dev/null

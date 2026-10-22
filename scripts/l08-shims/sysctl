@@ -1,0 +1,11 @@
+#!/bin/bash
+# L08B: `sysctl -n kern.memorystatus_vm_pressure_level`, as the macOS suites
+# wait on it (1 normal, 2 warning, 4 critical), from Linux's PSI memory
+# pressure (some avg10: below 10 normal, below 50 warning). Any other key is
+# the real sysctl's.
+if [ "$1" = -n ] && [ "$2" = kern.memorystatus_vm_pressure_level ]; then
+  avg=$(sed -n 's/^some avg10=\([0-9.]*\).*/\1/p' /proc/pressure/memory)
+  awk -v a="$avg" 'BEGIN { print (a < 10 ? 1 : (a < 50 ? 2 : 4)) }'
+  exit 0
+fi
+exec /usr/sbin/sysctl "$@"

@@ -201,6 +201,49 @@ func aLeanVMBootsExecsAndDrainsOnCloudHypervisor() async throws {
     #expect(leftover.isEmpty, "the hypervisor's runtime root is empty after stop: \(leftover)")
 }
 
+/// L07G4: Cloud Hypervisor killed under a ready VM. containerization's
+/// instance follows its exit (the fork's b007652): the state is stopped within
+/// 5 s, read straight from the instance (not L07G3's socket probe), and its
+/// teardown ran (its directory under the runtime root is gone).
+@Test(.enabled(if: l07dDirectory != nil && hasKVM, "needs KVM and KOALA_L07D_DIR (scripts/test-l07d.sh)"))
+func aKilledHypervisorStopsTheVM() async throws {
+    let files = try L07DFiles(), work = try scratch()
+    defer { try? FileManager.default.removeItem(at: work) }
+    let root = try files.copy("alpine.ext4", to: work), writable = try files.copy("writable.ext4", to: work)
+    let plan = WorkerLaunchPlan(
+        profile: .lean, runtimeDigest: "sha256:" + String(repeating: "1", count: 64),
+        kernelPath: files.url("kernel").path, kernelIdentity: try identity(files.url("kernel")),
+        initialFilesystemPath: files.url("init.ext4").path, initialFilesystemIdentity: try identity(files.url("init.ext4")),
+        rootFilesystemPath: root.path, rootFilesystemIdentity: try identity(root),
+        controlFilesystemPath: files.url("control.ext4").path, controlFilesystemIdentity: try identity(files.url("control.ext4")),
+        writableFilesystemPath: writable.path, writableFilesystemIdentity: try identity(writable),
+        cpuCount: 1, memoryMiB: 512).withHypervisorTools(try files.tools)
+    let runDirectory = work.appendingPathComponent("run"); try FileManager.default.createDirectory(at: runDirectory, withIntermediateDirectories: false)
+    let machineRoot = try hypervisorDirectory()
+    defer { try? FileManager.default.removeItem(at: machineRoot) }
+    let backend = ContainerizationBackend(machine: try CHWorkerMachine(tools: try files.tools, runDirectory: runDirectory,
+                                                                        hypervisorDirectory: machineRoot))
+    let hub = try ExecutionStreamHub(runID: "l07g4", controller: backend)
+    try await backend.bind(streamHub: hub)
+    try await backend.boot(plan: plan, serialOutput: Pipe().fileHandleForWriting, network: nil)
+    try await backend.verifyReadiness(profile: .lean, timeoutSeconds: 60)
+    #expect(try await backend.observedState() == "running")
+    let hypervisor = try #require(((try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []).compactMap(Int32.init).first { pid in
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")) == files.url("tools/cloud-hypervisor").path
+            && ((try? String(contentsOfFile: "/proc/\(pid)/cmdline", encoding: .utf8)) ?? "").contains(machineRoot.path)
+    }, "the VM's cloud-hypervisor")
+    kill(hypervisor, SIGKILL)
+    var state = try await backend.observedState()
+    for _ in 0..<50 where state != "stopped" {
+        try await Task.sleep(for: .milliseconds(100))
+        state = try await backend.observedState()
+    }
+    #expect(state == "stopped", "containerization's state follows the hypervisor's exit")
+    let machines = ((try? FileManager.default.contentsOfDirectory(atPath: machineRoot.path)) ?? []).filter { $0 != "bin" }
+    #expect(machines.isEmpty, "the instance's teardown removed its directory: \(machines)")
+    try? await backend.forceStop()
+}
+
 @Test(.enabled(if: l07dDirectory != nil && hasKVM, "needs KVM and KOALA_L07D_DIR (scripts/test-l07d.sh)"))
 func aFullVMBootsSystemdAndPowersOffOnCloudHypervisor() async throws {
     let files = try L07DFiles(), work = try scratch()

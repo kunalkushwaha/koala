@@ -40,6 +40,10 @@ cd "$ROOT"
 # root) and the unprivileged test run.
 export TMPDIR="$BUILD/tmp"
 mkdir -p "$TMPDIR" && chmod 1777 "$TMPDIR"
+# L07G4: the build volume's package checkouts belong to the test user after
+# a run (below), and git refuses a repository another user owns when the
+# pin moves; this throwaway container trusts them.
+[ "$(id -u)" = 0 ] && git config --global --add safe.directory '*'
 swift build --build-path "$BUILD"
 swift build --build-tests --build-path "$BUILD"
 

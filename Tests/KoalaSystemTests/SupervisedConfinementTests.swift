@@ -2,7 +2,8 @@
 // with the confinement probe as the program: Unix connects only inside the
 // profile's directories, through the supervising parent; abstract addresses,
 // `..` forms and paths outside refused with EACCES; the program's exit status
-// passed through; a bad profile refused with exit 70 and the program never run.
+// passed through; a bad profile refused with exit 70 and the program never run;
+// SIGTERM to the launcher forwarded even when it started with SIGTERM blocked.
 #if os(Linux)
 import Foundation
 import Glibc
@@ -70,12 +71,62 @@ func unixConnectsAreSupervisedToTheProfilesDirectories() throws {
     #expect(refused.output == "errno \(EACCES)\n" && refused.error.contains("refused connect to \(outside.path)/s"), "\(refused)")
     #expect(try confine(profile, ["connect-unix", "\(allowed.path)/../outside/s"], in: root).output == "errno \(EACCES)\n")
     #expect(try confine(profile, ["connect-unix", "@koala-abstract-\(UUID().uuidString)"], in: root).output == "errno \(EACCES)\n")
+    // L07E3: a descendant's connect is decided and made on its own socket.
+    #expect(try confine(profile, ["child-connect-unix", allowed.appendingPathComponent("s").path], in: root).output
+        == "connected\n")
+    #expect(try confine(profile, ["child-connect-unix", outside.appendingPathComponent("s").path], in: root).output
+        == "errno \(EACCES)\n")
     // The program's exit status is the launcher's.
     #expect(try confine(profile, ["exit", "7"], in: root).status == 7)
     // Without unix-connect lines, connect is not supervised at all, but a
     // TCP connect is still refused by Landlock (the self-check).
     let plain = try confine(profile.filter { !$0.hasPrefix("unix-connect") }, ["exit", "3"], in: root)
     #expect(plain.status == 3)
+}
+
+// L07E3: the worker runtime starts koala-confine from a Swift thread whose
+// mask blocks SIGTERM, which the fork inherits; the supervisor must still
+// forward SIGTERM to the program.
+@Test(.enabled(if: landlockABI() >= 6 && pidfdGetfdAvailable(),
+               "needs Landlock ABI 6 and pidfd_getfd (a container's default seccomp profile refuses it)"))
+func sigtermToTheSupervisorReachesTheProgramWhenTheLauncherBlockedIt() throws {
+    let root = URL(fileURLWithPath: "/tmp/kcs-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let probe = try products("KoalaConfinementProbe")
+    let profile = programLoadingPaths().map { "\($0.access == .read ? "ro" : "rx") \($0.path)" }
+        + ["rx \(probe)", "ro /proc", "unix-connect \(root.path)"]
+        + allSyscallNames().filter { $0 != "getcpu" }.map { "syscall \($0)" }
+    let file = root.appendingPathComponent("probe.profile")
+    try (profile.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+
+    var output: [Int32] = [0, 0]
+    #expect(pipe(&output) == 0)
+    defer { close(output[0]) }
+    let values = [try products("koala-confine"), "--profile", file.path, "--", probe, "wait-term"]
+    var argv = values.map { strdup($0) }; argv.append(nil)
+    defer { argv.forEach { free($0) } }
+    let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+    var term = sigset_t(), previous = sigset_t()
+    sigemptyset(&term); sigaddset(&term, SIGTERM)
+    pthread_sigmask(SIG_BLOCK, &term, &previous)
+    var pid: pid_t = 0
+    let spawned = spawnMapped(values[0], argv, envp, map: [(source: output[1], target: 1), (source: 2, target: 2)], pid: &pid)
+    pthread_sigmask(SIG_SETMASK, &previous, nil)
+    close(output[1])
+    try #require(spawned == 0)
+    var ready = [UInt8](repeating: 0, count: 6)
+    #expect(read(output[0], &ready, 6) == 6 && String(decoding: ready, as: UTF8.self) == "ready\n")
+
+    kill(pid, SIGTERM)
+    var status: Int32 = 0, waited: pid_t = 0
+    for _ in 0..<100 where waited == 0 {
+        waited = waitpid(pid, &status, WNOHANG)
+        if waited == 0 { usleep(50_000) }
+    }
+    if waited == 0 { kill(pid, SIGKILL); waitpid(pid, &status, 0) }
+    // The program's exit status (9, from its SIGTERM handler) is the launcher's.
+    #expect(waited == pid && (status & 0x7f) == 0 && (status >> 8) & 0xff == 9, "status \(status)")
 }
 
 @Test(.enabled(if: landlockABI() >= 6, "needs Landlock ABI 6"))

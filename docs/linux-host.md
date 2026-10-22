@@ -218,7 +218,7 @@ other processes' `environ`, `mem`, `maps` and `fd`. Their `cmdline`, `status`
 and `stat` stay readable, which is what `ps` shows any user. macOS's sandbox
 hides those too. This is a recorded Linux difference.
 
-**Built (L07C–L07E2).**
+**Built (L07C–L07E3).**
 
 - **The worker:** it runs under its per-run profile (L07C).
 - **`cloud-hypervisor` and `virtiofsd`:** each runs under its own per-VM
@@ -226,7 +226,11 @@ hides those too. This is a recorded Linux difference.
   - Cloud Hypervisor's Unix connects are supervised into its runtime root.
   - `virtiofsd` gets only its share, with the setuid filter and
     `--inode-file-handles=never`.
-- **Open (L07E3):** the worker's own Unix connects are not yet supervised.
+- **The worker's own Unix connects (L07E3):** `koala-confine` launches the
+  worker under its profile and stays as its parent. It allows the worker's
+  connects, and its children's, only into the run's hypervisor directory.
+  The manager records `koala-confine`'s PID; signals to it reach the
+  worker, and the worker dies with it.
 - **Containers:** Docker's default seccomp profile refuses `pidfd_getfd`,
   so Koala's VMs need a host, or a container without that profile.
 

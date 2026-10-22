@@ -220,13 +220,22 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             #if os(Linux)
             // L07C: the profile is applied in the child before it execs the
             // worker, and the manager then checks that it holds.
-            let pid = try Self.spawnConfinedWorker(
+            // L07E3: koala-confine applies the profile, then stays as the
+            // worker's parent and supervises its Unix connects. The PID kept
+            // is koala-confine's: signals reach the worker through it, and the
+            // worker dies with it; it outlives a manager restart (C09).
+            guard let tools = plan.hypervisorTools else {
+                throw RuntimeProcessError.invalidConfiguration("the plan names no hypervisor")
+            }
+            try tools.verify()
+            let pid = try Self.spawnSupervisedWorker(
+                confine: URL(fileURLWithPath: tools.confinePath), profile: layout.sandboxProfile,
                 executable: configuration.executable,
                 arguments: ["worker", "--run-dir", layout.directory.path],
                 descriptors: mapping, temporaryDirectory: layout.temporaryDirectory,
-                extraEnvironment: faultEnvironment, confinement: profile.confinement)
+                extraEnvironment: faultEnvironment)
             spawned = true
-            guard isConfinedChild(pid: pid) else {
+            guard Self.supervisedWorkerIsConfined(supervisor: pid, executable: configuration.executable) else {
                 kill(pid, SIGKILL)
                 throw RuntimeProcessError.process("the worker is not confined")
             }
@@ -421,15 +430,16 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     }
 
     #if os(Linux)
-    /// L07C: the worker under its per-run Landlock and seccomp profile, with
-    /// `descriptors` mapped and every other descriptor closed, and the same
-    /// environment `spawn` gives on macOS. The plain `spawn` stays refused on
-    /// Linux, so nothing starts a worker unconfined.
-    static func spawnConfinedWorker(
-        executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
-        temporaryDirectory: URL, extraEnvironment: [String], confinement: Confinement
+    /// L07E3: koala-confine with the worker's descriptors mapped and every
+    /// other descriptor closed, the same environment `spawn` gives on macOS,
+    /// and the worker as its program. koala-confine refuses (exit 70) without
+    /// running the worker if any confinement step fails. The plain `spawn`
+    /// stays refused on Linux, so nothing starts a worker unconfined.
+    static func spawnSupervisedWorker(
+        confine: URL, profile: URL, executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
+        temporaryDirectory: URL, extraEnvironment: [String]
     ) throws -> Int32 {
-        let values = [executable.path] + arguments
+        let values = [confine.path, "--profile", profile.path, "--", executable.path] + arguments
         let environment = [
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
             "TMPDIR=\(temporaryDirectory.path)/",
@@ -438,13 +448,38 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         var envp = environment.map { strdup($0) }; envp.append(nil)
         defer { (argv + envp).forEach { free($0) } }
         var pid: pid_t = 0
-        let status = spawnConfined(executable.path, argv, envp,
-                                   map: descriptors.map { (source: $0.0, target: $0.1) },
-                                   confinement: confinement, pid: &pid)
+        let status = spawnMapped(confine.path, argv, envp,
+                                 map: descriptors.map { (source: $0.0, target: $0.1) }, pid: &pid)
         guard status == 0 else {
             throw RuntimeProcessError.process("confined spawn failed: \(String(cString: strerror(status)))")
         }
         return pid
+    }
+
+    /// Whether the supervisor's child runs `executable` (so it is past the
+    /// exec, and koala-confine installed the filter before it) with
+    /// no_new_privs and Koala's filter on top of this process's, within five
+    /// seconds. A child still running koala-confine, such as its own probe
+    /// of an ancestor's listener, never counts.
+    static func supervisedWorkerIsConfined(supervisor: Int32, executable: URL) -> Bool {
+        guard let own = confinementStatus(pid: 0) else { return false }
+        let expected = executable.resolvingSymlinksInPath().path
+        for _ in 0..<500 {
+            let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(supervisor)/task")) ?? []
+            let children = tasks.flatMap { task in
+                ((try? String(contentsOfFile: "/proc/\(supervisor)/task/\(task)/children", encoding: .utf8)) ?? "")
+                    .split(separator: " ").compactMap { Int32($0) }
+            }
+            for worker in children {
+                guard (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(worker)/exe")) == expected,
+                      let status = confinementStatus(pid: worker),
+                      status.noNewPrivs, status.seccompFilters > own.seccompFilters else { continue }
+                return true
+            }
+            if kill(supervisor, 0) != 0 { return false }
+            usleep(10_000)
+        }
+        return false
     }
     #endif
 

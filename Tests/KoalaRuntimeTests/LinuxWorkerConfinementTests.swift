@@ -183,31 +183,12 @@ func aConfinedWorkerBootsALeanVM() async throws {
     let request = WorkerLaunchRequest(vm: rig.request.vm, run: rig.request.run, spec: rig.request.spec,
                                       shareGrants: [grant])
     let handle = try await runtime.launch(request)
-    // The worker's children, from every one of its threads (Foundation starts
-    // Cloud Hypervisor from whichever thread runs the boot).
-    func children() -> [Int32] {
-        let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(handle.pid)/task")) ?? []
-        return tasks.flatMap { task in
-            ((try? String(contentsOfFile: "/proc/\(handle.pid)/task/\(task)/children", encoding: .utf8)) ?? "")
-                .split(separator: " ").compactMap { Int32($0) }
-        }
-    }
-    // A killed worker leaves its hypervisor running (L07G), so cleanup kills both.
+    // A killed worker leaves its hypervisor running (L07G), so cleanup kills
+    // every process the test saw, and the supervisor (the worker dies with it).
     var started: Set<Int32> = []
     defer { for pid in started { kill(pid, SIGKILL) }; kill(handle.pid, SIGKILL) }
-    #expect(isConfinedChild(pid: handle.pid))
-    func journal() -> String { (try? String(contentsOf: handle.journal, encoding: .utf8)) ?? "" }
-    for _ in 0..<900 where !journal().contains("\"ready\"") && !journal().contains("boot-failed") {
-        try await Task.sleep(for: .milliseconds(100))
-    }
-    let standardError = (try? String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/worker.stderr"),
-                                     encoding: .utf8)) ?? ""
-    #expect(journal().contains("\"ready\""), "journal: \(journal().suffix(600)) stderr: \(standardError.suffix(600))")
-    // L07E2: the worker's child is koala-confine (supervising), whose child
-    // is Cloud Hypervisor under its own per-VM filter on top of the worker's.
-    func executable(_ pid: Int32) -> String {
-        (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")) ?? ""
-    }
+    // The worker's children, from every one of its threads (Foundation starts
+    // Cloud Hypervisor from whichever thread runs the boot).
     func childrenOf(_ pid: Int32) -> [Int32] {
         let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task")) ?? []
         return tasks.flatMap { task in
@@ -215,15 +196,34 @@ func aConfinedWorkerBootsALeanVM() async throws {
                 .split(separator: " ").compactMap { Int32($0) }
         }
     }
+    func executable(_ pid: Int32) -> String {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")) ?? ""
+    }
+    // L07E3: the manager's child (handle.pid) is koala-confine, supervising
+    // the worker, its only child.
+    #expect(executable(handle.pid) == (try products("koala-confine")), "the supervisor: \(executable(handle.pid))")
+    let worker = try #require(childrenOf(handle.pid).first, "the worker under its supervisor")
+    #expect(executable(worker) == (try products("koala-manager")))
+    func children() -> [Int32] { childrenOf(worker) }
+    let workerStatus = try #require(confinementStatus(pid: worker))
+    let supervisorStatus = try #require(confinementStatus(pid: handle.pid))
+    #expect(workerStatus.noNewPrivs && supervisorStatus.noNewPrivs
+            && workerStatus.seccompFilters > supervisorStatus.seccompFilters, "the worker holds its filter")
+    func journal() -> String { (try? String(contentsOf: handle.journal, encoding: .utf8)) ?? "" }
+    for _ in 0..<900 where !journal().contains("\"ready\"") && !journal().contains("boot-failed") {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    let standardError = (try? String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/worker.stderr"),
+                                     encoding: .utf8)) ?? ""
+    #expect(journal().contains("\"ready\""), "journal: \(journal().suffix(600)) stderr: \(standardError.suffix(600))")
+    // L07E2, L07E3: Cloud Hypervisor runs under its own per-VM profile, the
+    // worker's child (koala-confine runs it in place: the worker's supervisor
+    // already takes every connect below the worker; the kernel allows one).
     started = Set(children())
-    let confine = try products("koala-confine")
-    let supervisor = try #require(started.first { executable($0) == confine }, "children: \(started.map(executable))")
-    let hypervisor = try #require(childrenOf(supervisor).first {
+    let hypervisor = try #require(started.first {
         executable($0) == files.appendingPathComponent("tools/cloud-hypervisor").path
-    })
-    started.formUnion(childrenOf(supervisor))
+    }, "children: \(started.map(executable))")
     let hypervisorStatus = try #require(confinementStatus(pid: hypervisor))
-    let workerStatus = try #require(confinementStatus(pid: handle.pid))
     #expect(hypervisorStatus.noNewPrivs && hypervisorStatus.seccompFilters > workerStatus.seccompFilters,
             "the hypervisor holds the worker's filters and its own: \(hypervisorStatus) \(workerStatus)")
     // An execution through the worker, as `koala exec` sends one, writing
@@ -255,8 +255,11 @@ func aConfinedWorkerBootsALeanVM() async throws {
             "virtiofsd runs under its own profile too")
     started.formUnion(children()); started.formUnion(children().flatMap(childrenOf))
     let profile = try String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/sandbox.sb"), encoding: .utf8)
-    #expect(profile.contains("read-write \(shared.path)\n"), "the share is granted")
-    #expect(profile.contains("device /dev/kvm\n") && profile.contains("read-execute \(files.path)/tools/cloud-hypervisor\n"))
+    #expect(profile.contains("rw \(shared.path)\n"), "the share is granted")
+    #expect(profile.contains("dev /dev/kvm\n") && profile.contains("rx \(files.path)/tools/cloud-hypervisor\n"))
+    // L07E3: the worker's own Unix connects are supervised into the run's
+    // hypervisor directory.
+    #expect(profile.contains("\nunix-connect \(rig.runtimeRoot.deletingLastPathComponent().path)/c/"), "\(profile.prefix(300))")
     // SIGTERM: a graceful stop, then the worker exits.
     kill(handle.pid, SIGTERM)
     var exited = false
@@ -266,6 +269,48 @@ func aConfinedWorkerBootsALeanVM() async throws {
         try await Task.sleep(for: .milliseconds(100))
     }
     #expect(exited && journal().contains("stopped"), "journal: \(journal().suffix(400))")
+}
+
+// L07E3: the manager's check of a supervised worker counts only a child of
+// the supervisor that runs the worker's executable, confined. koala-confine
+// (supervising, so it forks) runs the probe; an unconfined shell runs it too.
+@Test(.enabled(if: landlockABI() >= 6, "needs Landlock ABI 6"))
+func theSupervisedWorkerCheckCountsOnlyTheConfinedWorker() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-l07e3-\(UUID().uuidString.prefix(8))")
+    try privateDirectory(root); defer { try? FileManager.default.removeItem(at: root) }
+    let probe = URL(fileURLWithPath: try products("KoalaConfinementProbe"))
+    let profile = programLoadingPaths().map { "\($0.access == .read ? "ro" : "rx") \($0.path)" }
+        + ["rx \(probe.path)", "ro /proc", "unix-connect \(root.path)"]
+        + allSyscallNames().filter { $0 != "getcpu" }.map { "syscall \($0)" }
+    let file = root.appendingPathComponent("probe.profile")
+    try (profile.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+    func start(_ values: [String]) throws -> pid_t {
+        var argv = values.map { strdup($0) }; argv.append(nil)
+        defer { argv.forEach { free($0) } }
+        let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+        var pid: pid_t = 0
+        let started = spawnMapped(values[0], argv, envp, map: [(source: 2, target: 2)], pid: &pid)
+        guard started == 0 else { throw POSIXError(POSIXErrorCode(rawValue: started) ?? .EINVAL) }
+        return pid
+    }
+    // Its children first: the shell's background probe would outlive it,
+    // holding the test's stderr open.
+    func stop(_ pid: pid_t) {
+        let children = ((try? String(contentsOfFile: "/proc/\(pid)/task/\(pid)/children", encoding: .utf8)) ?? "")
+            .split(separator: " ").compactMap { pid_t($0) }
+        for child in children { kill(child, SIGKILL) }
+        kill(pid, SIGKILL); var status: Int32 = 0; waitpid(pid, &status, 0)
+    }
+
+    let supervised = try start([try products("koala-confine"), "--profile", file.path, "--", probe.path, "wait-term"])
+    defer { stop(supervised) }
+    #expect(ProductionWorkerRuntime.supervisedWorkerIsConfined(supervisor: supervised, executable: probe))
+    #expect(!ProductionWorkerRuntime.supervisedWorkerIsConfined(
+        supervisor: supervised, executable: URL(fileURLWithPath: "/usr/bin/sleep")), "another executable")
+    let unconfined = try start(["/bin/sh", "-c", "\(probe.path) wait-term & wait"])
+    defer { stop(unconfined) }
+    #expect(!ProductionWorkerRuntime.supervisedWorkerIsConfined(supervisor: unconfined, executable: probe),
+            "an unconfined child")
 }
 
 @Test func theWorkerProfileGrantsOnlyItsRun() async throws {

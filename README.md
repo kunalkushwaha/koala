@@ -141,6 +141,35 @@ your Mac. See [limits](docs/user-guide/limits.md) for the details. Linux
 hosts are designed to give the same guarantees
 ([Linux host design](docs/linux-host.md)).
 
+## How a VM is confined
+
+![How Koala starts and confines an AI agent: four nested layers, and every exit checked on your Mac](docs/diagrams/koala-security.svg)
+
+Koala builds the cage before the workload exists, in this order:
+
+1. The `koala` CLI asks the manager over a private socket. The manager reads
+   any granted secrets from your login Keychain.
+2. `koala-net` starts with the VM's compiled network policy, before any VM
+   exists.
+3. The manager clones the VM's disks and starts the worker under a per-run
+   Seatbelt sandbox: only this VM's files, and no network.
+4. The worker boots the VM with Apple's Virtualization framework. Each
+   virtual device ends at a check on your Mac.
+5. Linux boots. Only the worker opens the vsock channel to the guest agent,
+   which can only answer.
+6. Granted secrets land in a root-only in-memory file inside the guest.
+7. The workload starts. Its traffic leaves only through `koala-net`: the
+   internet is allowed, and your Mac and LAN are blocked unless granted.
+8. With the [broker](docs/user-guide/broker.md), the key never enters the
+   VM: `koala-broker` checks your policy and adds the key to the requests
+   you allow.
+
+Each layer is built as if the one inside it had already failed. A compromised
+workload can still use what you granted, within your limits, but it can't
+take a broker key. For the animated walkthrough, open
+[docs/diagrams/koala-security.html](docs/diagrams/koala-security.html) in a
+browser: it plays once, and the arrow keys step through it.
+
 ## Documentation
 
 The [user guide](docs/user-guide/README.md) covers:

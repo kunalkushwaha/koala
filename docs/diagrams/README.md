@@ -33,6 +33,21 @@ built-in macOS tools:
 sips -s format png -Z 1800 docs/diagrams/architecture.svg --out docs/diagrams/architecture.png
 ```
 
+## Security walkthrough
+
+How a VM is started and confined, in startup order, for the README's
+"How a VM is confined" section. These files are maintained by hand and are
+not covered by the render scripts.
+
+- `koala-security.html`: the animated walkthrough. Self-contained (no network
+  requests); open it in a browser. It plays once, and the arrow keys step
+  through it. Each step follows the [startup sequence](../design.md#startup-sequence).
+- `koala-security.svg`: the settled frame of the same diagram as a standalone
+  SVG, with the stylesheet embedded; the README embeds it.
+- `koala-security.png`: raster export of the SVG, 1800 px wide. The SVG uses
+  CSS variables, which `sips` does not apply, so export it with a browser
+  screenshot instead.
+
 ## User guide diagrams
 
 `render_user_guide.py` draws the user guide's SVG diagrams into

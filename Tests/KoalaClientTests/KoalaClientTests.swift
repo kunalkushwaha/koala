@@ -133,6 +133,11 @@ private func client(_ socket: URL, timeout: Int64 = 2_000) -> KoalaClient {
         await #expect(throws: KoalaClientError.self) {
             _ = try await client(path).send(method: "GET", path: "/v1/system")
         }
+        // L08A: the attach path too (W09A1 on Linux: a manager restarted
+        // mid-stream; the reattach found its socket stale and the CLI trapped).
+        await #expect(throws: AttachError.self) {
+            _ = try await client(path).attach(executionID: "e1", runID: "r1", write: false)
+        }
     }
 }
 

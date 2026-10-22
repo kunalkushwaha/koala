@@ -148,7 +148,12 @@ extension KoalaClient {
                 }
                 .connect(unixDomainSocketPath: self.configuration.socket.path).get()
         } catch {
-            throw AttachError.transport("cannot connect to the manager: \(error)")
+            // L08A: the upgrade promise is completed on every path (as
+            // KoalaClient.send's, L07G5): a stale socket left it pending,
+            // and NIO traps on a leaked promise in debug builds.
+            let failure = AttachError.transport("cannot connect to the manager: \(error)")
+            refusal.abandon(failure)
+            throw failure
         }
         var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path)
         head.headers.add(name: "Host", value: "koala")
@@ -171,12 +176,26 @@ private final class RefusalCollector: ChannelInboundHandler, RemovableChannelHan
     private var status = 0
     private var body = Data()
     private var completed = false
+    /// L08A: whether this handler completed the promise (the upgrader
+    /// completes it on success; removal only silences this handler).
+    private var failedPromise = false
 
     init(promise: EventLoopPromise<Void>) { self.promise = promise }
 
     private func fail(_ error: AttachError) {
         guard !completed else { return }
         completed = true
+        failedPromise = true
+        promise.fail(error)
+    }
+
+    /// L08A: the connection never came up: the upgrader cannot have run, so
+    /// the promise is failed here unless this handler already failed it
+    /// (its removal, on a failed connect, silenced it without completing).
+    func abandon(_ error: AttachError) {
+        guard !failedPromise else { return }
+        completed = true
+        failedPromise = true
         promise.fail(error)
     }
 

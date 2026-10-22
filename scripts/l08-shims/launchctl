@@ -1,0 +1,14 @@
+#!/bin/bash
+# L08A: launchctl as the macOS suites call it, for the manager's systemd user
+# service (koala-manager.service): kill, kickstart, bootout, bootstrap, print.
+set -u
+unit=koala-manager.service
+case "${1:-}" in
+  kill) exec systemctl --user kill -s "${2#SIG}" --kill-whom=main "$unit" ;;
+  kickstart) [ "${2:-}" = -k ] && exec systemctl --user restart "$unit"; exec systemctl --user start "$unit" ;;
+  bootout) exec systemctl --user stop "$unit" ;;
+  bootstrap) exec systemctl --user start "$unit" ;;
+  print) systemctl --user show -p MainPID -p ActiveState "$unit" | sed 's/MainPID=/pid = /; s/ActiveState=/state = /'
+         systemctl --user is-active --quiet "$unit" ;;
+  *) echo "launchctl shim: unsupported: $*" >&2; exit 64 ;;
+esac

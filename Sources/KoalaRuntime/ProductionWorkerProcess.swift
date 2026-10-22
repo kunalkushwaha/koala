@@ -122,13 +122,8 @@ public enum ProductionWorkerProcess {
         // L01C2: the Linux power assertion (a logind inhibitor) is L06.
         defer { _ = flock(8, LOCK_UN) }
         #endif
-        signal(SIGTERM, SIG_IGN)
-        signal(SIGINT, SIG_IGN)
-        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-        term.setEventHandler { Task { await completion.resolve(.signal) } }
-        interrupt.setEventHandler { Task { await completion.resolve(.signal) } }
-        term.activate(); interrupt.activate()
+        let term = installSignalSource(SIGTERM) { Task { await completion.resolve(.signal) } }
+        let interrupt = installSignalSource(SIGINT) { Task { await completion.resolve(.signal) } }
         defer { term.cancel(); interrupt.cancel() }
 
         Task {

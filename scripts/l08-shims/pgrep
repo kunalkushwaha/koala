@@ -1,0 +1,28 @@
+#!/bin/bash
+# L08C2: pgrep as the macOS suites count workers. On the Mac a VM's worker
+# is one process; on Linux it is koala-confine (the supervisor, whose argv
+# carries the worker's) and the worker, its child. So a supervisor whose
+# child also matched is left out: the answer names the worker, as on the
+# Mac. A supervisor without a matching child (a leak) is still reported.
+# Everything else is the real pgrep's. This script's own process and its
+# subshell carry the pattern in their command lines too; they are dropped.
+self=$$
+mine() {  # PID: this script or one of its descendants
+  local p=$1
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+    [ "$p" = "$self" ] && return 0
+    p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+  done
+  return 1
+}
+out=$(/usr/bin/pgrep "$@" | while read -r pid; do mine "$pid" || echo "$pid"; done)
+[ -n "$out" ]; status=$?
+[ $status -eq 0 ] || exit 1
+case " $* " in *" -l "*|*" -a "*|*" -c "*|*" --count "*) printf '%s\n' "$out"; exit 0 ;; esac
+for pid in $out; do
+  if [ "$(cat /proc/$pid/comm 2>/dev/null)" = koala-confine ]; then
+    child=$(cat /proc/$pid/task/*/children 2>/dev/null | tr ' ' '\n' | grep -x -F -f <(printf '%s\n' $out) | head -1)
+    [ -n "$child" ] && continue
+  fi
+  echo "$pid"
+done

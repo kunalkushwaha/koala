@@ -221,6 +221,19 @@ def register_prepared():
         PREPARED_MANIFESTS[_image["manifest_desc"]["digest"]] = _image["manifest"]
 
 
+def add_probes(directory):
+    """L08C2: `tools/probes` is `tools/busybox` with the guest probes
+    (`koala-*` in DIRECTORY) in /usr/local/bin. On the Mac, a fixture put
+    them in the lean guest's control root; a Linux host boots the signed
+    runtime's control root, so the image carries them instead."""
+    probes = sorted(p for p in Path(directory).iterdir() if p.name.startswith("koala-") and p.is_file())
+    PREPARED_IMAGES["tools/probes"] = prepared_image([BUSYBOX_LAYER, tar(
+        [{"name": "usr", "kind": "dir", "mode": 0o755},
+         {"name": "usr/local", "kind": "dir", "mode": 0o755},
+         {"name": "usr/local/bin", "kind": "dir", "mode": 0o755}]
+        + [{"name": f"usr/local/bin/{p.name}", "body": p.read_bytes(), "mode": 0o755} for p in probes])])
+
+
 # Repositories that require a registry login (W09B4 adds a real image).
 PRIVATE_REPOS = ("private/demo", "private/busybox")
 
@@ -542,6 +555,7 @@ def main():
     parser.add_argument("--password-file")
     parser.add_argument("--fault-file")
     parser.add_argument("--architecture", choices=("arm64", "amd64"), default="arm64")
+    parser.add_argument("--probes", help="L08C2: a directory of guest probes for tools/probes (needs --busybox)")
     args = parser.parse_args()
     assert args.architecture == ARCH  # read from argv at import
     global PASSWORD, FAULT_FILE
@@ -550,6 +564,8 @@ def main():
         PASSWORD = Path(args.password_file).read_bytes().strip()
     if args.busybox:
         add_busybox(args.busybox)
+        if args.probes:
+            add_probes(args.probes)
         register_prepared()
     state = State(Path(args.audit)); state.audit.write_text("")
     registry = server(Handler, state, args.cert, args.key)

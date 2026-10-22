@@ -14,7 +14,8 @@
 #     so that the body's own pgrep patterns find the real processes;
 #   - scripts/l08-shims first on PATH: launchctl (systemctl --user), BSD stat
 #     -f, shasum, sw_vers, security (Koala's Keychain items: the encrypted
-#     secret files), sysctl (memory pressure from PSI);
+#     secret files), sysctl (memory pressure from PSI), pgrep (a worker and
+#     its koala-confine supervisor answer as the one worker, L08C2);
 #   - a VM image's "platform": "linux/arm64" (any spacing) is linux/amd64, the
 #     host's own architecture;
 #   - the host's koala-transfer is at $RUN/koala-transfer, where the setup
@@ -53,6 +54,12 @@ case "$SUITE" in
   s02b3) FROM='^cli\(\) \{'; FAST=KOALA_S02B3_FAST ;;
   s02b4) FROM='^cli\(\) \{'; FAST=KOALA_S02B4_FAST ;;
   s01g) FROM='^K\(\) \{'; FAST=KOALA_S01G_FAST ;;
+  # S01B2B, S01C2: on the Mac a fixture put the probes in the lean control
+  # root; here the registry's tools/probes image carries them (L08C2).
+  s01b2b) FROM='^cli\(\) \{'; FAST=KOALA_S01B2B_FAST
+    SUBST='tools/busybox:v1=tools/probes:v1,/run/koala-control/usr/local/bin/koala-=/usr/local/bin/koala-' ;;
+  s01c2) FROM='^cli\(\) \{'; FAST=KOALA_S01C2_FAST
+    SUBST='tools/busybox:v1=tools/probes:v1,/run/koala-control/usr/local/bin/koala-=/usr/local/bin/koala-' ;;
   *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 . "$(dirname -- "$0")/linux_system_harness.sh"
@@ -80,10 +87,9 @@ lsh_setup
 docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scripts/l08-shims/* /opt/koala-shims/
   install -d -o koala-test /home/koala-test/fixtures
   for f in koala-secrets-fixture; do [ -x /build/debug/$f ] && install -o koala-test -m 0755 /build/debug/$f /home/koala-test/fixtures/; done
-  # The guest probes, static for the host (L08C1); the setups built them for arm64.
-  for c in /src/scripts/fixtures/koala-*.c; do
-    n=$(basename "$c" .c); clang -static -O2 -o "/home/koala-test/fixtures/$n" "$c" && chown koala-test "/home/koala-test/fixtures/$n"
-  done
+  # The guest probes, built static for the host by the harness (L08C1); the
+  # setups built them for arm64.
+  install -o koala-test -m 0755 /root/probes/koala-* /home/koala-test/fixtures/
   # The registry'"'"'s password and its audit log, readable to the suites.
   install -o koala-test -m 0600 /root/registry/password /home/koala-test/registry-password
   chmod 755 /root /root/registry && chmod 644 /root/registry/audit.jsonl

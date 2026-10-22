@@ -115,10 +115,12 @@ named volume.
 3. **A manager restart.** Executions, copies, logs and stats keep working.
    A detached execution (SIGTERM detaches an attached exec) can be picked up
    with `koala attach EXECUTION_ID`.
-   - The VM is reported `Degraded`, and its published ports are closed.
-   - Networking fails closed when the manager that owned it is lost, and a
-     running VM's network cannot be re-attached.
-   - `koala stop web` then `koala start web` restores it.
+   - The restarted manager rebuilds the VM's network (C09F1): the VM stays
+     `Running`, and its published port answers again on the same host port.
+     Connections that were open at the restart are lost.
+   - If the network can't be rebuilt (for example, another program took the
+     host port), the VM is `Degraded` with its ports closed, and
+     `koala stop web` then `koala start web` restores it.
 
 4. **Change the network while stopped.** A spec edit applies only to a
    stopped VM. A non-loopback publication must say `"scope": "lan"`.
@@ -181,9 +183,9 @@ Docker Engine and containerd, a named volume and a read-only host share.
 
 5. **A manager restart.** The guest, its containers and detached executions
    keep running; `koala attach EXECUTION_ID` returns a detached execution's
-   result, and `exec`, `cp`, `logs` and `stats` keep working. The VM is
-   `Degraded` (its network fails closed, as in the service journey) until
-   `koala stop dev` then `koala start dev`.
+   result, and `exec`, `cp`, `logs` and `stats` keep working. The manager
+   rebuilds the VM's network, as in the service journey; only if that fails
+   is the VM `Degraded` until `koala stop dev` then `koala start dev`.
 
 6. `koala stop dev`, `koala rm dev`, `koala volume rm dev-data`.
 

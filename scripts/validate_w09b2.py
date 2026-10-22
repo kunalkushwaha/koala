@@ -52,11 +52,14 @@ def main():
     # AC2: across a manager SIGKILL.
     require("detached" in text("long.err") and code("long.exit") == "0" or code("long") == "0",
             f"SIGTERM detached the long exec: {text('long.err')}")
-    # By design (S01B2A) a manager loss closes the network session: the VM is
-    # Degraded with nothing published until it is restarted.
+    # Since C09F1 a restarted manager rebuilds the run's network (W09B2A):
+    # the VM stays Running, attached, and serves on the same host port.
     after = js("page-2-inspect.json")
-    require(after["observedState"] == "Degraded" and after["network"]["attached"] is False
-            and (js("page-2.json") or []) == [], f"after the restart the VM is Degraded, fail-closed: {after['observedState']}")
+    second = js("page-2.json") or []
+    require(after["observedState"] == "Running" and after["network"]["attached"] is True
+            and len(second) == 1 and second[0]["hostPort"] == first[0]["hostPort"]
+            and second[0]["reply"].strip() == "site-v1",
+            f"after the restart the VM is Running and serves on its port (C09F1): {after['observedState']} {second}")
     require(code("long-attach") == "6" and "long-done" in text("long-attach.out"),
             f"attach after the restart returns the detached exec's result: {code('long-attach')} {text('long-attach.out')}")
     require(code("logs-after") == "0" and code("stats-after") == "0"

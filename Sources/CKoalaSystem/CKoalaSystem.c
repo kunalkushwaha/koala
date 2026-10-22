@@ -33,6 +33,7 @@
 #include <signal.h>
 #include <poll.h>
 #include <stdlib.h>
+#include <dirent.h>
 #endif
 
 int koala_peer_credentials(int descriptor, uid_t *uid, gid_t *gid) {
@@ -675,6 +676,80 @@ int koala_pidfd_getfd_available(void) {
     if (fd < 0) return 0;
     close(fd);
     return 1;
+}
+
+// L07G1: whether /proc/<pid> is owned by uid and its command line has an
+// argument containing needle.
+static int process_matches(pid_t pid, const char *needle, uid_t uid) {
+    char path[64];
+    struct stat status;
+    snprintf(path, sizeof path, "/proc/%d", (int)pid);
+    if (stat(path, &status) != 0 || status.st_uid != uid) return 0;
+    snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const size_t size = 1 << 16;
+    char *buffer = malloc(size);
+    if (buffer == NULL) {
+        close(fd);
+        return 0;
+    }
+    ssize_t total = 0, count;
+    while (total < (ssize_t)size - 1 && (count = read(fd, buffer + total, size - 1 - (size_t)total)) > 0) {
+        total += count;
+    }
+    close(fd);
+    buffer[total] = 0;
+    int found = 0;
+    for (ssize_t offset = 0; offset < total && !found; offset += (ssize_t)strlen(buffer + offset) + 1) {
+        found = strstr(buffer + offset, needle) != NULL;
+    }
+    free(buffer);
+    return found;
+}
+
+int koala_reap_matching(const char *needle, uid_t uid, int timeout_ms) {
+    if (needle == NULL || needle[0] == 0) return -EINVAL;
+    DIR *proc = opendir("/proc");
+    if (proc == NULL) return -errno;
+    int pidfds[256], count = 0, failure = 0;
+    pid_t self = getpid();
+    struct dirent *entry;
+    while ((entry = readdir(proc)) != NULL) {
+        char *end;
+        long value = strtol(entry->d_name, &end, 10);
+        if (*end != 0 || value <= 0 || (pid_t)value == self) continue;
+        pid_t pid = (pid_t)value;
+        if (!process_matches(pid, needle, uid)) continue;
+        int pidfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pidfd < 0) continue;  // gone already
+        // Pinned now: if the PID was reused since the scan, this sees the new
+        // process, which must match too.
+        if (!process_matches(pid, needle, uid)) {
+            close(pidfd);
+            continue;
+        }
+        if (syscall(SYS_pidfd_send_signal, pidfd, SIGKILL, NULL, 0) != 0 && errno != ESRCH) {
+            failure = errno;
+            close(pidfd);
+            continue;
+        }
+        if (count == (int)(sizeof pidfds / sizeof pidfds[0])) {
+            close(pidfd);
+            failure = E2BIG;
+            continue;
+        }
+        pidfds[count++] = pidfd;
+    }
+    closedir(proc);
+    int exited = 1;
+    for (int index = 0; index < count; index++) {
+        struct pollfd ready = {pidfds[index], POLLIN, 0};
+        if (poll(&ready, 1, timeout_ms) != 1) exited = 0;
+        close(pidfds[index]);
+    }
+    if (failure != 0) return -failure;
+    return exited ? count : -ETIMEDOUT;
 }
 
 static int send_descriptor(int socket, int fd) {

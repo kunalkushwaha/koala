@@ -60,6 +60,16 @@ handshake stay the same. Linux has no `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the
 spawn helper closes every descriptor except the listed ones with
 `close_range(…, CLOSE_RANGE_CLOEXEC)` before `exec`.
 
+**A worker's hypervisor processes do not die with it on Linux
+([L07G1](tasks/L07G1.md)).** VZ's process ends with its worker; Cloud
+Hypervisor, `virtiofsd` and the network device are separate processes.
+A parent-death signal cannot tie them: it follows the spawning thread,
+and Swift's pool threads come and go. Instead, the manager's runtime
+reaps every process of the run before it confirms a worker absent. These
+are this user's processes whose arguments name the run's hypervisor
+directory, each pinned by a pidfd before it is killed. A run whose
+processes cannot be reaped stays uncertain.
+
 ## Where Koala depends on macOS
 
 From a code inventory on 2026-10-20 (line numbers at commit `161e58b`):

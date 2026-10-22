@@ -32,6 +32,10 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     }
 
     public func releaseRunScratch(runID: String) async {
+        // L07G1: termination is confirmed, so nothing of the run may remain.
+        if let layout = try? RuntimeLayout(root: configuration.runtimeRoot, runID: runID) {
+            _ = try? Self.reapRunProcesses(layout)
+        }
         await resolver.removeScratch(runID: runID)
     }
 
@@ -297,13 +301,13 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             // directory stays uncertain: something outside Koala removed it.
             if recovery.run.ownerPID == nil, recovery.run.ownerStartIdentity == nil,
                RuntimeFiles.runNeverLaunched(layout) {
-                return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
                     source: "run-directory-absent", runID: recovery.run.id))
             }
             try RuntimeFiles.ensureExistingRun(layout)
             guard try RuntimeFiles.regularFileExists(layout.process) else {
                 if try Self.leaseState(layout.lease) == .available {
-                    return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                    return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
                         source: "spawn-record-absent-lease-available",
                         runID: recovery.run.id))
                 }
@@ -343,13 +347,34 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                     streamSocket: layout.streamSocket))
             }
             if lease == .available {
-                return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
                     source: "process-and-lease-absent", runID: record.runID))
             }
             return .uncertain("recorded process absent but runtime lease remains held")
         } catch {
             return .uncertain(Self.stableReason(error))
         }
+    }
+
+    /// L07G1: a worker is confirmed absent only once nothing of its run is
+    /// left: on Linux its hypervisor, `virtiofsd` and network device outlive
+    /// a killed worker (on macOS VZ's process ends with it), so they are
+    /// reaped first. A run process that cannot be reaped leaves it uncertain.
+    static func confirmedAbsent(_ layout: RuntimeLayout, evidence: Data) -> WorkerLookupResult {
+        do {
+            try reapRunProcesses(layout)
+        } catch {
+            return .uncertain("run processes remain: \(stableReason(error))")
+        }
+        return .confirmedAbsent(evidence: evidence)
+    }
+
+    /// Kills every process of this user that names the run's hypervisor
+    /// directory (Cloud Hypervisor's API socket, virtiofsd's socket).
+    static func reapRunProcesses(_ layout: RuntimeLayout) throws {
+        #if os(Linux)
+        _ = try reapProcesses(naming: layout.hypervisorDirectory.path + "/")
+        #endif
     }
 
     public func inspect(runID: String) throws -> RuntimeProcessRecord {

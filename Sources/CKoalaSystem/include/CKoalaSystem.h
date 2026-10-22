@@ -108,6 +108,13 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
 /// seccomp profile refuses it): 1 or 0.
 int koala_pidfd_getfd_available(void);
 
+/// L07G1: SIGKILLs every process owned by `uid`, other than this one, whose
+/// command line (any argument) contains `needle`, and waits up to
+/// `timeout_ms` for each to exit. Each candidate is pinned by a pidfd and
+/// checked again before the signal, so a reused PID is never hit. Returns
+/// the number killed, or -errno; -ETIMEDOUT if one has not exited.
+int koala_reap_matching(const char *needle, uid_t uid, int timeout_ms);
+
 /// L04B1: an O_PATH | O_CLOEXEC descriptor for `path` (a Landlock rule's
 /// parent), or -1 with errno set.
 int koala_open_path(const char *path);

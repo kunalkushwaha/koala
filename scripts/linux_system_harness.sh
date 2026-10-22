@@ -76,9 +76,13 @@ lsh_setup() {
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout $R/key.pem -out $R/cert.pem \
     -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 >/dev/null 2>&1
   openssl x509 -in $R/cert.pem -outform der | sha256sum | cut -d" " -f1 > $R/pin
+  # L08C2: the guest probes, static for the host, for the registry'"'"'s
+  # tools/probes image and the suites'"'"' ~/fixtures.
+  mkdir -p /root/probes
+  for c in /src/scripts/fixtures/koala-*.c; do clang -static -O2 -o /root/probes/$(basename $c .c) $c; done
   (PYTHONDONTWRITEBYTECODE=1 nohup python3 /src/scripts/oci_registry_fixture.py --cert $R/cert.pem --key $R/key.pem \
     --ready $R/ready.json --audit $R/audit.jsonl --password-file $R/password \
-    --busybox /guest-tools/busybox --architecture amd64 >$R/out.log 2>&1 &)
+    --busybox /guest-tools/busybox --probes /root/probes --architecture amd64 >$R/out.log 2>&1 &)
   for i in $(seq 100); do [ -f $R/ready.json ] && break; sleep 0.1; done
   REGISTRY=$(python3 -c "import json;print(json.load(open(\"$R/ready.json\"))[\"registry\"])")
   setpriv --reuid "$(stat -c %u /release)" --regid "$(stat -c %g /release)" --clear-groups env HOME=/tmp \

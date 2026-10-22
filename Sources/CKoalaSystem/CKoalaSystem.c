@@ -27,6 +27,12 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
+#include <netinet/in.h>
+#include <sys/un.h>
+#include <sys/uio.h>
+#include <signal.h>
+#include <poll.h>
+#include <stdlib.h>
 #endif
 
 int koala_peer_credentials(int descriptor, uid_t *uid, gid_t *gid) {
@@ -378,7 +384,7 @@ static const struct { const char *name; int argument; } setuid_arguments[] = {
 };
 
 #define KOALA_FILTER_MAX 1600
-static int build_filter(const struct koala_confinement *c, struct sock_filter *filter, int *length) {
+static int build_filter(const struct koala_confinement *c, int notify_connect, struct sock_filter *filter, int *length) {
 #if defined(__x86_64__)
     int n = 0;
 #define EMIT(instruction) do { if (n == KOALA_FILTER_MAX) return E2BIG; filter[n++] = (struct sock_filter)instruction; } while (0)
@@ -409,7 +415,13 @@ static int build_filter(const struct koala_confinement *c, struct sock_filter *f
     // The canary: getcpu answers with an errno only a Koala filter uses.
     EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("getcpu"), 0, 1));
     EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | KOALA_SECCOMP_CANARY_ERRNO));
-    static const char *always[] = {"execve", "exit", "exit_group", "write", "close", "restart_syscall", "rt_sigreturn"};
+    // L07E2: with supervision, every connect() goes to the supervising parent.
+    if (notify_connect) {
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("connect"), 0, 1));
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF));
+    }
+    static const char *always[] = {"execve", "exit", "exit_group", "write", "close", "restart_syscall", "rt_sigreturn",
+                                   "sendmsg" /* L07E2: the listener's hand-over */};
     for (size_t index = 0; index < sizeof always / sizeof always[0]; index++) {
         EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number(always[index]), 0, 1));
         EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
@@ -429,9 +441,8 @@ static int build_filter(const struct koala_confinement *c, struct sock_filter *f
 #endif
 }
 
-int koala_spawn_confined(const char *path, char *const argv[], char *const envp[],
-                         const int *sources, const int *targets, int count,
-                         const struct koala_confinement *c, pid_t *pid) {
+/// The Landlock ruleset for `c` (its descriptor in *out), or an errno value.
+static int prepare_ruleset(const struct koala_confinement *c, int *out) {
     if (c == NULL || c->path_count < 0 || c->connect_port_count < 0 || c->syscall_count < 0) {
         return EINVAL;
     }
@@ -439,7 +450,6 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
     if (koala_landlock_abi() < minimum) {
         return ENOSYS;
     }
-    static struct sock_filter filter[KOALA_FILTER_MAX];  // one spawn at a time builds it (see below)
     struct koala_ruleset_attr attributes = {KOALA_FS_ALL, c->handle_tcp ? 3ULL : 0ULL, 3ULL /* abstract unix, signal */};
     int ruleset = (int)syscall(SYS_landlock_create_ruleset, &attributes, sizeof attributes, 0);
     if (ruleset < 0) {
@@ -467,12 +477,27 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
             failure = errno;
         }
     }
+    if (failure != 0) {
+        close(ruleset);
+        return failure;
+    }
+    *out = ruleset;
+    return 0;
+}
+
+int koala_spawn_confined(const char *path, char *const argv[], char *const envp[],
+                         const int *sources, const int *targets, int count,
+                         const struct koala_confinement *c, pid_t *pid) {
+    static struct sock_filter filter[KOALA_FILTER_MAX];  // one spawn at a time builds it (see below)
+    int ruleset = -1;
+    int failure = prepare_ruleset(c, &ruleset);
+    if (failure != 0) {
+        return failure;
+    }
     static pthread_mutex_t filter_lock = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&filter_lock);
     int length = 0;
-    if (failure == 0) {
-        failure = build_filter(c, filter, &length);
-    }
+    failure = build_filter(c, 0, filter, &length);
     if (failure == 0) {
         struct prepared_confinement prepared = {ruleset, {(unsigned short)length, filter}};
         failure = spawn_mapped(path, argv, envp, sources, targets, count, &prepared, pid);
@@ -480,6 +505,253 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
     pthread_mutex_unlock(&filter_lock);
     close(ruleset);
     return failure;
+}
+
+// MARK: L07E2: supervised execution (unix connect)
+
+static const char *const *supervised_dirs;
+static int supervised_dir_count;
+static pid_t supervised_child;
+
+/// A Unix socket path inside one of the supervised directories: absolute,
+/// with no `.`, `..` or empty components.
+static int supervised_path_allowed(const char *path) {
+    if (path[0] != '/' || strstr(path, "/../") || strstr(path, "/./") || strstr(path, "//")) return 0;
+    size_t n = strlen(path);
+    if ((n >= 3 && strcmp(path + n - 3, "/..") == 0) || (n >= 2 && strcmp(path + n - 2, "/.") == 0)) return 0;
+    for (int i = 0; i < supervised_dir_count; i++) {
+        size_t d = strlen(supervised_dirs[i]);
+        if (strncmp(path, supervised_dirs[i], d) == 0 && path[d] == '/') return 1;
+    }
+    return 0;
+}
+
+/// Reads `length` bytes at `remote` in the child: process_vm_readv, or its
+/// /proc/PID/mem where a container's seccomp profile refuses that call.
+/// Both need ptrace access to the child, which its parent has.
+static int read_child(pid_t pid, void *local, uintptr_t remote, size_t length) {
+    struct iovec mine = {local, length}, theirs = {(void *)remote, length};
+    if (syscall(SYS_process_vm_readv, pid, &mine, 1, &theirs, 1, 0) == (ssize_t)length) return 0;
+    char path[48];
+    snprintf(path, sizeof path, "/proc/%d/mem", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t count = pread(fd, local, length, (off_t)remote);
+    close(fd);
+    return count == (ssize_t)length ? 0 : -1;
+}
+
+static void forward_signal(int number) {
+    if (supervised_child > 0) kill(supervised_child, number);
+}
+
+/// Answers the child's connect() calls until it exits, then exits with its
+/// status (a signal is re-raised). The address is read once; the decision
+/// and the connect use that copy, on the child's own socket.
+static void supervise_connects(pid_t child, int listener) {
+    supervised_child = child;
+    struct sigaction forward;
+    memset(&forward, 0, sizeof forward);
+    forward.sa_handler = forward_signal;
+    sigaction(SIGTERM, &forward, NULL);
+    sigaction(SIGINT, &forward, NULL);
+    sigaction(SIGHUP, &forward, NULL);
+    int pidfd = (int)syscall(SYS_pidfd_open, child, 0);
+    struct seccomp_notif_sizes sizes;
+    if (pidfd < 0 || syscall(SYS_seccomp, SECCOMP_GET_NOTIF_SIZES, 0, &sizes) != 0) {
+        kill(child, SIGKILL);
+        _exit(70);
+    }
+    struct seccomp_notif *request = calloc(1, sizes.seccomp_notif > sizeof *request ? sizes.seccomp_notif : sizeof *request);
+    struct seccomp_notif_resp *response =
+        calloc(1, sizes.seccomp_notif_resp > sizeof *response ? sizes.seccomp_notif_resp : sizeof *response);
+    if (request == NULL || response == NULL) {
+        kill(child, SIGKILL);
+        _exit(70);
+    }
+    for (;;) {
+        struct pollfd fds[2] = {{listener, POLLIN, 0}, {pidfd, POLLIN, 0}};
+        if (poll(fds, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (fds[1].revents & POLLIN) break;  // the child exited
+        if (!(fds[0].revents & POLLIN)) {
+            if (fds[0].revents & (POLLHUP | POLLERR)) break;
+            continue;
+        }
+        memset(request, 0, sizes.seccomp_notif);
+        if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, request) != 0) {
+            if (errno == EINTR || errno == ENOENT) continue;
+            break;
+        }
+        memset(response, 0, sizes.seccomp_notif_resp);
+        response->id = request->id;
+        int result = -EINVAL;
+        struct sockaddr_storage address;
+        memset(&address, 0, sizeof address);
+        size_t length = (size_t)request->data.args[2];
+        if (length >= sizeof(sa_family_t) && length <= sizeof address) {
+            if (read_child((pid_t)request->pid, &address, (uintptr_t)request->data.args[1], length) == 0 &&
+                ioctl(listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &request->id) == 0) {
+                int allowed = 1;
+                if (address.ss_family == AF_UNIX) {
+                    struct sockaddr_un *un = (struct sockaddr_un *)&address;
+                    size_t bytes = length - offsetof(struct sockaddr_un, sun_path);
+                    char path[sizeof un->sun_path + 1];
+                    memset(path, 0, sizeof path);
+                    memcpy(path, un->sun_path, bytes < sizeof un->sun_path ? bytes : sizeof un->sun_path);
+                    allowed = bytes > 0 && un->sun_path[0] != 0 && supervised_path_allowed(path);  // abstract: refused
+                    if (!allowed) {
+                        fprintf(stderr, "koala-confine: refused connect to %s%s\n",
+                                un->sun_path[0] ? "" : "@", un->sun_path[0] ? path : path + 1);
+                    }
+                }
+                if (allowed) {
+                    // TCP and allowed paths connect from here, under the same
+                    // Landlock domain (the parent restricted itself first).
+                    int fd = (int)syscall(SYS_pidfd_getfd, pidfd, (int)request->data.args[0], 0);
+                    if (fd < 0) {
+                        result = -EBADF;
+                    } else {
+                        result = connect(fd, (struct sockaddr *)&address, (socklen_t)length) == 0 ? 0 : -errno;
+                        close(fd);
+                    }
+                } else {
+                    result = -EACCES;
+                }
+            } else {
+                result = -EFAULT;
+            }
+        }
+        response->error = result;
+        response->val = 0;
+        if (ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, response) != 0 && errno != ENOENT) break;
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) _exit(70);
+    }
+    if (WIFSIGNALED(status)) {
+        signal(WTERMSIG(status), SIG_DFL);
+        raise(WTERMSIG(status));
+        _exit(128 + WTERMSIG(status));
+    }
+    _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 70);
+}
+
+int koala_pidfd_getfd_available(void) {
+    int pidfd = (int)syscall(SYS_pidfd_open, getpid(), 0);
+    if (pidfd < 0) return 0;
+    int fd = (int)syscall(SYS_pidfd_getfd, pidfd, 0, 0);
+    close(pidfd);
+    if (fd < 0) return 0;
+    close(fd);
+    return 1;
+}
+
+static int send_descriptor(int socket, int fd) {
+    char byte = 0, control[CMSG_SPACE(sizeof(int))];
+    memset(control, 0, sizeof control);
+    struct iovec vec = {&byte, 1};
+    struct msghdr message = {.msg_iov = &vec, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control};
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &fd, sizeof fd);
+    return sendmsg(socket, &message, 0) == 1 ? 0 : -1;
+}
+
+static int receive_descriptor(int socket) {
+    char byte, control[CMSG_SPACE(sizeof(int))];
+    struct iovec vec = {&byte, 1};
+    struct msghdr message = {.msg_iov = &vec, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control};
+    if (recvmsg(socket, &message, 0) != 1) return -1;
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (header == NULL || header->cmsg_type != SCM_RIGHTS) return -1;
+    int fd;
+    memcpy(&fd, CMSG_DATA(header), sizeof fd);
+    return fd;
+}
+
+int koala_exec_supervised(const char *path, char *const argv[], char *const envp[],
+                          const struct koala_confinement *c, const char *deny_probe,
+                          const char *const *unix_dirs, int unix_dir_count) {
+    static struct sock_filter filter[KOALA_FILTER_MAX];
+    int ruleset = -1;
+    int failure = prepare_ruleset(c, &ruleset);
+    if (failure != 0) return failure;
+    int length = 0;
+    failure = build_filter(c, unix_dir_count > 0, filter, &length);
+    if (failure != 0) {
+        close(ruleset);
+        return failure;
+    }
+    struct sock_fprog program = {(unsigned short)length, filter};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
+        failure = errno;
+        close(ruleset);
+        return failure;
+    }
+    close(ruleset);
+    // Self-check, before anything runs: the deny probe and a TCP connect are
+    // refused by Landlock (EACCES), when the profile handles them.
+    if (deny_probe != NULL) {
+        int fd = open(deny_probe, O_RDONLY | O_CLOEXEC);
+        int error = errno;
+        if (fd >= 0) close(fd);
+        if (fd >= 0 || error != EACCES) return EPERM;
+    }
+    if (c->handle_tcp && c->connect_port_count == 0) {
+        int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (s < 0) return errno;
+        struct sockaddr_in to;
+        memset(&to, 0, sizeof to);
+        to.sin_family = AF_INET;
+        to.sin_port = htons(9);
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int connected = connect(s, (struct sockaddr *)&to, sizeof to);
+        int error = errno;
+        close(s);
+        if (connected == 0 || error != EACCES) return EPERM;
+    }
+    if (unix_dir_count == 0) {
+        if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &program) != 0) return errno;
+        execve(path, argv, envp);
+        return errno;
+    }
+    supervised_dirs = unix_dirs;
+    supervised_dir_count = unix_dir_count;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return errno;
+    pid_t parent = getpid();
+    pid_t child = fork();
+    if (child < 0) {
+        failure = errno;
+        close(pair[0]);
+        close(pair[1]);
+        return failure;
+    }
+    if (child > 0) {
+        close(pair[1]);
+        int listener = receive_descriptor(pair[0]);
+        close(pair[0]);
+        if (listener < 0) {
+            kill(child, SIGKILL);
+            waitpid(child, NULL, 0);
+            return EPROTO;
+        }
+        supervise_connects(child, listener);  // exits with the child's status
+    }
+    close(pair[0]);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(70);
+    int listener = (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &program);
+    if (listener < 0 || send_descriptor(pair[1], listener) != 0) _exit(70);
+    close(listener);
+    close(pair[1]);
+    execve(path, argv, envp);
+    _exit(127);
 }
 
 int koala_spawn(const char *path, char *const argv[], char *const envp[],

@@ -45,6 +45,7 @@ let package = Package(
         .executable(name: "koala-transfer", targets: ["KoalaTransferHelper"]),
         .executable(name: "koala-manager", targets: ["KoalaManagerDaemon"]),
         .executable(name: "koala-runtime", targets: ["KoalaRuntimeTool"]),
+        .executable(name: "koala-confine", targets: ["KoalaConfine"]),
         .executable(name: "koala-state-fixture", targets: ["KoalaStateFixture"]),
         .executable(name: "koala-api-fixture", targets: ["KoalaAPIFixture"]),
         .executable(
@@ -153,7 +154,9 @@ let package = Package(
         .target(name: "KoalaSystem", dependencies: ["CKoalaSystem"]),
         // L04B1: KoalaSystemTests runs this fixture to test verifyConfined.
         .executableTarget(name: "KoalaConfinementProbe", dependencies: ["KoalaSystem"]),
-        .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem", "KoalaConfinementProbe", "KoalaSecretFiles"]),
+        // L07E2: the per-VM confinement of cloud-hypervisor and virtiofsd (C).
+        .executableTarget(name: "KoalaConfine", dependencies: ["CKoalaSystem"]),
+        .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem", "KoalaConfinementProbe", "KoalaSecretFiles", "KoalaConfine"]),
         .target(
             name: "KoalaCore",
             dependencies: ["KoalaSystem", .product(name: "Crypto", package: "swift-crypto")] + linuxSQLite,
@@ -772,6 +775,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaHTTPClient", "KoalaTestSupport",
     // L06E
     "CKoalaTestSupport",
+    // L07E2
+    "KoalaConfine", "koala-confine",
     // L05A: the maintainer's release tool
     "KoalaRelease", "KoalaReleaseTests", "KoalaRuntimeTool", "koala-runtime",
 ]

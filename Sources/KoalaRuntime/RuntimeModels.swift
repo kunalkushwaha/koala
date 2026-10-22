@@ -35,11 +35,13 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
     /// beside the worker's executable (`libexec/koala`, L09).
     public let cloudHypervisor: URL
     public let virtiofsd: URL
+    /// L07E2, Linux: koala-confine, by default beside the worker's executable.
+    public let koalaConfine: URL
 
     public init(runtimeRoot: URL, executable: URL, codeIdentifier: String,
                 secretDeliveryDeadline: Duration = .seconds(10),
                 secretDeliveryDelay: Duration = .zero, workerSyscalls: [String]? = nil,
-                cloudHypervisor: URL? = nil, virtiofsd: URL? = nil) {
+                cloudHypervisor: URL? = nil, virtiofsd: URL? = nil, koalaConfine: URL? = nil) {
         self.runtimeRoot = runtimeRoot
         self.executable = executable
         self.codeIdentifier = codeIdentifier
@@ -49,6 +51,7 @@ public struct ProductionWorkerRuntimeConfiguration: Sendable, Equatable {
         let tools = executable.deletingLastPathComponent()
         self.cloudHypervisor = cloudHypervisor ?? tools.appendingPathComponent("cloud-hypervisor")
         self.virtiofsd = virtiofsd ?? tools.appendingPathComponent("virtiofsd")
+        self.koalaConfine = koalaConfine ?? tools.appendingPathComponent("koala-confine")
     }
 }
 

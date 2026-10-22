@@ -1,0 +1,182 @@
+// L07E2: koala-confine, the per-VM confinement of cloud-hypervisor and
+// virtiofsd (the production form of L04A's Experiments/L04/koala-confine.c).
+//
+// The worker links `<hypervisor directory>/bin/cloud-hypervisor` (and
+// `virtiofsd`) to this program and writes `<link>.profile` beside it;
+// containerization then starts each hypervisor process through it. Invoked
+// by such a name, it reads that profile; for tests it also takes
+//   koala-confine --profile FILE -- PROGRAM ARGS...
+// It confines itself (no_new_privs, one Landlock domain, the self-check),
+// then runs the program under the seccomp allow-list, supervising its Unix
+// connects when the profile names `unix-connect` directories
+// (koala_exec_supervised in CKoalaSystem). Any failure exits 70 without
+// running the program, with one line on stderr.
+//
+// Profile lines:
+//   program PATH        the real program (by-name mode)
+//   arg ARG             appended to the program's arguments
+//   ro|rx|rw|dev PATH   Landlock rules
+//   syscall NAME        on the seccomp allow-list
+//   deny-setuid-modes   setuid and setgid modes refused
+//   unix-connect DIR    Unix connects allowed inside DIR (supervised)
+//   deny-probe PATH     must be refused by Landlock before the program runs
+//   derive-virtiofsd    rules from virtiofsd's own arguments: --shared-dir
+//                       (rw, or ro with --readonly) and --socket-path's
+//                       directory (rw)
+#if defined(__linux__)
+#define _GNU_SOURCE
+#include "CKoalaSystem.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define REFUSE 70
+#define MAX_RULES 128
+#define MAX_SYSCALLS 512
+#define MAX_ARGS 256
+
+static char *path_rules[MAX_RULES];
+static unsigned long long path_access[MAX_RULES];
+static int path_count;
+static int syscall_numbers[MAX_SYSCALLS], syscall_count, deny_setuid;
+static const char *unix_dirs[MAX_RULES];
+static int unix_dir_count;
+static char *extra_args[MAX_ARGS];
+static int extra_count;
+static char *program, *deny_probe;
+static int derive_virtiofsd;
+
+static void refuse(const char *what, const char *detail) {
+    fprintf(stderr, "koala-confine: refused: %s%s%s\n", what, detail ? ": " : "", detail ? detail : "");
+    exit(REFUSE);
+}
+
+static unsigned long long access_for(const char *kind) {
+    unsigned long long read = KOALA_LANDLOCK_READ_FILE | KOALA_LANDLOCK_READ_DIR;
+    if (!strcmp(kind, "ro")) return read;
+    if (!strcmp(kind, "rx")) return read | KOALA_LANDLOCK_EXECUTE;
+    if (!strcmp(kind, "dev")) return KOALA_LANDLOCK_READ_FILE | KOALA_LANDLOCK_WRITE_FILE | KOALA_LANDLOCK_IOCTL_DEV;
+    if (!strcmp(kind, "rw"))
+        return read | KOALA_LANDLOCK_WRITE_FILE | KOALA_LANDLOCK_REMOVE_DIR | KOALA_LANDLOCK_REMOVE_FILE |
+               KOALA_LANDLOCK_MAKE_DIR | KOALA_LANDLOCK_MAKE_REG | KOALA_LANDLOCK_MAKE_SOCK | KOALA_LANDLOCK_MAKE_FIFO |
+               KOALA_LANDLOCK_MAKE_SYM | KOALA_LANDLOCK_REFER | KOALA_LANDLOCK_TRUNCATE;
+    return 0;
+}
+
+static void add_path(const char *kind, const char *path) {
+    if (path_count == MAX_RULES || path[0] != '/') refuse("bad path rule", path);
+    path_rules[path_count] = strdup(path);
+    path_access[path_count++] = access_for(kind);
+}
+
+static void load_profile(const char *file) {
+    FILE *f = fopen(file, "r");
+    if (!f) refuse("cannot open the profile", file);
+    char line[4200];
+    int number = 0;
+    while (fgets(line, sizeof line, f)) {
+        number++;
+        line[strcspn(line, "\n")] = 0;
+        if (line[0] == 0 || line[0] == '#') continue;
+        if (!strcmp(line, "deny-setuid-modes")) { deny_setuid = 1; continue; }
+        if (!strcmp(line, "derive-virtiofsd")) { derive_virtiofsd = 1; continue; }
+        char *value = strchr(line, ' ');
+        if (!value || !value[1]) refuse("bad profile line", line);
+        *value++ = 0;
+        if (!strcmp(line, "ro") || !strcmp(line, "rx") || !strcmp(line, "rw") || !strcmp(line, "dev")) {
+            add_path(line, value);
+        } else if (!strcmp(line, "syscall")) {
+            int nr = koala_syscall_number(value);
+            if (nr < 0 || syscall_count == MAX_SYSCALLS) refuse("unknown syscall", value);
+            syscall_numbers[syscall_count++] = nr;
+        } else if (!strcmp(line, "unix-connect")) {
+            size_t length = strlen(value);
+            while (length > 1 && value[length - 1] == '/') value[--length] = 0;
+            if (value[0] != '/' || unix_dir_count == MAX_RULES) refuse("bad unix-connect directory", value);
+            unix_dirs[unix_dir_count++] = strdup(value);
+        } else if (!strcmp(line, "program")) {
+            program = strdup(value);
+        } else if (!strcmp(line, "arg")) {
+            if (extra_count == MAX_ARGS) refuse("too many arguments", NULL);
+            extra_args[extra_count++] = strdup(value);
+        } else if (!strcmp(line, "deny-probe")) {
+            deny_probe = strdup(value);
+        } else {
+            refuse("unknown profile rule", line);
+        }
+    }
+    (void)number;
+    fclose(f);
+}
+
+/// virtiofsd's own arguments name its share and its socket.
+static void derive_from_virtiofsd(int argc, char **argv) {
+    const char *shared = NULL, *socket_path = NULL;
+    int readonly = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--readonly")) readonly = 1;
+        else if (!strncmp(argv[i], "--shared-dir=", 13)) shared = argv[i] + 13;
+        else if (!strcmp(argv[i], "--shared-dir") && i + 1 < argc) shared = argv[++i];
+        else if (!strncmp(argv[i], "--socket-path=", 14)) socket_path = argv[i] + 14;
+        else if (!strcmp(argv[i], "--socket-path") && i + 1 < argc) socket_path = argv[++i];
+    }
+    if (!shared || !socket_path) refuse("virtiofsd without --shared-dir and --socket-path", NULL);
+    add_path(readonly ? "ro" : "rw", shared);
+    char *directory = strdup(socket_path);
+    char *slash = strrchr(directory, '/');
+    if (!slash || slash == directory) refuse("virtiofsd's socket path", socket_path);
+    *slash = 0;
+    add_path("rw", directory);
+}
+
+int main(int argc, char **argv) {
+    char **program_args;
+    int program_argc;
+    if (argc >= 4 && !strcmp(argv[1], "--profile")) {
+        if (strcmp(argv[3], "--") || argc < 5) refuse("usage: koala-confine --profile FILE -- PROGRAM ARGS...", NULL);
+        load_profile(argv[2]);
+        if (!program) program = argv[4];
+        program_args = argv + 4;
+        program_argc = argc - 4;
+    } else {
+        // By name: the profile beside the link.
+        size_t length = strlen(argv[0]);
+        char *profile = malloc(length + 9);
+        if (!profile || argv[0][0] != '/') refuse("started by a relative name", argv[0]);
+        snprintf(profile, length + 9, "%s.profile", argv[0]);
+        load_profile(profile);
+        if (!program) refuse("the profile names no program", profile);
+        program_args = argv;
+        program_argc = argc;
+    }
+    if (derive_virtiofsd) derive_from_virtiofsd(program_argc, program_args);
+    // argv: the program, its arguments, then the profile's extra ones.
+    char **arguments = calloc((size_t)program_argc + (size_t)extra_count + 1, sizeof *arguments);
+    if (!arguments) refuse("memory", NULL);
+    arguments[0] = program;
+    for (int i = 1; i < program_argc; i++) arguments[i] = program_args[i];
+    for (int i = 0; i < extra_count; i++) arguments[program_argc + i] = extra_args[i];
+    int fds[MAX_RULES];
+    for (int i = 0; i < path_count; i++) {
+        fds[i] = koala_open_path(path_rules[i]);
+        if (fds[i] < 0) refuse("cannot open a profile path", path_rules[i]);
+    }
+    struct koala_confinement c = {
+        .path_fds = fds, .path_access = path_access, .path_count = path_count,
+        .handle_tcp = 1, .connect_ports = NULL, .connect_port_count = 0,
+        .syscalls = syscall_numbers, .syscall_count = syscall_count,
+        .deny_setuid_modes = deny_setuid, .minimum_landlock_abi = 6,
+    };
+    extern char **environ;
+    int failure = koala_exec_supervised(program, arguments, environ, &c, deny_probe, unix_dirs, unix_dir_count);
+    refuse("the program did not start", strerror(failure));
+}
+#else
+#include <stdio.h>
+int main(void) {
+    fprintf(stderr, "koala-confine is Linux only\n");
+    return 70;
+}
+#endif

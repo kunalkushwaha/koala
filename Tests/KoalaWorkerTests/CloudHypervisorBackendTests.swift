@@ -26,7 +26,8 @@ private struct L07DFiles {
     func url(_ name: String) -> URL { root.appendingPathComponent(name) }
     var tools: WorkerHypervisorTools {
         get throws {
-            try .capture(cloudHypervisor: url("tools/cloud-hypervisor"), virtiofsd: url("tools/virtiofsd"))
+            try .capture(cloudHypervisor: url("tools/cloud-hypervisor"), virtiofsd: url("tools/virtiofsd"),
+                         confine: URL(fileURLWithPath: try products("koala-confine")))
         }
     }
 
@@ -40,6 +41,16 @@ private struct L07DFiles {
 }
 
 private func identity(_ url: URL) throws -> WorkerFileIdentity { try .capture(path: url.path) }
+
+private func products(_ name: String) throws -> String {
+    var directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+    for _ in 0..<4 {
+        let candidate = directory.appendingPathComponent(name).path
+        if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+        directory.deleteLastPathComponent()
+    }
+    throw POSIXError(.ENOENT)
+}
 
 /// Beside the prepared files: the sparse copies stay on one file system.
 private func scratch() throws -> URL {

@@ -168,7 +168,8 @@ func aConfinedWorkerBootsALeanVM() async throws {
             runtimeRoot: rig.runtimeRoot, executable: URL(fileURLWithPath: try products("koala-manager")),
             codeIdentifier: "test", workerSyscalls: learning ? allSyscallNames() : nil,
             cloudHypervisor: files.appendingPathComponent("tools/cloud-hypervisor"),
-            virtiofsd: files.appendingPathComponent("tools/virtiofsd")),
+            virtiofsd: files.appendingPathComponent("tools/virtiofsd"),
+            koalaConfine: URL(fileURLWithPath: try products("koala-confine"))),
         resolver: RuntimePlanResolver(files: files, work: work), verifier: AcceptingVerifier(),
         identityReader: FixedIdentity())
     // L07E1: a read-write share, granted as the manager grants one.
@@ -202,19 +203,39 @@ func aConfinedWorkerBootsALeanVM() async throws {
     let standardError = (try? String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/worker.stderr"),
                                      encoding: .utf8)) ?? ""
     #expect(journal().contains("\"ready\""), "journal: \(journal().suffix(600)) stderr: \(standardError.suffix(600))")
-    // Cloud Hypervisor runs as the worker's child, inside its confinement.
-    started = Set(children())
-    let hypervisor = started.first {
-        ((try? String(contentsOfFile: "/proc/\($0)/comm", encoding: .utf8)) ?? "").hasPrefix("cloud-hyperviso")
+    // L07E2: the worker's child is koala-confine (supervising), whose child
+    // is Cloud Hypervisor under its own per-VM filter on top of the worker's.
+    func executable(_ pid: Int32) -> String {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")) ?? ""
     }
-    let hypervisorStatus = try #require(hypervisor.flatMap { confinementStatus(pid: $0) }, "children: \(started)")
+    func childrenOf(_ pid: Int32) -> [Int32] {
+        let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task")) ?? []
+        return tasks.flatMap { task in
+            ((try? String(contentsOfFile: "/proc/\(pid)/task/\(task)/children", encoding: .utf8)) ?? "")
+                .split(separator: " ").compactMap { Int32($0) }
+        }
+    }
+    started = Set(children())
+    let confine = try products("koala-confine")
+    let supervisor = try #require(started.first { executable($0) == confine }, "children: \(started.map(executable))")
+    let hypervisor = try #require(childrenOf(supervisor).first {
+        executable($0) == files.appendingPathComponent("tools/cloud-hypervisor").path
+    })
+    started.formUnion(childrenOf(supervisor))
+    let hypervisorStatus = try #require(confinementStatus(pid: hypervisor))
     let workerStatus = try #require(confinementStatus(pid: handle.pid))
-    #expect(hypervisorStatus.noNewPrivs && hypervisorStatus.seccompFilters >= workerStatus.seccompFilters,
-            "the hypervisor holds the worker's filters (and its own)")
+    #expect(hypervisorStatus.noNewPrivs && hypervisorStatus.seccompFilters > workerStatus.seccompFilters,
+            "the hypervisor holds the worker's filters and its own: \(hypervisorStatus) \(workerStatus)")
     // An execution through the worker, as `koala exec` sends one, writing
     // through the share (virtiofsd, inside the worker's confinement).
     let client = UnixWorkerExecutionClient()
-    let spec = WorkerExecutionSpec(argv: ["/bin/sh", "-c", "echo confined > /mnt/shared/out && uname -m >> /mnt/shared/out"])
+    // Every kind of share operation, so that a learning run sees virtiofsd
+    // list, create, link, rename, chmod, read and delete.
+    let spec = WorkerExecutionSpec(argv: ["/bin/sh", "-c", """
+        cd /mnt/shared && mkdir d && echo x > d/f && ln -s f d/l && ln d/f d/h && ls -la d >/dev/null && \
+        cat d/l >/dev/null && chmod 640 d/f && { chown 0:0 d/f 2>/dev/null; true; } && touch -m d/f && mv d/h d/m && cp d/f d/c && mknod d/p p && rm -r d && \
+        echo confined > out && uname -m >> out
+        """])
     let executionID = UUID().uuidString.lowercased()
     var status = try await client.start(handle, executionID: executionID, kind: .exec, spec: spec)
     for _ in 0..<300 where status.state != .completed && status.state != .failed {
@@ -224,11 +245,15 @@ func aConfinedWorkerBootsALeanVM() async throws {
     #expect(status.state == .completed && status.exitCode == 0, "\(status)")
     #expect(try String(contentsOf: shared.appendingPathComponent("out"), encoding: .utf8)
         == "confined\n\(HostPlatform.hostArchitecture)\n")
-    let virtiofsd = children().first {
-        ((try? String(contentsOfFile: "/proc/\($0)/comm", encoding: .utf8)) ?? "").hasPrefix("virtiofsd")
+    // Without unix-connect lines koala-confine execs virtiofsd in place, so
+    // it is the worker's own child.
+    let virtiofsd = (children() + children().flatMap(childrenOf)).first {
+        executable($0) == files.appendingPathComponent("tools/virtiofsd").path
     }
-    #expect(virtiofsd.flatMap { confinementStatus(pid: $0) }?.noNewPrivs == true, "virtiofsd runs inside the confinement")
-    started.formUnion(children())
+    let virtiofsdStatus = virtiofsd.flatMap { confinementStatus(pid: $0) }
+    #expect(virtiofsdStatus?.noNewPrivs == true && (virtiofsdStatus?.seccompFilters ?? 0) > workerStatus.seccompFilters,
+            "virtiofsd runs under its own profile too")
+    started.formUnion(children()); started.formUnion(children().flatMap(childrenOf))
     let profile = try String(contentsOf: rig.runtimeRoot.appendingPathComponent("run-1/sandbox.sb"), encoding: .utf8)
     #expect(profile.contains("read-write \(shared.path)\n"), "the share is granted")
     #expect(profile.contains("device /dev/kvm\n") && profile.contains("read-execute \(files.path)/tools/cloud-hypervisor\n"))

@@ -4,6 +4,8 @@
 #   aLeanVMBootsExecsAndDrainsOnCloudHypervisor       the backend, lean
 #   aFullVMBootsSystemdAndPowersOffOnCloudHypervisor   the backend, full
 #   aConfinedWorkerBootsALeanVM                        the real worker, confined
+#   unixConnectsAreSupervisedToTheProfilesDirectories  koala-confine's supervision
+#     (a container's default seccomp refuses pidfd_getfd, so check-linux skips it)
 # The files: RUNTIME_BUILD's kernel, init, Alpine base, writable template and
 # full root; the lean control filesystem from RELEASE's lean bundle; L02's
 # pinned cloud-hypervisor (v52.0) and virtiofsd (v1.13.3), checked by digest.
@@ -27,7 +29,10 @@ mkdir -p "$EVIDENCE"; echo "evidence: $EVIDENCE"
 [ "$(sha256sum <"$TOOLS/virtiofsd/virtiofsd" | cut -d' ' -f1)" = "$VIRTIOFSD_SHA" ] || { echo "FAIL virtiofsd digest"; exit 1; }
 LEAN=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["runtimes"]["lean"]["digest"][7:])' "$RELEASE/release.json")
 CONTROL=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(next(a["sha256"] for a in m["artifacts"] if a["role"]=="base-filesystem"))' "$RELEASE/bundles/sha256/$LEAN/manifest.json")
-docker run --rm --device /dev/kvm -e KVM_GID="$(stat -c %g /dev/kvm)" -e OWNER="$(id -u):$(id -g)" \
+# Docker's own seccomp profile is off, so the hypervisors meet the kernel as
+# on a host (it refuses process_vm_readv, which koala-confine's supervisor
+# uses); Koala's confinement inside is what the tests check.
+docker run --rm --device /dev/kvm --security-opt seccomp=unconfined -e KVM_GID="$(stat -c %g /dev/kvm)" -e OWNER="$(id -u):$(id -g)" \
   -e LEARN="${KOALA_L07D_LEARN:-}" \
   -v "$ROOT":/src -v koala-linux-build:/build -v "$BUILD":/rb:ro -v "$RELEASE":/rel:ro -v "$TOOLS":/tools:ro \
   -v "$EVIDENCE":/out "$IMAGE" bash -c '
@@ -50,7 +55,7 @@ docker run --rm --device /dev/kvm -e KVM_GID="$(stat -c %g /dev/kvm)" -e OWNER="
   else
     su "$U" -s /bin/bash -c "umask 022 && cd /src && HOME=/tmp TMPDIR=/build/tmp KOALA_L07D_DIR=$D \
       swift test --skip-build --no-parallel --build-path /build \
-        --filter \"aLeanVMBootsExecsAndDrainsOnCloudHypervisor|aFullVMBootsSystemdAndPowersOffOnCloudHypervisor|aConfinedWorkerBootsALeanVM\"" \
+        --filter \"aLeanVMBootsExecsAndDrainsOnCloudHypervisor|aFullVMBootsSystemdAndPowersOffOnCloudHypervisor|aConfinedWorkerBootsALeanVM|unixConnectsAreSupervisedToTheProfilesDirectories\"" \
       > /out/test.log 2>&1
   fi
   chown -R "$OWNER" /out'
@@ -61,7 +66,8 @@ if [ -n "${KOALA_L07D_LEARN:-}" ]; then
   exit 0
 fi
 passed=0; failed=0
-for test in aLeanVMBootsExecsAndDrainsOnCloudHypervisor aFullVMBootsSystemdAndPowersOffOnCloudHypervisor aConfinedWorkerBootsALeanVM; do
+for test in aLeanVMBootsExecsAndDrainsOnCloudHypervisor aFullVMBootsSystemdAndPowersOffOnCloudHypervisor aConfinedWorkerBootsALeanVM \
+            unixConnectsAreSupervisedToTheProfilesDirectories; do
   if grep -q "✔ Test $test() passed" "$EVIDENCE/test.log"; then echo "PASS $test"; passed=$((passed+1))
   else echo "FAIL $test"; failed=$((failed+1)); fi
 done

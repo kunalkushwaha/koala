@@ -1,6 +1,9 @@
 import Crypto
 import Foundation
 import KoalaSystem
+#if canImport(Security)
+import Security
+#endif
 
 /// L06D1 (ADR 0006 D5): secrets in owner-only files, the Linux store where no
 /// Secret Service runs. A root directory (0700) holds one directory per
@@ -259,7 +262,15 @@ public struct OwnerOnlySecretFiles: SecretItemStoring {
             guard create, try storeIsEmpty() else { throw Failure.unsafe("secret key missing") }
             var bytes = [UInt8](repeating: 0, count: Self.keyBytes)
             defer { secureZero(&bytes, bytes.count) }
-            guard bytes.withUnsafeMutableBytes({ secureRandom($0) }) else { throw Failure.io(EIO) }
+            // L06D4: `secureRandom` is Linux-only; macOS uses the Security call.
+            #if canImport(Security)
+            let random = bytes.withUnsafeMutableBytes {
+                SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) == errSecSuccess
+            }
+            #else
+            let random = bytes.withUnsafeMutableBytes { secureRandom($0) }
+            #endif
+            guard random else { throw Failure.io(EIO) }
             let made = openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             if made >= 0 {
                 defer { close(made) }

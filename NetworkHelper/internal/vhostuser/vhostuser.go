@@ -692,7 +692,6 @@ func (b *Device) chain(q *queue, head uint16, write bool, visit func([]byte) err
 	}
 }
 
-
 // transmitLoop moves the guest's frames to the frames socket until its queue
 // is stopped or the device fails.
 func (b *Device) transmitLoop(q *queue) {

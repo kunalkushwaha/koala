@@ -19,9 +19,14 @@
 #     host's own architecture;
 #   - the host's koala-transfer is at $RUN/koala-transfer, where the setup
 #     staged it;
-#   - `--catalog fixture-full` (the fixture's full catalog) is the signed
-#     release's full catalog, `--catalog ubuntu-24.04`;
-#   - the registry's audit log starts empty, as a suite's own fixture did.
+#   - `--catalog fixture-full` or a spec's `"reference": "fixture-full"` (the
+#     fixture's full catalog) is the signed release's full catalog,
+#     `ubuntu-24.04`;
+#   - the registry's audit log starts empty, as a suite's own fixture did;
+#   - (L08C1) a cleanup that does nothing (the container is the cleanup),
+#     $RUN/manager.json linking to the installed config, the guest probes
+#     (scripts/fixtures/koala-*.c) built static for the host in ~/fixtures,
+#     and shims for ipconfig getifaddr and dscacheutil.
 # A suite whose setup did more (fixture servers, keychains) has a prelude,
 # scripts/l08-preludes/SUITE.sh, sourced before its body: what it defines is
 # that suite's recorded translation. The fixtures built on Linux are in
@@ -44,6 +49,10 @@ case "$SUITE" in
   w09a3) FROM='^kcase\(\) \{'; FAST=KOALA_W09A3_FAST; SUBST='private/demo:v1=private/busybox:v1' ;;
   w09b4) FROM='^cli\(\) \{'; FAST=KOALA_W09B4_FAST ;;
   w09b3) FROM='^cli\(\) \{'; FAST=KOALA_W09B3_FAST ;;
+  s01b2a) FROM='^cli\(\) \{'; FAST=KOALA_S01B2A_FAST ;;
+  s02b3) FROM='^cli\(\) \{'; FAST=KOALA_S02B3_FAST ;;
+  s02b4) FROM='^cli\(\) \{'; FAST=KOALA_S02B4_FAST ;;
+  s01g) FROM='^K\(\) \{'; FAST=KOALA_S01G_FAST ;;
   *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 . "$(dirname -- "$0")/linux_system_harness.sh"
@@ -56,8 +65,10 @@ lines = open(sys.argv[1]).read().splitlines(keepends=True)
 start = next(i for i, line in enumerate(lines) if re.match(sys.argv[2], line))
 # A VM image's platform, in JSON or a Python dict, with any spacing.
 body = re.sub(r'("platform"\s*:\s*)"linux/arm64"', r'\1"linux/amd64"', "".join(lines[start:]))
-# The fixture's full catalog is the signed release's: ubuntu-24.04.
+# The fixture's full catalog is the signed release's: ubuntu-24.04, as a
+# CLI flag or a spec's catalog reference (any spacing).
 body = body.replace("--catalog fixture-full", "--catalog ubuntu-24.04")
+body = re.sub(r'("reference"\s*:\s*)"fixture-full"', r'\1"ubuntu-24.04"', body)
 for pair in filter(None, sys.argv[4].split(",")):
     old, new = pair.split("=", 1)
     body = body.replace(old, new)
@@ -69,6 +80,10 @@ lsh_setup
 docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scripts/l08-shims/* /opt/koala-shims/
   install -d -o koala-test /home/koala-test/fixtures
   for f in koala-secrets-fixture; do [ -x /build/debug/$f ] && install -o koala-test -m 0755 /build/debug/$f /home/koala-test/fixtures/; done
+  # The guest probes, static for the host (L08C1); the setups built them for arm64.
+  for c in /src/scripts/fixtures/koala-*.c; do
+    n=$(basename "$c" .c); clang -static -O2 -o "/home/koala-test/fixtures/$n" "$c" && chown koala-test "/home/koala-test/fixtures/$n"
+  done
   # The registry'"'"'s password and its audit log, readable to the suites.
   install -o koala-test -m 0600 /root/registry/password /home/koala-test/registry-password
   chmod 755 /root /root/registry && chmod 644 /root/registry/audit.jsonl
@@ -93,6 +108,8 @@ lsh_user "
   mkdir -p -m 700 \$RUN/roots
   mv \"\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"stateRoot\"])' \"\$CONFIG\")\" \$RUN/roots/state
   python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c[\"registryLeafSHA256\"]=sys.argv[2]; c[\"runtimeRoot\"]=sys.argv[3]; c[\"networkHelper\"]=sys.argv[4]; c[\"stateRoot\"]=sys.argv[5]; json.dump(c, open(sys.argv[1],\"w\"), indent=2, sort_keys=True)' \"\$CONFIG\" \"\$PIN\" \"\$RUN/rt\" \"\$RUN/KoalaNet.app/Contents/MacOS/koala-net\" \"\$RUN/roots/state\"
+  # Where the fixture wrote the config; bodies edit it there (L08C1).
+  ln -sf \"\$CONFIG\" \$RUN/manager.json
   systemctl --user restart koala-manager.service
   for i in \$(seq 100); do [ -S \$XDG_RUNTIME_DIR/koala/manager.sock ] && break; sleep 0.2; done
   MANAGER=\$(systemctl --user show -p ExecStart --value koala-manager.service | sed -n 's/.*path=\\([^ ;]*\\).*/\\1/p')
@@ -106,6 +123,10 @@ EVIDENCE=/home/koala-test/evidence; RUN=\$RUN
 KOALA=/home/koala-test/payload/bin/koala; SOCK=\$XDG_RUNTIME_DIR/koala/manager.sock
 MANAGER=\$MANAGER; REGISTRY=\$(cat registry); JOB=gui/\$(id -u)/dev.koala.manager; INSTALLED=1
 PLIST=\$RUN/dev.koala.manager.plist
+INSTALLED=1; REGISTRY_PID=""
+# The setup's cleanup stopped the job and removed RUN; here the container,
+# removed after the evidence is copied out, is the cleanup (L08C1).
+cleanup() { :; }
 export $FAST=1
 mkdir -p /home/koala-test/evidence/api /home/koala-test/evidence/cli /home/koala-test/evidence/probes /home/koala-test/evidence/cases
 ENV

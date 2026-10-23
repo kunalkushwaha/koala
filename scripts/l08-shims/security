@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""L08B, L08D1: `security find-generic-password` / `delete-generic-password -s
+"""L08B, L08D1, L08D4: `security list-keychains`, `find-generic-password` / `delete-generic-password -s
 SERVICE -a ACCOUNT`, as the macOS suites call them for Koala's own Keychain
 items, against the encrypted owner-only files the Linux manager keeps them in
 (OwnerOnlySecretFiles: ROOT/NAMESPACE/FILENAME). Exit 0 if the item is there
@@ -24,6 +24,11 @@ def file_name(name):
     return out
 
 args = sys.argv[1:]
+# L08D4: Linux has no keychain search list (a suite's file keychain is a file
+# it names); one fixed line, so before, during and after compare equal.
+if args == ["list-keychains"]:
+    print('    "(no keychain search list on Linux)"')
+    sys.exit(0)
 if not args or args[0] not in ("find-generic-password", "delete-generic-password"):
     sys.exit(f"security shim: unsupported: {' '.join(args)}")
 options = dict(zip(args[1::2], args[2::2]))

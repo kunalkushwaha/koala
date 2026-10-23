@@ -450,11 +450,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "KoalaBrokerExample",
-            linkerSettings: [.linkedFramework("Security")]
+            // L08D4: on Linux the credential is a private file (no Keychain).
+            linkerSettings: [.linkedFramework("Security", .when(platforms: [.macOS]))]
         ),
         .executableTarget(
             name: "KoalaBrokerFixture",
-            linkerSettings: [.linkedFramework("Security")]
+            // L08D4: on Linux the credential is a private file (no Keychain).
+            linkerSettings: [.linkedFramework("Security", .when(platforms: [.macOS]))]
         ),
         .executableTarget(
             name: "KoalaImageFixture",
@@ -746,6 +748,8 @@ let linuxPortedTargets: Set<String> = [
     "KoalaSecretsFixture", "koala-secrets-fixture",
     "CKoalaSystem", "KoalaSystem", "KoalaSystemTests", "SQLite3",
     "KoalaConfinementProbe",  // L04B1
+    // L08D4: S03's example broker and its fixture, with a file credential.
+    "KoalaBrokerExample", "koala-broker-example", "KoalaBrokerFixture", "koala-broker-fixture",
     "KoalaCore", "KoalaCoreTests",
     "KoalaAPI", "KoalaAPITests",
     "KoalaLogs", "KoalaLogsTests",

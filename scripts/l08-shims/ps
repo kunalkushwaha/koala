@@ -1,0 +1,13 @@
+#!/bin/bash
+# L08D4: BSD ps flags the macOS suites use, for procps: -E (the environment
+# after the command) is BSD-style `e`; -M (one line per thread) is -L. Every
+# other argument passes through unchanged.
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    -E) args+=(e) ;;
+    -M) args+=(-L) ;;
+    *) args+=("$arg") ;;
+  esac
+done
+exec /usr/bin/ps "${args[@]}"

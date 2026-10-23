@@ -120,7 +120,7 @@ These examples are separate from the VM example above. Host-service grants map t
 - `attached`: true only while the live run has a network session in the running manager.
 - `published`: while `attached`, the bound listeners (`protocol`, `scope`, `hostAddress`, `hostPort`, `guestPort`). A requested port `0` is shown as the port the host actually bound. Otherwise `published` is `[]`.
 
-A helper loss or manager restart marks the VM `Degraded`, closes its listeners and reports `attached: false` (the human `koala inspect` view says `not listening`). Restarting the VM restores networking.
+A helper loss marks the VM `Degraded`, closes its listeners and reports `attached: false` (the human `koala inspect` view says `not listening`). Restarting the VM restores networking. After a manager restart, the manager rebuilds each running VM's network ([C09F1](tasks/C09F1.md)): the VM stays `Running`, `attached` is true again and published ports keep their host ports. Only a failed rebuild leaves it `Degraded`.
 
 Secret entries name an existing secret and a guest destination, for example `{"name":"build-token","destination":"/run/secrets/build-token","mode":"file"}`. Environment mode additionally names the variable. Secret values never appear in a VM response. API input for a secret value is a bounded binary stream from the trusted host client to Keychain, without request-body logging.
 

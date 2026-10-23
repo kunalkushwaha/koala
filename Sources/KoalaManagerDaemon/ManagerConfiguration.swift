@@ -156,3 +156,21 @@ enum DaemonError: Error, CustomStringConvertible {
         }
     }
 }
+
+extension DaemonConfiguration {
+    /// The trees no share may overlap (W05B1's Koala roots): state, storage,
+    /// runtime, artifacts and scratch; and (L08F1) on Linux the secret stores,
+    /// their key directories and the directory of this configuration, which
+    /// macOS keeps in the Keychain and its own containers.
+    func privateRoots(configFile: String) -> [String] {
+        var roots = [stateRoot, storageRoot, runtimeRoot, artifactRoot, scratchRoot]
+        #if !canImport(Darwin)
+        if let secrets, secrets.store == .files {
+            roots += [secrets.root, secrets.key.map { ($0 as NSString).deletingLastPathComponent }].compactMap { $0 }
+        }
+        if let brokerCredentials { roots += [brokerCredentials.root, brokerCredentials.keyDirectory] }
+        roots.append((configFile as NSString).deletingLastPathComponent)
+        #endif
+        return roots
+    }
+}

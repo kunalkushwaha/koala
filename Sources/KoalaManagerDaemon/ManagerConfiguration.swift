@@ -1,4 +1,5 @@
 import Foundation
+import KoalaCore
 import KoalaLogs
 import KoalaSecrets
 
@@ -35,6 +36,12 @@ struct DaemonConfiguration: Decodable {
     /// The signed `KoalaBroker.app/Contents/MacOS/koala-broker` (B01A2b).
     /// Absent: a spec with broker grants is refused with NETWORK_UNAVAILABLE.
     let brokerHelper: String?
+    /// L08F3 (Linux): each helper's `sha256:` identity, which the installer
+    /// takes from the verified payload; when present, the helper is checked
+    /// against it at each spawn, as the worker is (`workerCodeIdentifier`).
+    let imageExtractorIdentifier: String?
+    let networkHelperIdentifier: String?
+    let brokerHelperIdentifier: String?
     /// L06D1: the Linux secret store. Absent on Linux: secrets and registry
     /// logins refuse. Refused on macOS (the Keychain).
     let secrets: SecretStoreSettings?
@@ -48,6 +55,7 @@ struct DaemonConfiguration: Decodable {
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
         case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper, secrets
         case brokerCredentials
+        case imageExtractorIdentifier, networkHelperIdentifier, brokerHelperIdentifier
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {
@@ -90,6 +98,11 @@ struct DaemonConfiguration: Decodable {
                      value.scratchRoot, value.imageExtractor] + [value.socket, value.brokerHelper].compactMap({ $0 })
         where !path.hasPrefix("/") {
             throw DaemonError.configuration("path is not absolute: \(path)")
+        }
+        for identifier in [value.imageExtractorIdentifier, value.networkHelperIdentifier,
+                           value.brokerHelperIdentifier].compactMap({ $0 })
+        where ExecutableIdentity.digest(identifier) == nil {
+            throw DaemonError.configuration("a helper identifier is not sha256:<64 hex>: \(identifier)")
         }
         guard !value.workerCodeIdentifier.isEmpty, !value.runtimeTrustKeys.isEmpty,
               (value.maximumActiveConnections ?? 32) > 0 else {

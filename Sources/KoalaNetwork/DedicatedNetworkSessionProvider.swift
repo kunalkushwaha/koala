@@ -60,13 +60,17 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private var reservedPendingDials = 0
     private var reservedSocketBytes = 0
     private var reservedDescriptors = 0
+    /// L08F3: koala-net's `sha256:` identity; when set, the file is checked
+    /// against it before each start (ExecutableIdentity).
+    private let helperIdentifier: String?
 
     /// C06A: every helper must be App Sandboxed (`NetworkHelperConfinement`).
     public init(
-        helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init()
+        helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
+        helperIdentifier: String? = nil
     ) throws {
         try self.init(helper: helper, diagnosticsRoot: diagnosticsRoot, limits: limits,
-                      confinement: NetworkHelperConfinement.verify)
+                      confinement: NetworkHelperConfinement.verify, helperIdentifier: helperIdentifier)
     }
 
     /// Tests only: another confinement check, so protocol tests can use
@@ -74,8 +78,9 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     @_spi(Testing) public init(
         helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
         confinement: @escaping @Sendable (pid_t) throws -> Void,
-        confineSpawn: Bool = true, spawnSyscalls: [String]? = nil
+        confineSpawn: Bool = true, spawnSyscalls: [String]? = nil, helperIdentifier: String? = nil
     ) throws {
+        self.helperIdentifier = helperIdentifier
         self.confineSpawn = confineSpawn
         self.spawnSyscalls = spawnSyscalls
         self.helper = helper.standardizedFileURL
@@ -434,6 +439,13 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private struct Spawned { let pid: pid_t; let packetFD: Int32; let lifecycleFD: Int32 }
 
     private func spawn(handle: NetworkSessionHandle, brokerChannel: Int32? = nil) throws -> Spawned {
+        if let helperIdentifier {
+            do { try ExecutableIdentity.verify(path: helper.path, identifier: helperIdentifier) } catch {
+                let reason = "koala-net does not match its installed identity (\(error))"
+                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                throw NetworkProviderError.helperFailed(reason)
+            }
+        }
         var packet: [Int32] = [-1, -1], lifecycle: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, LibC.datagramSocket, 0, &packet) == 0 else {
             throw NetworkProviderError.system("packet socketpair", errno)

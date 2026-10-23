@@ -11,14 +11,19 @@ public struct ExtractorClient: Sendable {
     let confined: Bool
     /// L04B2: a syscall list replacing the learned one (learning only).
     let syscalls: [String]?
+    /// L08F3: the extractor's `sha256:` identity; when set, the file is
+    /// checked against it before each start (ExecutableIdentity).
+    let identifier: String?
 
-    public init(executable: URL, workingDirectory: URL) {
-        self.init(executable: executable, workingDirectory: workingDirectory, confined: true, syscalls: nil)
+    public init(executable: URL, workingDirectory: URL, identifier: String? = nil) {
+        self.init(executable: executable, workingDirectory: workingDirectory, confined: true, syscalls: nil,
+                  identifier: identifier)
     }
 
-    @_spi(Testing) public init(executable: URL, workingDirectory: URL, confined: Bool, syscalls: [String]? = nil) {
+    @_spi(Testing) public init(executable: URL, workingDirectory: URL, confined: Bool, syscalls: [String]? = nil,
+                               identifier: String? = nil) {
         self.executable = executable; self.workingDirectory = workingDirectory
-        self.confined = confined; self.syscalls = syscalls
+        self.confined = confined; self.syscalls = syscalls; self.identifier = identifier
     }
 
     public func run(
@@ -27,6 +32,13 @@ public struct ExtractorClient: Sendable {
     ) async throws -> ExtractionReport {
         let executable = executable, workingDirectory = workingDirectory
         let confined = confined, syscalls = syscalls
+        if let identifier {
+            do { try ExecutableIdentity.verify(path: executable.path, identifier: identifier) } catch {
+                let reason = "koala-image-extractor does not match its installed identity (\(error))"
+                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                throw ImageError.extractorFailed(reason)
+            }
+        }
         let worker = Task.detached(priority: .utility) {
             try FileManager.default.createDirectory(
                 at: workingDirectory, withIntermediateDirectories: true,

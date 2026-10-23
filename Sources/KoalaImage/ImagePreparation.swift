@@ -55,7 +55,8 @@ public actor ImagePreparationService: ImagePreparer {
 
     public init(
         imageRoot: URL, state: StateStore, content: ContentStore,
-        extractorExecutable: URL, limits: ExtractionLimits = ExtractionLimits()
+        extractorExecutable: URL, limits: ExtractionLimits = ExtractionLimits(),
+        extractorIdentifier: String? = nil
     ) throws {
         self.imageRoot = imageRoot.standardizedFileURL
         self.preparedRoot = self.imageRoot.appendingPathComponent("prepared", isDirectory: true)
@@ -66,7 +67,8 @@ public actor ImagePreparationService: ImagePreparer {
         self.state = state; self.content = content; self.limits = limits
         self.extractor = ExtractorClient(
             executable: extractorExecutable,
-            workingDirectory: self.staging.appendingPathComponent("channels", isDirectory: true))
+            workingDirectory: self.staging.appendingPathComponent("channels", isDirectory: true),
+            identifier: extractorIdentifier)
         for directory in [
             self.preparedRoot, self.preparedRoot.appendingPathComponent("blobs"),
             self.blobs, self.keys, self.staging, self.trash,

@@ -80,6 +80,8 @@ case "$SUITE" in
   b01a3) FROM='^K\(\) \{'; FAST=KOALA_B01A3_FAST; EXTRACTOR=release
     [ "$PROFILE" = guide ] || [ "$PROFILE" = template ] || { echo "usage: l08_run_suite.sh b01a3 guide|template" >&2; exit 2; } ;;
   b01c1) FROM='^K\(\) \{'; FAST=KOALA_B01C1_FAST ;;
+  # S03B: the example broker and its fixture, ported in L08D4 (L08D5).
+  s03b) FROM='^K\(\) \{'; FAST=KOALA_S03B_FAST ;;
   # S02B1, S02B2: each installs Koala its own macOS way per profile inside
   # its body; the block becomes its Linux equivalent (L08C5).
   s02b1|s02b2) FROM='^cli\(\) \{'; FAST=KOALA_$(echo "$SUITE" | tr a-z A-Z)_FAST
@@ -126,7 +128,7 @@ lsh_start
 lsh_setup
 docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scripts/l08-shims/* /opt/koala-shims/
   install -d -o koala-test /home/koala-test/fixtures
-  for f in koala-secrets-fixture; do [ -x /build/debug/$f ] && install -o koala-test -m 0755 /build/debug/$f /home/koala-test/fixtures/; done
+  for f in koala-secrets-fixture koala-broker-example koala-broker-fixture; do [ -x /build/debug/$f ] && install -o koala-test -m 0755 /build/debug/$f /home/koala-test/fixtures/; done
   # The guest probes, built static for the host by the harness (L08C1); the
   # setups built them for arm64.
   install -o koala-test -m 0755 /root/probes/koala-* /home/koala-test/fixtures/

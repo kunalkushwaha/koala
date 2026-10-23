@@ -1,7 +1,8 @@
 import CryptoKit
 import Foundation
 @_spi(Testing) @testable import KoalaAPI
-import KoalaConfiguration
+@testable import KoalaBroker
+@testable import KoalaConfiguration
 import KoalaCore
 @testable import KoalaExecution
 import KoalaImage
@@ -64,7 +65,24 @@ enum FuzzTargets {
         // Source 4: the worker, as seen by the manager (and the reverse).
         "worker-stream-server": { try WorkerStreamFrameCodec.decodeServer($0) },
         "worker-stream-client": { try WorkerStreamFrameCodec.decodeClient($0) },
+        // Source 5: the credential broker and agent templates (S02A2C).
+        "broker-json": { try BrokerJSON.object($0) },
+        "broker-body": { try brokerBodyPolicy.checkBody([UInt8]($0), contentType: "application/json"); return "accepted" },
+        "broker-policy": { try BrokerPolicy.parse($0).name },
+        "broker-policy-template": { try PolicyTemplate.parse($0).name },
+        "template-index": { data in
+            // The signature envelope is decoded before it is verified, so
+            // both of the tap's files are inputs.
+            let envelope = (try? TemplateIndex.verifySignature(data, payload: Data(), trust: [:])) ?? "refused"
+            let index = (try? TemplateIndex.parse(data).entries.count).map(String.init) ?? "refused"
+            return envelope + "/" + index
+        },
+        "vm-template": { try VMTemplate.parse($0).name },
     ]
+
+    /// The reference policy's body rules: JSON up to 64 KiB, `model` pinned.
+    static let brokerBodyPolicy: BrokerPolicy = try! BrokerPolicy.parse(Data(brokerPolicyJSON.utf8))
+    static let brokerPolicyJSON = #"{"auth":{"credential":"openai-main","scheme":"bearer"},"body":{"contentTypes":["application/json"],"fieldAllow":{"model":["model-a"]},"maxKiB":64},"name":"openai-main","perVM":{"concurrency":4,"idleSeconds":10,"requestsPerMinute":60,"responseMiB":8,"timeoutSeconds":60},"requestHeaders":["content-type"],"responseHeaders":["content-type"],"rules":[{"method":"POST","path":"/v1/chat/completions"}],"upstream":{"origin":"https://api.example.com"},"version":1}"#
 
     /// Oracle self-tests (S02A1 AC3): each must be reported as a finding.
     static let selfTests: [String: FuzzTarget] = [

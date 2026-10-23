@@ -436,7 +436,7 @@ public actor BrokerSupervisor {
         guard let header = readExactly(4) else { markDead(); throw BrokerHostError.unavailable("control read failed") }
         let length = Int(header[0]) << 24 | Int(header[1]) << 16 | Int(header[2]) << 8 | Int(header[3])
         guard length <= 1 << 20, let body = readExactly(length),
-              let reply = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any] else {
+              let reply = try? BoundedJSON.object(Data(body)) as? [String: Any] else {  // S02A2C: the broker's reply
             markDead()
             throw BrokerHostError.unavailable("bad control reply")
         }

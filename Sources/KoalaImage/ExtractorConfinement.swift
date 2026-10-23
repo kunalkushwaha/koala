@@ -72,4 +72,11 @@ enum ExtractorConfinement {
             tcpConnectPorts: [], syscalls: syscalls, procfsRead: true)
     }
 }
+
+/// L08E3: the extractor's production profile, with no output disk, for
+/// `koala-extractor-host-test` only (S04's orphan check starts the extractor
+/// itself for `inspect`, which writes no disk).
+@_spi(Testing) public func extractorHostTestConfinement(executable: String) -> Confinement {
+    ExtractorConfinement.profile(executable: executable, output: nil)
+}
 #endif

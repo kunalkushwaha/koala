@@ -165,15 +165,19 @@ if [ "${EXTRACTOR:-}" = release ]; then
   export LSH_EXTRACTOR=/build/release/koala-image-extractor
 fi
 # (L08E1) S04's suites: koala-manager (and so its worker) built with fault
-# points, in its own build path, as the payload's manager (as L07G3).
+# points, in its own build path, as the payload's manager (as L07G3); (L08E3)
+# the extractor too, as the payload's, and koala-extractor-host-test.
 MANAGER_BUILD=""
 if [ -n "$FAULT_BUILD" ]; then
   docker run --rm -v "$ROOT":/src -v koala-linux-build:/build "$IMAGE" bash -c '
     apt-get update -qq && apt-get install -y -qq libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null
     cd /src && export TMPDIR=/build/tmp && git config --global --add safe.directory "*"
-    swift build --build-path /build/fault -Xswiftc -DKOALA_FAULT_POINTS --product koala-manager' >"$OUT/fault-build.log" 2>&1 \
+    for product in koala-manager koala-image-extractor koala-extractor-host-test; do
+      swift build --build-path /build/fault -Xswiftc -DKOALA_FAULT_POINTS --product $product || exit 1
+    done' >"$OUT/fault-build.log" 2>&1 \
     || { echo "FAIL the fault build (see $OUT/fault-build.log)"; exit 1; }
   MANAGER_BUILD=/build/fault/debug/koala-manager
+  export LSH_EXTRACTOR=/build/fault/debug/koala-image-extractor
 fi
 lsh_start
 lsh_setup $MANAGER_BUILD

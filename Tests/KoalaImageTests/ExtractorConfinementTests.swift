@@ -134,6 +134,25 @@ struct ExtractorConfinementTests {
         #expect(descriptors.count + 4 == 197)  // the plan, the result, stdout and stderr
     }
 
+    /// L08F3: an extractor that is not the installed file is never started.
+    @Test func anExtractorThatIsNotTheInstalledOneIsRefused() async throws {
+        let executable = try productsFile("koala-image-extractor")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-extract-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try layer(in: root)
+        defer { fixture.close() }
+        let client = ExtractorClient(executable: executable, workingDirectory: root.appendingPathComponent("work"),
+                                     identifier: "sha256:" + String(repeating: "0", count: 64))
+        do {
+            _ = try await client.run(plan: fixture.plan(fixture.descriptors[2], true),
+                                     descriptors: Array(fixture.descriptors.prefix(2)), inspectOnly: true)
+            Issue.record("an extractor with another identity ran")
+        } catch let error as ImageError {
+            #expect("\(error)".contains("does not match its installed identity"), "\(error)")
+        }
+    }
+
     @Test func theExtractorRefusesToRunUnconfined() async throws {
         let executable = try productsFile("koala-image-extractor")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-extract-\(UUID().uuidString)")

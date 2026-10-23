@@ -16,7 +16,7 @@ actor DaemonNetworkSessions: RunNetworkSessions {
     let broker: BrokerSupervisor?
 
     init(helper: URL?, diagnosticsRoot: URL, routes: NetworkRouteSnapshot,
-         broker: BrokerHostConfiguration? = nil) throws {
+         broker: BrokerHostConfiguration? = nil, helperIdentifier: String? = nil) throws {
         self.broker = broker.map { BrokerSupervisor(configuration: $0) }
         table = try helper.map {
             NetworkSessionTable(
@@ -24,7 +24,8 @@ actor DaemonNetworkSessions: RunNetworkSessions {
                     helper: $0, diagnosticsRoot: diagnosticsRoot,
                     limits: NetworkProviderLimits(
                         maxSessions: 64, maxAggregateFlows: 64 * 256, maxAggregatePendingDials: 64 * 32,
-                        maxAggregateSocketBytes: 64 * 2 * (5 << 20), maxAggregateDescriptors: 64 * 5)),
+                        maxAggregateSocketBytes: 64 * 2 * (5 << 20), maxAggregateDescriptors: 64 * 5),
+                    helperIdentifier: helperIdentifier),
                 routes: routes)
         }
     }

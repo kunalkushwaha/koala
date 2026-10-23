@@ -67,7 +67,7 @@ struct Manager {
         let content = try ContentStore(root: url(c.artifactRoot), state: state)
         let preparation = try ImagePreparationService(
             imageRoot: url(c.artifactRoot), state: state, content: content,
-            extractorExecutable: URL(fileURLWithPath: c.imageExtractor))
+            extractorExecutable: URL(fileURLWithPath: c.imageExtractor), extractorIdentifier: c.imageExtractorIdentifier)
         let images = ImagePullService(
             http: RegistryHTTPClient(pinnedLeafSHA256: c.registryLeafSHA256), content: content, credentials: credentials,
             preparer: preparation)
@@ -138,8 +138,9 @@ struct Manager {
                     helper: $0, policies: brokerRoot.appendingPathComponent("policies").path,
                     audit: brokerRoot.appendingPathComponent("audit.jsonl").path,
                     diagnostics: brokerRoot.appendingPathComponent("broker.stderr.log").path,
-                    credentialRoot: c.brokerCredentials?.root, credentialKey: c.brokerCredentials?.key)
-            })
+                    credentialRoot: c.brokerCredentials?.root, credentialKey: c.brokerCredentials?.key,
+                    helperIdentifier: c.brokerHelperIdentifier)
+            }, helperIdentifier: c.networkHelperIdentifier)
         if c.brokerHelper != nil {
             try FileManager.default.createDirectory(
                 at: brokerRoot.appendingPathComponent("policies"), withIntermediateDirectories: true,

@@ -105,9 +105,16 @@ extension Installer {
             "workerCodeIdentifier": "sha256:" + (try InstallPayload.sha256(manager)),
             "imageExtractor": binaries.appendingPathComponent("koala-image-extractor").path,
             "networkHelper": binaries.appendingPathComponent("koala-net").path,
+            // L08F3: each helper's identity, checked at each spawn.
+            "imageExtractorIdentifier": "sha256:" + (try InstallPayload.sha256(
+                binaries.appendingPathComponent("koala-image-extractor"))),
+            "networkHelperIdentifier": "sha256:" + (try InstallPayload.sha256(binaries.appendingPathComponent("koala-net"))),
         ]
         let broker = binaries.appendingPathComponent("koala-broker")
-        if FileManager.default.isExecutableFile(atPath: broker.path) { object["brokerHelper"] = broker.path }
+        if FileManager.default.isExecutableFile(atPath: broker.path) {
+            object["brokerHelper"] = broker.path
+            object["brokerHelperIdentifier"] = "sha256:" + (try InstallPayload.sha256(broker))
+        }
         // L06D1-L06D3a: the secret stores. A store chosen before is kept, so
         // secrets never seem to vanish when a keyring comes or goes; a first
         // install takes the Secret Service if the session has one.

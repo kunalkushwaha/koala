@@ -33,11 +33,15 @@ public struct BrokerHostConfiguration: Sendable, Equatable {
     /// credential calls refuse.
     public let credentialRoot: String?
     public let credentialKey: String?
+    /// L08F3 (Linux): the broker's `sha256:` identity; when set, the file is
+    /// checked against it before each start (ExecutableIdentity).
+    public let helperIdentifier: String?
 
     public init(helper: String, policies: String, audit: String, diagnostics: String,
-                credentialRoot: String? = nil, credentialKey: String? = nil) {
+                credentialRoot: String? = nil, credentialKey: String? = nil, helperIdentifier: String? = nil) {
         self.helper = helper; self.policies = policies; self.audit = audit; self.diagnostics = diagnostics
         self.credentialRoot = credentialRoot; self.credentialKey = credentialKey
+        self.helperIdentifier = helperIdentifier
     }
 }
 
@@ -405,6 +409,13 @@ public actor BrokerSupervisor {
 
     private func start() throws {
         let helper = configuration.helper
+        if let identifier = configuration.helperIdentifier {
+            do { try ExecutableIdentity.verify(path: helper, identifier: identifier) } catch {
+                let reason = "koala-broker does not match its installed identity (\(error))"
+                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                throw BrokerHostError.unavailable(reason)
+            }
+        }
         var info = stat()
         guard lstat(helper, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
               info.st_mode & 0o111 != 0 else {

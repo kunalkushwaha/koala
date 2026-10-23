@@ -2,6 +2,7 @@
 import Crypto
 import Foundation
 import Glibc
+import KoalaCore
 import KoalaSystem
 
 /// L06B: a process's start identity on Linux, `BOOT_ID:STARTTIME`. The start
@@ -60,45 +61,12 @@ public struct LinuxWorkerProcessIdentityReader: WorkerProcessIdentityReading {
 public struct DigestWorkerExecutableVerifier: WorkerExecutableVerifying {
     public init() {}
 
+    /// L08F3: the check is KoalaCore's `ExecutableIdentity`, shared with the
+    /// helpers.
     public func verify(executable: URL, identifier: String) throws {
-        guard let expected = Self.digest(identifier), executable.path.hasPrefix("/") else {
-            throw RuntimeProcessError.codeIdentity("identifier or path")
+        do { try ExecutableIdentity.verify(path: executable.path, identifier: identifier) } catch {
+            throw RuntimeProcessError.codeIdentity("\(error)")
         }
-        let descriptor = open(executable.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-        guard descriptor >= 0 else {
-            throw RuntimeProcessError.codeIdentity("open errno \(errno)")
-        }
-        defer { close(descriptor) }
-        var info = stat()
-        guard fstat(descriptor, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_uid == geteuid(), info.st_mode & 0o022 == 0,
-              info.st_mode & S_IXUSR != 0,
-              executable.resolvingSymlinksInPath().path == executable.standardizedFileURL.path else {
-            throw RuntimeProcessError.codeIdentity("unsafe executable")
-        }
-        var hasher = SHA256()
-        var buffer = [UInt8](repeating: 0, count: 1 << 20)
-        while true {
-            let count = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
-            if count < 0 && errno == EINTR { continue }
-            guard count >= 0 else { throw RuntimeProcessError.codeIdentity("read errno \(errno)") }
-            if count == 0 { break }
-            hasher.update(data: buffer[0..<count])
-        }
-        let observed = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        guard observed == expected else {
-            throw RuntimeProcessError.codeIdentity("digest mismatch")
-        }
-    }
-
-    /// The hex digest of a `sha256:<64 lowercase hex>` identifier.
-    static func digest(_ identifier: String) -> String? {
-        guard identifier.hasPrefix("sha256:") else { return nil }
-        let hex = String(identifier.dropFirst(7))
-        guard hex.utf8.count == 64,
-              hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
-        return hex
     }
 }
 

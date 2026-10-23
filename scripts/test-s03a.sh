@@ -50,7 +50,9 @@ BIN="$BUILD/release"
 shasum -a 256 "$BIN/koala-broker-example" "$BIN/koala-broker-fixture" >"$EVIDENCE/binaries.sha256"
 otool -L "$BIN/koala-broker-example" >"$EVIDENCE/broker-linkage.txt"
 # The release payload never contains the example (its product list is explicit).
-grep -n "broker" "$ROOT/scripts/package-release.sh" >"$EVIDENCE/package-release-broker.txt" || true
+# Every broker line, in any case: the production koala-broker is packaged
+# (B01A2b), so the validator looks for the example and fixture by name (S03A1).
+grep -n -i "broker" "$ROOT/scripts/package-release.sh" >"$EVIDENCE/package-release-broker.txt" || true
 
 security list-keychains >"$EVIDENCE/keychain-before.txt" 2>&1
 "$BIN/koala-broker-fixture" keychain-create "$KEYCHAIN" dev.koala.s03a.example "$TOKEN" "$PRIV/canary" \

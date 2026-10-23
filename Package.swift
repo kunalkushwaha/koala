@@ -60,6 +60,7 @@ let package = Package(
         // B01A1: the policy-driven credential broker.
         .executable(name: "koala-broker", targets: ["KoalaBrokerDaemon"]),
         .executable(name: "koala-broker-fixture", targets: ["KoalaBrokerFixture"]),
+        .executable(name: "koala-broker-host-test", targets: ["KoalaBrokerHostTest"]),
         .executable(name: "koala-image-fixture", targets: ["KoalaImageFixture"]),
         .executable(name: "koala-image-extractor", targets: ["KoalaImageExtractor"]),
         .executable(name: "koala-storage-fixture", targets: ["KoalaStorageFixture"]),
@@ -453,6 +454,11 @@ let package = Package(
             // L08D4: on Linux the credential is a private file (no Keychain).
             linkerSettings: [.linkedFramework("Security", .when(platforms: [.macOS]))]
         ),
+        // L08D6: B01A1's broker on Linux (test only, never packaged).
+        .executableTarget(
+            name: "KoalaBrokerHostTest",
+            dependencies: ["KoalaBroker", "KoalaNetwork", "KoalaSystem"]
+        ),
         .executableTarget(
             name: "KoalaBrokerFixture",
             // L08D4: on Linux the credential is a private file (no Keychain).
@@ -750,6 +756,7 @@ let linuxPortedTargets: Set<String> = [
     "KoalaConfinementProbe",  // L04B1
     // L08D4: S03's example broker and its fixture, with a file credential.
     "KoalaBrokerExample", "koala-broker-example", "KoalaBrokerFixture", "koala-broker-fixture",
+    "KoalaBrokerHostTest", "koala-broker-host-test",  // L08D6
     "KoalaCore", "KoalaCoreTests",
     "KoalaAPI", "KoalaAPITests",
     "KoalaLogs", "KoalaLogsTests",

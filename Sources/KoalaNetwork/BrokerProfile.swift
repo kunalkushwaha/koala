@@ -117,4 +117,24 @@ enum BrokerProfile {
         return paths
     }
 }
+
+/// L08D6: the broker's production profile for B01A1's host-test mode, where
+/// it reads `--policies DIR` and appends to `--audit FILE` itself (the
+/// manager passes both over descriptors): the profile with the store, the
+/// policies' upstream ports (as the supervisor computes them), the
+/// directory read-only and the audit file read-write, and the calls only
+/// this mode makes (`hostTestSyscalls`). For `koala-broker-host-test` only.
+@_spi(Testing) public func brokerHostTestConfinement(
+    helper: String, policies: String, audit: String, credentials: (root: String, keyDirectory: String)
+) -> Confinement {
+    var confinement = BrokerProfile.profile(helper: helper, credentials: credentials,
+                                            tcpPorts: BrokerSupervisor.neededPorts(directory: policies),
+                                            syscalls: BrokerProfile.syscalls + hostTestSyscalls)
+    confinement.paths += [(policies, .read), (audit, .readWrite)]
+    return confinement
+}
+
+/// L08D6: what reading `--policies DIR` adds to the production list: the
+/// owner check (`BrokerPolicy.load` compares each file's owner with getuid).
+let hostTestSyscalls = ["getuid"]
 #endif

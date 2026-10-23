@@ -29,6 +29,8 @@ func log(_ message: String) {
 
 struct Manager {
     let configuration: DaemonConfiguration
+    /// `--config`'s path (L08F1: its directory is private, for shares).
+    let configFile: String
     let executable: URL
 
     /// The host's resource sampler: Mach and statfs on macOS; /proc, cgroup
@@ -179,8 +181,7 @@ struct Manager {
         // Jobs and VMs share the artifact steps; resolvers per mode family.
         var status = stat()
         guard lstat(c.storageRoot, &status) == 0 else { throw DaemonError.configuration("storage root") }
-        let koalaRoots = [c.stateRoot, c.storageRoot, c.runtimeRoot, c.artifactRoot,
-                          c.scratchRoot].map(url)
+        let koalaRoots = c.privateRoots(configFile: configFile).map(url)
         func resolver(_ modes: Set<VMConfigurationMode>) throws -> CompositeArtifactResolver {
             CompositeArtifactResolver(
                 oci: c.defaultRuntimeDigests.isEmpty ? nil : try OCIProductionJobArtifactResolver(
@@ -368,7 +369,7 @@ struct KoalaManagerDaemon {
                 throw DaemonError.usage
             }
             try await Manager(configuration: try DaemonConfiguration.load(arguments[1]),
-                              executable: executable).run()
+                              configFile: arguments[1], executable: executable).run()
         } catch {
             log("\(error)")
             exit(error is DaemonError ? 2 : 1)

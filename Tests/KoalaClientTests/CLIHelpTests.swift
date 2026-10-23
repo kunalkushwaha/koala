@@ -186,3 +186,16 @@ private func parserOptions() throws -> Set<String> {
     // Braille dots only (U+2800 is a blank cell), at most 40 columns.
     #expect(lines.allSatisfy { $0.count <= 40 && $0.unicodeScalars.allSatisfy { (0x2800...0x28FF).contains($0.value) } })
 }
+
+// L09B (from L01C4): the help names the host as each platform does: "your Mac"
+// on macOS; on Linux "this computer", and no page says "Mac".
+@Test func helpNamesThisPlatformsHost() {
+    #if canImport(Darwin)
+    #expect(CLIHelp.overview().contains("Run Linux VMs for development and CI on your Mac."))
+    #else
+    #expect(CLIHelp.overview().contains("Run Linux VMs for development and CI on this computer."))
+    for (name, page) in allPages() {
+        #expect(!page.contains("Mac"), "\(name) names the Mac on Linux")
+    }
+    #endif
+}

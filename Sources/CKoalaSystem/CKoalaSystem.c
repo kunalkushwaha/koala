@@ -171,7 +171,7 @@ struct prepared_confinement {
 static int spawn_mapped(const char *path, char *const argv[], char *const envp[],
                         const int *sources, const int *targets, int count,
                         const struct prepared_confinement *confine, pid_t *pid) {
-    if (count < 0 || count > 64) {
+    if (count < 0 || count > KOALA_SPAWN_MAX_MAPPINGS) {
         return EINVAL;
     }
     int highest = 2;
@@ -217,7 +217,7 @@ static int spawn_mapped(const char *path, char *const argv[], char *const envp[]
         }
     }
     // keep: the targets, the error pipe and the ruleset, sorted.
-    int keep[66];
+    int keep[KOALA_SPAWN_MAX_MAPPINGS + 2];
     int kept = 0;
     for (int index = 0; index < count; index++) {
         keep[kept++] = targets[index];
@@ -246,7 +246,7 @@ static int spawn_mapped(const char *path, char *const argv[], char *const envp[]
         // Async-signal-safe calls only. Every source first moves above every
         // target, so no source is overwritten by an earlier dup2.
         int failure = 0;
-        int moved[64];
+        int moved[KOALA_SPAWN_MAX_MAPPINGS];
         for (int index = 0; failure == 0 && index < count; index++) {
             moved[index] = fcntl(sources[index], F_DUPFD, highest + 1);
             if (moved[index] < 0) {
@@ -921,10 +921,10 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
 
 int koala_spawn(const char *path, char *const argv[], char *const envp[],
                 const int *inherit, int count, int stdout_fd, int stderr_fd, pid_t *pid) {
-    if (count < 0 || count > 62) {
+    if (count < 0 || count > KOALA_SPAWN_MAX_MAPPINGS - 2) {
         return EINVAL;
     }
-    int sources[64], targets[64];
+    int sources[KOALA_SPAWN_MAX_MAPPINGS], targets[KOALA_SPAWN_MAX_MAPPINGS];
     sources[0] = stdout_fd; targets[0] = 1;
     sources[1] = stderr_fd; targets[1] = 2;
     for (int index = 0; index < count; index++) {

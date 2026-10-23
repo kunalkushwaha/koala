@@ -528,6 +528,28 @@ private func contents(_ url: URL) -> String { (try? String(contentsOf: url, enco
     #expect(contents(three) == "three")
 }
 
+/// L08D2: as many mappings as the cap (an image of 96 layers needs 197),
+/// each at its target and nothing else open. The cap was 64 before.
+@Test func spawnMappedTakesTheWholeCap() throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let listing = directory.appendingPathComponent("listing"), top = directory.appendingPathComponent("top")
+    let a = LibC.open(listing.path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+    let b = LibC.open(top.path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+    let null = LibC.open("/dev/null", O_RDWR | O_CLOEXEC)
+    defer { LibC.close(a); LibC.close(b); LibC.close(null) }
+    let last = Int32(spawnMappingLimit) - 1
+    var map: [(source: Int32, target: Int32)] = [(null, 0), (a, 1), (null, 2)]
+    map += (3..<last).map { (source: null, target: $0) }
+    map.append((b, last))
+    #expect(map.count == 256)
+    let run = spawnMappedShell("ls /proc/$$/fd >&1; printf top >&\(last)", map: map)
+    #expect(run.result == 0 && run.status == 0)
+    #expect(Set(contents(listing).split(separator: "\n").map(String.init)) == Set((0...last).map { "\($0)" }),
+            "child descriptors: \(contents(listing))")
+    #expect(contents(top) == "top")
+}
+
 /// Two sources that trade places both arrive (a source that is another
 /// pair's target is never overwritten first).
 @Test func spawnMappedSwapsWithoutClobbering() throws {
@@ -550,6 +572,9 @@ private func contents(_ url: URL) -> String { (try? String(contentsOf: url, enco
     #expect(spawnMappedShell("exit 0", map: [(null, 3), (null, 3)]).result == EINVAL)
     #expect(spawnMappedShell("exit 0", map: [(null, -1)]).result == EINVAL)
     #expect(spawnMappedShell("exit 0", map: Array(repeating: (null, 3), count: 65)).result == EINVAL)
+    // L08D2: one mapping over the cap, every target distinct.
+    let over = (0...Int32(spawnMappingLimit)).map { (source: null, target: $0) }
+    #expect(over.count == 257 && spawnMappedShell("exit 0", map: over).result == EINVAL)
     #expect(spawnMappedShell("exit 0", map: [(-1, 3)]).result == EINVAL)
     var pid: pid_t = 0
     let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/nonexistent/koala-net"), nil]

@@ -92,6 +92,48 @@ struct ExtractorConfinementTests {
         #expect(try disk.read(upToCount: 2) == Data([0x53, 0xEF]))
     }
 
+    /// L08D2: an image of `maximumLayers` layers (96: 197 descriptors with
+    /// the channels and diagnostics) starts confined. Linux's spawn took at
+    /// most 64 before, so any image of more than 29 layers failed.
+    @Test func theConfinedExtractorTakesTheMostLayers() async throws {
+        let executable = try productsFile("koala-image-extractor")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-extract-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let count = ExtractionLimits().maximumLayers
+        var layers: [ExtractionLayer] = [], descriptors: [Int32] = []
+        defer { descriptors.forEach { Glibc.close($0) } }
+        for index in 0..<count {
+            let archive = tar([("layer-\(index).txt", "layer \(index)\n")])
+            let digest = "sha256:" + SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+            let tarURL = root.appendingPathComponent("layer-\(index).tar")
+            try archive.write(to: tarURL)
+            let input = open(tarURL.path, O_RDONLY)
+            let scratch = open(root.appendingPathComponent("scratch-\(index)").path, O_RDWR | O_CREAT | O_TRUNC, 0o600)
+            try #require(input >= 0 && scratch >= 0)
+            descriptors += [input, scratch]
+            layers.append(ExtractionLayer(
+                descriptor: OCIDescriptor(mediaType: "application/vnd.oci.image.layer.v1.tar", digest: digest,
+                                          size: Int64(archive.count)),
+                diffID: digest, inputDescriptor: input, scratchDescriptor: scratch))
+        }
+        let output = open(root.appendingPathComponent("root.ext4").path, O_RDWR | O_CREAT | O_TRUNC, 0o600)
+        try #require(output >= 0)
+        descriptors.append(output)
+        func plan(_ inspect: Bool) -> ExtractionPlan {
+            ExtractionPlan(layers: layers, outputDescriptor: inspect ? -1 : output,
+                           outputBytes: 128 * 1024 * 1024, limits: ExtractionLimits(timeoutSeconds: 120))
+        }
+        let client = ExtractorClient(executable: executable, workingDirectory: root.appendingPathComponent("work"),
+                                     confined: true)
+        let inspected = try await client.run(plan: plan(true), descriptors: Array(descriptors.dropLast()),
+                                             inspectOnly: true)
+        #expect(inspected.entries == count)
+        let built = try await client.run(plan: plan(false), descriptors: descriptors, inspectOnly: false)
+        #expect(built.entries == count && built.layerDiffIDs == layers.map(\.diffID))
+        #expect(descriptors.count + 4 == 197)  // the plan, the result, stdout and stderr
+    }
+
     @Test func theExtractorRefusesToRunUnconfined() async throws {
         let executable = try productsFile("koala-image-extractor")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-extract-\(UUID().uuidString)")

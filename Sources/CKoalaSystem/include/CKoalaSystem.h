@@ -19,17 +19,24 @@ int koala_rename_no_replace(const char *from, const char *to);
 #if defined(__linux__)
 /// L01B2: starts `path` with exactly descriptors 1 (`stdout_fd`), 2
 /// (`stderr_fd`) and the `count` descriptors in `inherit` (each at least 3,
-/// no duplicates) open. Every other descriptor, 0 included, is closed in the
-/// child whatever its flags. Returns 0 with `*pid` set, or an errno value
-/// (the child, if any, has been reaped).
+/// no duplicates, at most KOALA_SPAWN_MAX_MAPPINGS - 2) open. Every other
+/// descriptor, 0 included, is closed in the child whatever its flags.
+/// Returns 0 with `*pid` set, or an errno value (the child, if any, has been
+/// reaped).
 int koala_spawn(const char *path, char *const argv[], char *const envp[],
                 const int *inherit, int count, int stdout_fd, int stderr_fd, pid_t *pid);
+
+/// L08D2: the most descriptor mappings one spawn takes. An image of
+/// `ExtractionLimits.maximumLayers` (96) layers needs 2 x 96 + 5; the
+/// child's arrays are on its stack, so there is a bound.
+#define KOALA_SPAWN_MAX_MAPPINGS 256
 
 /// L01B4: starts `path` with exactly the `count` descriptors `targets[i]`
 /// open, each a copy of `sources[i]` (as posix_spawn's adddup2 with
 /// POSIX_SPAWN_CLOEXEC_DEFAULT). Targets are distinct and non-negative, at
-/// most 64 pairs; every other descriptor is closed in the child. Returns 0 with `*pid` set, or an errno
-/// value (the child, if any, has been reaped).
+/// most KOALA_SPAWN_MAX_MAPPINGS pairs; every other descriptor is closed in
+/// the child. Returns 0 with `*pid` set, or an errno value (the child, if
+/// any, has been reaped).
 int koala_spawn_mapped(const char *path, char *const argv[], char *const envp[],
                        const int *sources, const int *targets, int count, pid_t *pid);
 

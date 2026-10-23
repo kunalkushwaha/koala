@@ -183,7 +183,7 @@ enum GitHubAppMinter {
         let fetch = PinnedFetch(pin: policy.pinSHA256, limit: 64 * 1024)
         let (status, body) = fetch.run(request)
         guard status == 201 else { throw MintFailure(status: status, reason: status == 0 ? "upstream_error" : "refused") }
-        guard let object = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any],
+        guard let object = try? BrokerJSON.object(Data(body)) as? [String: Any],
               let token = object["token"] as? String, (8...512).contains(token.utf8.count),
               let expiry = object["expires_at"] as? String,
               let expires = ISO8601DateFormatter().date(from: expiry)?.timeIntervalSince1970,

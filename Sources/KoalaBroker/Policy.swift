@@ -92,7 +92,7 @@ public struct BrokerPolicy: Equatable, Sendable {
             guard let object else { return self }
             guard let fields = object as? [String: Any] else { throw PolicyError("limits: an object") }
             var result = self
-            for (key, raw) in fields {
+            for (key, raw) in fields.sorted(by: { $0.key < $1.key }) {  // S02A2C: one error per document
                 guard Self.keys.contains(key) else { throw PolicyError("limits: unknown field \(key)") }
                 guard let number = jsonInteger(raw), Self.ranges[key]!.contains(number) else {
                     throw PolicyError("limits.\(key): out of range")
@@ -196,7 +196,7 @@ extension BrokerPolicy {
     }
 
     public static func parse(_ data: Data) throws -> BrokerPolicy {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = try? BrokerJSON.object(data) as? [String: Any] else {
             throw PolicyError("policy: not a JSON object")
         }
         try exactKeys(root, required: ["version", "name", "upstream", "auth", "rules", "requestHeaders",
@@ -310,7 +310,7 @@ extension BrokerPolicy {
         var fieldAllow: [String: Set<String>] = [:]
         if let raw = body["fieldAllow"] {
             guard let fields = raw as? [String: Any], fields.count <= 8 else { throw PolicyError("body.fieldAllow: an object") }
-            for (field, values) in fields {
+            for (field, values) in fields.sorted(by: { $0.key < $1.key }) {
                 guard validName(field), let list = values as? [String], (1...64).contains(list.count),
                       list.allSatisfy({ (1...256).contains($0.utf8.count) })
                 else { throw PolicyError("body.fieldAllow.\(field): 1-64 strings") }
@@ -331,7 +331,7 @@ extension BrokerPolicy {
         var environment: [String: String] = [:]
         if let raw = root["guestEnvironment"] {
             guard let fields = raw as? [String: Any], fields.count <= 16 else { throw PolicyError("guestEnvironment: an object") }
-            for (key, value) in fields {
+            for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
                 guard (1...64).contains(key.utf8.count), key.utf8.allSatisfy({ isAlnum($0) || $0 == 0x5f }),
                       key.utf8.first.map({ !(0x30...0x39).contains($0) }) == true,
                       let text = value as? String, text.utf8.count <= 512, !text.contains("\0")

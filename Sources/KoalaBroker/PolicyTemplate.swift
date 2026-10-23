@@ -46,7 +46,7 @@ public struct PolicyTemplate: Sendable {
     }
 
     public static func parse(_ data: Data) throws -> PolicyTemplate {
-        guard data.count <= 64 * 1024, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard data.count <= 64 * 1024, let root = try? BrokerJSON.object(data) as? [String: Any] else {
             throw PolicyError("template: a JSON object of at most 64 KiB")
         }
         try exactKeys(root, required: ["format", "name", "version", "description", "groups", "defaultGroups", "policy"],
@@ -62,7 +62,9 @@ public struct PolicyTemplate: Sendable {
         guard let groupObject = root["groups"] as? [String: Any], (1...16).contains(groupObject.count) else {
             throw PolicyError("template.groups: 1-16 groups")
         }
-        for (group, value) in groupObject {
+        // S02A2C: in sorted order, so a document with several faults always
+        // reports the same one.
+        for (group, value) in groupObject.sorted(by: { $0.key < $1.key }) {
             guard validName(group), let rules = value as? [[String: Any]], (1...32).contains(rules.count) else {
                 throw PolicyError("template.groups.\(group): 1-32 rules")
             }
@@ -91,7 +93,7 @@ public struct PolicyTemplate: Sendable {
             guard scheme == "github-app", let fields = raw as? [String: Any] else {
                 throw PolicyError("template.groupPermissions: an object, for github-app templates only")
             }
-            for (group, value) in fields {
+            for (group, value) in fields.sorted(by: { $0.key < $1.key }) {
                 guard groupObject[group] != nil, let permissions = value as? [String: String], !permissions.isEmpty,
                       permissions.values.allSatisfy({ permissionRank[$0] != nil })
                 else { throw PolicyError("template.groupPermissions.\(group): a group's permissions, read, write or admin") }
@@ -195,7 +197,7 @@ public struct PolicyTemplate: Sendable {
     /// Pretty-printed JSON with sorted keys and a final newline, so equal
     /// policies are equal bytes.
     public static func canonical(_ data: Data) throws -> Data {
-        guard let object = try? JSONSerialization.jsonObject(with: data) else { throw PolicyError("policy: not JSON") }
+        guard let object = try? BrokerJSON.object(data) else { throw PolicyError("policy: not JSON") }
         return try canonical(object: object)
     }
 
@@ -232,7 +234,7 @@ public enum PolicyUpgrade: Equatable, Sendable {
         if let missing = reference.groups.first(where: { !template.groups.contains($0) }) {
             throw PolicyError("\(reference.name) v\(template.version) no longer has the group \(missing)")
         }
-        guard let root = try? JSONSerialization.jsonObject(with: stored) as? [String: Any],
+        guard let root = try? BrokerJSON.object(stored) as? [String: Any],
               let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("policy: unreadable") }
         let fieldAllow = (root["body"] as? [String: Any])?["fieldAllow"] as? [String: Any]
         let models = template.modelField.flatMap { fieldAllow?[$0] as? [String] } ?? []

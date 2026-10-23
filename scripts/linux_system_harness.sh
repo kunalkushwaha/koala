@@ -30,8 +30,11 @@
 # The user's home holds: payload/ (bin/koala), pin, registry, reference and
 # procs.py (VM processes by role: supervisor, worker, hypervisor, stopped).
 IMAGE="swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278"  # 6.3.3-noble
-CH_SHA="829af01ff075bb96c4f183905134c453a88d68cbabdc6b87df21098842581ee9"
-VIRTIOFSD_SHA="57e4d45e35ab9d4849e8446643aced37093a996576b9a14b69f2cd73bf22a150"
+# L09C: the VM programs' pins, as the release packager checks them.
+lsh_pin() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]]["sha256"])' \
+  "$(dirname -- "${BASH_SOURCE[0]}")/../packaging/linux/vm-tools.json" "$1"; }
+CH_SHA="$(lsh_pin cloud-hypervisor)"
+VIRTIOFSD_SHA="$(lsh_pin virtiofsd)"
 
 lsh_init() {
   ROOT="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"

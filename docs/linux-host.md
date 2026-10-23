@@ -527,6 +527,17 @@ never runs a privileged step itself.
   the Linux build host, in `~/.local/share/koala-release-signing/` (owner-only);
   its public key is `packaging/trust/koala-release-2.json`. An install trusts
   both trust files. The key file must be backed up by its owner.
+- **The release archive (L09C).** `scripts/package-release-linux.sh`, in
+  the pinned Swift image, makes `koala-V-linux-amd64.tar.gz`: release
+  builds with the Swift runtime and Foundation linked in
+  (`--static-swift-stdlib`; a clean Ubuntu has no Swift libraries), debug
+  information stripped; `cloud-hypervisor` and `virtiofsd` byte for byte as
+  `packaging/linux/vm-tools.json` pins them; `install.json` trusting both
+  keys. Every ELF file may need only the system libraries
+  `packaging/linux/system-libraries.json` lists (each with its Ubuntu 24.04
+  package, which the notes tell users to install) and no search path but
+  `$ORIGIN`. NOTICE adds the Swift runtime, ICU, and the VM programs' Rust
+  crates (`packaging/linux/vm-tools-NOTICE`, from `scripts/vm-tools-notice.sh`).
 - **The release tool** (`koala-runtime`, L05A) runs on Linux. The signing
   key is an owner-only file, `~/.local/share/koala-release-signing/<id>.ed25519`
   (another directory with `--key-directory`), outside Koala's data so a

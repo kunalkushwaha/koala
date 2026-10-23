@@ -223,6 +223,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S01A2](S01A2.md) | NetworkPolicyCompiler: VM spec to session activation | [S01A1](S01A1.md), [W07A](W07A.md) |
 | [S01B](S01B.md) | Explicit inbound port publication | [S01A](S01A.md), [C06](C06.md), [C09](C09.md) |
 | [S01B1](S01B1.md) | Publication contract and helper listeners | [S01A](S01A.md), [C06](C06.md), [C09](C09.md) |
+| [S01B1A](S01B1A.md) | Issue #133 (found by L08C3): S01B1's validator still required the UDP test that S01E split in two; it now requires both halves (Complete 2026-10-23) | [S01B1](S01B1.md), [S01E](S01E.md) |
 | [S01B2](S01B2.md) | Production network sessions and real-VM publication | [S01B1](S01B1.md), [C06](C06.md), [C09](C09.md) |
 | [S01B2A](S01B2A.md) | Production network sessions | [S01B1](S01B1.md), [C06](C06.md), [C09](C09.md) |
 | [S01B2B](S01B2B.md) | Production publication, inspect and the real-VM matrix | [S01B2A](S01B2A.md) |

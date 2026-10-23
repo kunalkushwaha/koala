@@ -815,6 +815,132 @@
    "justification": "parsed by the router's StrictJSON.canonicalObject (strict-json-api) and then BoundedJSON (foundation-json), both fuzzed"
   },
   {
+   "id": "broker-json",
+   "source": "shared",
+   "file": "Sources/KoalaBroker/BrokerJSON.swift",
+   "symbol": "BrokerJSON.object (before JSONSerialization)",
+   "decodes": "JSON the broker reads: guest bodies, policies, templates, the GitHub token reply, koala-net and manager messages",
+   "kind": "pure",
+   "limits": "nesting 64, measured without recursion (S02A2C)",
+   "expected": "throws or returns an error value",
+   "target": "broker-json"
+  },
+  {
+   "id": "broker-body",
+   "source": "guest",
+   "file": "Sources/KoalaBroker/Matcher.swift",
+   "symbol": "BrokerPolicy.checkBody",
+   "decodes": "a guest's request body: content type, top-level keys, fieldAllow pins",
+   "kind": "pure",
+   "limits": "the policy's maxKiB; nesting 64 (BrokerJSON)",
+   "expected": "throws or returns an error value",
+   "target": "broker-body"
+  },
+  {
+   "id": "broker-policy",
+   "source": "api",
+   "file": "Sources/KoalaBroker/Policy.swift",
+   "symbol": "BrokerPolicy.parse",
+   "decodes": "broker policy documents (PUT /v1/broker/policies, parsed in the manager and the broker; policy files)",
+   "kind": "pure",
+   "limits": "64 KiB at the route; nesting 64 (BrokerJSON); exact keys and value ranges",
+   "expected": "throws or returns an error value",
+   "target": "broker-policy"
+  },
+  {
+   "id": "broker-policy-template",
+   "source": "api",
+   "file": "Sources/KoalaBroker/PolicyTemplate.swift",
+   "symbol": "PolicyTemplate.parse, canonical",
+   "decodes": "policy templates (built in, or from the tap) and policies to canonicalize",
+   "kind": "pure",
+   "limits": "64 KiB; nesting 64 (BrokerJSON)",
+   "expected": "throws or returns an error value",
+   "target": "broker-policy-template"
+  },
+  {
+   "id": "broker-engine",
+   "source": "network-helper",
+   "file": "Sources/KoalaBroker/Engine.swift",
+   "symbol": "Engine.handleControl, the channel message",
+   "decodes": "the manager's control messages and koala-net's channel messages",
+   "kind": "io",
+   "limits": "the frame and datagram; nesting 64",
+   "expected": "throws or returns an error value",
+   "target": "broker-json",
+   "justification": "both messages parse with BrokerJSON.object (fuzzed as broker-json); the rest reads fields"
+  },
+  {
+   "id": "broker-github-token",
+   "source": "registry",
+   "file": "Sources/KoalaBroker/GitHubApp.swift",
+   "symbol": "GitHubAppMinter.mint",
+   "decodes": "GitHub's installation-token reply",
+   "kind": "io",
+   "limits": "64 KiB (PinnedFetch); nesting 64",
+   "expected": "throws or returns an error value",
+   "target": "broker-json",
+   "justification": "the reply parses with BrokerJSON.object (fuzzed as broker-json); then one string field"
+  },
+  {
+   "id": "broker-replies",
+   "source": "network-helper",
+   "file": "Sources/KoalaNetwork/BrokerSupervisor.swift",
+   "symbol": "BrokerSupervisor control replies",
+   "decodes": "koala-broker's replies, read by the manager",
+   "kind": "io",
+   "limits": "1 MiB frame; nesting 64 (BoundedJSON)",
+   "expected": "throws or returns an error value",
+   "target": "foundation-json",
+   "justification": "the reply parses with BoundedJSON.object (fuzzed as foundation-json)"
+  },
+  {
+   "id": "broker-routes",
+   "source": "network-helper",
+   "file": "Sources/KoalaManagerDaemon/BrokerRoutes.swift",
+   "symbol": "BrokerRoutes.call",
+   "decodes": "koala-broker's pass-through replies, read by the manager",
+   "kind": "io",
+   "limits": "1 MiB frame; nesting 64 (BoundedJSON)",
+   "expected": "throws or returns an error value",
+   "target": "foundation-json",
+   "justification": "the reply parses with BoundedJSON.object (fuzzed as foundation-json)"
+  },
+  {
+   "id": "template-index",
+   "source": "registry",
+   "file": "Sources/KoalaConfiguration/TemplateIndex.swift",
+   "symbol": "TemplateIndex.verify, parse",
+   "decodes": "the tap's signed template index and its signature envelope",
+   "kind": "pure",
+   "limits": "index: maximum bytes, depth 8; envelope: 4 KiB, nesting 64 before JSONDecoder",
+   "expected": "throws or returns an error value",
+   "target": "template-index"
+  },
+  {
+   "id": "vm-template",
+   "source": "registry",
+   "file": "Sources/KoalaConfiguration/VMTemplate.swift",
+   "symbol": "VMTemplate.parse",
+   "decodes": "VM templates (built in, or from the tap)",
+   "kind": "pure",
+   "limits": "maximum bytes, depth 32 (StrictJSONDocument)",
+   "expected": "throws or returns an error value",
+   "target": "vm-template"
+  },
+  {
+   "id": "broker-ack",
+   "source": "network-helper",
+   "file": "NetworkHelper/internal/session/broker.go",
+   "symbol": "the broker channel's ack",
+   "decodes": "koala-broker's ack datagram, read by koala-net",
+   "kind": "io",
+   "limits": "256 bytes",
+   "expected": "throws or returns an error value",
+   "target": "none",
+   "justification": "Go's encoding/json is memory-safe and limits nesting; the datagram is at most 256 bytes and one field is read"
+  },
+  {
    "id": "registry-fetch-linux",
    "source": "registry",
    "file": "Sources/KoalaImage/RegistryHTTPClientLinux.swift",
@@ -909,6 +1035,11 @@
   "Sources/KoalaRuntime/RuntimeFiles.swift": "reads Koala-written runtime files with a size limit",
   "Sources/KoalaWorker/WorkerJournal.swift": "the worker recovering its own journal",
   "Sources/KoalaWorker/WorkerTransfer.swift": "see transfer-agent-framing; manager attach requests are the more trusted side",
+  "Sources/KoalaBrokerExample/main.swift": "S03's example broker, never packaged (S03A1)",
+  "Sources/KoalaCore/FaultPoints.swift": "fault builds only (KOALA_FAULT_POINTS); reads a file the test harness wrote",
+  "Sources/KoalaCLI/Templates.swift": "the CLI parsing its own rendered spec and policies the manager returned",
+  "Sources/KoalaExecution/ExecutionService.swift": "decodes the canonical request JSON the manager stored",
+  "Sources/KoalaManagerDaemon/DaemonNetworkSessions.swift": "published-port JSON the manager stored",
   "Sources/KoalaImage/KeychainCredentialStore.swift": "macOS only: the Keychain item's metadata Koala wrote; the item trusts only the manager",
   "Sources/KoalaClient/KoalaServiceControllerLinux.swift": "the CLI reads the user's own installation configuration (workerCodeIdentifier) before starting the service",
   "Sources/KoalaBrokerHostTest/main.swift": "test only (L08D6), never packaged: reads the suite's own file keychain"
@@ -953,6 +1084,41 @@
    "file": "Sources/KoalaSecrets/KeychainNamedSecretStore.swift",
    "contains": "JSONSerialization.jsonObject(with: data)",
    "reason": "keychain metadata Koala wrote"
+  },
+  {
+   "file": "Sources/KoalaCore/StateStore.swift",
+   "contains": ".flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8))",
+   "reason": "result_json the manager wrote"
+  },
+  {
+   "file": "Sources/KoalaBroker/BrokerJSON.swift",
+   "contains": "return try JSONSerialization.jsonObject(with: data)",
+   "reason": "the bounded wrapper itself, after its nesting check"
+  },
+  {
+   "file": "Sources/KoalaBroker/Matcher.swift",
+   "contains": "return (try? JSONSerialization.jsonObject(with: Data(bytes[start..<index]), options: .fragmentsAllowed))",
+   "reason": "one string token the scanner already delimited; a string cannot nest"
+  },
+  {
+   "file": "Sources/KoalaBroker/PolicyTemplate.swift",
+   "contains": "guard let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],",
+   "reason": "the template's own source, which parse() accepted (nesting 64)"
+  },
+  {
+   "file": "Sources/KoalaNetwork/BrokerSupervisor.swift",
+   "contains": "let names = try? JSONSerialization.jsonObject(with: data) as? [String] else { return [] }",
+   "reason": "the disabled-policy list the manager wrote"
+  },
+  {
+   "file": "Sources/KoalaNetwork/BrokerSupervisor.swift",
+   "contains": "guard let message = try JSONSerialization.jsonObject(with: json) as? [String: Any] else {",
+   "reason": "the manager's own request, built by BrokerRoutes"
+  },
+  {
+   "file": "Sources/KoalaConfiguration/VMTemplate.swift",
+   "contains": "let decoded = try JSONSerialization.jsonObject(with: canonical) as? [String: Any] ?? [:]",
+   "reason": "canonical bytes from the template's StrictJSONDocument parse (depth 32)"
   }
  ]
 }

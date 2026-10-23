@@ -18,16 +18,11 @@ case "$SUITE" in
   s03a) ;;
   # L08G: S02A's fuzzing: Swift (ASan), Go (check-linux's pinned toolchain,
   # from the build volume) and the C helper (clang's ASan and UBSan).
-  # The inventory step (the first) stops the script under set -e while
-  # main's inventory is stale (#169); the run goes on to its campaigns, and
-  # the validator still judges the inventory.
   # LeakSanitizer is off, as on macOS (whose ASan has no leak detection by
   # default): on Linux it reports, at exit, the harness's own corpus buffers
   # and static key, and fails every run; the campaigns' growth oracle stays.
   s02a1|s02a3) WITH_GO=1
     SUBST="$(printf '%s\t%s\n' \
-      'python3 scripts/check_fuzz_inventory.py >"$E/inventory.txt" 2>&1; echo $? >"$E/inventory.exit"' \
-      'set +e; python3 scripts/check_fuzz_inventory.py >"$E/inventory.txt" 2>&1; echo $? >"$E/inventory.exit"; set -e' \
       'ASAN_OPTIONS="quarantine_size_mb=16:thread_local_quarantine_size_kb=64"' \
       'ASAN_OPTIONS="quarantine_size_mb=16:thread_local_quarantine_size_kb=64:detect_leaks=0"')"
     # S02A3 runs its parallel campaigns through the ASan test bundle itself:

@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SWIFT_PRIMITIVES = re.compile(r"StrictJSONDocument\.parse|StrictJSON\.canonicalObject|JSONDecoder\(\)|BoundedJSON\.object|"
+SWIFT_PRIMITIVES = re.compile(r"StrictJSONDocument\.parse|StrictJSON\.canonicalObject|JSONDecoder\(\)|BoundedJSON\.object|BrokerJSON\.object|"
                               r"JSONSerialization\.jsonObject|readFrame\(|CanonicalJSON\.")
 GO_PRIMITIVES = re.compile(r"json\.Unmarshal|json\.NewDecoder")
 REQUIRED = ("id", "source", "file", "symbol", "decodes", "kind", "limits", "expected", "target")

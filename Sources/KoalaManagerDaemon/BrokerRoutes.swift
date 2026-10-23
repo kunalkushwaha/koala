@@ -2,6 +2,7 @@ import Foundation
 import KoalaSystem
 import KoalaAPI
 import KoalaBroker
+import KoalaCore
 import KoalaNetwork
 
 /// B01A2b: host-side broker credentials. The value passes through the manager
@@ -193,7 +194,8 @@ enum BrokerRoutes {
 
     private static func call(_ broker: BrokerSupervisor, _ message: [String: Any]) async throws -> [String: Any] {
         let reply = try await broker.passthrough(json: try JSONSerialization.data(withJSONObject: message))
-        return try JSONSerialization.jsonObject(with: reply) as? [String: Any] ?? [:]
+        // S02A2C: koala-broker's reply (a sandboxed, guest-facing process).
+        return try BoundedJSON.object(reply) as? [String: Any] ?? [:]
     }
 
     struct CredentialView: Encodable {

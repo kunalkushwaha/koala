@@ -80,7 +80,9 @@ public struct TemplateIndex: Sendable, Equatable {
     static func verifySignature(_ envelope: Data, payload: Data, trust: [String: Data]) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard envelope.count <= maximumSignatureBytes,
+        // S02A2C: the envelope arrives from the tap and is decoded before the
+        // signature is checked, so its nesting is bounded first.
+        guard envelope.count <= maximumSignatureBytes, (try? BoundedJSON.object(envelope)) != nil,
               let parsed = try? JSONDecoder().decode(Envelope.self, from: envelope),
               parsed.schemaVersion == 1, parsed.algorithm == "ed25519",
               (try? encoder.encode(parsed)) == envelope,

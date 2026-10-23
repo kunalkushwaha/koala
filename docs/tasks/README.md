@@ -246,6 +246,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S02A2B1](S02A2B1.md) | Bound the registry and release inputs | [S02A2](S02A2.md) |
 | [S02A2B2](S02A2B2.md) | Bound the local-channel decoders | [S02A2B1](S02A2B1.md) |
 | [S02A3](S02A3.md) | Decoder fuzz qualification campaign | [S02A2](S02A2.md), [S02A2B](S02A2B.md) |
+| [S02A2C](S02A2C.md) | Issue #169: the decoder inventory missed fifteen files added since S02A3; the broker's guest, network, peer and policy JSON is now depth-bounded (64) before Foundation's parser, six fuzz targets cover the broker and agent templates, and the broker reports one error per document (Complete 2026-10-23) | [S02A2](S02A2.md), [S02A3](S02A3.md) |
 | [S02B](S02B.md) | Production malicious-guest isolation matrix (Complete 2026-10-09; B1–B4) | [S02A](S02A.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W08C](W08C.md), [S01C](S01C.md), [W09B](W09B.md) |
 | [S02B1](S02B1.md) | Guest-to-host channels on both profiles (Complete 2026-10-08) | [S02A](S02A.md), [W04B](W04B.md), [W08C](W08C.md), [S01C](S01C.md), [W09B](W09B.md) |
 | [S02B2](S02B2.md) | Storage and credentials isolation from a hostile guest (Complete 2026-10-09) | [S02A](S02A.md), [W04B](W04B.md), [W05B](W05B.md), [W06C](W06C.md), [W09B](W09B.md) |

@@ -134,5 +134,29 @@ private func seeds() throws -> [String: [Data]] {
         "release-signature": utf8("{\"keyId\":\"koala-release-1\",\"signature\":\"AAAA\"}\u{0}payload"),
         "worker-stream-server": server.compactMap { try? WorkerStreamFrameCodec.encodeServer($0) },
         "worker-stream-client": client.map { WorkerStreamFrameCodec.encodeClient($0) },
+        // S02A2C: the broker and agent templates, with one deeply nested input each.
+        "broker-json": json + [deep],
+        "broker-body": utf8(#"{"model":"model-a","messages":[{"role":"user","content":"hi"}]}"#, #"{"model":"model-b"}"#,
+                            #"{"model":"model-a","model":"model-b"}"#, #"{"model":7}"#, "{}", "[]", "")
+            + [Data(("{\"model\":" + String(repeating: "[", count: 30_000) + String(repeating: "]", count: 30_000) + "}").utf8)],
+        "broker-policy": [Data(FuzzTargets.brokerPolicyJSON.utf8), deep] + utf8("{}", #"{"version":1}"#),
+        "broker-policy-template": try repositoryFiles("Configuration/broker-templates", suffix: ".json") + [deep],
+        "template-index": [templateIndex, templateEnvelope, deep],
+        "vm-template": try repositoryFiles("examples", suffix: "template.json") + [deep],
     ]
+}
+
+/// 30,000 levels of nesting (60 KB): Foundation's parser crashed at about
+/// 4,000 (S02A2), so each S02A2C target refuses it before parsing.
+private let deep = Data((String(repeating: "[", count: 30_000) + String(repeating: "]", count: 30_000)).utf8)
+
+private let templateIndex = Data(#"{"schemaVersion":1,"serial":7,"templates":[{"kind":"vm","name":"hermes","path":"templates/vm/hermes.json","sha256":"\#(String(repeating: "a", count: 64))","version":2}]}"#.utf8)
+private let templateEnvelope = Data(#"{"algorithm":"ed25519","keyId":"koala-release-1","payloadSHA256":"\#(String(repeating: "a", count: 64))","schemaVersion":1,"signatureBase64":"AAAA"}"#.utf8)
+
+/// Every file under `directory` whose name ends in `suffix`, recursively.
+private func repositoryFiles(_ directory: String, suffix: String) throws -> [Data] {
+    let base = FuzzRepository.root.appendingPathComponent(directory)
+    let paths = (FileManager.default.enumerator(atPath: base.path)?.allObjects as? [String] ?? [])
+        .filter { $0.hasSuffix(suffix) }.sorted()
+    return try paths.map { try Data(contentsOf: base.appendingPathComponent($0)) }
 }

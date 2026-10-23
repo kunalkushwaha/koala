@@ -249,7 +249,7 @@ public final class BrokerEngine: @unchecked Sendable {
     func handleControl(_ body: [UInt8], descriptor: Int32?) -> [String: Any] {
         var passed = descriptor
         defer { if let passed { close(passed) } }
-        guard let message = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any],
+        guard let message = try? BrokerJSON.object(Data(body)) as? [String: Any],
               let op = message["op"] as? String else { return ["ok": false, "code": "bad_message"] }
         switch op {
         case "attach":
@@ -456,7 +456,7 @@ public final class BrokerEngine: @unchecked Sendable {
             // its copy: on macOS a passed socket whose only reference is in
             // flight can be flushed by the kernel's in-flight descriptor
             // collector, so the sender keeps it open until acknowledged.
-            let object = try? JSONSerialization.jsonObject(with: Data(message.bytes)) as? [String: Any]
+            let object = try? BrokerJSON.object(Data(message.bytes)) as? [String: Any]
             let id = object.flatMap { jsonInteger($0["id"]) }
             if let id, id >= 0 {
                 _ = sendWithDescriptor(attached.channel, Array("{\"ack\":\(id)}".utf8), descriptor: nil)

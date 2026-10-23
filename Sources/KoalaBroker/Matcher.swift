@@ -126,7 +126,8 @@ extension BrokerPolicy {
             guard contentTypes.contains(media) else { throw Refusal(415, "content_type") }
         }
         guard !fieldAllow.isEmpty, !body.isEmpty else { return }
-        guard let object = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any] else {
+        // S02A2C: the guest's body, so nesting is bounded before parsing.
+        guard let object = try? BrokerJSON.object(Data(body)) as? [String: Any] else {
             throw Refusal(400, "bad_json")
         }
         // Parser differential: with duplicate keys, the upstream might read a

@@ -10,7 +10,9 @@
 #   manager-has-fault-points.txt     as the setup counted it
 #   the config's socket (the default, $SOCK, written as the fixture did)
 #   the registry pin and KOALA_S04A_REGISTRY, as the setup set them
-#   KOALA_S04A_CLI, KOALA_S04A_EXTRACTOR, and the setup's cleanup without
+#   KOALA_S04A_CLI; (L08E3) the extractor's fault count, KOALA_S04A_EXTRACTOR
+#   (the orphan check's confined launcher), the transfer helper's fault
+#   build; and the setup's cleanup without
 #   launchd (it lists what remains in processes-after-cleanup.txt)
 MANIFEST="/src/scripts/fixtures/$SUITE-points.json"
 TASK="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["task"].lower())' "$MANIFEST")"
@@ -42,8 +44,25 @@ systemctl --user daemon-reload
 systemctl --user restart koala-manager.service
 for _ in $(seq 100); do "$KOALA" --socket "$SOCK" list >/dev/null 2>&1 && break; sleep 0.2; done
 export KOALA_S04A_CLI="$KOALA"
-KOALA_S04A_EXTRACTOR="$(python3 -c 'import json,sys;c=json.load(open(sys.argv[1]));print(c.get("imageExtractor") or c.get("extractor") or "")' "$RUN/manager.json")"
-export KOALA_S04A_EXTRACTOR
+# L08E3: the payload's extractor is the fault build; the orphan check starts
+# it itself, which on Linux needs confinement: a copy beside
+# koala-extractor-host-test, which confines itself and execs it in place.
+EXTRACTOR_BIN="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["imageExtractor"])' "$RUN/manager.json")"
+strings "$EXTRACTOR_BIN" | grep -c KOALA_FAULT_POINT >"$EVIDENCE/extractor-has-fault-points.txt" || true
+install -d -m 700 "$RUN/xt"
+install -m 0755 "$EXTRACTOR_BIN" "$RUN/xt/koala-image-extractor"
+install -m 0755 /build/fault/debug/koala-extractor-host-test "$RUN/xt/koala-extractor-host-test"
+export KOALA_S04A_EXTRACTOR="$RUN/xt/koala-extractor-host-test"
+# S04A2B2: the host transfer helper with its own crash points, for
+# `koala cp --transfer-helper` (as the setup built it), if the manifest has
+# cp cases.
+if python3 -c 'import json,sys;sys.exit(0 if any(c.get("scenario","").startswith("cp-") for c in json.load(open(sys.argv[1]))["cases"]) else 1)' "$MANIFEST"; then
+  cc -O2 -DKOALA_TRANSFER_FAULTS -o "$RUN/koala-transfer-faults" /src/Experiments/F08/Guest/koala-transfer.c \
+    2>>"$EVIDENCE/build.txt"
+  chmod 700 "$RUN/koala-transfer-faults"
+  strings "$RUN/koala-transfer-faults" | grep -c KOALA_TRANSFER_FAULT >"$EVIDENCE/transfer-helper-has-faults.txt" || true
+  export KOALA_S04A_TRANSFER_HELPER="$RUN/koala-transfer-faults"
+fi
 cleanup() {
   systemctl --user stop koala-manager.service >/dev/null 2>&1 || true
   # This run's own processes only: everything lives under $RUN.

@@ -46,6 +46,13 @@ SUBST=""  # per suite: OLD=NEW replacements in the body, each recorded here
 # scripts/l08-preludes/SUITE.block.sh: a macOS setup that the suite runs
 # between its helpers and its cases.
 BLOCK_FROM=""; BLOCK_TO=""
+# L08E1: a suite may run another suite's script (S04A2*'s are wrappers of
+# S04A1's with their manifest), share a prelude, and call helpers of its
+# script (HELPERS: NAME, or NAME<TAB>OLD<TAB>NEW lines) as translated copies:
+# the platform and catalog translations below, then each pair, and those in
+# scripts/l08-helpers/PRELUDE_NAME.json ({file, why, old, new}; multi-line);
+# the body calls the copy (~/helpers/NAME) where it called "$SCRIPT_DIR/NAME".
+SCRIPT_NAME="test-$SUITE.sh"; PRELUDE_NAME="$SUITE"; HELPERS=""; FAULT_BUILD=""
 case "$SUITE" in
   w09a1) FROM='^cli\(\) \{'; FAST=KOALA_W09A1_FAST ;;
   w09a2a) FROM='^cli\(\) \{'; FAST=KOALA_W09A2A_FAST ;;
@@ -87,13 +94,19 @@ case "$SUITE" in
   s02b1|s02b2) FROM='^cli\(\) \{'; FAST=KOALA_$(echo "$SUITE" | tr a-z A-Z)_FAST
     BLOCK_FROM='^# ---- Profile-specific setup'; BLOCK_TO='^fi$'
     [ "$PROFILE" = lean ] || [ "$PROFILE" = full ] || { echo "usage: l08_run_suite.sh $SUITE lean|full" >&2; exit 2; } ;;
+  # L08E1: S04's crash campaign, each manifest through S04A1's script with a
+  # fault-built manager; its driver as a translated copy (the hypervisor
+  # process is cloud-hypervisor, where macOS's is Virtualization's).
+  s04a1|s04a2a|s04a2b1|s04a2b2|s04a2b3a|s04a2b3b)
+    FROM='^python3 "\$SCRIPT_DIR/s04a1_driver.py"'; FAST=KOALA_S04_FAST
+    SCRIPT_NAME=test-s04a1.sh; PRELUDE_NAME=s04a; FAULT_BUILD=1; HELPERS=s04a1_driver.py ;;
   *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 . "$(dirname -- "$0")/linux_system_harness.sh"
 lsh_init "l08-$SUITE${PROFILE:+-$PROFILE}"
-SCRIPT="$ROOT/scripts/test-$SUITE.sh"
+SCRIPT="$ROOT/scripts/$SCRIPT_NAME"
 [ -f "$SCRIPT" ] || { echo "FAIL no $SCRIPT"; exit 1; }
-python3 -I - "$SCRIPT" "$FROM" "$OUT/body.sh" "$SUBST" "$BLOCK_FROM" "$BLOCK_TO" "$ROOT/scripts/l08-preludes/$SUITE.block.sh" <<'PY'
+HELPERS="$HELPERS" HELPER_PAIRS="$ROOT/scripts/l08-helpers/$PRELUDE_NAME.json" python3 -I - "$SCRIPT" "$FROM" "$OUT/body.sh" "$SUBST" "$BLOCK_FROM" "$BLOCK_TO" "$ROOT/scripts/l08-preludes/$SUITE.block.sh" <<'PY'
 import re, sys
 lines = open(sys.argv[1]).read().splitlines(keepends=True)
 start = next(i for i, line in enumerate(lines) if re.match(sys.argv[2], line))
@@ -111,6 +124,33 @@ body = re.sub(r'("reference"\s*:\s*)"fixture-full"', r'\1"ubuntu-24.04"', body)
 for pair in filter(None, sys.argv[4].split(",")):
     old, new = pair.split("=", 1)
     body = body.replace(old, new)
+import os
+def translate(text):
+    text = re.sub(r'("platform"\s*:\s*)"linux/arm64"', r'\1"linux/amd64"', text)
+    text = text.replace("--catalog fixture-full", "--catalog ubuntu-24.04")
+    return re.sub(r'("reference"\s*:\s*)"fixture-full"', r'\1"ubuntu-24.04"', text)
+helpers = {}
+for line in filter(None, os.environ.get("HELPERS", "").splitlines()):
+    name, *pair = line.split("\t")
+    text = helpers.get(name) or translate(open(os.path.join(os.path.dirname(sys.argv[1]), name)).read())
+    if pair:
+        assert text.count(pair[0]) == 1, f"{name}: not found once: {pair[0]}"
+        text = text.replace(pair[0], pair[1])
+    helpers[name] = text
+import json
+if os.path.exists(os.environ.get("HELPER_PAIRS", "")):
+    for pair in json.load(open(os.environ["HELPER_PAIRS"])):
+        name = pair["file"]
+        text = helpers.get(name) or translate(open(os.path.join(os.path.dirname(sys.argv[1]), name)).read())
+        assert text.count(pair["old"]) == 1, f"{name}: not found once: {pair['old']}"
+        helpers[name] = text.replace(pair["old"], pair["new"])
+helper_dir = os.path.join(os.path.dirname(sys.argv[3]), "helpers")
+for name, text in helpers.items():
+    os.makedirs(helper_dir, exist_ok=True)
+    open(os.path.join(helper_dir, name), "w").write(text)
+    assert body.count('"$SCRIPT_DIR/' + name + '"') >= 1, f"the body never calls {name}"
+    body = body.replace('"$SCRIPT_DIR/' + name + '"', '"/home/koala-test/helpers/' + name + '"')
+    print(f"helper: {name} (translated copy)")
 open(sys.argv[3], "w").write(body)
 print(f"body: {len(lines) - start} lines from line {start + 1}")
 PY
@@ -124,8 +164,19 @@ if [ "${EXTRACTOR:-}" = release ]; then
     || { echo "FAIL the release extractor did not build (see $OUT/extractor-build.log)"; exit 1; }
   export LSH_EXTRACTOR=/build/release/koala-image-extractor
 fi
+# (L08E1) S04's suites: koala-manager (and so its worker) built with fault
+# points, in its own build path, as the payload's manager (as L07G3).
+MANAGER_BUILD=""
+if [ -n "$FAULT_BUILD" ]; then
+  docker run --rm -v "$ROOT":/src -v koala-linux-build:/build "$IMAGE" bash -c '
+    apt-get update -qq && apt-get install -y -qq libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null
+    cd /src && export TMPDIR=/build/tmp && git config --global --add safe.directory "*"
+    swift build --build-path /build/fault -Xswiftc -DKOALA_FAULT_POINTS --product koala-manager' >"$OUT/fault-build.log" 2>&1 \
+    || { echo "FAIL the fault build (see $OUT/fault-build.log)"; exit 1; }
+  MANAGER_BUILD=/build/fault/debug/koala-manager
+fi
 lsh_start
-lsh_setup
+lsh_setup $MANAGER_BUILD
 docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scripts/l08-shims/* /opt/koala-shims/
   install -d -o koala-test /home/koala-test/fixtures
   for f in koala-secrets-fixture koala-broker-example koala-broker-fixture; do [ -x /build/debug/$f ] && install -o koala-test -m 0755 /build/debug/$f /home/koala-test/fixtures/; done
@@ -139,6 +190,9 @@ docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scrip
   # the release'"'"'s publish above is not one of the suite'"'"'s requests.
   : > /root/registry/audit.jsonl'
 docker cp "$OUT/body.sh" "$NAME:/home/koala-test/body.sh" && docker exec "$NAME" chown koala-test /home/koala-test/body.sh
+if [ -d "$OUT/helpers" ]; then
+  docker cp "$OUT/helpers" "$NAME:/home/koala-test/helpers" && docker exec "$NAME" chown -R koala-test /home/koala-test/helpers
+fi
 
 # Install, pin the registry, put the runtime root where the fixture had it,
 # then the body, with the suite's variables.
@@ -193,11 +247,12 @@ INSTALLED=1; REGISTRY_PID=""
 cleanup() { :; }
 export $FAST=1
 PROFILE=$PROFILE
+SUITE=$SUITE
 mkdir -p /home/koala-test/evidence/api /home/koala-test/evidence/cli /home/koala-test/evidence/probes /home/koala-test/evidence/cases
 ENV
   mkdir -p -m 700 evidence
   cat env.sh > suite.sh
-  [ -f /src/scripts/l08-preludes/$SUITE.sh ] && cat /src/scripts/l08-preludes/$SUITE.sh >> suite.sh
+  [ -f /src/scripts/l08-preludes/$PRELUDE_NAME.sh ] && cat /src/scripts/l08-preludes/$PRELUDE_NAME.sh >> suite.sh
   cat body.sh >> suite.sh
   set +e; bash suite.sh > suite.log 2>&1; echo \"suite exit \$?\" >> suite.log
 " >"$OUT/runner.log" 2>&1

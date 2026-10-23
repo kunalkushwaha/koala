@@ -1,0 +1,14 @@
+[
+ {
+  "file": "s04a1_driver.py",
+  "why": "L08E1: the hypervisor process on Linux is cloud-hypervisor (macOS's is Virtualization's)",
+  "old": "\"com.apple.Virtualization.VirtualMachine\" in line",
+  "new": "\"cloud-hypervisor --api-socket\" in line"
+ },
+ {
+  "file": "s04a1_driver.py",
+  "why": "L08E1: on Linux a worker runs under its koala-confine supervisor, which the store records as the run's owner (its PID and identity); the two are one worker, the supervisor. A child whose supervisor is gone still counts.",
+  "old": "            found.append(entry)\n    if found:\n",
+  "new": "            found.append(entry)\n    supervised = {e[\"runId\"] for e in found if e.get(\"kind\") == \"worker\" and \"koala-confine\" in e[\"command\"]}\n    found = [e for e in found if not (e.get(\"kind\") == \"worker\" and e[\"runId\"] in supervised\n                                      and \"koala-confine\" not in e[\"command\"])]\n    if found:\n"
+ }
+]

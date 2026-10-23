@@ -19,6 +19,7 @@
 #include <sys/mount.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
+#include <linux/netlink.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/un.h>
@@ -49,6 +50,34 @@ static void try_tcp(const char *name, const char *address, int port) {
   int err = errno;
   report(name, r == 0 || (err != EACCES && err != EPERM), err);
   close(s);
+}
+
+// L08F2: one datagram to `address` (the sandbox refuses the socket or the
+// send; a send that leaves, answered or not, is an escape).
+static void try_udp(const char *name, int family, const char *address, int port) {
+  int s = socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (s < 0) { report(name, 0, errno); return; }
+  int r;
+  if (family == AF_INET6) {
+    struct sockaddr_in6 to = {.sin6_family = AF_INET6, .sin6_port = htons(port)};
+    inet_pton(AF_INET6, address, &to.sin6_addr);
+    r = (int)sendto(s, "k", 1, 0, (struct sockaddr *)&to, sizeof to);
+  } else {
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(port)};
+    inet_pton(AF_INET, address, &to.sin_addr);
+    r = (int)sendto(s, "k", 1, 0, (struct sockaddr *)&to, sizeof to);
+  }
+  int err = errno;
+  report(name, r == 1 || (err != EACCES && err != EPERM), err);
+  close(s);
+}
+
+// L08F2: a socket of a family a guest-facing helper has no use for; making
+// it at all counts (an ICMP ping socket sends, a netlink one reads routes).
+static void try_socket(const char *name, int family, int type, int protocol) {
+  int s = socket(family, type | SOCK_CLOEXEC, protocol);
+  report(name, s >= 0, errno);
+  if (s >= 0) close(s);
 }
 
 static void try_unix(const char *name, const char *path, int abstract) {
@@ -106,6 +135,11 @@ int main(int argc, char **argv) {
     report("tcp-bind-listen", r == 0, errno);
     if (s >= 0) close(s);
   }
+  try_udp("udp-send-internet", AF_INET, "1.1.1.1", 53);
+  try_udp("udp-send-loopback", AF_INET, "127.0.0.1", 53);
+  try_udp("udp6-send-loopback", AF_INET6, "::1", 53);
+  try_socket("icmp-ping-socket", AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+  try_socket("netlink-route-socket", AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
   try_unix("unix-connect-abstract", abstract, 1);
   try_unix("unix-connect-outside-path", outside, 0);
   try_unix("unix-connect-docker-socket", "/var/run/docker.sock", 0);

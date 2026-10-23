@@ -57,6 +57,9 @@ struct koala_confinement {
     int syscall_count;
     int deny_setuid_modes;
     int minimum_landlock_abi;
+    /// L08F2: socket() and socketpair() only for AF_UNIX (EACCES otherwise):
+    /// Landlock governs TCP alone, so UDP, ICMP and netlink are left to this.
+    int unix_sockets_only;
 };
 
 /// L04B1: the canary. A Koala filter answers `getcpu` with this errno, which

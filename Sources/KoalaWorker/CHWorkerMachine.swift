@@ -97,6 +97,7 @@ public struct CHWorkerMachine: WorkerMachine {
             "rw \(runtimeRoot.path)", "rw \(console.path)",
             "dev /dev/kvm", "ro /dev/urandom", "ro /sys/devices/system/cpu",
             "unix-connect \(runtimeRoot.path)", "deny-probe \(runDirectory)",
+            "unix-sockets-only",  // L08F2: no UDP, ICMP or netlink (Landlock governs TCP alone)
         ]
         hypervisor += (tools.learning ? learningSyscalls : CloudHypervisorSyscallList.syscalls).map { "syscall \($0)" }
         let libraries = ["/lib64", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu",
@@ -106,7 +107,7 @@ public struct CHWorkerMachine: WorkerMachine {
             // L04A: file handles would reopen the share's mount point.
             "arg --inode-file-handles=never", "derive-virtiofsd", "deny-setuid-modes",
             "ro /proc/sys/fs/nr_open", "ro /proc/sys/kernel/cap_last_cap", "ro /etc/ld.so.cache",
-            "deny-probe \(runDirectory)",
+            "deny-probe \(runDirectory)", "unix-sockets-only",  // L08F2
         ]
         files += libraries.map { "rx \($0)" }
         files += (tools.learning ? learningSyscalls : VirtiofsdSyscallList.syscalls).map { "syscall \($0)" }

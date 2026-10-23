@@ -2,8 +2,8 @@
   "files": [
     {
       "path": "openapi.json",
-      "sha256": "3ed2184930a7bea03b676086b0f698c3f8e2ac465026ed51601453e9fb729341",
-      "sizeBytes": 36158
+      "sha256": "4dab993b967f33ae76dadad0e6dc943e2e8dbb25239285d28b3903809c8bcfe2",
+      "sizeBytes": 50223
     },
     {
       "path": "performance-budgets.json",
@@ -107,8 +107,8 @@
     },
     {
       "path": "schemas/worker-execution.schema.json",
-      "sha256": "779d6b05fef99d6c22199d4e7032585bf63549baec8f5ec2eabe1182f4fffca9",
-      "sizeBytes": 5820
+      "sha256": "f33542dbd1837062adc3edcd5b916eac7e4b9980ebfead3c44f11a0aecf65514",
+      "sizeBytes": 5853
     },
     {
       "path": "schemas/worker-ipc.schema.json",

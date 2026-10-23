@@ -64,6 +64,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [F08](F08.md) | Full systemd and Docker guest proof | [F02](F02.md), [F05](F05.md), [F06](F06.md) |
 | [F09](F09.md) | Signed helper sandbox feasibility | [F03](F03.md), [F06](F06.md), [F08](F08.md) |
 | [F10](F10.md) | Freeze versioned API and internal contracts | [F02](F02.md), [F06](F06.md), [F08](F08.md), [F09](F09.md) |
+| [F10A](F10A.md) | Issue #139 (found by L08D3): `openapi.json` lacked the broker endpoints that `docs/api.md` lists (B01A2b, B01A2c, B01B1), and the contract manifest was stale since C14, so F10 and B01A2A failed; the six broker paths and their schemas are in the contract (Complete 2026-10-23) | [F10](F10.md), [B01A2](B01A2.md), [B01B1](B01B1.md) |
 | [F11](F11.md) | Phase-1 gate and performance budget decision | [F03](F03.md), [F04](F04.md), [F05](F05.md), [F07](F07.md), [F08](F08.md), [F09](F09.md), [F10](F10.md) |
 
 ## 2 — Persistent core

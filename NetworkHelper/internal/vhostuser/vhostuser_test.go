@@ -87,8 +87,18 @@ func (f *frontend) send(request uint32, flags uint32, payload []byte, fds ...int
 	if len(fds) > 0 {
 		oob = unix.UnixRights(fds...)
 	}
-	if err := unix.Sendmsg(f.fd, msg, oob, nil, 0); err != nil {
+	if err := ignoringEINTR(func() error { return unix.Sendmsg(f.fd, msg, oob, nil, 0) }); err != nil {
 		f.t.Fatalf("send %d: %v", request, err)
+	}
+}
+
+// ignoringEINTR repeats a raw syscall the Go runtime's own signals
+// (preemption, SIGURG) interrupted; net.Conn reads do this themselves.
+func ignoringEINTR(call func() error) error {
+	for {
+		if err := call(); err != unix.EINTR {
+			return err
+		}
 	}
 }
 
@@ -96,7 +106,8 @@ func (f *frontend) reply(request uint32) []byte {
 	f.t.Helper()
 	_ = unix.SetsockoptTimeval(f.fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 5})
 	buf := make([]byte, 64)
-	n, err := unix.Read(f.fd, buf)
+	var n int
+	err := ignoringEINTR(func() (err error) { n, err = unix.Read(f.fd, buf); return })
 	if err != nil || n < headerSize {
 		f.t.Fatalf("reply to %d: %d bytes, %v", request, n, err)
 	}
@@ -208,7 +219,7 @@ func (f *frontend) offer(q int, slot uint16, head uint16) {
 	avail := f.mem[ringOffsets[q][1]:]
 	binary.LittleEndian.PutUint16(avail[4+2*int(slot%qsize):], head)
 	binary.LittleEndian.PutUint16(avail[2:], slot+1)
-	if _, err := unix.Write(f.kick[q], le64(1)); err != nil {
+	if err := ignoringEINTR(func() error { _, err := unix.Write(f.kick[q], le64(1)); return err }); err != nil {
 		f.t.Fatal(err)
 	}
 }

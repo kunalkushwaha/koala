@@ -205,7 +205,9 @@ public struct WorkerConfinementProfile: Sendable {
         // its Unix connects: only into the run's hypervisor directory).
         var lines = ["# koala-worker-confinement v1 (koala-confine profile; TCP: none)"]
         lines += rules.map { "\(koalaConfineKind($0.access)) \($0.path)" }
-        lines += ["ro /proc", "deny-setuid-modes", "deny-probe \(runDirectory.deletingLastPathComponent().path)"]
+        // L08F2: no socket but a Unix one (Landlock governs TCP alone).
+        lines += ["ro /proc", "deny-setuid-modes", "unix-sockets-only",
+                  "deny-probe \(runDirectory.deletingLastPathComponent().path)"]
         if plan.hypervisorTools != nil, let hypervisorDirectory {
             lines.append("unix-connect \(hypervisorDirectory.path)")
         }

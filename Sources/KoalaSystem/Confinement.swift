@@ -42,15 +42,20 @@ public struct Confinement: Sendable {
     /// The Landlock ABI the kernel must offer; raised above 6 (ADR 0006 D3)
     /// only, never lowered.
     public var minimumLandlockABI: Int32
+    /// L08F2: socket() and socketpair() only for AF_UNIX (EACCES otherwise).
+    /// Landlock governs TCP alone; this closes UDP, ICMP and netlink.
+    public var unixSocketsOnly: Bool
 
     public init(paths: [(path: String, access: Access)], tcpConnectPorts: [UInt16]?, syscalls: [String],
-                denySetuidModes: Bool = false, procfsRead: Bool = false, minimumLandlockABI: Int32 = 6) {
+                denySetuidModes: Bool = false, procfsRead: Bool = false, minimumLandlockABI: Int32 = 6,
+                unixSocketsOnly: Bool = false) {
         self.paths = paths
         self.tcpConnectPorts = tcpConnectPorts
         self.syscalls = syscalls
         self.denySetuidModes = denySetuidModes
         self.procfsRead = procfsRead
         self.minimumLandlockABI = max(minimumLandlockABI, 6)
+        self.unixSocketsOnly = unixSocketsOnly
     }
 
     var accessMask: (Access) -> UInt64 {
@@ -163,7 +168,8 @@ public func spawnConfined(
                                         connect_ports: portList.baseAddress, connect_port_count: Int32(ports.count),
                                         syscalls: syscallList.baseAddress, syscall_count: Int32(numbers.count),
                                         deny_setuid_modes: confinement.denySetuidModes ? 1 : 0,
-                                        minimum_landlock_abi: confinement.minimumLandlockABI)
+                                        minimum_landlock_abi: confinement.minimumLandlockABI,
+                                        unix_sockets_only: confinement.unixSocketsOnly ? 1 : 0)
                                     return koala_spawn_confined(path, arguments.baseAddress, environment.baseAddress,
                                                                 from.baseAddress, to.baseAddress, Int32(map.count), &c, &pid)
                                 }
@@ -215,7 +221,8 @@ public func execConfined(
                                 connect_ports: portList.baseAddress, connect_port_count: Int32(ports.count),
                                 syscalls: syscallList.baseAddress, syscall_count: Int32(numbers.count),
                                 deny_setuid_modes: confinement.denySetuidModes ? 1 : 0,
-                                minimum_landlock_abi: confinement.minimumLandlockABI)
+                                minimum_landlock_abi: confinement.minimumLandlockABI,
+                                        unix_sockets_only: confinement.unixSocketsOnly ? 1 : 0)
                             return koala_exec_supervised(path, arguments.baseAddress, environment.baseAddress,
                                                          &c, nil, nil, 0)
                         }

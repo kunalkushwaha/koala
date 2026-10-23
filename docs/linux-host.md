@@ -210,9 +210,14 @@ broker.
   granted shares; `/dev/kvm`, `/dev/net/tun` only if option C is chosen.
   Nothing else in `$HOME`, so another VM's disks and the secret store are
   unreachable.
-- **Network (Landlock TCP rules on kernel 6.7+ and an empty network
-  namespace).** No outbound network for `cloud-hypervisor`, `virtiofsd` and
-  the worker. Only `koala-net` and the broker reach the host network.
+- **Network (Landlock TCP rules, and seccomp for every other socket).** No
+  outbound network for `cloud-hypervisor`, `virtiofsd` and the worker.
+  Landlock governs TCP only, so their seccomp filters also refuse
+  `socket()` and `socketpair()` for any family but `AF_UNIX` (`EACCES`:
+  no UDP, ICMP or netlink; built, L08F2, with the escape probe's UDP,
+  ICMP and netlink attempts). There is no empty network namespace (a user
+  namespace is needed for one, which Ubuntu's AppArmor restricts). Only
+  `koala-net` and the broker reach the host network.
 - **Syscalls (seccomp).** An allow-list per process, plus `no_new_privs`.
   (Built, L07E2: containerization starts Cloud Hypervisor with `--seccomp
   false`, so its built-in filters are off; Koala's per-VM list applies.)

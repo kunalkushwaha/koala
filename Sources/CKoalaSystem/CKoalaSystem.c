@@ -413,6 +413,21 @@ static int build_filter(const struct koala_confinement *c, int notify_connect, s
         EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("openat2"), 0, 1));
         EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS));
     }
+    // L08F2: only Unix sockets. The domain is socket()'s and socketpair()'s
+    // first argument (an int: its low 32 bits); any other family is EACCES,
+    // before the allow-list below.
+    if (c->unix_sockets_only) {
+        static const char *socket_calls[] = {"socket", "socketpair"};
+        for (size_t index = 0; index < sizeof socket_calls / sizeof socket_calls[0]; index++) {
+            int number = koala_syscall_number(socket_calls[index]);
+            if (number < 0) continue;
+            EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
+            EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)number, 0, 3));
+            EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args)));
+            EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 1, 0));
+            EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES));
+        }
+    }
     EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
     // The canary: getcpu answers with an errno only a Koala filter uses.
     EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("getcpu"), 0, 1));
@@ -857,16 +872,22 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
     }
     if (c->handle_tcp && c->connect_port_count == 0) {
         int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (s < 0) return errno;
-        struct sockaddr_in to;
-        memset(&to, 0, sizeof to);
-        to.sin_family = AF_INET;
-        to.sin_port = htons(9);
-        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        int connected = connect(s, (struct sockaddr *)&to, sizeof to);
-        int error = errno;
-        close(s);
-        if (connected == 0 || error != EACCES) return EPERM;
+        // L08F2: under an outer unix-sockets-only filter (a hypervisor started
+        // by the worker inherits the worker's) there is no TCP socket at all,
+        // which is a stronger refusal than Landlock's.
+        if (s < 0) {
+            if (errno != EACCES && errno != EPERM) return errno;
+        } else {
+            struct sockaddr_in to;
+            memset(&to, 0, sizeof to);
+            to.sin_family = AF_INET;
+            to.sin_port = htons(9);
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            int connected = connect(s, (struct sockaddr *)&to, sizeof to);
+            int error = errno;
+            close(s);
+            if (connected == 0 || error != EACCES) return EPERM;
+        }
     }
     // L07E3: inside a supervised program (a hypervisor started by the
     // supervised worker), every connect already goes to that supervisor: an

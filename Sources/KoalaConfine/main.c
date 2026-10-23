@@ -18,6 +18,7 @@
 //   ro|rx|rw|dev PATH   Landlock rules
 //   syscall NAME        on the seccomp allow-list
 //   deny-setuid-modes   setuid and setgid modes refused
+//   unix-sockets-only   socket()/socketpair() for AF_UNIX only (L08F2)
 //   unix-connect DIR    Unix connects allowed inside DIR (supervised)
 //   deny-probe PATH     must be refused by Landlock before the program runs
 //   derive-virtiofsd    rules from virtiofsd's own arguments: --shared-dir
@@ -40,7 +41,7 @@
 static char *path_rules[MAX_RULES];
 static unsigned long long path_access[MAX_RULES];
 static int path_count;
-static int syscall_numbers[MAX_SYSCALLS], syscall_count, deny_setuid;
+static int syscall_numbers[MAX_SYSCALLS], syscall_count, deny_setuid, unix_sockets_only;
 static const char *unix_dirs[MAX_RULES];
 static int unix_dir_count;
 static char *extra_args[MAX_ARGS];
@@ -81,6 +82,7 @@ static void load_profile(const char *file) {
         line[strcspn(line, "\n")] = 0;
         if (line[0] == 0 || line[0] == '#') continue;
         if (!strcmp(line, "deny-setuid-modes")) { deny_setuid = 1; continue; }
+        if (!strcmp(line, "unix-sockets-only")) { unix_sockets_only = 1; continue; }
         if (!strcmp(line, "derive-virtiofsd")) { derive_virtiofsd = 1; continue; }
         char *value = strchr(line, ' ');
         if (!value || !value[1]) refuse("bad profile line", line);
@@ -167,7 +169,7 @@ int main(int argc, char **argv) {
         .path_fds = fds, .path_access = path_access, .path_count = path_count,
         .handle_tcp = 1, .connect_ports = NULL, .connect_port_count = 0,
         .syscalls = syscall_numbers, .syscall_count = syscall_count,
-        .deny_setuid_modes = deny_setuid, .minimum_landlock_abi = 6,
+        .deny_setuid_modes = deny_setuid, .minimum_landlock_abi = 6, .unix_sockets_only = unix_sockets_only,
     };
     extern char **environ;
     int failure = koala_exec_supervised(program, arguments, environ, &c, deny_probe, unix_dirs, unix_dir_count);

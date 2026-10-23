@@ -22,6 +22,10 @@ development environments in ARM64 Linux VMs on Apple silicon, using Apple's
 Virtualization framework. Each VM has its own kernel, disk and network, and
 gets only the access you grant it.
 
+[![Watch the explainer: Koala - run agents with confidence (YouTube)](https://img.youtube.com/vi/1--kPBb8dOU/maxresdefault.jpg)](https://youtu.be/1--kPBb8dOU)
+
+*Watch the explainer: [Koala - run agents with confidence](https://youtu.be/1--kPBb8dOU) (YouTube).*
+
 > **Preview:** `0.1.0-preview.11` is published, and v0.1 is in development. The
 > [user guide](docs/user-guide/README.md) describes only what works today.
 

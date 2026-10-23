@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto  // L08G: swift-crypto on Linux, the same API
+#endif
 import Foundation
 @_spi(Testing) @testable import KoalaAPI
 @testable import KoalaBroker

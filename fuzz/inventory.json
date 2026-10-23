@@ -939,6 +939,78 @@
    "expected": "throws or returns an error value",
    "target": "none",
    "justification": "Go's encoding/json is memory-safe and limits nesting; the datagram is at most 256 bytes and one field is read"
+  },
+  {
+   "id": "registry-fetch-linux",
+   "source": "registry",
+   "file": "Sources/KoalaImage/RegistryHTTPClientLinux.swift",
+   "symbol": "RegistryHTTPClient (Linux) fetch, authorization",
+   "decodes": "manifests, blobs, token JSON",
+   "kind": "io",
+   "limits": "4 MiB manifest; token 64 KiB (maximumTokenBytes), checked while streaming",
+   "expected": "throws or returns an error value",
+   "target": "none",
+   "justification": "network I/O over the NIO transport (L06C); the token is parsed with BoundedJSON after a streaming size limit; manifests go through StrictJSON (strict-json-api) and challenges through RegistryChallenge.parse (registry-challenge), both fuzzed"
+  },
+  {
+   "id": "release-registry-linux",
+   "source": "registry",
+   "file": "Sources/KoalaRelease/ReleaseRegistryLinux.swift",
+   "symbol": "ReleaseRegistry (Linux) manifest, authenticate",
+   "decodes": "release manifest; token JSON",
+   "kind": "io",
+   "limits": "token 64 KiB (maximumTokenBytes), checked while streaming",
+   "expected": "throws or returns an error value",
+   "target": "none",
+   "justification": "network I/O over the NIO transport; the token is parsed with BoundedJSON after a streaming size limit; the signed release manifest is verified as on macOS"
+  },
+  {
+   "id": "secret-files-record",
+   "source": "shared",
+   "file": "Sources/KoalaSecretFiles/OwnerOnlySecretFiles.swift",
+   "symbol": "OwnerOnlySecretFiles.unseal",
+   "decodes": "the sealed item record and its authenticated plain text",
+   "kind": "io",
+   "limits": "1 MiB item (maximumItemBytes); owner-only file",
+   "expected": "throws or returns an error value",
+   "target": "none",
+   "justification": "a fixed two-field record read from an owner-only file; the inner item is decoded only after AES-GCM authenticates it with the owner-only key, so only Koala's own writes reach it"
+  },
+  {
+   "id": "secret-service-record",
+   "source": "shared",
+   "file": "Sources/KoalaSecretFiles/SecretServiceItems.swift",
+   "symbol": "SecretServiceItems.load",
+   "decodes": "an item record from the Secret Service",
+   "kind": "io",
+   "limits": "1 MiB item (maximumItemBytes), checked before decoding",
+   "expected": "throws or returns an error value",
+   "target": "none",
+   "justification": "a fixed record decoded with JSONDecoder from a size-checked D-Bus reply; another process of the user could write it (D5), and a malformed one is refused as invalid"
+  },
+  {
+   "id": "registry-credential-item",
+   "source": "shared",
+   "file": "Sources/KoalaImage/ItemRegistryCredentialStore.swift",
+   "symbol": "ItemRegistryCredentialStore.load",
+   "decodes": "a registry login's metadata (registry, username)",
+   "kind": "io",
+   "limits": "1 MiB item (the store's maximumItemBytes)",
+   "expected": "throws or returns an error value",
+   "target": "none",
+   "justification": "a fixed two-field struct (JSONDecoder) from the secret store's size-checked item; a malformed one is refused as invalid metadata"
+  },
+  {
+   "id": "named-secret-item",
+   "source": "api",
+   "file": "Sources/KoalaSecrets/ItemNamedSecretStore.swift",
+   "symbol": "ItemNamedSecretStore metadata",
+   "decodes": "a guest secret's metadata",
+   "kind": "io",
+   "limits": "1 MiB item; BoundedJSON (nesting) and exactly four keys",
+   "expected": "throws or returns an error value",
+   "target": "none",
+   "justification": "the value is opaque bytes; the metadata is parsed with BoundedJSON (L08G) and must have exactly its four fields; covered by NamedSecretTests"
   }
  ],
  "notBoundary": {
@@ -967,7 +1039,10 @@
   "Sources/KoalaCore/FaultPoints.swift": "fault builds only (KOALA_FAULT_POINTS); reads a file the test harness wrote",
   "Sources/KoalaCLI/Templates.swift": "the CLI parsing its own rendered spec and policies the manager returned",
   "Sources/KoalaExecution/ExecutionService.swift": "decodes the canonical request JSON the manager stored",
-  "Sources/KoalaManagerDaemon/DaemonNetworkSessions.swift": "published-port JSON the manager stored"
+  "Sources/KoalaManagerDaemon/DaemonNetworkSessions.swift": "published-port JSON the manager stored",
+  "Sources/KoalaImage/KeychainCredentialStore.swift": "macOS only: the Keychain item's metadata Koala wrote; the item trusts only the manager",
+  "Sources/KoalaClient/KoalaServiceControllerLinux.swift": "the CLI reads the user's own installation configuration (workerCodeIdentifier) before starting the service",
+  "Sources/KoalaBrokerHostTest/main.swift": "test only (L08D6), never packaged: reads the suite's own file keychain"
  },
  "rawJSONSerialization": [
   {

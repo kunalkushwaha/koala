@@ -10,7 +10,10 @@
 #   lsh_start                                 the container, until systemd runs
 #   lsh_setup [MANAGER [VERSION]]             user, registry, release, payload
 #                                             (MANAGER: the koala-manager to
-#                                             ship, a path in the container)
+#                                             ship, a path in the container;
+#                                             LSH_EXTRACTOR, L08D2: the image
+#                                             extractor, the debug build's by
+#                                             default)
 #   lsh_publish RELEASE TAG TRUST             (L07G5) a release directory in the
 #                                             container, published to the
 #                                             registry as TAG; its reference in
@@ -66,7 +69,8 @@ lsh_start() {
 # the release published to it, and the payload.
 lsh_setup() {
   local manager="${1:-/build/debug/koala-manager}" version="${2:-0.0.1-$(basename "$(dirname "$OUT")")}"
-  docker exec -e KVM_GID="$KVM_GID" -e MANAGER="$manager" -e VERSION="$version" "$NAME" bash -c '
+  local extractor="${LSH_EXTRACTOR:-/build/debug/koala-image-extractor}"
+  docker exec -e KVM_GID="$KVM_GID" -e MANAGER="$manager" -e VERSION="$version" -e EXTRACTOR="$extractor" "$NAME" bash -c '
   set -e
   groupadd -g "$KVM_GID" kvm-host 2>/dev/null || true
   useradd -m -G "$(getent group "$KVM_GID" | cut -d: -f1)" koala-test && loginctl enable-linger koala-test
@@ -92,7 +96,7 @@ lsh_setup() {
   python3 -c "import json;print(json.load(open(\"$R/publish.json\"))[\"reference\"])" > $R/reference
   P=/home/koala-test/payload; mkdir -p $P/bin $P/libexec/koala $P/share/koala
   cp /build/debug/koala /build/debug/koala-transfer $P/bin/
-  cp "$MANAGER" /build/debug/koala-image-extractor /build/debug/koala-broker /build/koala-net \
+  cp "$MANAGER" "$EXTRACTOR" /build/debug/koala-broker /build/koala-net \
      /build/debug/koala-confine /tools/bin/cloud-hypervisor /tools/virtiofsd/virtiofsd $P/libexec/koala/
   cp /src/LICENSE $P/
   chmod -R go-w $P

@@ -8,7 +8,7 @@
 #   - the body sees the same variables: KOALA (the CLI), SOCK, MANAGER (the
 #     installed koala-manager, as the service runs it), REGISTRY, EVIDENCE,
 #     RUN, TOKEN, STAMP, SCRIPT_DIR, ROOT, JOB; the manager's runtimeRoot is
-#     $RUN/rt, its stateRoot $RUN/roots/state and storageRoot $RUN/roots/storage
+#     $RUN/rt, its stateRoot, storageRoot, artifactRoot and scratchRoot $RUN/roots/state, storage, artifacts and scratch
 #     (the install's, moved),
 #     and its network helper is koala-net at
 #     $RUN/KoalaNet.app/Contents/MacOS/koala-net, where the fixture put them,
@@ -74,6 +74,11 @@ case "$SUITE" in
     BLOCK_FROM='^python3 -c .import ctypes,sys; l=ctypes.CDLL'; BLOCK_TO='^  >"\$EVIDENCE/broker/sandbox-check.txt"' ;;
   b01a2c) FROM='^K\(\) \{'; FAST=KOALA_B01A2C_FAST ;;
   b01b2) FROM='^K\(\) \{'; FAST=KOALA_B01B2_FAST ;;
+  # B01A3: the profile is its mode, guide or template (L08D2).
+  # Its 37-layer, 4.5 GB Hermes image needs the release extractor: the debug
+  # build's passes outlast the 600 s preparation limit (L08D2).
+  b01a3) FROM='^K\(\) \{'; FAST=KOALA_B01A3_FAST; EXTRACTOR=release
+    [ "$PROFILE" = guide ] || [ "$PROFILE" = template ] || { echo "usage: l08_run_suite.sh b01a3 guide|template" >&2; exit 2; } ;;
   b01c1) FROM='^K\(\) \{'; FAST=KOALA_B01C1_FAST ;;
   # S02B1, S02B2: each installs Koala its own macOS way per profile inside
   # its body; the block becomes its Linux equivalent (L08C5).
@@ -107,6 +112,16 @@ for pair in filter(None, sys.argv[4].split(",")):
 open(sys.argv[3], "w").write(body)
 print(f"body: {len(lines) - start} lines from line {start + 1}")
 PY
+# (L08D2) A suite that needs the release extractor builds it from this tree
+# (an up-to-date build is quick) and ships it in the payload.
+if [ "${EXTRACTOR:-}" = release ]; then
+  docker run --rm -v "$ROOT":/src -v koala-linux-build:/build "$IMAGE" bash -c '
+    apt-get update -qq && apt-get install -y -qq libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null
+    cd /src && export TMPDIR=/build/tmp && git config --global --add safe.directory "*"
+    swift build -c release --product koala-image-extractor --build-path /build' >"$OUT/extractor-build.log" 2>&1 \
+    || { echo "FAIL the release extractor did not build (see $OUT/extractor-build.log)"; exit 1; }
+  export LSH_EXTRACTOR=/build/release/koala-image-extractor
+fi
 lsh_start
 lsh_setup
 docker exec "$NAME" bash -c 'install -d -m 755 /opt/koala-shims && cp /src/scripts/l08-shims/* /opt/koala-shims/
@@ -133,15 +148,28 @@ lsh_user "
   payload/bin/koala system install --registry-leaf-sha256 \$PIN >install.log 2>&1
   CONFIG=\$(find ~/.config ~/.local -name manager.json | head -1)
   install -m 0700 \$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"networkHelper\"])' \"\$CONFIG\") \$RUN/KoalaNet.app/Contents/MacOS/koala-net
-  # The state root where the fixture had it (\$RUN/roots/state, which the
-  # bodies copy into their evidence), moved with what the install imported.
+  # The roots where the fixture had them, under \$RUN/roots, which the bodies
+  # copy into their evidence and scan: state (with what the install
+  # imported), storage (VM disks and volumes, L08D1), and artifacts
+  # (prepared images) and scratch (L08D2).
   systemctl --user stop koala-manager.service
   mkdir -p -m 700 \$RUN/roots
-  mv \"\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"stateRoot\"])' \"\$CONFIG\")\" \$RUN/roots/state
-  # L08D1: the storage root too (VM disks and volumes), which the bodies scan.
-  STORAGE=\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"storageRoot\"])' \"\$CONFIG\")
-  if [ -d \"\$STORAGE\" ]; then mv \"\$STORAGE\" \$RUN/roots/storage; else mkdir -p -m 700 \$RUN/roots/storage; fi
-  python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c[\"registryLeafSHA256\"]=sys.argv[2]; c[\"runtimeRoot\"]=sys.argv[3]; c[\"networkHelper\"]=sys.argv[4]; c[\"stateRoot\"]=sys.argv[5]; c[\"storageRoot\"]=sys.argv[6]; json.dump(c, open(sys.argv[1],\"w\"), indent=2, sort_keys=True)' \"\$CONFIG\" \"\$PIN\" \"\$RUN/rt\" \"\$RUN/KoalaNet.app/Contents/MacOS/koala-net\" \"\$RUN/roots/state\" \"\$RUN/roots/storage\"
+  python3 - \"\$CONFIG\" \"\$PIN\" \"\$RUN\" <<'PY'
+import json, os, shutil, sys
+config, pin, run = sys.argv[1:]
+c = json.load(open(config))
+for key, name in (('stateRoot', 'state'), ('storageRoot', 'storage'),
+                  ('artifactRoot', 'artifacts'), ('scratchRoot', 'scratch')):
+    target = os.path.join(run, 'roots', name)
+    if os.path.isdir(c[key]):
+        shutil.move(c[key], target)
+    else:
+        os.makedirs(target, mode=0o700)
+    c[key] = target
+c.update(registryLeafSHA256=pin, runtimeRoot=run + '/rt',
+         networkHelper=run + '/KoalaNet.app/Contents/MacOS/koala-net')
+json.dump(c, open(config, 'w'), indent=2, sort_keys=True)
+PY
   # Where the fixture wrote the config; bodies edit it there (L08C1).
   ln -sf \"\$CONFIG\" \$RUN/manager.json
   systemctl --user restart koala-manager.service

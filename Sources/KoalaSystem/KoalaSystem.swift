@@ -440,7 +440,7 @@ public func spawnInheritingOnly(
 /// `(source, target)` pair puts a copy of `source` at `target`, as Darwin's
 /// `posix_spawn` does with `adddup2` and `POSIX_SPAWN_CLOEXEC_DEFAULT`; every
 /// other descriptor is closed in the child. Targets are distinct and
-/// non-negative, at most 64 pairs.
+/// non-negative, at most `spawnMappingLimit` pairs.
 /// `argv` and `envp` are nil-terminated. Returns 0 with `pid` set, or an
 /// errno value.
 public func spawnMapped(
@@ -460,6 +460,10 @@ public func spawnMapped(
         }
     }
 }
+
+/// L08D2: the most `(source, target)` pairs one spawn takes (an image of
+/// 96 layers gives its extractor 197).
+public let spawnMappingLimit = Int(KOALA_SPAWN_MAX_MAPPINGS)
 
 /// Closes `descriptor` and returns `result`, leaving errno as it was, since
 /// callers decide on a fallback from errno.

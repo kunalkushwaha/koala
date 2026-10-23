@@ -187,7 +187,8 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 | `GET /v1/broker/policies` | `policies`: `name`, `disabled`, `error` for an invalid file, and `template` (`name`, `version`, `groups`) for a policy made from a template (B01B1) |
 | `GET /v1/broker/policies/{name}` | The stored policy document |
 | `DELETE /v1/broker/policies/{name}` | Remove; VMs using it lose access at once |
-| `POST /v1/broker/policies/{name}/disable`, `…/enable` | Disable (cancelling in-flight requests) or enable; persists across restarts |
+| `POST /v1/broker/policies/{name}/disable` | Disable, cancelling in-flight requests; persists across restarts |
+| `POST /v1/broker/policies/{name}/enable` | Enable; persists across restarts |
 | `GET /v1/broker/status` | Per-VM, per-grant request counters; no content |
 | `GET /v1/operations/{id}` | Durable progress, result resource IDs or structured error |
 | `POST /v1/operations/{id}/cancel` | Request cancellation at a safe boundary; already committed work is reported |

@@ -176,6 +176,56 @@ public func spawnConfined(
     }
 }
 
+/// L08D6: `spawnConfined`'s confinement applied to this process, which then
+/// becomes `path` (`execve` in place: the same PID and every descriptor not
+/// marked close-on-exec). no_new_privs, the Landlock domain, then the seccomp
+/// filter, as for a spawned child. Returns only on failure, with an errno
+/// value (EINVAL for an unknown syscall name or an unterminated argv/envp).
+public func execConfined(
+    _ path: String, _ argv: [UnsafeMutablePointer<CChar>?], _ envp: [UnsafeMutablePointer<CChar>?],
+    confinement: Confinement
+) -> Int32 {
+    guard argv.last == .some(nil), envp.last == .some(nil) else { return EINVAL }
+    var numbers: [Int32] = []
+    for name in confinement.syscalls {
+        let number = koala_syscall_number(name)
+        guard number >= 0 else { return EINVAL }
+        numbers.append(number)
+    }
+    var fds: [Int32] = []
+    defer { fds.forEach { close($0) } }
+    let paths = confinement.paths + (confinement.procfsRead ? [(path: "/proc", access: Confinement.Access.read)] : [])
+    for rule in paths {
+        let fd = koala_open_path(rule.path)
+        guard fd >= 0 else { return errno }
+        fds.append(fd)
+    }
+    let access = paths.map { confinement.accessMask($0.access) }
+    let ports = confinement.tcpConnectPorts ?? []
+    return argv.withUnsafeBufferPointer { arguments in
+        envp.withUnsafeBufferPointer { environment in
+            fds.withUnsafeBufferPointer { pathFDs in
+                access.withUnsafeBufferPointer { pathAccess in
+                    ports.withUnsafeBufferPointer { portList in
+                        numbers.withUnsafeBufferPointer { syscallList in
+                            var c = koala_confinement(
+                                path_fds: pathFDs.baseAddress, path_access: pathAccess.baseAddress,
+                                path_count: Int32(fds.count),
+                                handle_tcp: confinement.tcpConnectPorts == nil ? 0 : 1,
+                                connect_ports: portList.baseAddress, connect_port_count: Int32(ports.count),
+                                syscalls: syscallList.baseAddress, syscall_count: Int32(numbers.count),
+                                deny_setuid_modes: confinement.denySetuidModes ? 1 : 0,
+                                minimum_landlock_abi: confinement.minimumLandlockABI)
+                            return koala_exec_supervised(path, arguments.baseAddress, environment.baseAddress,
+                                                         &c, nil, nil, 0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Why a program is not confined (`verifyConfined`).
 public struct ConfinementError: Error, CustomStringConvertible {
     public let description: String

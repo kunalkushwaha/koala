@@ -1,0 +1,267 @@
+{
+  "format": 1,
+  "name": "hermes-research",
+  "version": 1,
+  "description": "Hermes as a research agent in Slack: web, news and an optional signed-in browser, with a knowledgebase",
+  "parameters": {
+    "slack-users": {
+      "description": "The Slack member IDs that may use it, comma-separated (U0123ABC,U0456DEF)"
+    },
+    "files": {
+      "description": "Your copy of the example's folder (its skill and start script), shared read-only"
+    },
+    "model": {
+      "description": "The model's name at your provider",
+      "default": "gpt-4.1-mini"
+    },
+    "origin": {
+      "description": "Your provider, if not OpenAI: one with the same API under /v1",
+      "default": "https://api.openai.com"
+    },
+    "tls-pin": {
+      "description": "Trust only this certificate of the provider's (its SHA-256)",
+      "default": ""
+    },
+    "credential": {
+      "description": "The stored model key to use; koala asks for it if it is missing",
+      "default": "{{vm}}-openai"
+    },
+    "slack-bot-secret": {
+      "description": "The Koala secret with the Slack bot token (xoxb-...)",
+      "default": "{{vm}}-slack-bot"
+    },
+    "slack-app-secret": {
+      "description": "The Koala secret with the Slack app-level token (xapp-...)",
+      "default": "{{vm}}-slack-app"
+    },
+    "screen-secret": {
+      "description": "The Koala secret with the live view's password (user koala; ASCII)",
+      "default": "{{vm}}-screen"
+    },
+    "view-port": {
+      "description": "The port on your Mac for the live view of the agent's screen",
+      "type": "integer",
+      "default": 6082
+    },
+    "sign-in": {
+      "description": "on: keep a browser sign-in on the browser volume; off: keep none",
+      "default": "off"
+    },
+    "image": {
+      "description": "The Hermes image, with its desktop",
+      "default": "docker.io/nousresearch/hermes-agent:v0.22.4-desktop"
+    }
+  },
+  "policies": [
+    {
+      "name": "{{vm}}-openai",
+      "template": "openai",
+      "credential": "{{credential}}",
+      "origin": "{{origin}}",
+      "tlsPin": "{{tls-pin}}",
+      "models": [
+        "{{model}}"
+      ]
+    }
+  ],
+  "volumes": [
+    {
+      "name": "{{vm}}-data",
+      "size": "4GiB"
+    },
+    {
+      "name": "{{vm}}-browser",
+      "size": "2GiB"
+    }
+  ],
+  "vm": {
+    "mode": "service",
+    "profile": "lean",
+    "image": {
+      "kind": "oci",
+      "reference": "{{image}}",
+      "platform": "linux/arm64"
+    },
+    "resources": {
+      "vcpus": 2,
+      "memoryMiB": 6144,
+      "diskMiB": 12288
+    },
+    "process": {
+      "arguments": [
+        "bash",
+        "/opt/research/vm/start.sh"
+      ],
+      "environment": {
+        "SLACK_ALLOWED_USERS": "{{slack-users}}",
+        "RESEARCH_SIGN_IN": "{{sign-in}}",
+        "AGENT_BROWSER_EXECUTABLE_PATH": "/usr/bin/chromium"
+      }
+    },
+    "secrets": [
+      {
+        "name": "{{slack-bot-secret}}",
+        "mode": "environment",
+        "variable": "SLACK_BOT_TOKEN"
+      },
+      {
+        "name": "{{slack-app-secret}}",
+        "mode": "environment",
+        "variable": "SLACK_APP_TOKEN"
+      },
+      {
+        "name": "{{screen-secret}}",
+        "mode": "environment",
+        "variable": "RESEARCH_VIEW_PASSWORD"
+      }
+    ],
+    "network": {
+      "internet": true,
+      "allow": [
+        {
+          "kind": "broker",
+          "name": "openai",
+          "policy": "{{vm}}-openai"
+        }
+      ],
+      "publish": [
+        {
+          "protocol": "tcp",
+          "hostAddress": "127.0.0.1",
+          "hostPort": "{{view-port}}",
+          "guestPort": 6082
+        }
+      ]
+    },
+    "volumes": [
+      {
+        "name": "{{vm}}-data",
+        "destination": "/opt/data",
+        "readOnly": false
+      },
+      {
+        "name": "{{vm}}-browser",
+        "destination": "/opt/browser",
+        "readOnly": false
+      }
+    ],
+    "shares": [
+      {
+        "source": "{{files}}",
+        "destination": "/opt/research",
+        "readOnly": true
+      }
+    ]
+  },
+  "setup": {
+    "ready": {
+      "command": [
+        "curl",
+        "-fsS",
+        "-m",
+        "2",
+        "-o",
+        "/dev/null",
+        "http://127.0.0.1:8642/health"
+      ],
+      "timeoutSeconds": 600
+    },
+    "commands": [
+      {
+        "command": [
+          "sh",
+          "-c",
+          "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends novnc websockify"
+        ]
+      },
+      {
+        "command": [
+          "chown",
+          "hermes:hermes",
+          "/opt/browser"
+        ]
+      },
+      {
+        "command": [
+          "sh",
+          "-c",
+          "cd /opt/data && mkdir -p knowledgebase/sources knowledgebase/topics knowledgebase/reports && { [ -e knowledgebase/INDEX.md ] || cp /opt/research/knowledgebase/INDEX.md knowledgebase/INDEX.md; }"
+        ],
+        "user": "hermes"
+      },
+      {
+        "command": [
+          "hermes",
+          "config",
+          "set",
+          "model.provider",
+          "custom"
+        ]
+      },
+      {
+        "command": [
+          "hermes",
+          "config",
+          "set",
+          "model.base_url",
+          "http://openai.broker.koala.internal/v1"
+        ]
+      },
+      {
+        "command": [
+          "hermes",
+          "config",
+          "set",
+          "model.default",
+          "{{model}}"
+        ]
+      },
+      {
+        "command": [
+          "hermes",
+          "config",
+          "set",
+          "model.api_key",
+          "koala-brokered"
+        ]
+      },
+      {
+        "command": [
+          "hermes",
+          "config",
+          "set",
+          "platform_toolsets.slack",
+          "[web, browser, file, skills, memory, todo, session_search, clarify, vision]"
+        ]
+      },
+      {
+        "command": [
+          "hermes",
+          "config",
+          "set",
+          "platform_toolsets.cli",
+          "[web, browser, file, skills, memory, todo, session_search, clarify, vision]"
+        ]
+      },
+      {
+        "command": [
+          "hermes",
+          "config",
+          "set",
+          "skills.external_dirs",
+          "[/opt/research/skills]"
+        ]
+      }
+    ],
+    "restart": true
+  },
+  "notes": [
+    "Hermes answers allowlisted Slack members in DMs, and in channels when @mentioned.",
+    "Sign-in is {{sign-in}}. With on, the agent can use your signed-in sessions: it is told to only read, but nothing technical stops it acting. Use a separate account.",
+    "To sign in to a site: koala exec --user hermes {{vm}} -- /opt/hermes/.venv/bin/python /opt/research/vm/screen.py signin",
+    "Then open http://127.0.0.1:{{view-port}}/vnc.html (user koala, the password in the secret {{screen-secret}}), sign in, and run the same command with done.",
+    "The knowledgebase: koala exec {{vm}} -- ls -R /opt/data/knowledgebase",
+    "Ask from your Mac: koala exec {{vm}} -- hermes chat -q \"...\"",
+    "The gateway's output: koala logs {{vm}}"
+  ]
+}

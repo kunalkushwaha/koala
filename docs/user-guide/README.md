@@ -103,6 +103,10 @@ Crash and endurance qualification, planned for release, is not finished yet
 - [An X agent](example-x-agent.md): a normal browser in a VM that you sign
   in to through a live view, and an agent that reads X, drafts with a model
   (local Ollama or through the broker), and posts only what you approve.
+- [A Hermes research agent](example-hermes-research.md): Hermes from its
+  desktop image, answering research requests in Slack with cited reports and
+  a knowledgebase on a volume. You sign in to sites through Hermes Desktop,
+  and its model key stays on your Mac.
 
 <!-- source-only -->
 Worked end-to-end examples, each run by a test harness against the real

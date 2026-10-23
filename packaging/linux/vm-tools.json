@@ -1,0 +1,22 @@
+{
+  "cloud-hypervisor": {
+    "version": "v52.0",
+    "sha256": "829af01ff075bb96c4f183905134c453a88d68cbabdc6b87df21098842581ee9",
+    "origin": "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v52.0/cloud-hypervisor-static",
+    "source": "https://github.com/cloud-hypervisor/cloud-hypervisor.git",
+    "commit": "1314ac883c641f1045bbb06dec0de045a3894baa",
+    "package": "cloud-hypervisor",
+    "target": "x86_64-unknown-linux-musl",
+    "pinned_by": "Experiments/L02/fetch-cloud-hypervisor.sh (L02A)"
+  },
+  "virtiofsd": {
+    "version": "v1.13.3",
+    "sha256": "57e4d45e35ab9d4849e8446643aced37093a996576b9a14b69f2cd73bf22a150",
+    "origin": "built by Experiments/L02/build-virtiofsd.sh (cargo build --release --locked, rust 1.88-bookworm)",
+    "source": "https://gitlab.com/virtio-fs/virtiofsd.git",
+    "commit": "bbf82173682a3e48083771a0a23331e5c23b4924",
+    "package": "virtiofsd",
+    "target": "x86_64-unknown-linux-gnu",
+    "pinned_by": "Experiments/L02/build-virtiofsd.sh (L02C1)"
+  }
+}

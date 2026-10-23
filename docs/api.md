@@ -120,7 +120,7 @@ These examples are separate from the VM example above. Host-service grants map t
 - `attached`: true only while the live run has a network session in the running manager.
 - `published`: while `attached`, the bound listeners (`protocol`, `scope`, `hostAddress`, `hostPort`, `guestPort`). A requested port `0` is shown as the port the host actually bound. Otherwise `published` is `[]`.
 
-A helper loss or manager restart marks the VM `Degraded`, closes its listeners and reports `attached: false` (the human `koala inspect` view says `not listening`). Restarting the VM restores networking.
+A helper loss marks the VM `Degraded`, closes its listeners and reports `attached: false` (the human `koala inspect` view says `not listening`). Restarting the VM restores networking. After a manager restart, the manager rebuilds each running VM's network ([C09F1](tasks/C09F1.md)): the VM stays `Running`, `attached` is true again and published ports keep their host ports. Only a failed rebuild leaves it `Degraded`.
 
 Secret entries name an existing secret and a guest destination, for example `{"name":"build-token","destination":"/run/secrets/build-token","mode":"file"}`. Environment mode additionally names the variable. Secret values never appear in a VM response. API input for a secret value is a bounded binary stream from the trusted host client to Keychain, without request-body logging.
 
@@ -187,7 +187,8 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 | `GET /v1/broker/policies` | `policies`: `name`, `disabled`, `error` for an invalid file, and `template` (`name`, `version`, `groups`) for a policy made from a template (B01B1) |
 | `GET /v1/broker/policies/{name}` | The stored policy document |
 | `DELETE /v1/broker/policies/{name}` | Remove; VMs using it lose access at once |
-| `POST /v1/broker/policies/{name}/disable`, `…/enable` | Disable (cancelling in-flight requests) or enable; persists across restarts |
+| `POST /v1/broker/policies/{name}/disable` | Disable, cancelling in-flight requests; persists across restarts |
+| `POST /v1/broker/policies/{name}/enable` | Enable; persists across restarts |
 | `GET /v1/broker/status` | Per-VM, per-grant request counters; no content |
 | `GET /v1/operations/{id}` | Durable progress, result resource IDs or structured error |
 | `POST /v1/operations/{id}/cancel` | Request cancellation at a safe boundary; already committed work is reported |

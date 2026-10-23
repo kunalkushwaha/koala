@@ -64,6 +64,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [F08](F08.md) | Full systemd and Docker guest proof | [F02](F02.md), [F05](F05.md), [F06](F06.md) |
 | [F09](F09.md) | Signed helper sandbox feasibility | [F03](F03.md), [F06](F06.md), [F08](F08.md) |
 | [F10](F10.md) | Freeze versioned API and internal contracts | [F02](F02.md), [F06](F06.md), [F08](F08.md), [F09](F09.md) |
+| [F10A](F10A.md) | Issue #139 (found by L08D3): `openapi.json` lacked the broker endpoints that `docs/api.md` lists (B01A2b, B01A2c, B01B1), and the contract manifest was stale since C14, so F10 and B01A2A failed; the six broker paths and their schemas are in the contract (Complete 2026-10-23) | [F10](F10.md), [B01A2](B01A2.md), [B01B1](B01B1.md) |
 | [F11](F11.md) | Phase-1 gate and performance budget decision | [F03](F03.md), [F04](F04.md), [F05](F05.md), [F07](F07.md), [F08](F08.md), [F09](F09.md), [F10](F10.md) |
 
 ## 2 — Persistent core
@@ -223,6 +224,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S01A2](S01A2.md) | NetworkPolicyCompiler: VM spec to session activation | [S01A1](S01A1.md), [W07A](W07A.md) |
 | [S01B](S01B.md) | Explicit inbound port publication | [S01A](S01A.md), [C06](C06.md), [C09](C09.md) |
 | [S01B1](S01B1.md) | Publication contract and helper listeners | [S01A](S01A.md), [C06](C06.md), [C09](C09.md) |
+| [S01B1A](S01B1A.md) | Issue #133 (found by L08C3): S01B1's validator still required the UDP test that S01E split in two; it now requires both halves (Complete 2026-10-23) | [S01B1](S01B1.md), [S01E](S01E.md) |
 | [S01B2](S01B2.md) | Production network sessions and real-VM publication | [S01B1](S01B1.md), [C06](C06.md), [C09](C09.md) |
 | [S01B2A](S01B2A.md) | Production network sessions | [S01B1](S01B1.md), [C06](C06.md), [C09](C09.md) |
 | [S01B2B](S01B2B.md) | Production publication, inspect and the real-VM matrix | [S01B2A](S01B2A.md) |
@@ -251,6 +253,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S02B4](S02B4.md) | Concurrent floods, fault injection and host resource ceilings (Complete 2026-10-09) | [W08C](W08C.md), [S02B1](S02B1.md), [S01C2](S01C2.md), [C09C](C09C.md), [W09B](W09B.md) |
 | [S03](S03.md) | Secret-free host-broker integration example | [W09](W09.md), [S01](S01.md) |
 | [S03A](S03A.md) | Fixed-authority reference host broker | [S01](S01.md), [C02](C02.md) |
+| [S03A1](S03A1.md) | Issue #141 (found by L08D4): S03A's packaging check failed on every platform, because `package-release.sh` packages the production `koala-broker` since B01A2b; it now looks for the example and its fixture by name (Complete 2026-10-23) | [S03A](S03A.md), [B01A2](B01A2.md) |
 | [S03B](S03B.md) | Production secret-free agent communication proof | [S03A](S03A.md), [W09B](W09B.md), [S01C](S01C.md), [W06C](W06C.md) |
 | [S04](S04.md) | Crash, pressure and endurance qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md) |
 | [S04A](S04A.md) | Deterministic crash and pressure qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md), [C09](C09.md), [C08](C08.md) |
@@ -323,6 +326,7 @@ gates are unchanged.
 | [F06A](F06A.md) | Private issue #38 (found in L03B): F06's runner wrote network policy schema 1, which `koala-net` refuses since S01A1 (v2), so `test-f06.sh` could not pass; now schema 2: 31/31 checks, 29/29 probes on the Mac (Complete 2026-10-21) | [F06](F06.md), [S01A1](S01A1.md) |
 | [R01D](R01D.md) | Private issue #84 (found in L05C's review): `build-runtime.sh` ran the licence step before `provenance.json` existed, so a fresh build stopped there; now provenance first. A fresh build passes the licence step and the R01A validator (Complete 2026-10-22) | [R01A](R01A.md), [R01B](R01B.md) |
 | [W09B2A](W09B2A.md) | Issue #125 (found by L08B): W09B2's validator and `docs/journeys.md` still expected a `Degraded` VM after a manager restart; since C09F1 the network is rebuilt and the VM stays `Running` on its port | [W09B2](W09B2.md), [C09F1](C09F1.md) |
+| [S01B2A1](S01B2A1.md) | Issue #129 (found by L08C1): S01B2A's validator and `docs/api.md` still expected a manager restart to degrade the VM; since C09F1 the network is rebuilt, the VM stays `Running`, and only the helper loss is `vm.degraded` | [S01B2A](S01B2A.md), [C09F1](C09F1.md) |
 | [W13](W13.md) | Stopping a lean VM signals its workload first (SIGTERM, up to 10 s, then the stop), as `design.md` specifies; found by D07a (Complete 2026-10-14) | — |
 | [W10](W10.md) | Agent-ready VMs (M3): the D06 gaps. [W10A](W10A.md) named image users and HOME (Complete 2026-10-13); [W10D](W10D.md) the primary monitor no longer refuses stop/exec (Complete 2026-10-13); [W10C](W10C.md) memory-pressure admission reads the live level (Complete 2026-10-13); [W10B](W10B.md) failed starts say why (Complete 2026-10-13); [W10E](W10E.md) serial output of short runs captured (Complete 2026-10-13); the Hermes guide update done in [B01A3](B01A3.md); [C09F1](C09F1.md) a manager crash no longer takes a running VM's network down (Complete 2026-10-13); [C09F2](C09F2.md) S02B4's orphan not reproduced; regression added (Complete 2026-10-13). **M3 is complete** (target 2026-10-23); W10 Complete 2026-10-13. Follow-up: network refusals (`GRANT_REQUIRED`, `NETWORK_UNAVAILABLE`) should carry W10B's `result.reason` | [D06](D06.md) |
 

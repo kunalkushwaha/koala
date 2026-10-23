@@ -31,6 +31,184 @@
       }
     },
     "schemas": {
+      "BrokerCredential": {
+        "additionalProperties": false,
+        "properties": {
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          },
+          "policies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "exists"
+        ],
+        "type": "object"
+      },
+      "BrokerPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "loaded": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/BrokerPolicyTemplate"
+          }
+        },
+        "required": [
+          "name",
+          "disabled"
+        ],
+        "type": "object"
+      },
+      "BrokerPolicyList": {
+        "additionalProperties": false,
+        "properties": {
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/BrokerPolicy"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "policies"
+        ],
+        "type": "object"
+      },
+      "BrokerPolicyTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "groups"
+        ],
+        "type": "object"
+      },
+      "BrokerStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "runs": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "grants": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "active": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "policy": {
+                        "type": "string"
+                      },
+                      "refused": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "requests": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "policy",
+                      "active",
+                      "requests",
+                      "refused"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "run": {
+                  "type": "string"
+                },
+                "vm": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "vm",
+                "run",
+                "connections",
+                "grants"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "running",
+          "runs"
+        ],
+        "type": "object"
+      },
       "Error": {
         "$ref": "schemas/common.schema.json#/$defs/Error"
       },
@@ -234,6 +412,316 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
   "paths": {
+    "/v1/broker/credentials/{name}": {
+      "delete": {
+        "operationId": "delete_v1_broker_credentials_name",
+        "responses": {
+          "204": {
+            "description": "The broker's Keychain item was deleted"
+          },
+          "400": {
+            "description": "Invalid name or query"
+          },
+          "404": {
+            "description": "No such broker credential"
+          },
+          "500": {
+            "description": "BROKER_KEYCHAIN_ERROR: koala-broker could not use the Keychain item"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      },
+      "get": {
+        "operationId": "get_v1_broker_credentials_name",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerCredential"
+                }
+              }
+            },
+            "description": "`name` and `exists` only. Credential metadata; the value is never returned"
+          },
+          "400": {
+            "description": "Invalid name or query"
+          },
+          "404": {
+            "description": "No such broker credential"
+          },
+          "500": {
+            "description": "BROKER_KEYCHAIN_ERROR: koala-broker could not use the Keychain item"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "post_v1_broker_credentials_name",
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "maxLength": 4096,
+                "minLength": 8,
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerCredential"
+                }
+              }
+            },
+            "description": "Stored by koala-broker in its own Keychain item; `policies` names the policies that use it. Credential metadata; the value is never returned"
+          },
+          "400": {
+            "description": "Invalid name, query, headers or content type, or a value that is not 8-4096 printable ASCII characters"
+          },
+          "413": {
+            "description": "Value is empty or exceeds 4096 bytes"
+          },
+          "500": {
+            "description": "BROKER_KEYCHAIN_ERROR: koala-broker could not use the Keychain item"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      }
+    },
+    "/v1/broker/policies": {
+      "get": {
+        "operationId": "get_v1_broker_policies",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerPolicyList"
+                }
+              }
+            },
+            "description": "Every stored policy: `error` for a file the broker's parser refuses, `template` for a policy made from a template"
+          },
+          "400": {
+            "description": "Query parameters are not accepted"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      }
+    },
+    "/v1/broker/policies/{name}": {
+      "delete": {
+        "operationId": "delete_v1_broker_policies_name",
+        "responses": {
+          "204": {
+            "description": "Removed; VMs using it lose access at once"
+          },
+          "400": {
+            "description": "Invalid name or query"
+          },
+          "404": {
+            "description": "No such broker policy"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      },
+      "get": {
+        "operationId": "get_v1_broker_policies_name",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The stored policy document"
+          },
+          "400": {
+            "description": "Invalid name or query"
+          },
+          "404": {
+            "description": "No such broker policy, or its file is not a valid policy"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "put_v1_broker_policies_name",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "A broker policy document of at most 64 KiB whose `name` matches the path",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerPolicy"
+                }
+              }
+            },
+            "description": "Stored mode 0600 and pushed to a running broker; a replaced policy cancels its in-flight requests"
+          },
+          "400": {
+            "description": "INVALID_POLICY: the broker's parser refused the document or its name does not match the path; or an invalid name, query or content type"
+          },
+          "413": {
+            "description": "Document is empty or exceeds 64 KiB"
+          },
+          "500": {
+            "description": "POLICY_STORE_UNAVAILABLE: the policy could not be stored"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      }
+    },
+    "/v1/broker/policies/{name}/disable": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "post_v1_broker_policies_name_disable",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerPolicy"
+                }
+              }
+            },
+            "description": "Disabled, persisting across restarts; `cancelled` counts the in-flight requests it cancelled"
+          },
+          "400": {
+            "description": "Invalid name or query"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      }
+    },
+    "/v1/broker/policies/{name}/enable": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "post_v1_broker_policies_name_enable",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerPolicy"
+                }
+              }
+            },
+            "description": "Enabled, persisting across restarts"
+          },
+          "400": {
+            "description": "Invalid name or query"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      }
+    },
+    "/v1/broker/status": {
+      "get": {
+        "operationId": "get_v1_broker_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerStatus"
+                }
+              }
+            },
+            "description": "Per-VM, per-grant request counters; no request or response content. `running` is false and `runs` empty while the broker is stopped"
+          },
+          "400": {
+            "description": "Query parameters are not accepted"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      }
+    },
     "/v1/credential-uploads/{id}": {
       "get": {
         "operationId": "get_v1_credential_uploads_id",
@@ -1537,7 +2025,7 @@
       "url": "http://koala.local"
     }
   ],
-  "x-koala-document-revision": 2,
+  "x-koala-document-revision": 3,
   "x-koala-transport": {
     "kind": "unix-domain-socket",
     "tcpListener": false

@@ -9,7 +9,9 @@ from pathlib import Path
 
 REQUIRED_GO_TESTS = [
     "TestPublishedTCPReachesOnlyTheDeclaredGuestPortWithHalfClose",
-    "TestPublishedUDPMapsEachClientAndExpiresIdleMappings",
+    # S01B1A: S01E (e0b02dc) split the UDP test in two.
+    "TestPublishedUDPMapsEachClient",
+    "TestPublishedUDPExpiresIdleMappings",
     "TestInboundFlowsShareTheSessionQuota",
     "TestGuestCannotHijackOrExtendInboundFlows",
     "TestBindsAreAllOrNothing",

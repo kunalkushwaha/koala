@@ -83,13 +83,22 @@ def main():
     # Manager loss.
     require(len(pids("helpers-before-manager-kill.txt")) == 1, "the restarted grant VM has a helper")
     require(pids("helpers-after-manager-kill.txt") == [], "manager SIGKILL ends every helper (lifecycle EOF)")
-    require(state("inspect-grant-after-manager") == "Degraded", "recovery marks the VM Degraded")
+    # Since C09F1 a restarted manager rebuilds the run's network (S01B2A1):
+    # the VM stays Running and attached; only the helper loss degrades it.
+    after_manager = json.loads(text(cli / "inspect-grant-after-manager.out"))
+    require(after_manager["observedState"] == "Running" and after_manager["network"]["attached"] is True,
+            f"after the manager loss the network is rebuilt: {after_manager['observedState']}")
     require(exit_of("stop-grant-2") == "0", "it stops afterwards")
-    events = text(evidence / "events-with-helper.raw")
-    degraded = [json.loads(line[5:]) for line in events.splitlines()
-                if line.startswith("data:") and "vm.degraded" in line]
-    require(len(degraded) >= 2 and all(e.get("errorCode") == "NETWORK_HELPER_LOST" for e in degraded),
-            f"both losses are audited as vm.degraded NETWORK_HELPER_LOST: {degraded}")
+    events = [json.loads(line[5:]) for line in text(evidence / "events-with-helper.raw").splitlines()
+              if line.startswith("data:")]
+    degraded = [e for e in events if e.get("kind") == "vm.degraded"]
+    attached = {}
+    for e in events:
+        if e.get("kind") == "network.attached":
+            attached[e.get("runId")] = attached.get(e.get("runId"), 0) + 1
+    rebuilt = [run for run, n in attached.items() if n >= 2 and run not in {e.get("runId") for e in degraded}]
+    require(len(degraded) == 1 and degraded[0].get("errorCode") == "NETWORK_HELPER_LOST" and len(rebuilt) == 1,
+            f"the helper loss is audited as vm.degraded NETWORK_HELPER_LOST, the manager loss as a rebuild: {degraded} {attached}")
 
     # AC4: refusals before any worker.
     require(exit_of("start-bad") != "0" and "NETWORK_POLICY_INVALID" in text(cli / "start-bad.err") + text(cli / "start-bad.out"),

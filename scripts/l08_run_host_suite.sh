@@ -36,7 +36,7 @@ $(printf '%s\t%s\n' \
       'export BUNDLE="$ROOT/.build-asan/arm64-apple-macosx/debug/KoalaPackageTests.xctest/Contents/MacOS/KoalaPackageTests"' \
       'export BUNDLE="$ROOT/.build-asan/x86_64-unknown-linux-gnu/debug/KoalaPackageTests.xctest"' \
       'export ASAN_RUNTIME="$(ls "$TOOLCHAIN"/usr/lib/clang/*/lib/darwin/libclang_rt.asan_osx_dynamic.dylib | head -1)"' \
-      'export ASAN_RUNTIME="(linked into the test bundle, L08G)"' \
+      'export ASAN_RUNTIME="$(ls /usr/lib/swift/clang/lib/linux/libclang_rt.asan-x86_64.a)"  # L08G: linked into the bundle' \
       '"$HELPER" --test-bundle-path "$BUNDLE" --filter '"'"'KoalaFuzzTests.campaign'"'"' "$BUNDLE" --testing-library swift-testing' \
       '"$BUNDLE" --testing-library swift-testing --filter '"'"'KoalaFuzzTests.campaign'"'"'')"
     fi ;;

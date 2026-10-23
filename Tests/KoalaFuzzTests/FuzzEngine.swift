@@ -1,5 +1,13 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto  // L08G: swift-crypto on Linux, the same API
+#endif
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 /// SplitMix64: a small, seeded, reproducible generator.
@@ -78,6 +86,12 @@ struct Mutator {
 /// Resource oracles, read between inputs.
 enum Oracles {
     static func residentBytes() -> UInt64 {
+        #if !canImport(Darwin)
+        // L08G: Linux's resident set, /proc/self/statm's second field (pages).
+        guard let statm = try? String(contentsOfFile: "/proc/self/statm", encoding: .utf8),
+              let pages = statm.split(separator: " ").dropFirst().first.flatMap({ UInt64($0) }) else { return 0 }
+        return pages * UInt64(sysconf(Int32(_SC_PAGESIZE)))
+        #else
         var info = mach_task_basic_info()
         var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
         let status = withUnsafeMutablePointer(to: &info) {
@@ -86,6 +100,7 @@ enum Oracles {
             }
         }
         return status == KERN_SUCCESS ? info.resident_size : 0
+        #endif
     }
 
     static func openDescriptors() -> Int {
@@ -179,3 +194,9 @@ func stableDescription(_ value: Any, depth: Int = 0) -> String {
     default: return name + "(" + children.joined(separator: ", ") + ")"
     }
 }
+
+#if !canImport(ObjectiveC)
+/// L08G: Linux has no autorelease pools (no Objective-C runtime); the body
+/// runs as it is.
+func autoreleasepool<Result>(invoking body: () throws -> Result) rethrows -> Result { try body() }
+#endif

@@ -1,4 +1,5 @@
 import Foundation
+import KoalaCore
 import KoalaSecretFiles
 
 /// L06D1, L06D2: named secrets on Linux, in namespace `guest-secret.v1` of
@@ -64,7 +65,9 @@ public struct ItemNamedSecretStore: NamedSecretStoring {
     }
 
     private static func decode(_ data: Data, name: String) throws -> NamedSecretMetadata {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        // L08G: bounded (the item's metadata could be written by another
+        // process of this user; a deep nesting must not exhaust the stack).
+        guard let object = try? BoundedJSON.object(data) as? [String: Any],
               Set(object.keys) == ["schemaVersion", "version", "updatedAt", "byteCount"],
               object["schemaVersion"] as? Int == 1,
               let version = object["version"] as? String, validVersion(version),

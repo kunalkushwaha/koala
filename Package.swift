@@ -254,7 +254,7 @@ let package = Package(
         ),
         .target(
             name: "KoalaSecrets",
-            dependencies: ["KoalaAPI", "KoalaSecretFiles"],
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaSecretFiles"],
             linkerSettings: [.linkedFramework("Security")]
         ),
         .target(
@@ -706,7 +706,10 @@ let package = Package(
             name: "KoalaFuzzTests",
             dependencies: ["KoalaAPI", "KoalaConfiguration", "KoalaCore", "KoalaExecution", "KoalaImage",
                            "KoalaInstall", "KoalaLogs", "KoalaManager", "KoalaNetwork", "KoalaRelease",
-                           "KoalaRuntimeBundle", "KoalaTransferHost", "KoalaWorker"]
+                           "KoalaRuntimeBundle", "KoalaTransferHost", "KoalaWorker",
+                           // L08G: CryptoKit's API on Linux.
+                           .product(name: "Crypto", package: "swift-crypto",
+                                    condition: .when(platforms: [.linux]))]
         ),
         .testTarget(
             name: "KoalaResourcesTests",
@@ -764,6 +767,7 @@ let linuxPortedTargets: Set<String> = [
     "KoalaBrokerExample", "koala-broker-example", "KoalaBrokerFixture", "koala-broker-fixture",
     "KoalaBrokerHostTest", "koala-broker-host-test",  // L08D6
     "KoalaExtractorHostTest", "koala-extractor-host-test",  // L08E3
+    "KoalaFuzzTests",  // L08G: S02A's trust-boundary fuzzing on Linux
     "KoalaCore", "KoalaCoreTests",
     "KoalaAPI", "KoalaAPITests",
     "KoalaLogs", "KoalaLogsTests",

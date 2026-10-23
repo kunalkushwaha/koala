@@ -12,9 +12,15 @@
 // The upstream is deliberately hostile: a guest-chosen prompt prefix selects a
 // fixture that redirects, floods, stalls, garbles or reflects the credential.
 
+#if canImport(Darwin)
 import Darwin
-import Foundation
 import Security
+let streamSocket = SOCK_STREAM
+#else
+import Glibc  // L08D4: on Linux the keychain is a private file (below)
+let streamSocket = Int32(SOCK_STREAM.rawValue)
+#endif
+import Foundation
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("koala-broker-fixture: \(message)\n".utf8))
@@ -24,6 +30,7 @@ func fail(_ message: String) -> Never {
 func now() -> Double { Date().timeIntervalSince1970 }
 
 // MARK: - Keychain
+#if canImport(Security)
 
 func keychainCreate(path: String, service: String, account: String, canaryFile: String, broker: String) {
     var passwordBytes = [UInt8](repeating: 0, count: 24)
@@ -100,6 +107,89 @@ func keychainDelete(path: String) {
     guard !FileManager.default.fileExists(atPath: path) else { fail("keychain file still present") }
     print("keychain deleted")
 }
+#else
+// L08D4: the Linux file keychain koala-broker-example reads: a private JSON
+// file, {"version":1,"items":[{"service","account","secret"}]} (the secret
+// base64), mode 0600, replaced whole on each change. The canary is made as
+// on the Mac; BROKER_BINARY is not used (a file has no per-application access
+// list, so any process of the user could read it).
+
+func keychainItems(_ path: String) -> [[String: Any]] {
+    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { fail("open \(errno)") }
+    defer { close(fd) }
+    var status = stat()
+    guard fstat(fd, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG, status.st_mode & 0o077 == 0 else {
+        fail("keychain is not a private file")
+    }
+    guard let data = try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd(),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let items = root["items"] as? [[String: Any]] else { fail("keychain is not readable") }
+    return items
+}
+
+/// Writes the whole keychain beside `path` and renames it into place.
+func keychainWrite(_ path: String, _ items: [[String: Any]], create: Bool) {
+    let temporary = path + ".new-\(getpid())"
+    let fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { fail("write \(errno)") }
+    let data = (try? JSONSerialization.data(withJSONObject: ["version": 1, "items": items], options: [.sortedKeys])) ?? Data()
+    let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+    guard written == data.count, fsync(fd) == 0 else { close(fd); unlink(temporary); fail("write") }
+    close(fd)
+    if create {
+        // link(2) refuses an existing path, atomically.
+        let linked = link(temporary, path) == 0 ? 0 : errno
+        unlink(temporary)
+        guard linked == 0 else { fail("create keychain \(linked)") }
+        return
+    }
+    guard rename(temporary, path) == 0 else { unlink(temporary); fail("rename \(errno)") }
+}
+
+func makeCanary(prefix: String, canaryFile: String) -> [UInt8] {
+    let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".utf8)
+    var generator = SystemRandomNumberGenerator()  // getrandom(2)
+    let random = (0..<38).map { _ in UInt8.random(in: 0...255, using: &generator) }
+    let canary = Array(prefix.utf8) + Array("kc".utf8) + random.map { alphabet[Int($0) % alphabet.count] }
+    let fd = open(canaryFile, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { fail("canary file \(errno)") }
+    _ = canary.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+    close(fd)
+    return canary
+}
+
+func keychainCreate(path: String, service: String, account: String, canaryFile: String, broker: String) {
+    let canary = makeCanary(prefix: "", canaryFile: canaryFile)
+    keychainWrite(path, [["service": service, "account": account, "secret": Data(canary).base64EncodedString()]],
+                  create: true)
+    print("keychain created")
+}
+
+func keychainAdd(path: String, service: String, account: String, canaryFile: String, broker: String, prefix: String) {
+    var items = keychainItems(path)
+    guard !items.contains(where: { $0["service"] as? String == service && $0["account"] as? String == account }) else {
+        fail("add item: duplicate")
+    }
+    let canary = makeCanary(prefix: prefix, canaryFile: canaryFile)
+    items.append(["service": service, "account": account, "secret": Data(canary).base64EncodedString()])
+    keychainWrite(path, items, create: false)
+    print("item added")
+}
+
+func itemDelete(path: String, service: String, account: String) {
+    let matches: ([String: Any]) -> Bool = { $0["service"] as? String == service && $0["account"] as? String == account }
+    keychainWrite(path, keychainItems(path).filter { !matches($0) }, create: false)
+    guard !keychainItems(path).contains(where: matches) else { fail("item still present") }
+    print("item deleted")
+}
+
+func keychainDelete(path: String) {
+    guard unlink(path) == 0 || errno == ENOENT else { fail("delete \(errno)") }
+    guard !FileManager.default.fileExists(atPath: path) else { fail("keychain file still present") }
+    print("keychain deleted")
+}
+#endif
 
 // MARK: - Hostile upstream
 
@@ -143,7 +233,7 @@ final class Upstream: @unchecked Sendable {
     func serve(socketPath: String) {
         guard socketPath.utf8.count < 104 else { fail("socket path too long") }
         unlink(socketPath)
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = socket(AF_UNIX, streamSocket, 0)
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { buffer in
@@ -155,12 +245,18 @@ final class Upstream: @unchecked Sendable {
         guard bound == 0, listen(fd, 64) == 0 else { fail("listen \(errno)") }
         chmod(socketPath, 0o600)
         print("upstream ready")
+        #if canImport(Darwin)
         fflush(stdout)
+        #else
+        fflush(nil)  // every output stream (Glibc's stdout is a shared global)
+        #endif
         while true {
             let client = accept(fd, nil, nil)
             guard client >= 0 else { continue }
             var one: Int32 = 1
+            #if canImport(Darwin)
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #endif  // Linux: SIGPIPE is ignored for the whole process
             let thread = Thread { [self] in
                 handle(client)
                 close(client)

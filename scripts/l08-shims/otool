@@ -1,0 +1,7 @@
+#!/bin/bash
+# L08D4: `otool -L BINARY` as ldd: the binary's name and a colon, then one
+# indented line per shared library it loads (macOS's frameworks are Linux's
+# shared objects).
+[ "${1:-}" = -L ] && [ $# -eq 2 ] || { echo "otool shim: only -L BINARY" >&2; exit 64; }
+echo "$2:"
+ldd "$2" | sed 's/^[[:space:]]*/\t/'

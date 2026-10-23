@@ -11,9 +11,13 @@
 // protocol. It is not a general broker, and it does not make arbitrary agents
 // or upstreams safe.
 
+#if canImport(Darwin)
 import Darwin
-import Foundation
 import Security
+#else
+import Glibc  // L08D4: on Linux the credential is a private file (keychainItem below)
+#endif
+import Foundation
 
 // MARK: - Fixed limits
 
@@ -62,8 +66,15 @@ struct Config: Equatable {
 struct ConfigError: Error, CustomStringConvertible { let description: String }
 
 func isInteger(_ value: Any?) -> Int? {
+    #if canImport(Darwin)
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
           CFNumberIsFloatType(number) == false else { return nil }
+    #else
+    // L08D4: Linux's JSONSerialization gives booleans objCType "c" and every
+    // JSON number with a fraction or exponent "d"; integers are "i" or "q".
+    guard let number = value as? NSNumber,
+          !["c", "d", "f"].contains(String(cString: number.objCType)) else { return nil }
+    #endif
     return number.intValue
 }
 
@@ -149,6 +160,7 @@ final class Credential: @unchecked Sendable {
     var raw: [UInt8] { forms[0] }
 
     init(_ reference: CredentialRef) throws {
+        #if canImport(Security)
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword, kSecAttrService: reference.service,
             kSecAttrAccount: reference.account, kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne,
@@ -164,6 +176,12 @@ final class Credential: @unchecked Sendable {
         guard status == errSecSuccess, let data = item as? Data else {
             throw ConfigError(description: "credential: keychain lookup failed (\(status))")
         }
+        #else
+        guard let path = reference.keychain else {
+            throw ConfigError(description: "credential: on Linux the keychain is a file; credential.keychain is required")
+        }
+        let data = try keychainItem(path: path, service: reference.service, account: reference.account)
+        #endif
         var bytes = [UInt8](data)
         // It goes into an HTTP header: printable ASCII only, so it cannot
         // inject header lines.
@@ -183,7 +201,11 @@ final class Credential: @unchecked Sendable {
 
     static func wipe(_ bytes: inout [UInt8]) {
         bytes.withUnsafeMutableBytes { buffer in
+            #if canImport(Darwin)
             if let base = buffer.baseAddress { _ = memset_s(base, buffer.count, 0, buffer.count) }
+            #else
+            if let base = buffer.baseAddress { explicit_bzero(base, buffer.count) }
+            #endif
         }
     }
 
@@ -223,14 +245,59 @@ final class Audit: @unchecked Sendable {
     }
 }
 
+#if !canImport(Security)
+/// L08D4: the Linux form of the file keychain koala-broker-fixture makes: a
+/// private JSON file, `{"version":1,"items":[{"service","account","secret"}]}`
+/// (the secret base64), that only its owner may read (mode 0600, no
+/// symbolic link). It holds what the Mac's file keychain holds; it has no
+/// per-application access list, so any process of the user could read it.
+func keychainItem(path: String, service: String, account: String) throws -> Data {
+    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw ConfigError(description: "credential: keychain \(errno)") }
+    defer { close(fd) }
+    var status = stat()
+    guard fstat(fd, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG, status.st_uid == geteuid(),
+          status.st_mode & 0o077 == 0, status.st_size <= 1 << 20 else {
+        throw ConfigError(description: "credential: keychain is not a private file")
+    }
+    var contents = [UInt8](repeating: 0, count: Int(status.st_size))
+    var filled = 0
+    while filled < contents.count {
+        let count = contents.withUnsafeMutableBytes { read(fd, $0.baseAddress! + filled, $0.count - filled) }
+        guard count > 0 else { break }
+        filled += count
+    }
+    guard filled == contents.count,
+          let root = try? JSONSerialization.jsonObject(with: Data(contents)) as? [String: Any],
+          root["version"] as? Int == 1, let items = root["items"] as? [[String: Any]] else {
+        throw ConfigError(description: "credential: keychain is not readable")
+    }
+    guard let item = items.first(where: { $0["service"] as? String == service && $0["account"] as? String == account }),
+          let encoded = item["secret"] as? String, let secret = Data(base64Encoded: encoded) else {
+        throw ConfigError(description: "credential: keychain lookup failed (not found)")
+    }
+    return secret
+}
+#endif
+
+#if canImport(Darwin)
+let systemListen = Darwin.listen
+let streamSocket = SOCK_STREAM
+#else
+let systemListen = Glibc.listen
+let streamSocket = Int32(SOCK_STREAM.rawValue)
+#endif
+
 // MARK: - Sockets
 
 func setTimeouts(_ fd: Int32, seconds: Double) {
-    var value = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - Double(Int(seconds))) * 1_000_000))
+    var value = timeval(tv_sec: Int(seconds), tv_usec: numericCast(Int((seconds - Double(Int(seconds))) * 1_000_000)))
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
+    #if canImport(Darwin)
     var one: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    #endif  // Linux: SIGPIPE is ignored for the whole process (Main)
 }
 
 /// Waits for input until `deadline`; false on timeout.
@@ -310,7 +377,7 @@ func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
 }
 
 func listen(port: Int) throws -> Int32 {
-    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    let fd = socket(AF_INET, streamSocket, 0)
     guard fd >= 0 else { throw ConfigError(description: "socket: \(errno)") }
     _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
     var one: Int32 = 1
@@ -322,7 +389,7 @@ func listen(port: Int) throws -> Int32 {
     let bound = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
     }
-    guard bound == 0, Darwin.listen(fd, 16) == 0 else {
+    guard bound == 0, systemListen(fd, 16) == 0 else {
         let code = errno; close(fd)
         throw ConfigError(description: "listen 127.0.0.1:\(port): \(code)")
     }
@@ -330,7 +397,7 @@ func listen(port: Int) throws -> Int32 {
 }
 
 func connectUnix(_ path: String) -> Int32? {
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    let fd = socket(AF_UNIX, streamSocket, 0)
     guard fd >= 0 else { return nil }
     _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
     var address = sockaddr_un()
@@ -607,7 +674,7 @@ final class Endpoint: @unchecked Sendable {
     func revoke(reason: String) {
         let cancelled = lock.withLock { () -> Int in
             revoked = true
-            for socket in upstreamSockets { shutdown(socket, SHUT_RDWR) }
+            for socket in upstreamSockets { shutdown(socket, Int32(SHUT_RDWR)) }
             return upstreamSockets.count
         }
         let started = now()
@@ -705,10 +772,15 @@ guard arguments.count == 2, arguments[1].hasPrefix("/") else {
 signal(SIGPIPE, SIG_IGN)
 // Up to 64 endpoints x (12 connections + 4 upstream sockets) plus listeners;
 // the default soft limit of 256 is too low for that.
+#if canImport(Darwin)
+let openFiles = RLIMIT_NOFILE
+#else
+let openFiles = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)  // an enum in Glibc
+#endif
 var files = rlimit()
-if getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < 4096 {
+if getrlimit(openFiles, &files) == 0 && files.rlim_cur < 4096 {
     files.rlim_cur = min(4096, files.rlim_max)
-    setrlimit(RLIMIT_NOFILE, &files)
+    setrlimit(openFiles, &files)
 }
 signal(SIGHUP, SIG_IGN)
 signal(SIGTERM, SIG_IGN)

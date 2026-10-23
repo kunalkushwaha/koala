@@ -172,12 +172,18 @@ if [ -n "$FAULT_BUILD" ]; then
   docker run --rm -v "$ROOT":/src -v koala-linux-build:/build "$IMAGE" bash -c '
     apt-get update -qq && apt-get install -y -qq libsqlite3-dev libarchive-dev libbz2-dev liblzma-dev libssl-dev zlib1g-dev >/dev/null
     cd /src && export TMPDIR=/build/tmp && git config --global --add safe.directory "*"
-    for product in koala-manager koala-image-extractor koala-extractor-host-test; do
+    for product in koala-manager koala-image-extractor koala-extractor-host-test koala-broker; do
       swift build --build-path /build/fault -Xswiftc -DKOALA_FAULT_POINTS --product $product || exit 1
-    done' >"$OUT/fault-build.log" 2>&1 \
+    done
+    # (L08E4) koala-net with its points (-tags koalafaults), with the pinned
+    # Go toolchain check-linux fetched, built as check-linux builds it.
+    cd /src/NetworkHelper && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOCACHE=/build/go-cache GOMODCACHE=/build/go-mod \
+      GOTOOLCHAIN=local /build/go-1.26.2/go/bin/go build -tags koalafaults -trimpath -buildvcs=false \
+      -o /build/fault/koala-net ./cmd/koala-net' >"$OUT/fault-build.log" 2>&1 \
     || { echo "FAIL the fault build (see $OUT/fault-build.log)"; exit 1; }
   MANAGER_BUILD=/build/fault/debug/koala-manager
-  export LSH_EXTRACTOR=/build/fault/debug/koala-image-extractor
+  export LSH_EXTRACTOR=/build/fault/debug/koala-image-extractor LSH_BROKER=/build/fault/debug/koala-broker \
+    LSH_NET=/build/fault/koala-net
 fi
 lsh_start
 lsh_setup $MANAGER_BUILD

@@ -40,6 +40,25 @@ if [ "$FIXTURE_REGISTRY" = fixture ]; then export KOALA_S04A_REGISTRY="$REGISTRY
 mkdir -p -m 700 "$HOME/.config/systemd/user/koala-manager.service.d"
 printf '[Service]\nEnvironment=KOALA_FAULT_FILE=%s\n' "$RUN/fault.json" \
   >"$HOME/.config/systemd/user/koala-manager.service.d/fault.conf"
+# L08E4: the fault builds of koala-net and koala-broker are the payload's
+# (the runner's fault build); counted as the setup counted them.
+strings "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["networkHelper"])' "$RUN/manager.json")" \
+  | grep -c KOALA_FAULT_POINT >"$EVIDENCE/net-has-fault-points.txt" || true
+# S04A2B3b: for a manifest with broker cases, B01A1's TLS upstream and the one
+# policy, made by the setup's own lines (read from S04A1's script), before the
+# manager restarts (on the Mac they existed before it started).
+if python3 -c 'import json,sys;sys.exit(0 if any(c.get("scenario")=="broker" for c in json.load(open(sys.argv[1]))["cases"]) else 1)' "$MANIFEST"; then
+  strings "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["brokerHelper"])' "$RUN/manager.json")" \
+    | grep -c KOALA_FAULT_POINT >"$EVIDENCE/broker-has-fault-points.txt" || true
+  awk '/^  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "\$RUN\/up-key.pem"/ {on=1} on {print}
+       on && /^  for _ in \$\(seq 50\); do \[\[ -s "\$RUN\/upstream.port" \]\]/ {exit}' "$SCRIPT_DIR/test-s04a1.sh" >"$RUN/upstream-lines.sh"
+  awk '/^  mkdir -p -m 700 "\$STATE_ROOT\/broker\/policies"$/ {on=1} on {print}
+       on && /^  cp "\$STATE_ROOT\/broker\/policies\/s04a-none.json"/ {exit}' "$SCRIPT_DIR/test-s04a1.sh" >"$RUN/policy-lines.sh"
+  [ "$(wc -l <"$RUN/upstream-lines.sh")" -ge 4 ] && [ "$(wc -l <"$RUN/policy-lines.sh")" -ge 10 ] \
+    || { echo "S04 prelude: the setup's broker lines were not found in test-s04a1.sh" >&2; exit 1; }
+  . "$RUN/upstream-lines.sh"
+  . "$RUN/policy-lines.sh"
+fi
 systemctl --user daemon-reload
 systemctl --user restart koala-manager.service
 for _ in $(seq 100); do "$KOALA" --socket "$SOCK" list >/dev/null 2>&1 && break; sleep 0.2; done

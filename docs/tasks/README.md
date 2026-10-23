@@ -253,6 +253,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [S02B4](S02B4.md) | Concurrent floods, fault injection and host resource ceilings (Complete 2026-10-09) | [W08C](W08C.md), [S02B1](S02B1.md), [S01C2](S01C2.md), [C09C](C09C.md), [W09B](W09B.md) |
 | [S03](S03.md) | Secret-free host-broker integration example | [W09](W09.md), [S01](S01.md) |
 | [S03A](S03A.md) | Fixed-authority reference host broker | [S01](S01.md), [C02](C02.md) |
+| [S03A1](S03A1.md) | Issue #141 (found by L08D4): S03A's packaging check failed on every platform, because `package-release.sh` packages the production `koala-broker` since B01A2b; it now looks for the example and its fixture by name (Complete 2026-10-23) | [S03A](S03A.md), [B01A2](B01A2.md) |
 | [S03B](S03B.md) | Production secret-free agent communication proof | [S03A](S03A.md), [W09B](W09B.md), [S01C](S01C.md), [W06C](W06C.md) |
 | [S04](S04.md) | Crash, pressure and endurance qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md) |
 | [S04A](S04A.md) | Deterministic crash and pressure qualification | [W03](W03.md), [W08](W08.md), [S01](S01.md), [C10](C10.md), [C09](C09.md), [C08](C08.md) |

@@ -188,8 +188,13 @@ check("Koala" not in linkage.split("\n", 1)[1] and "Security.framework" in linka
       "AC3 broker links no Koala library (no manager access by construction)")
 check(open(os.path.join(E, "keychain-during.txt")).read() == open(os.path.join(E, "keychain-before.txt")).read(),
       "AC3 the test keychain never joined the search list")
-check("broker" not in open(os.path.join(E, "package-release-broker.txt")).read(),
-      "AC3 the release packaging does not include the example")
+# S03A1: package-release.sh packages the production koala-broker since B01A2b,
+# so "broker" alone always matches. The example and its fixture, in any
+# spelling, must be absent; the production broker's lines show the grep ran.
+packaging = open(os.path.join(E, "package-release-broker.txt")).read().lower()
+check("koala-broker" in packaging and not any(
+          name in packaging for name in ("broker-example", "brokerexample", "broker-fixture", "brokerfixture")),
+      "AC3 the release packaging does not include the example", packaging)
 
 # --- AC4: revocation and metadata-only audit --------------------------------
 inflight = r["revoke_inflight"]

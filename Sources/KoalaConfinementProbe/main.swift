@@ -7,7 +7,7 @@
 // `connect-unix-each PATH...` connects to each in turn, one process (L08C4).
 // `wait-term` waits for SIGTERM and exits 9 (L07E3).
 // `signal-source` handles SIGINT through installSignalSource and exits 130 (L08A).
-// `core-state`, `core-dumps-off none|registers` (L09D).
+// `core-state`, `core-dumps-off none|registers` (L09D); `signal-mask` (L09G).
 import KoalaSystem
 #if os(Linux)
 import Dispatch
@@ -58,6 +58,15 @@ func coreState() -> String {
     return "dumpable=\(CoreDumps.dumpable ? 1 : 0) filter=\(filter) core=\(limit.rlim_cur)"
 }
 if arguments.count == 2, arguments[1] == "core-state" { print(coreState()); exit(0) }
+// L09G: `signal-mask` prints this process's blocked and ignored signals
+// (/proc/self/status SigBlk and SigIgn, hexadecimal).
+if arguments.count == 2, arguments[1] == "signal-mask" {
+    let status = (try? String(contentsOfFile: "/proc/self/status", encoding: .utf8)) ?? ""
+    for line in status.split(separator: "\n") where line.hasPrefix("SigBlk:") || line.hasPrefix("SigIgn:") {
+        print(line.replacingOccurrences(of: "\t", with: " "))
+    }
+    exit(0)
+}
 if arguments.count == 3, arguments[1] == "core-dumps-off", ["none", "registers"].contains(arguments[2]) {
     do { try CoreDumps.off(arguments[2] == "none" ? .none : .registersOnly) } catch { print("\(error)"); exit(70) }
     print(coreState())

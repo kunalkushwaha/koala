@@ -163,6 +163,27 @@ static int close_all_except(const int *keep, int count) {
     return (int)syscall(SYS_close_range, low, ~0U, 0);
 }
 
+// L09G: a started program begins as one started from a shell does: no signal
+// blocked, and every caught signal back to its default action (ignored ones
+// stay ignored, as exec keeps them; SIGPIPE is). A spawn from a Swift thread
+// otherwise passes on that thread's mask, which blocks almost every signal
+// (SIGTERM, SIGINT and SIGHUP among them). The handlers go first, so a signal
+// that arrives before exec never runs the parent's handler in the child.
+// Async-signal-safe: for a forked child, or just before an in-place exec.
+static void reset_signals_for_exec(void) {
+    struct sigaction initial;
+    memset(&initial, 0, sizeof initial);
+    initial.sa_handler = SIG_DFL;
+    for (int number = 1; number < NSIG; number++) {
+        struct sigaction current;
+        if (number == SIGKILL || number == SIGSTOP || sigaction(number, NULL, &current) != 0) continue;
+        if (current.sa_handler != SIG_DFL && current.sa_handler != SIG_IGN) sigaction(number, &initial, NULL);
+    }
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+}
+
 // L04B1: a confinement prepared in the parent and applied in the child.
 struct prepared_confinement {
     int ruleset;                       // Landlock ruleset (O_CLOEXEC), kept across close_range
@@ -276,6 +297,7 @@ static int spawn_mapped(const char *path, char *const argv[], char *const envp[]
             }
         }
         if (failure == 0) {
+            reset_signals_for_exec();
             execve(path, argv, envp);
             failure = errno;
         }
@@ -581,9 +603,10 @@ static void supervise_connects(pid_t child, int listener) {
     sigaction(SIGTERM, &forward, NULL);
     sigaction(SIGINT, &forward, NULL);
     sigaction(SIGHUP, &forward, NULL);
-    // L07E3: a launcher started from a Swift thread inherits a mask that
-    // blocks almost every signal; these must reach the handler. The program
-    // keeps the mask it was started with (unblocked only here, after fork).
+    // L07E3: a launcher started from a Swift thread inherited a mask that
+    // blocks almost every signal; these must reach the handler. (Since L09G a
+    // spawned launcher starts with none blocked, and so does its program;
+    // this stays for one started otherwise.)
     sigset_t forwarded;
     sigemptyset(&forwarded);
     sigaddset(&forwarded, SIGTERM);
@@ -905,8 +928,13 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
     }
     if (unix_dir_count == 0) {
         if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &program) != 0) return errno;
+        sigset_t none, previous;  // L09G (exec resets the handlers itself)
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, &previous);
         execve(path, argv, envp);
-        return errno;
+        int failure = errno;
+        sigprocmask(SIG_SETMASK, &previous, NULL);
+        return failure;
     }
     supervised_dirs = unix_dirs;
     supervised_dir_count = unix_dir_count;
@@ -937,6 +965,7 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
     if (listener < 0 || send_descriptor(pair[1], listener) != 0) _exit(70);
     close(listener);
     close(pair[1]);
+    reset_signals_for_exec();  // L09G
     execve(path, argv, envp);
     _exit(127);
 }

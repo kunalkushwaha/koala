@@ -13,10 +13,10 @@
 #      core handler is the host's; the evidence user is in `adm`):
 #      cloud-hypervisor and the worker, sent SIGXCPU, leave a core without
 #      memory (each well under its resident memory); the broker and the
-#      manager, sent SIGXCPU (the broker SIGSYS: SIGXCPU is blocked in it),
-#      leave none. (Each signal's default action dumps core, none is handled,
-#      and each is checked not blocked first. Swift's backtracer and Rust's
+#      manager, sent SIGXCPU, leave none. (Its default action dumps core, no
+#      Koala program handles it, and it is checked not blocked first. Swift's backtracer and Rust's
 #      handler catch a SIGSEGV another process sends, print, and carry on.)
+#   3. (L09G) Every one of those processes starts with no signal blocked.
 # Prints one PASS or FAIL line per check and a RESULT line.
 #   test-l09d.sh
 set -uo pipefail
@@ -83,8 +83,12 @@ for pid in sorted(int(p) for p in os.listdir("/proc") if p.isdigit()):
     except OSError as e: flt = e.strerror
     limits = open(f"/proc/{pid}/limits").read()
     core = re.search(r"Max core file size\s+(\S+)\s+(\S+)", limits)
-    rss = re.search(r"VmRSS:\s+(\d+)", open(f"/proc/{pid}/status").read())
-    print(r, pid, f"exe={readable}", f"filter={flt}", f"core={core.group(1)}/{core.group(2)}", f"rss_kb={rss.group(1) if rss else 0}")
+    status = open(f"/proc/{pid}/status").read()
+    rss = re.search(r"VmRSS:\s+(\d+)", status)
+    blocked = re.search(r"SigBlk:\s+(\S+)", status)
+    mask = blocked.group(1) if blocked else "unknown"
+    print(r, pid, f"exe={readable}", f"filter={flt}", f"core={core.group(1)}/{core.group(2)}",
+          f"rss_kb={rss.group(1) if rss else 0}", f"blocked={mask}")
 PY
   kill %1 2>/dev/null
   # Crashes (SIGXCPU): cloud-hypervisor and the worker (dumpable, no memory), then the
@@ -106,9 +110,7 @@ PY
     done
     kill -KILL $pid; echo "$1 $pid hung"
   }
-  # The broker gets SIGSYS: it starts with SIGXCPU blocked (a mask inherited
-  # from the manager; recorded in L09D). Neither has a handler anywhere here.
-  { crash cloud-hypervisor XCPU; sleep 5; crash worker XCPU; crash broker SYS; crash manager XCPU; } >crashes.txt
+  { crash cloud-hypervisor XCPU; sleep 5; crash worker XCPU; crash broker XCPU; crash manager XCPU; } >crashes.txt
   sleep 5
 ' >"$OUT/user.log" 2>&1
 docker exec "$NAME" bash -c 'cd /home/koala-test && tar -cf - *.out *.exit *.txt extractor.err 2>/dev/null' | tar -xf - -C "$OUT" 2>/dev/null
@@ -145,6 +147,13 @@ for role, dumpable in (("manager", False), ("broker", False), ("koala-net-sessio
     want = "yes" if dumpable else "refused"
     check(all(r["exe"] == want for r in found),
           f"{role} is {'dumpable (its supervisor needs ptrace access)' if dumpable else 'not dumpable'}", str(found))
+    # L09G: every process starts with no signal blocked (before, one spawned
+    # by the manager inherited its thread's mask: SIGTERM, SIGINT, SIGXCPU...).
+    # cloud-hypervisor blocks SIGINT, SIGTERM and SIGWINCH itself once it runs
+    # (its signal thread takes them): that mask, not the spawning thread's.
+    own = "0000000008004002" if role == "cloud-hypervisor" else "0000000000000000"
+    check(all(r["blocked"] == own for r in found),
+          f"{role} has no signal blocked" + (" but the three it blocks itself" if role == "cloud-hypervisor" else ""), str(found))
     if role == "extractor":
         continue  # started from the user's shell here; in production it inherits the manager's
     check(all(r["filter"] == "00000000" and r["core"] == "0/0" for r in found),
@@ -171,7 +180,7 @@ for role, name in (("cloud-hypervisor", "cloud-hypervisor"), ("worker", "koala-m
 for role, name in (("broker", "koala-broker"), ("manager", "koala-manager")):
     ended = crashes.get(role, ["", "missing"])[-1] == "ended"
     matches = [r for r in record_for(name) if (role == "manager") == ("--config" in r.get("COREDUMP_CMDLINE", ""))]
-    check(ended, f"{role}, crashed ({'SIGSYS' if role == 'broker' else 'SIGXCPU'}), ended on its own", str(crashes.get(role)))
+    check(ended, f"{role}, crashed (SIGXCPU), ended on its own", str(crashes.get(role)))
     check(not matches, f"{role} left no core record", str([m.get("COREDUMP_CMDLINE") for m in matches]))
 check(read("coredumps.err") == "", "the host's core records were readable", read("coredumps.err"))
 print(f"RESULT {passed} passed, {failed} failed")

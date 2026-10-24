@@ -197,12 +197,29 @@ public enum HostReadiness {
                               "unavailable (\(reason)); the koala package's AppArmor profile allows them")
     }
 
-    /// The probe runs the payload's own koala-confine, which Koala's AppArmor
-    /// profile names; koala itself does not need user namespaces.
-    static func probeNamespaces() -> String? {
-        guard let prefix = InstallPayload.prefix(ofExecutable: "/proc/self/exe") else { return "no koala-confine beside koala" }
-        let confine = prefix.appendingPathComponent("libexec/koala/koala-confine")
-        guard FileManager.default.isExecutableFile(atPath: confine.path) else { return "no koala-confine beside koala" }
+    /// The probe runs a koala-confine that Koala's AppArmor profile names
+    /// (koala itself does not need user namespaces): the installed copies
+    /// first, under the data directory's `versions/`, which the manager
+    /// runs from (an archive's own copy is not under a profiled path), then
+    /// the payload's (the package's is). Available if any one says so.
+    static func probeNamespaces(dataDirectory: String = HostReadiness.defaultDataDirectory()) -> String? {
+        var candidates: [URL] = []
+        let versions = URL(fileURLWithPath: dataDirectory).appendingPathComponent("versions")
+        for name in ((try? FileManager.default.contentsOfDirectory(atPath: versions.path)) ?? []).sorted() {
+            candidates.append(versions.appendingPathComponent(name).appendingPathComponent("koala-confine"))
+        }
+        if let prefix = InstallPayload.prefix(ofExecutable: "/proc/self/exe") {
+            candidates.append(prefix.appendingPathComponent("libexec/koala/koala-confine"))
+        }
+        var reason = "no koala-confine beside koala"
+        for confine in candidates where FileManager.default.isExecutableFile(atPath: confine.path) {
+            guard let refused = probeNamespaces(confine: confine) else { return nil }
+            reason = refused
+        }
+        return reason
+    }
+
+    static func probeNamespaces(confine: URL) -> String? {
         let process = Process()
         process.executableURL = confine
         process.arguments = ["--probe-namespaces"]

@@ -90,8 +90,19 @@ check(ok(listing) and re.search(r"\bbox\b.*\brunning\b", listing, re.I), "koala 
 supervisor = [l for l in step("procs supervisor").splitlines() if "koala-confine" in l]
 worker = [l for l in step("procs worker").splitlines() if "koala-manager" in l]
 hypervisor = [l for l in step("procs hypervisor").splitlines() if "cloud-hypervisor" in l]
-check(len(supervisor) == 1 and len(worker) == 1 and "nnp=1" in worker[0],
-      "koala-confine supervises one confined worker", step("procs supervisor") + step("procs worker"))
+# (L09F2) With namespaces, a VM has two: the outer one, in the manager's
+# namespaces, and its child, the inner one, PID 1 of the VM's own; the worker
+# is the inner one's child. Without, one, the worker's parent.
+def field(line, name):
+    found = re.search(name + r"=(\S+)", line)
+    return found.group(1) if found else None
+pids = [l.split()[0] for l in supervisor]
+nested = (len(supervisor) == 2 and field(supervisor[1], "ppid") == pids[0]
+          and field(supervisor[0], "nspid") == pids[0] and field(supervisor[1], "nspid") == "1")
+check((len(supervisor) == 1 or nested) and len(worker) == 1 and "nnp=1" in worker[0]
+      and pids and field(worker[0], "ppid") == pids[-1],
+      "koala-confine supervises one confined worker" + (" (outer and inner supervisor)" if nested else ""),
+      step("procs supervisor") + step("procs worker"))
 def filters(line): return int(re.search(r"filters=(\d+)", line).group(1)) if line else 0
 check(len(hypervisor) == 1 and filters(hypervisor[0]) > filters(worker[0] if worker else ""),
       "cloud-hypervisor holds its own filter on top of the worker's", step("procs hypervisor"))

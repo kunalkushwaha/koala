@@ -9,7 +9,7 @@
 # service). L09F: /etc/apparmor.d/koala, loaded on install and unloaded on
 # removal. Deterministic: one fixed time, root ownership.
 #   package-deb.sh PREFIX VERSION LIBRARIES OUTPUT_DIR
-# Output: OUTPUT_DIR/koala_DEBVERSION_amd64.deb (+ .sha256), its path printed.
+# Output: OUTPUT_DIR/koala_VERSION_amd64.deb (+ .sha256), its path printed.
 set -euo pipefail
 PREFIX="$1"; VERSION="$2"; LIBRARIES="$3"; OUTPUT="$4"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -77,7 +77,10 @@ fi
 PRERM
 chmod 0755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/prerm"
 find "$ROOT" -exec touch -h -d "@$FIXED_TIME" {} +
-DEB="$OUTPUT/koala_${DEB_VERSION}_amd64.deb"
+# (L09H) The file is named with the release's version, not the package's:
+# GitHub's release assets turn "~" into ".", which would break the .sha256
+# file and the notes' commands. The package inside keeps $DEB_VERSION.
+DEB="$OUTPUT/koala_${VERSION}_amd64.deb"
 SOURCE_DATE_EPOCH="$FIXED_TIME" dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$DEB" >/dev/null
 rm -rf "$ROOT"
 (cd "$OUTPUT" && sha256sum "$(basename "$DEB")" >"$(basename "$DEB").sha256")

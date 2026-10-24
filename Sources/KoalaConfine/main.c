@@ -24,6 +24,10 @@
 //   unix-sockets-only   socket()/socketpair() for AF_UNIX only (L08F2)
 //   unix-connect DIR    Unix connects allowed inside DIR (supervised)
 //   deny-probe PATH     must be refused by Landlock before the program runs
+//   namespaces          (L09F2) the program starts in its own user, PID and
+//                       mount namespaces with a private /proc (supervised
+//                       programs only: unix-connect is required)
+//   no-network          (L09F2) namespaces, and its own empty network namespace
 //   derive-virtiofsd    rules from virtiofsd's own arguments: --shared-dir
 //                       (rw, or ro with --readonly) and --socket-path's
 //                       directory (rw)
@@ -51,6 +55,7 @@ static char *extra_args[MAX_ARGS];
 static int extra_count;
 static char *program, *deny_probe;
 static int derive_virtiofsd;
+static int namespaces;  // L09F2: 0, 1 (namespaces) or 2 (also no network)
 
 static void refuse(const char *what, const char *detail) {
     fprintf(stderr, "koala-confine: refused: %s%s%s\n", what, detail ? ": " : "", detail ? detail : "");
@@ -87,6 +92,8 @@ static void load_profile(const char *file) {
         if (!strcmp(line, "deny-setuid-modes")) { deny_setuid = 1; continue; }
         if (!strcmp(line, "unix-sockets-only")) { unix_sockets_only = 1; continue; }
         if (!strcmp(line, "derive-virtiofsd")) { derive_virtiofsd = 1; continue; }
+        if (!strcmp(line, "namespaces")) { if (namespaces < 1) namespaces = 1; continue; }
+        if (!strcmp(line, "no-network")) { namespaces = 2; continue; }
         char *value = strchr(line, ' ');
         if (!value || !value[1]) refuse("bad profile line", line);
         *value++ = 0;
@@ -180,11 +187,18 @@ int main(int argc, char **argv) {
         fds[i] = koala_open_path(path_rules[i]);
         if (fds[i] < 0) refuse("cannot open a profile path", path_rules[i]);
     }
+    // L09F2: in its namespaces the program's /proc is a new mount; a /proc rule
+    // in the profile grants it, made after that mount.
+    unsigned long long proc_access = 0;
+    for (int i = 0; i < path_count; i++) {
+        if (!strcmp(path_rules[i], "/proc")) proc_access = path_access[i];
+    }
     struct koala_confinement c = {
         .path_fds = fds, .path_access = path_access, .path_count = path_count,
         .handle_tcp = 1, .connect_ports = NULL, .connect_port_count = 0,
         .syscalls = syscall_numbers, .syscall_count = syscall_count,
         .deny_setuid_modes = deny_setuid, .minimum_landlock_abi = 6, .unix_sockets_only = unix_sockets_only,
+        .namespaces = namespaces, .proc_access = proc_access,
     };
     extern char **environ;
     int failure = koala_exec_supervised(program, arguments, environ, &c, deny_probe, unix_dirs, unix_dir_count);

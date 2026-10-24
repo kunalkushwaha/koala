@@ -4,7 +4,7 @@
 # the broker holds a credential. Then, as the user:
 #   1. Each live process's state: the manager, the broker, koala-net's
 #      session and the image extractor (started as S04 starts it) are not
-#      dumpable (their /proc/PID/exe is refused to their own user); the
+#      dumpable (their /proc/PID files belong to root); the
 #      worker, its koala-confine, cloud-hypervisor, virtiofsd and koala-net's
 #      vhost-user device stay dumpable (their supervisor needs ptrace access);
 #      every one the manager started has coredump_filter 0 and a core limit
@@ -16,6 +16,12 @@
 #      manager, sent SIGXCPU, leave none. (Its default action dumps core, no
 #      Koala program handles it, and it is checked not blocked first. Swift's backtracer and Rust's
 #      handler catch a SIGSEGV another process sends, print, and carry on.)
+#      (L09F2) A helper that is PID 1 of its own PID namespace (the broker,
+#      with namespaces) ignores a signal from outside that it has no handler
+#      for, as the kernel treats every namespace's init. A real crash is a
+#      fault, which reaches it anyway, so it is crashed by one: fault.py
+#      attaches (the user owns its user namespace), points its main thread
+#      at address 0, and lets it go.
 #   3. (L09G) Every one of those processes starts with no signal blocked.
 # Prints one PASS or FAIL line per check and a RESULT line.
 #   test-l09d.sh
@@ -56,7 +62,10 @@ lsh_user '
   mkfifo plan.fifo
   /build/debug/koala-extractor-host-test inspect 3 4 3<>plan.fifo 4>extractor.result 2>extractor.err &
   sleep 3
-  # Each process: role, pid, exe readable (dumpable), coredump_filter, core limit, RSS.
+  # Each process: role, pid, dumpable, exe readable, coredump_filter, core limit, RSS.
+  # (L09F2) Dumpable is read from the owner of /proc/PID/status, root for a
+  # process that is not: a readable exe is no proof once the process is in a
+  # user namespace its user owns (that owner may read it either way).
   python3 - >state.txt <<"PY"
 import os, re
 def role(words):
@@ -76,6 +85,8 @@ for pid in sorted(int(p) for p in os.listdir("/proc") if p.isdigit()):
         continue
     r = role(words)
     if not r: continue
+    try: dumpable = "yes" if os.stat(f"/proc/{pid}/status").st_uid == os.getuid() else "no"
+    except OSError as e: dumpable = e.strerror
     try: os.readlink(f"/proc/{pid}/exe"); readable = "yes"
     except PermissionError: readable = "refused"
     except OSError as e: readable = e.strerror
@@ -87,12 +98,32 @@ for pid in sorted(int(p) for p in os.listdir("/proc") if p.isdigit()):
     rss = re.search(r"VmRSS:\s+(\d+)", status)
     blocked = re.search(r"SigBlk:\s+(\S+)", status)
     mask = blocked.group(1) if blocked else "unknown"
-    print(r, pid, f"exe={readable}", f"filter={flt}", f"core={core.group(1)}/{core.group(2)}",
+    print(r, pid, f"dumpable={dumpable}", f"exe={readable}", f"filter={flt}", f"core={core.group(1)}/{core.group(2)}",
           f"rss_kb={rss.group(1) if rss else 0}", f"blocked={mask}")
 PY
   kill %1 2>/dev/null
   # Crashes (SIGXCPU): cloud-hypervisor and the worker (dumpable, no memory), then the
   # broker and the manager (not dumpable). Each must end within 30 s on its own.
+  # (L09F2) A namespace init ignores SIGXCPU from outside; a fault reaches it.
+  cat >fault.py <<"PY"
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.ptrace.restype = ctypes.c_long
+libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+pid = int(sys.argv[1])
+def ptrace(request, data=None):
+    if libc.ptrace(request, pid, None, data) == -1:
+        raise OSError(ctypes.get_errno(), f"ptrace {request:#x}: {os.strerror(ctypes.get_errno())}")
+ptrace(0x4206)  # PTRACE_SEIZE
+ptrace(0x4207)  # PTRACE_INTERRUPT
+os.waitpid(pid, 0x40000000)  # __WALL
+regs = (ctypes.c_ulonglong * 27)()  # x86_64 user_regs_struct
+ptrace(12, ctypes.addressof(regs))  # PTRACE_GETREGS
+regs[15] = 2**64 - 1  # orig_rax: no system call to restart
+regs[16] = 0  # rip
+ptrace(13, ctypes.addressof(regs))  # PTRACE_SETREGS
+ptrace(17)  # PTRACE_DETACH: it runs on, at address 0
+PY
   crash() {  # ROLE SIGNAL: the first of its processes still running
     pid=""
     for p in $(awk -v r=$1 "\$1==r {print \$2}" state.txt); do kill -0 $p 2>/dev/null && { pid=$p; break; }; done
@@ -101,19 +132,23 @@ PY
     blocked=$(awk "/^SigBlk/ {print \$2}" /proc/$pid/status)
     number=$(kill -l $2)
     if [ $(( 0x$blocked >> (number - 1) & 1 )) = 1 ]; then echo "$1 $pid blocked"; return; fi
-    kill -$2 $pid
+    if [ "$(awk "/^NSpid/ {print \$NF}" /proc/$pid/status)" = 1 ]; then
+      how=fault; python3 fault.py $pid 2>>fault.err || { echo "$1 $pid fault-failed"; return; }
+    else
+      how=SIG$2; kill -$2 $pid
+    fi
     # Ended: gone, or a zombie its parent has not reaped yet (kill -0 still succeeds on one).
     for i in $(seq 60); do
       { ! kill -0 $pid 2>/dev/null || [ "$(cut -d")" -f2 /proc/$pid/stat 2>/dev/null | cut -d" " -f2)" = Z ]; } \
-        && { echo "$1 $pid ended"; return; }
+        && { echo "$1 $pid $how ended"; return; }
       sleep 0.5
     done
-    kill -KILL $pid; echo "$1 $pid hung"
+    kill -KILL $pid; echo "$1 $pid $how hung"
   }
   { crash cloud-hypervisor XCPU; sleep 5; crash worker XCPU; crash broker XCPU; crash manager XCPU; } >crashes.txt
   sleep 5
 ' >"$OUT/user.log" 2>&1
-docker exec "$NAME" bash -c 'cd /home/koala-test && tar -cf - *.out *.exit *.txt extractor.err 2>/dev/null' | tar -xf - -C "$OUT" 2>/dev/null
+docker exec "$NAME" bash -c 'cd /home/koala-test && tar -cf - *.out *.exit *.txt extractor.err fault.err 2>/dev/null' | tar -xf - -C "$OUT" 2>/dev/null
 lsh_collect
 # The host's core handler's records since the start, for this run's version path.
 journalctl --no-pager -o json --since "$SINCE" MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 >"$OUT/coredumps.json" 2>"$OUT/coredumps.err"
@@ -144,8 +179,7 @@ for role, dumpable in (("manager", False), ("broker", False), ("koala-net-sessio
     check(bool(found), f"{role} is running", read("state.txt"))
     if not found:
         continue
-    want = "yes" if dumpable else "refused"
-    check(all(r["exe"] == want for r in found),
+    check(all(r["dumpable"] == ("yes" if dumpable else "no") and (r["exe"] == "yes" or not dumpable) for r in found),
           f"{role} is {'dumpable (its supervisor needs ptrace access)' if dumpable else 'not dumpable'}", str(found))
     # L09G: every process starts with no signal blocked (before, one spawned
     # by the manager inherited its thread's mask: SIGTERM, SIGINT, SIGXCPU...).
@@ -180,7 +214,9 @@ for role, name in (("cloud-hypervisor", "cloud-hypervisor"), ("worker", "koala-m
 for role, name in (("broker", "koala-broker"), ("manager", "koala-manager")):
     ended = crashes.get(role, ["", "missing"])[-1] == "ended"
     matches = [r for r in record_for(name) if (role == "manager") == ("--config" in r.get("COREDUMP_CMDLINE", ""))]
-    check(ended, f"{role}, crashed (SIGXCPU), ended on its own", str(crashes.get(role)))
+    how = crashes.get(role, [""])[1] if len(crashes.get(role, [])) == 3 else "?"
+    check(ended, f"{role}, crashed ({'a fault: PID 1 of its namespace' if how == 'fault' else how}), ended on its own",
+          str(crashes.get(role)) + " " + read("fault.err"))
     check(not matches, f"{role} left no core record", str([m.get("COREDUMP_CMDLINE") for m in matches]))
 check(read("coredumps.err") == "", "the host's core records were readable", read("coredumps.err"))
 print(f"RESULT {passed} passed, {failed} failed")

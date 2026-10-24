@@ -60,6 +60,15 @@ struct koala_confinement {
     /// L08F2: socket() and socketpair() only for AF_UNIX (EACCES otherwise):
     /// Landlock governs TCP alone, so UDP, ICMP and netlink are left to this.
     int unix_sockets_only;
+    /// L09F2/L09F3: 0, none; 1, the program starts in its own user, PID and
+    /// mount namespaces with a private /proc; 2, also its own network
+    /// namespace (no network). Set only when koala_namespaces_probe passed:
+    /// if the namespaces cannot be made, the program does not start.
+    int namespaces;
+    /// L09F2/L09F3: with namespaces, the Landlock access granted to the private
+    /// /proc (0: none). The /proc rule among path_fds names the old /proc,
+    /// which the new mount hides; this one is made after the mount.
+    unsigned long long proc_access;
 };
 
 /// L04B1: the canary. A Koala filter answers `getcpu` with this errno, which

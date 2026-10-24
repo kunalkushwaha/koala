@@ -7,7 +7,8 @@
 // `connect-unix-each PATH...` connects to each in turn, one process (L08C4).
 // `wait-term` waits for SIGTERM and exits 9 (L07E3).
 // `signal-source` handles SIGINT through installSignalSource and exits 130 (L08A).
-// `core-state`, `core-dumps-off none|registers` (L09D); `signal-mask` (L09G).
+// `core-state`, `core-dumps-off none|registers` (L09D); `signal-mask` (L09G);
+// `namespace-state DENY` (L09F2).
 import KoalaSystem
 #if os(Linux)
 import Dispatch
@@ -58,6 +59,36 @@ func coreState() -> String {
     return "dumpable=\(CoreDumps.dumpable ? 1 : 0) filter=\(filter) core=\(limit.rlim_cur)"
 }
 if arguments.count == 2, arguments[1] == "core-state" { print(coreState()); exit(0) }
+// L09F2/L09F3: `namespace-state DENY` prints `pid=P processes=N uid=U
+// netdevs=A,B confined=yes|REASON`: this process's PID, how many processes
+// its /proc lists, its uid, its network devices (/proc/net/dev) and
+// verifyConfined(probe: DENY).
+if arguments.count == 3, arguments[1] == "namespace-state" {
+    var processes = 0
+    if let directory = opendir("/proc") {
+        while let entry = readdir(directory) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            if !name.isEmpty && name.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) { processes += 1 }
+        }
+        closedir(directory)
+    }
+    var devices: [String] = []
+    if let file = fopen("/proc/net/dev", "r") {
+        var line = [CChar](repeating: 0, count: 512), number = 0
+        while fgets(&line, Int32(line.count), file) != nil {
+            number += 1
+            let text = String(cString: line)
+            if number > 2, let colon = text.firstIndex(of: ":") {
+                devices.append(String(text[..<colon]).filter { $0 != " " })
+            }
+        }
+        fclose(file)
+    }
+    var confined = "yes"
+    do { try verifyConfined(probe: arguments[2]) } catch { confined = "\(error)" }
+    print("pid=\(getpid()) processes=\(processes) uid=\(getuid()) netdevs=\(devices.sorted().joined(separator: ",")) confined=\(confined)")
+    exit(0)
+}
 // L09G: `signal-mask` prints this process's blocked and ignored signals
 // (/proc/self/status SigBlk and SigIgn, hexadecimal).
 if arguments.count == 2, arguments[1] == "signal-mask" {

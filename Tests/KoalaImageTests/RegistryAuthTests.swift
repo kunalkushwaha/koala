@@ -211,3 +211,42 @@ private final class TokenRegistry: @unchecked Sendable {
         }
     }
 }
+
+#if !canImport(Darwin)
+/// L10G: whether a token request carried a login.
+private final class LoginSeen: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen = false
+    func mark() { lock.withLock { seen = true } }
+    var value: Bool { lock.withLock { seen } }
+}
+
+// L10G: the registry redirects, and the server it redirects to challenges.
+// The login is never sent there: the pull fails as unauthorized, and that
+// server's token service never sees the credential.
+@Test func aChallengeFromWhereARedirectEndedGetsNoLogin() async throws {
+    let certificate = try TestCertificate()
+    let registry = try TestRegistryServer(certificate: certificate)
+    let elsewhere = try TestRegistryServer(certificate: certificate)
+    defer { registry.close(); elsewhere.close() }
+    let login = LoginSeen()
+    let other = elsewhere.host
+    elsewhere.serve { request in
+        if request.path == "/token" {
+            if request.authorization?.hasPrefix("Basic ") == true { login.mark() }
+            return .data(200, [:], Data("{\"token\":\"t\"}".utf8))
+        }
+        return .data(401, ["WWW-Authenticate": "Bearer realm=\"https://\(other)/token\",service=\"x\""], Data())
+    }
+    registry.serve { request in .data(307, ["Location": "https://\(other)\(request.path)"], Data()) }
+    let client = RegistryHTTPClient(pinnedLeafSHA256: registry.leafSHA256)
+    let credential = RegistryCredential(id: "login", registry: registry.host, username: "developer",
+                                        secret: Data("right".utf8))
+    let reference = try OCIReference.parse("\(registry.host)/private/app:v1")
+    await #expect(throws: ImageError.unauthorized) {
+        _ = try await client.fetchManifest(reference: reference, selector: "v1", credential: credential,
+                                           maximumBytes: 1_024)
+    }
+    #expect(!login.value, "the login reached the server the registry redirected to")
+}
+#endif

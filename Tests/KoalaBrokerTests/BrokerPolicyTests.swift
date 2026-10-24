@@ -142,3 +142,25 @@ private func refusal(_ body: () throws -> Void) -> String? {
     out += clean.finish()!
     #expect(out == Array("data: ok\n\n".utf8))
 }
+
+// L10G: the echo guard also finds a key written with upper-case hex, with
+// lower-case percent-escapes, or with JSON's escaped slash.
+@Test func theEchoGuardFindsMoreEncodingsOfTheKey() throws {
+    let key = Array("sk-abc/def+ghi=jkl".utf8)
+    let credential = try BrokerCredential(key)
+    let upperHex = key.map { String(format: "%02X", $0) }.joined()
+    #expect(credential.appears(in: Array("{\"x\":\"\(upperHex)\"}".utf8)))
+    #expect(credential.appears(in: Array("sk-abc%2fdef%2bghi%3djkl".utf8)))
+    #expect(credential.appears(in: Array("{\"k\":\"sk-abc\\/def+ghi=jkl\"}".utf8)))
+    #expect(!credential.appears(in: Array("sk-abc def+ghi=jkl".utf8)))
+}
+
+// L10G: compression and ranges are never asked for upstream (the guard scans
+// one whole, unencoded body), even where a policy lists those headers.
+@Test func acceptEncodingAndRangeAreNeverForwarded() throws {
+    let policy = try BrokerPolicy.parse(policyJSON { $0["requestHeaders"] = ["accept", "accept-encoding", "range"] })
+    let matched = try policy.match(method: "POST", target: "/v1/chat/completions", headers: [
+        ("Accept", "application/json"), ("Accept-Encoding", "gzip"), ("Range", "bytes=0-10"), ("If-Range", "x"),
+    ])
+    #expect(matched.headers.map(\.0) == ["accept"])
+}

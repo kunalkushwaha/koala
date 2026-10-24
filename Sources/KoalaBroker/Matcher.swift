@@ -76,7 +76,7 @@ extension BrokerPolicy {
         for (name, value) in headers {
             let lower = name.lowercased()
             // Never forwarded, whatever the policy says.
-            if requestHeaderForbidden(lower) { continue }
+            if requestHeaderForbidden(lower) || strippedRequestHeaders.contains(lower) { continue }
             guard requestHeaders.contains(lower) else { continue }
             guard value.utf8.count <= 1024, value.utf8.allSatisfy({ (0x20...0x7e).contains($0) || $0 == 0x09 }) else {
                 throw Refusal(400, "header_not_allowed")

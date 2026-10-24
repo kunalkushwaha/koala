@@ -21,8 +21,8 @@ rm -rf "$ROOT"
 mkdir -p "$ROOT/usr/lib" "$ROOT/usr/bin" "$ROOT/usr/share/doc/koala" "$ROOT/DEBIAN" "$ROOT/etc/apparmor.d"
 cp -a "$PREFIX" "$ROOT/usr/lib/koala"
 ln -s ../lib/koala/bin/koala "$ROOT/usr/bin/koala"
-# L09F: the AppArmor profile that lets koala-manager and koala-confine use user
-# namespaces (a conffile; loaded by postinst, unloaded by prerm).
+# L09F: the AppArmor profile that lets the package's koala-confine use user
+# namespaces (L10B: only it; a conffile; loaded by postinst, unloaded by prerm).
 install -m 0644 "$SCRIPT_DIR/../packaging/linux/apparmor/koala" "$ROOT/etc/apparmor.d/koala"
 echo /etc/apparmor.d/koala >"$ROOT/DEBIAN/conffiles"
 cat >"$ROOT/usr/share/doc/koala/copyright" <<'EOF'
@@ -63,6 +63,9 @@ set -e
 if [ "$1" = configure ]; then
   if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
     apparmor_parser -r -W /etc/apparmor.d/koala || echo "koala: the AppArmor profile did not load; Koala runs without namespaces"
+    # L10B: 0.1.0-preview.12 and .13 also loaded a koala-manager profile,
+    # which the file no longer defines; replacing the file keeps it loaded.
+    printf koala-manager > /sys/kernel/security/apparmor/.remove 2>/dev/null || true
   fi
   echo "Koala is installed. Each user runs: koala system install"
   echo "(after an upgrade too; before removing the package: koala system uninstall)"
@@ -73,6 +76,7 @@ cat >"$ROOT/DEBIAN/prerm" <<'PRERM'
 set -e
 if [ "$1" = remove ] && command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
   apparmor_parser -R /etc/apparmor.d/koala 2>/dev/null || true
+  printf koala-manager > /sys/kernel/security/apparmor/.remove 2>/dev/null || true
 fi
 PRERM
 chmod 0755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/prerm"

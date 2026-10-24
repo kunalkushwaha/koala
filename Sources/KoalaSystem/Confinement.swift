@@ -152,6 +152,10 @@ public func spawnConfined(
         guard number >= 0 else { return EINVAL }
         numbers.append(number)
     }
+    // L10B: namespaces through the package's koala-confine, where it is the route.
+    if confinement.namespaces != .none, let gateway = Namespaces.gateway {
+        return spawnThroughGateway(gateway, path, argv, envp, map: map, confinement: confinement, pid: &pid)
+    }
     var fds: [Int32] = []
     defer { fds.forEach { close($0) } }
     let paths = confinement.paths + (confinement.procfsRead ? [(path: "/proc", access: Confinement.Access.read)] : [])
@@ -194,6 +198,72 @@ public func spawnConfined(
             }
         }
     }
+}
+
+extension Confinement {
+    /// L10B: this confinement as a koala-confine profile (protocol 2), for
+    /// `program`; nil if a path cannot be written on one line.
+    public func koalaConfineProfile() -> String? {
+        var lines = ["# koala-confine profile (spawnConfined, L10B)"]
+        let rules = paths + (procfsRead ? [(path: "/proc", access: Access.read)] : [])
+        for rule in rules {
+            guard rule.path.hasPrefix("/"), !rule.path.contains("\n"), !rule.path.contains("\0") else { return nil }
+            let kind: String
+            switch rule.access {
+            case .read: kind = "ro"
+            case .readExecute: kind = "rx"
+            case .readWrite: kind = "rw"
+            case .device: kind = "dev"
+            }
+            lines.append("\(kind) \(rule.path)")
+        }
+        if let ports = tcpConnectPorts {
+            lines += ports.map { "tcp-port \($0)" }
+        } else {
+            lines.append("tcp-unhandled")
+        }
+        if denySetuidModes { lines.append("deny-setuid-modes") }
+        if unixSocketsOnly { lines.append("unix-sockets-only") }
+        if denyUnixConnect { lines.append("deny-unix-connect") }
+        if minimumLandlockABI > 6 { lines.append("landlock-abi \(minimumLandlockABI)") }
+        switch namespaces {
+        case .none: break
+        case .privateProc: lines.append("namespaces")
+        case .privateNoNetwork: lines.append("no-network")
+        }
+        lines += syscalls.map { "syscall \($0)" }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// L10B: `program` started by the package's koala-confine (`gateway`) with
+/// `confinement` as its profile, on a pipe at the first descriptor above the
+/// map (koala-confine reads it whole and closes it). koala-confine makes the
+/// namespaces, confines the program and runs it as their PID 1; it stays
+/// outside as its parent, forwards SIGTERM, SIGINT and SIGHUP, and exits as
+/// the program does. `pid` is koala-confine's (isConfinedChild looks past it).
+func spawnThroughGateway(
+    _ gateway: String, _ program: String, _ argv: [UnsafeMutablePointer<CChar>?],
+    _ envp: [UnsafeMutablePointer<CChar>?], map: [(source: Int32, target: Int32)],
+    confinement: Confinement, pid: inout pid_t
+) -> Int32 {
+    guard let profile = confinement.koalaConfineProfile() else { return EINVAL }
+    var channel: [Int32] = [-1, -1]
+    guard pipe(&channel) == 0 else { return errno }
+    _ = fcntl(channel[0], F_SETFD, FD_CLOEXEC); _ = fcntl(channel[1], F_SETFD, FD_CLOEXEC)
+    defer { if channel[0] >= 0 { close(channel[0]) } }
+    let bytes = Array(profile.utf8)
+    // Written before the spawn: a pipe holds 64 KiB, and a profile is a few.
+    let written = bytes.count <= 60_000 ? bytes.withUnsafeBytes { write(channel[1], $0.baseAddress, $0.count) } : -1
+    close(channel[1])
+    guard written == bytes.count else { return E2BIG }
+    let descriptor = max(2, map.map(\.target).max() ?? 2) + 1
+    var values = [gateway, "--profile-fd", String(descriptor), "--", program]
+    for argument in argv.dropFirst() { if let argument { values.append(String(cString: argument)) } }
+    var arguments = values.map { strdup($0) }
+    arguments.append(nil)
+    defer { arguments.forEach { free($0) } }
+    return spawnMapped(gateway, arguments, envp, map: map + [(source: channel[0], target: descriptor)], pid: &pid)
 }
 
 /// L08D6: `spawnConfined`'s confinement applied to this process, which then
@@ -301,6 +371,19 @@ public func confinementStatus(pid: pid_t) -> (noNewPrivs: Bool, seccompFilters: 
 /// outer sandbox's filters are the parent's too, so they do not count).
 public func isConfinedChild(pid: pid_t) -> Bool {
     guard let child = confinementStatus(pid: pid), let parent = confinementStatus(pid: 0) else { return false }
-    return child.noNewPrivs && child.seccompFilters > parent.seccompFilters
+    if child.noNewPrivs && child.seccompFilters > parent.seccompFilters { return true }
+    // L10B: started through the package's koala-confine, the program is its
+    // child (koala-confine stays outside, in a Landlock domain of its own).
+    guard let gateway = Namespaces.gateway,
+          (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")) == gateway else { return false }
+    let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task")) ?? []
+    let children = tasks.flatMap { task in
+        ((try? String(contentsOfFile: "/proc/\(pid)/task/\(task)/children", encoding: .utf8)) ?? "")
+            .split(separator: " ").compactMap { pid_t($0) }
+    }
+    return !children.isEmpty && children.allSatisfy { program in
+        guard let status = confinementStatus(pid: program) else { return false }
+        return status.noNewPrivs && status.seccompFilters > parent.seccompFilters
+    }
 }
 #endif

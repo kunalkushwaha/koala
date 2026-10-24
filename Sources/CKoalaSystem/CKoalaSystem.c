@@ -27,6 +27,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
+#include <linux/capability.h>
 #include <sched.h>
 #include <sys/resource.h>
 #include <netinet/in.h>
@@ -1117,6 +1118,19 @@ static int confinement_self_check(const struct koala_confinement *c, const char 
 // SIGTERM, SIGINT and SIGHUP to the child, and
 // ends as the program did: the child sends the program's wait status (a PID 1
 // cannot re-raise a signal on itself).
+/// L10B: drops every capability (bounding, ambient, effective, permitted,
+/// inheritable). Returns 0 or an errno value.
+static int drop_capabilities(void) {
+    for (int capability = 0; capability < 64; capability++) {
+        if (prctl(PR_CAPBSET_DROP, capability, 0, 0, 0) != 0 && errno != EINVAL) return errno;
+    }
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0 && errno != EINVAL) return errno;
+    struct __user_cap_header_struct header = {_LINUX_CAPABILITY_VERSION_3, 0};
+    struct __user_cap_data_struct data[2];
+    memset(data, 0, sizeof data);
+    return syscall(SYS_capset, &header, data) == 0 ? 0 : errno;
+}
+
 static void namespace_forward_signal(int number) {
     if (supervised_child > 0) kill(supervised_child, number);
 }
@@ -1145,6 +1159,9 @@ static int exec_supervised_in_namespaces(const char *path, char *const argv[], c
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) _exit(70);
         int step = 0;
         int failure = koala_enter_namespaces(uid, gid, &step);
+        // L10B: the capabilities this process holds in its new user namespace
+        // made the mounts; nothing after needs them, so none is kept.
+        if (failure == 0) failure = drop_capabilities();
         if (failure == 0) {
             namespace_status_fd = status_pipe[1];
             struct koala_confinement inside = *c;
@@ -1215,12 +1232,10 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
         return failure;
     }
     struct sock_fprog program = {(unsigned short)length, filter};
-    // L09F2: a program in its own namespaces is always supervised (the worker).
+    // L09F2: a program in its own namespaces, under a supervisor in there
+    // (the worker); L10B: or, with no unix-connect directories, as their PID 1
+    // (the manager's helpers, started through the package's koala-confine).
     if (c->namespaces) {
-        if (unix_dir_count == 0) {
-            close(ruleset);
-            return EINVAL;
-        }
         return exec_supervised_in_namespaces(path, argv, envp, c, deny_probe, unix_dirs, unix_dir_count, ruleset);
     }
     // L10A: each supervised directory, opened before the program runs (and

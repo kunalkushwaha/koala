@@ -12,6 +12,10 @@
 // (koala_exec_supervised in CKoalaSystem). Any failure exits 70 without
 // running the program, with one line on stderr.
 //
+// `koala-confine --profile-fd N -- PROGRAM ARGS...` (L10B) reads the profile
+// from descriptor N and closes it; `--protocol` prints the profile language's
+// version (KOALA_CONFINE_PROTOCOL).
+//
 // `koala-confine --probe-namespaces` (L09F) says whether this host lets it
 // use user, PID and mount namespaces.
 //
@@ -25,9 +29,16 @@
 //   unix-connect DIR    Unix connects allowed inside DIR (supervised)
 //   deny-probe PATH     must be refused by Landlock before the program runs
 //   namespaces          (L09F2) the program starts in its own user, PID and
-//                       mount namespaces with a private /proc (supervised
-//                       programs only: unix-connect is required)
+//                       mount namespaces with a private /proc (L10B: with
+//                       unix-connect, under a supervisor in there; without,
+//                       the program is their PID 1)
 //   no-network          (L09F2) namespaces, and its own empty network namespace
+//   tcp-port N          (L10B) TCP connects allowed to port N (Landlock);
+//                       without any, TCP is refused
+//   tcp-unhandled       (L10B) TCP left to the program (Landlock does not
+//                       handle it); not with tcp-port
+//   deny-unix-connect   (L10B) no socket(AF_UNIX); stream socketpairs only
+//   landlock-abi N      (L10B) the Landlock ABI required (6 at least)
 //   derive-virtiofsd    rules from virtiofsd's own arguments: --shared-dir
 //                       (rw, or ro with --readonly) and --socket-path's
 //                       directory (rw)
@@ -56,6 +67,10 @@ static int extra_count;
 static char *program, *deny_probe;
 static int derive_virtiofsd;
 static int namespaces;  // L09F2: 0, 1 (namespaces) or 2 (also no network)
+// L10B: what the manager's helpers need when they start through this program.
+static int tcp_unhandled, deny_unix_connect, landlock_abi = 6;
+static unsigned short tcp_ports[64];
+static int tcp_port_count;
 
 static void refuse(const char *what, const char *detail) {
     fprintf(stderr, "koala-confine: refused: %s%s%s\n", what, detail ? ": " : "", detail ? detail : "");
@@ -80,9 +95,15 @@ static void add_path(const char *kind, const char *path) {
     path_access[path_count++] = access_for(kind);
 }
 
+static void load_profile_from(FILE *f);
+
 static void load_profile(const char *file) {
     FILE *f = fopen(file, "r");
     if (!f) refuse("cannot open the profile", file);
+    load_profile_from(f);
+}
+
+static void load_profile_from(FILE *f) {
     char line[4200];
     int number = 0;
     while (fgets(line, sizeof line, f)) {
@@ -94,6 +115,8 @@ static void load_profile(const char *file) {
         if (!strcmp(line, "derive-virtiofsd")) { derive_virtiofsd = 1; continue; }
         if (!strcmp(line, "namespaces")) { if (namespaces < 1) namespaces = 1; continue; }
         if (!strcmp(line, "no-network")) { namespaces = 2; continue; }
+        if (!strcmp(line, "tcp-unhandled")) { tcp_unhandled = 1; continue; }
+        if (!strcmp(line, "deny-unix-connect")) { deny_unix_connect = 1; continue; }
         char *value = strchr(line, ' ');
         if (!value || !value[1]) refuse("bad profile line", line);
         *value++ = 0;
@@ -115,6 +138,16 @@ static void load_profile(const char *file) {
             extra_args[extra_count++] = strdup(value);
         } else if (!strcmp(line, "deny-probe")) {
             deny_probe = strdup(value);
+        } else if (!strcmp(line, "tcp-port")) {
+            char *end = NULL;
+            long port = strtol(value, &end, 10);
+            if (!end || *end || port < 1 || port > 65535 || tcp_port_count == 64) refuse("bad tcp-port", value);
+            tcp_ports[tcp_port_count++] = (unsigned short)port;
+        } else if (!strcmp(line, "landlock-abi")) {
+            char *end = NULL;
+            long abi = strtol(value, &end, 10);
+            if (!end || *end || abi < 6 || abi > 1000) refuse("bad landlock-abi", value);
+            landlock_abi = (int)abi;
         } else {
             refuse("unknown profile rule", line);
         }
@@ -149,6 +182,12 @@ int main(int argc, char **argv) {
     // L09F: whether this host lets koala-confine start a program in its own
     // user, PID and mount namespaces (Ubuntu: only with Koala's AppArmor
     // profile). Prints one line; exits 0 if so, 1 if not.
+    // L10B: the profile language this program reads, which the manager
+    // checks before it starts helpers through the package's copy.
+    if (argc == 2 && !strcmp(argv[1], "--protocol")) {
+        printf("%d\n", KOALA_CONFINE_PROTOCOL);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--probe-namespaces")) {
         int step = 0, failure = koala_namespaces_probe(&step);
         if (failure == 0) {
@@ -158,9 +197,20 @@ int main(int argc, char **argv) {
         printf("namespaces: unavailable (%s: %s)\n", koala_namespace_step_name(step), strerror(failure));
         return 1;
     }
-    if (argc >= 4 && !strcmp(argv[1], "--profile")) {
+    if (argc >= 4 && (!strcmp(argv[1], "--profile") || !strcmp(argv[1], "--profile-fd"))) {
         if (strcmp(argv[3], "--") || argc < 5) refuse("usage: koala-confine --profile FILE -- PROGRAM ARGS...", NULL);
-        load_profile(argv[2]);
+        if (!strcmp(argv[1], "--profile")) {
+            load_profile(argv[2]);
+        } else {
+            // L10B: the profile on a descriptor (the manager's pipe), read
+            // whole and closed, so the program does not inherit it.
+            char *end = NULL;
+            long fd = strtol(argv[2], &end, 10);
+            if (!end || *end || fd < 3 || fd > 1023) refuse("bad profile descriptor", argv[2]);
+            FILE *f = fdopen((int)fd, "r");
+            if (!f) refuse("cannot read the profile descriptor", argv[2]);
+            load_profile_from(f);
+        }
         if (!program) program = argv[4];
         program_args = argv + 4;
         program_argc = argc - 4;
@@ -195,11 +245,12 @@ int main(int argc, char **argv) {
     }
     struct koala_confinement c = {
         .path_fds = fds, .path_access = path_access, .path_count = path_count,
-        .handle_tcp = 1, .connect_ports = NULL, .connect_port_count = 0,
+        .handle_tcp = !tcp_unhandled, .connect_ports = tcp_ports, .connect_port_count = tcp_port_count,
         .syscalls = syscall_numbers, .syscall_count = syscall_count,
-        .deny_setuid_modes = deny_setuid, .minimum_landlock_abi = 6, .unix_sockets_only = unix_sockets_only,
-        .namespaces = namespaces, .proc_access = proc_access,
+        .deny_setuid_modes = deny_setuid, .minimum_landlock_abi = landlock_abi, .unix_sockets_only = unix_sockets_only,
+        .namespaces = namespaces, .proc_access = proc_access, .deny_unix_connect = deny_unix_connect,
     };
+    if (tcp_unhandled && tcp_port_count) refuse("tcp-unhandled with tcp-port lines", NULL);
     extern char **environ;
     int failure = koala_exec_supervised(program, arguments, environ, &c, deny_probe, unix_dirs, unix_dir_count);
     refuse("the program did not start", strerror(failure));

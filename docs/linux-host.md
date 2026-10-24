@@ -44,7 +44,11 @@ helpers, and each VM's processes in their own namespaces](diagrams/linux-archite
 - **Namespaces and a private `/proc`** ([L09F](tasks/L09F.md), from
   0.1.0-preview.13): where the host
   allows user namespaces, which Ubuntu does only for programs its AppArmor
-  policy names, so the `.deb` installs `/etc/apparmor.d/koala`:
+  policy names, so the `.deb` installs `/etc/apparmor.d/koala`. Since
+  [L10B](tasks/L10B.md) that profile names only the package's root-owned
+  `koala-confine`, and the manager starts each namespaced helper through it
+  (the gateway, `Namespaces.route`); before, it also named copies under
+  each user's home, which any local user could write:
   - the broker, `koala-net`'s session and the image extractor each run in
     their own user, PID and mount namespaces, with a private `/proc`;
   - each VM's worker, `cloud-hypervisor`, `virtiofsd` and network device

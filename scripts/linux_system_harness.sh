@@ -18,7 +18,10 @@
 #                                             extractor, the debug build's by
 #                                             default; LSH_NET and LSH_BROKER,
 #                                             L08E4: koala-net and koala-broker,
-#                                             the regular builds by default)
+#                                             the regular builds by default;
+#                                             L10B: the package's koala-confine
+#                                             at /usr/lib/koala/libexec/koala,
+#                                             unless LSH_NO_GATEWAY=1)
 #   lsh_publish RELEASE TAG TRUST             (L07G5) a release directory in the
 #                                             container, published to the
 #                                             registry as TAG; its reference in
@@ -84,6 +87,7 @@ lsh_setup() {
   local extractor="${LSH_EXTRACTOR:-$build/koala-image-extractor}"
   local net="${LSH_NET:-/build/koala-net}" broker="${LSH_BROKER:-$build/koala-broker}"
   docker exec -e KVM_GID="$KVM_GID" -e MANAGER="$manager" -e VERSION="$version" -e EXTRACTOR="$extractor" \
+    -e NO_GATEWAY="${LSH_NO_GATEWAY:-0}" \
     -e NET="$net" -e BROKER="$broker" -e B="$build" "$NAME" bash -c '
   set -e
   groupadd -g "$KVM_GID" kvm-host 2>/dev/null || true
@@ -130,6 +134,10 @@ json.dump({"schemaVersion": 1, "version": os.environ["VERSION"], "files": files,
 PY
   )
   chown -R koala-test $P
+  # (L10B) the package'"'"'s koala-confine, as the koala .deb installs it: root'"'"'s,
+  # writable by no one else; the manager'"'"'s route to namespaces.
+  # LSH_NO_GATEWAY=1 leaves it out (an archive install).
+  if [ "$NO_GATEWAY" != 1 ]; then install -D -m 0755 -o root -g root $B/koala-confine /usr/lib/koala/libexec/koala/koala-confine; fi
   cp $R/pin /home/koala-test/pin; cp $R/reference /home/koala-test/reference; echo "$REGISTRY" > /home/koala-test/registry
   # The VM processes, by executable and command line (never this helper).
   cat > /home/koala-test/procs.py <<PY

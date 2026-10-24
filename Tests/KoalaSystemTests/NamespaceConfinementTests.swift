@@ -144,8 +144,9 @@ func koalaConfineStartsTheProgramInItsNamespacesUnderSupervision() throws {
     #expect(try confine(profile, ["connect-unix", outside.appendingPathComponent("s").path], in: root).out
         == "errno \(EACCES)\n")
     #expect(try confine(profile, ["exit", "7"], in: root).status == 7)
-    // `no-network` needs the supervised path.
-    #expect(try confine(profile.filter { !$0.hasPrefix("unix-connect") }, ["exit", "3"], in: root).status == 70)
+    // L10B: without unix-connect, the program is the namespaces' PID 1, unsupervised
+    // (the manager's helpers through the package's koala-confine).
+    #expect(try confine(profile.filter { !$0.hasPrefix("unix-connect") }, ["exit", "3"], in: root).status == 3)
 }
 
 /// A process's children, from /proc (empty once it is gone).

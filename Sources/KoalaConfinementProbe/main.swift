@@ -77,6 +77,14 @@ if arguments.count == 2, arguments[1] == "nested-namespaces" {
     print("unshare=\(unshared) clone=\(cloned) setns=\(joined) clone3=\(cloned3) thread=\(threaded ? "ok" : "failed") child=\(status == 0 ? "ok" : "failed")")
     exit(0)
 }
+// L10B: `pid1-caps` prints PID 1's effective capabilities (/proc/1/status
+// CapEff): in a supervised program's namespaces, the inner koala-confine.
+if arguments.count == 2, arguments[1] == "pid1-caps" {
+    let status = (try? String(contentsOfFile: "/proc/1/status", encoding: .utf8)) ?? ""
+    let line = status.split(separator: "\n").first { $0.hasPrefix("CapEff:") }
+    print(line.map { $0.dropFirst(7).trimmingCharacters(in: .whitespaces) } ?? "unreadable")
+    exit(0)
+}
 if arguments.count >= 3, arguments[1] == "foreign-listener" {
     let installed = koala_test_install_foreign_listener()
     guard installed == 0 else { print("foreign listener: errno \(installed)"); exit(1) }

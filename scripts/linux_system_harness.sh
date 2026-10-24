@@ -7,6 +7,7 @@
 # of the Linux build with L02's pinned cloud-hypervisor and virtiofsd. Source
 # it, then:
 #   lsh_init TASK [RELEASE [RUNTIME_BUILD]]   evidence directory, digests, NAME
+#                                             (RELEASE: or LSH_RELEASE)
 #   lsh_start                                 the container, until systemd runs
 #   lsh_setup [MANAGER [VERSION]]             user, registry, release, payload
 #                                             (MANAGER: the koala-manager to
@@ -38,7 +39,8 @@ VIRTIOFSD_SHA="$(lsh_pin virtiofsd)"
 
 lsh_init() {
   ROOT="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-  RELEASE="$(CDPATH= cd -- "${2:-$ROOT/.artifacts/release-linux/0.1.0-linux-amd64.1}" && pwd)"
+  # (L05D2) LSH_RELEASE: another signed release folder, for a suite run against it.
+  RELEASE="$(CDPATH= cd -- "${2:-${LSH_RELEASE:-$ROOT/.artifacts/release-linux/0.1.0-linux-amd64.1}}" && pwd)"
   BUILD="$(CDPATH= cd -- "${3:-$ROOT/.artifacts/runtime-linux/build-3}" && pwd)"
   TOOLS="$ROOT/Experiments/L02/.work"
   NAME="koala-$1-$$"

@@ -80,7 +80,8 @@ lsh_user '
   python3 procs.py hypervisor >hypervisor.txt; python3 procs.py supervisor >supervisor.txt
   for p in $(pgrep -u $(id -u) -x virtiofsd); do readlink /proc/$p/exe || tr "\0" " " </proc/$p/cmdline; echo; done >virtiofsd.txt
   $K exec box -- /bin/sh -c "echo l09c-hello; busybox uname -m; busybox cat /mnt/share/file" >exec.out 2>&1; echo $? >exec.exit
-  $K stop box --wait >/dev/null 2>&1; $K rm box >/dev/null 2>&1
+  $K stop box --wait >stop.out 2>&1; echo $? >stop.exit
+  $K rm box >rm.out 2>&1; echo $? >rm.exit
   $K system uninstall --purge --yes >uninstall.out 2>&1; echo $? >uninstall.exit
   { ls ~/.config/systemd/user/koala-manager.service; ls ~/.local/share/koala; ls ~/.config/koala; } >after.txt 2>&1
 ' >"$OUT/user.log" 2>&1
@@ -203,6 +204,7 @@ check(f"/versions/{version}/virtiofsd" in read("virtiofsd.txt"), "its virtiofsd 
 check(read("exec.exit") == "0" and "l09c-hello" in read("exec.out") and "x86_64" in read("exec.out"),
       "a command runs in the VM", read("exec.out"))
 check("l09c-shared" in read("exec.out"), "it reads the shared folder (through virtiofsd)", read("exec.out"))
+check(read("stop.exit") == "0" and read("rm.exit") == "0", "the VM stops and is removed", read("stop.out") + read("rm.out"))
 check(read("uninstall.exit") == "0", "koala system uninstall --purge --yes succeeds", read("uninstall.out"))
 check(read("after.txt").count("No such file") == 3, "the unit, the data and the keys are gone", read("after.txt"))
 print(f"RESULT {passed} passed, {failed} failed")

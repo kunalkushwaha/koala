@@ -8,7 +8,7 @@
 #   VM_TOOLS holds cloud-hypervisor and virtiofsd (Experiments/L02/.work's
 #   bin/ and virtiofsd/ are fine: each is found by name), checked against
 #   packaging/linux/vm-tools.json.
-# Output: DIR/koala-V-linux-amd64.tar.gz and DIR/koala_DEBV_amd64.deb (each
+# Output: DIR/koala-V-linux-amd64.tar.gz and DIR/koala_V_amd64.deb (each
 # with a .sha256), DIR/RELEASE_NOTES.md
 set -euo pipefail
 umask 022

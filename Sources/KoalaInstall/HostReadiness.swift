@@ -191,8 +191,7 @@ public enum HostReadiness {
     /// allows them on Ubuntu.
     static func namespaces(_ host: Host) -> ReadinessCheck {
         guard let reason = host.namespaces() else {
-            // (L09H) Available only: helpers start using them with L09F2.
-            return ReadinessCheck("namespaces", .pass, "available; helpers do not use them yet")
+            return ReadinessCheck("namespaces", .pass, "each helper gets its own, with a private /proc")
         }
         return ReadinessCheck("namespaces", .info,
                               "unavailable (\(reason)); the koala package's AppArmor profile allows them")

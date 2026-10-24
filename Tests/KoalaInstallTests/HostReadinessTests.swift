@@ -124,7 +124,7 @@ private func check(_ name: String, _ host: HostReadiness.Host) -> ReadinessCheck
 @Test func namespacesAreReportedNotRequired() throws {
     let tree = try Tree(); defer { tree.remove() }
     var host = try tree.host()
-    #expect(HostReadiness.namespaces(host) == ReadinessCheck("namespaces", .pass, "available; helpers do not use them yet"))
+    #expect(HostReadiness.namespaces(host) == ReadinessCheck("namespaces", .pass, "each helper gets its own, with a private /proc"))
     host.namespaces = { "uid_map: Operation not permitted" }
     let refused = HostReadiness.namespaces(host)
     #expect(refused == ReadinessCheck("namespaces", .info,

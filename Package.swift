@@ -158,7 +158,7 @@ let package = Package(
         .target(name: "CKoalaSystem"),
         .target(name: "KoalaSystem", dependencies: ["CKoalaSystem"]),
         // L04B1: KoalaSystemTests runs this fixture to test verifyConfined.
-        .executableTarget(name: "KoalaConfinementProbe", dependencies: ["KoalaSystem"]),
+        .executableTarget(name: "KoalaConfinementProbe", dependencies: ["KoalaSystem", "CKoalaSystem"]),
         // L07E2: the per-VM confinement of cloud-hypervisor and virtiofsd (C).
         .executableTarget(name: "KoalaConfine", dependencies: ["CKoalaSystem"]),
         .testTarget(name: "KoalaSystemTests", dependencies: ["KoalaSystem", "KoalaConfinementProbe", "KoalaSecretFiles", "KoalaConfine"]),

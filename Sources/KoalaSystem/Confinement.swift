@@ -50,6 +50,11 @@ public struct Confinement: Sendable {
     /// namespace). Ask for it only where `Namespaces.available`: if the
     /// namespaces cannot be made, the program does not start.
     public var namespaces: NamespaceMode = .none
+    /// L10A: no way to connect a Unix socket: socket(AF_UNIX) fails with
+    /// EACCES and socketpair makes stream pairs only. For programs that use
+    /// only the Unix sockets they are given (the broker, koala-net's session):
+    /// Landlock does not mediate a connect to a socket's path.
+    public var denyUnixConnect: Bool = false
 
     public init(paths: [(path: String, access: Access)], tcpConnectPorts: [UInt16]?, syscalls: [String],
                 denySetuidModes: Bool = false, procfsRead: Bool = false, minimumLandlockABI: Int32 = 6,
@@ -177,7 +182,8 @@ public func spawnConfined(
                                         unix_sockets_only: confinement.unixSocketsOnly ? 1 : 0,
                                         namespaces: confinement.namespaces.rawValue,
                                         proc_access: confinement.namespaces != .none && confinement.procfsRead
-                                            ? confinement.accessMask(.read) : 0)
+                                            ? confinement.accessMask(.read) : 0,
+                                        deny_unix_connect: confinement.denyUnixConnect ? 1 : 0)
                                     return koala_spawn_confined(path, arguments.baseAddress, environment.baseAddress,
                                                                 from.baseAddress, to.baseAddress, Int32(map.count), &c, &pid)
                                 }
@@ -231,7 +237,8 @@ public func execConfined(
                                 deny_setuid_modes: confinement.denySetuidModes ? 1 : 0,
                                 minimum_landlock_abi: confinement.minimumLandlockABI,
                                         unix_sockets_only: confinement.unixSocketsOnly ? 1 : 0,
-                                        namespaces: 0, proc_access: 0)
+                                        namespaces: 0, proc_access: 0,
+                                        deny_unix_connect: confinement.denyUnixConnect ? 1 : 0)
                             return koala_exec_supervised(path, arguments.baseAddress, environment.baseAddress,
                                                          &c, nil, nil, 0)
                         }

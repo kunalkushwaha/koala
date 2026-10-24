@@ -71,8 +71,12 @@ enum NetworkHelperProfile {
     static func profile(helper: String, syscalls: [String] = syscalls) -> Confinement {
         let resolver = resolverFiles.filter { FileManager.default.fileExists(atPath: $0) }
             .map { (path: $0, access: Confinement.Access.read) }
-        return Confinement(paths: [(helper, .readExecute)] + programLoadingPaths() + resolver,
-                           tcpConnectPorts: nil, syscalls: syscalls)
+        var confinement = Confinement(paths: [(helper, .readExecute)] + programLoadingPaths() + resolver,
+                                      tcpConnectPorts: nil, syscalls: syscalls)
+        // L10A: its only Unix sockets are given to it, or a stream socketpair
+        // (the broker channel); it never connects one.
+        confinement.denyUnixConnect = true
+        return confinement
     }
 }
 #endif

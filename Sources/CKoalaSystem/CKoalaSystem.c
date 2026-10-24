@@ -441,6 +441,10 @@ static const struct { const char *name; int argument; } setuid_arguments[] = {
     {"creat", 1}, {"mknod", 1}, {"mknodat", 2}, {"mkdir", 1}, {"mkdirat", 2},
 };
 
+// L10A: the namespace flags clone, unshare and setns take (sched.h's values).
+#define KOALA_CLONE_NEW_FLAGS 0x7e020000U  // NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET
+#define KOALA_CLONE_NEWTIME 0x00000080U    // unshare only (clone's low byte is the exit signal)
+
 #define KOALA_FILTER_MAX 1600
 static int build_filter(const struct koala_confinement *c, int notify_connect, struct sock_filter *filter, int *length) {
 #if defined(__x86_64__)
@@ -484,10 +488,57 @@ static int build_filter(const struct koala_confinement *c, int notify_connect, s
             EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES));
         }
     }
+    // L10A: no Unix socket to connect. socket(AF_UNIX) is refused, and
+    // socketpair only makes stream pairs (the type, its flag bits masked).
+    if (c->deny_unix_connect) {
+        EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("socket"), 0, 3));
+        EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args)));
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 0, 1));
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES));
+        EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("socketpair"), 0, 4));
+        EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args) + sizeof(uint64_t)));
+        EMIT(BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xf));
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_STREAM, 1, 0));
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES));
+    }
+    // L10A: no nested namespaces, in every Koala filter. clone's flags are
+    // its first argument (the low byte is the exit signal); clone3's are in a
+    // structure the filter cannot read, so it is ENOSYS (glibc then uses clone).
+    static const struct { const char *name; uint32_t flags; int error; } namespace_calls[] = {
+        {"clone", KOALA_CLONE_NEW_FLAGS, EPERM},
+        {"unshare", KOALA_CLONE_NEW_FLAGS | KOALA_CLONE_NEWTIME, EPERM},
+        {"setns", 0, EPERM},
+        {"clone3", 0, ENOSYS},
+    };
+    for (size_t index = 0; index < sizeof namespace_calls / sizeof namespace_calls[0]; index++) {
+        int number = koala_syscall_number(namespace_calls[index].name);
+        if (number < 0) continue;
+        EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
+        if (namespace_calls[index].flags == 0) {
+            EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)number, 0, 1));
+        } else {
+            EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)number, 0, 3));
+            EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args)));
+            EMIT(BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, namespace_calls[index].flags, 0, 1));
+        }
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (uint32_t)namespace_calls[index].error));
+    }
     EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
     // The canary: getcpu answers with an errno only a Koala filter uses.
-    EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("getcpu"), 0, 1));
-    EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | KOALA_SECCOMP_CANARY_ERRNO));
+    // L10A: a supervising filter answers getcpu(KOALA_SECCOMP_SUPERVISED_ARGUMENT)
+    // with a second one.
+    if (notify_connect) {
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("getcpu"), 0, 4));
+        EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args)));
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, KOALA_SECCOMP_SUPERVISED_ARGUMENT, 0, 1));
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | KOALA_SECCOMP_SUPERVISED_ERRNO));
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | KOALA_SECCOMP_CANARY_ERRNO));
+    } else {
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("getcpu"), 0, 1));
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | KOALA_SECCOMP_CANARY_ERRNO));
+    }
     // L07E2: with supervision, every connect() goes to the supervising parent.
     if (notify_connect) {
         EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)koala_syscall_number("connect"), 0, 1));
@@ -601,22 +652,67 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
 
 static const char *const *supervised_dirs;
 static int supervised_dir_count;
+// L10A: each supervised directory, opened once before the program runs.
+#define KOALA_UNIX_DIRS_MAX 16
+static int *supervised_dir_fds;
 static pid_t supervised_child;
 // L09F2: inside a program's namespaces, where the supervisor sends the
 // program's wait status to the koala-confine outside (-1: not inside).
 static int namespace_status_fd = -1;
 
-/// A Unix socket path inside one of the supervised directories: absolute,
-/// with no `.`, `..` or empty components.
-static int supervised_path_allowed(const char *path) {
-    if (path[0] != '/' || strstr(path, "/../") || strstr(path, "/./") || strstr(path, "//")) return 0;
+/// The supervised directory a Unix socket path is inside (its index), or -1:
+/// absolute, with no `.`, `..` or empty components.
+static int supervised_path_directory(const char *path) {
+    if (path[0] != '/' || strstr(path, "/../") || strstr(path, "/./") || strstr(path, "//")) return -1;
     size_t n = strlen(path);
-    if ((n >= 3 && strcmp(path + n - 3, "/..") == 0) || (n >= 2 && strcmp(path + n - 2, "/.") == 0)) return 0;
+    if ((n >= 3 && strcmp(path + n - 3, "/..") == 0) || (n >= 2 && strcmp(path + n - 2, "/.") == 0)) return -1;
     for (int i = 0; i < supervised_dir_count; i++) {
         size_t d = strlen(supervised_dirs[i]);
-        if (strncmp(path, supervised_dirs[i], d) == 0 && path[d] == '/') return 1;
+        if (strncmp(path, supervised_dirs[i], d) == 0 && path[d] == '/' && path[d + 1] != 0) return i;
     }
-    return 0;
+    return -1;
+}
+
+// openat2's argument and flags (defined here: the build image's headers may lack them).
+struct koala_open_how { uint64_t flags, mode, resolve; };
+#define KOALA_RESOLVE_NO_XDEV 0x01
+#define KOALA_RESOLVE_NO_MAGICLINKS 0x02
+#define KOALA_RESOLVE_NO_SYMLINKS 0x04
+#define KOALA_RESOLVE_BENEATH 0x08
+
+/// L10A: connects `fd` to the socket at `relative` beneath supervised
+/// directory `directory`, resolved with no symlink anywhere and never leaving
+/// it, then reached by its descriptor (/proc/self/fd/N), so the connect lands
+/// on the inode that was checked. Returns 0 or -errno: ELOOP for a symlink (or
+/// a path leaving the directory), ECONNREFUSED for a file that is not a socket.
+static int connect_beneath(int fd, int directory, const char *relative) {
+    struct koala_open_how how = {O_PATH | O_CLOEXEC, 0,
+                                 KOALA_RESOLVE_BENEATH | KOALA_RESOLVE_NO_SYMLINKS | KOALA_RESOLVE_NO_MAGICLINKS |
+                                     KOALA_RESOLVE_NO_XDEV};
+    int target = (int)syscall(SYS_openat2, supervised_dir_fds[directory], relative, &how, sizeof how);
+    if (target < 0) return errno == EXDEV ? -ELOOP : -errno;
+    struct stat status;
+    int result;
+    if (fstat(target, &status) != 0) {
+        result = -errno;
+    } else if (!S_ISSOCK(status.st_mode)) {
+        result = -ECONNREFUSED;
+    } else {
+        struct sockaddr_un by_descriptor;
+        memset(&by_descriptor, 0, sizeof by_descriptor);
+        by_descriptor.sun_family = AF_UNIX;
+        snprintf(by_descriptor.sun_path, sizeof by_descriptor.sun_path, "/proc/self/fd/%d", target);
+        result = connect(fd, (struct sockaddr *)&by_descriptor, sizeof by_descriptor) == 0 ? 0 : -errno;
+    }
+    close(target);
+    return result;
+}
+
+/// `text` for a log line: bytes outside printable ASCII become `?`.
+static void printable(char *text) {
+    for (; *text; text++) {
+        if ((unsigned char)*text < 0x20 || (unsigned char)*text > 0x7e) *text = '?';
+    }
 }
 
 /// Reads `length` bytes at `remote` in the child: process_vm_readv, or its
@@ -700,17 +796,21 @@ static void supervise_connects(pid_t child, int listener) {
         if (length >= sizeof(sa_family_t) && length <= sizeof address) {
             if (read_child((pid_t)request->pid, &address, (uintptr_t)request->data.args[1], length) == 0 &&
                 ioctl(listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &request->id) == 0) {
-                int allowed = 1;
+                int allowed = 1, directory = -1;
+                char path[sizeof ((struct sockaddr_un *)0)->sun_path + 1];
+                memset(path, 0, sizeof path);
                 if (address.ss_family == AF_UNIX) {
                     struct sockaddr_un *un = (struct sockaddr_un *)&address;
                     size_t bytes = length - offsetof(struct sockaddr_un, sun_path);
-                    char path[sizeof un->sun_path + 1];
-                    memset(path, 0, sizeof path);
                     memcpy(path, un->sun_path, bytes < sizeof un->sun_path ? bytes : sizeof un->sun_path);
-                    allowed = bytes > 0 && un->sun_path[0] != 0 && supervised_path_allowed(path);  // abstract: refused
+                    if (bytes > 0 && un->sun_path[0] != 0) directory = supervised_path_directory(path);  // abstract: refused
+                    allowed = directory >= 0;
                     if (!allowed) {
-                        fprintf(stderr, "koala-confine: refused connect to %s%s\n",
-                                un->sun_path[0] ? "" : "@", un->sun_path[0] ? path : path + 1);
+                        char shown[sizeof path];
+                        memcpy(shown, un->sun_path[0] ? path : path + 1, sizeof path - 1);
+                        shown[sizeof path - 1] = 0;
+                        printable(shown);
+                        fprintf(stderr, "koala-confine: refused connect to %s%s\n", un->sun_path[0] ? "" : "@", shown);
                     }
                 }
                 if (allowed) {
@@ -733,7 +833,17 @@ static void supervise_connects(pid_t child, int listener) {
                         if (fd < 0) {
                             result = -EBADF;
                         } else {
-                            result = connect(fd, (struct sockaddr *)&address, (socklen_t)length) == 0 ? 0 : -errno;
+                            if (directory >= 0) {
+                                const char *relative = path + strlen(supervised_dirs[directory]) + 1;
+                                result = connect_beneath(fd, directory, relative);
+                                if (result == -ELOOP) {
+                                    printable(path);
+                                    fprintf(stderr, "koala-confine: refused connect to %s: a symlink in the path\n", path);
+                                    result = -EACCES;
+                                }
+                            } else {
+                                result = connect(fd, (struct sockaddr *)&address, (socklen_t)length) == 0 ? 0 : -errno;
+                            }
                             close(fd);
                         }
                     }
@@ -761,6 +871,32 @@ static void supervise_connects(pid_t child, int listener) {
         _exit(128 + WTERMSIG(status));
     }
     _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 70);
+}
+
+int koala_test_install_foreign_listener(void) {
+    struct sock_filter allow = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    struct sock_fprog program = {1, &allow};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return errno;
+    long listener = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &program);
+    if (listener < 0) return errno;
+    // The kernel drops a listener when its last descriptor closes; an
+    // interceptor keeps it open in its own process. Here it stays open
+    // across exec instead, unused.
+    return fcntl((int)listener, F_SETFD, 0) == 0 ? 0 : errno;
+}
+
+void koala_test_nested_namespaces(int *unshared, int *cloned, int *joined, int *cloned3) {
+    *unshared = unshare(CLONE_NEWUSER) == 0 ? 0 : errno;
+    long pid = syscall(SYS_clone, (unsigned long)(CLONE_NEWUSER | SIGCHLD), 0UL, 0UL, 0UL, 0UL);
+    if (pid == 0) _exit(0);
+    *cloned = pid < 0 ? errno : 0;
+    if (pid > 0) waitpid((pid_t)pid, NULL, 0);
+    *joined = setns(0, 0) == 0 ? 0 : errno;
+    uint64_t arguments[11] = {CLONE_NEWUSER};  // struct clone_args: flags first; exit_signal 0
+    pid = syscall(SYS_clone3, arguments, sizeof arguments);
+    if (pid == 0) _exit(0);
+    *cloned3 = pid < 0 ? errno : 0;
+    if (pid > 0) waitpid((pid_t)pid, NULL, __WALL);
 }
 
 int koala_pidfd_getfd_available(void) {
@@ -902,9 +1038,11 @@ static int receive_descriptor(int socket) {
 
 /// Whether an ancestor's filter already has a user-notification listener
 /// (then the kernel refuses another: EBUSY). A throwaway child tries.
+/// L10A: 1 only when that listener is a Koala supervisor's (its filter
+/// answers the supervised canary); -1 for a listener that is not Koala's.
 static int ancestor_supervises_connects(void) {
     pid_t child = fork();
-    if (child < 0) return 0;
+    if (child < 0) return -1;
     if (child == 0) {
         struct sock_filter allow = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
         struct sock_fprog program = {1, &allow};
@@ -913,9 +1051,14 @@ static int ancestor_supervises_connects(void) {
     }
     int status = 0;
     while (waitpid(child, &status, 0) < 0) {
-        if (errno != EINTR) return 0;
+        if (errno != EINTR) return -1;
     }
-    return WIFEXITED(status) && WEXITSTATUS(status) == 1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 1) return 0;
+#if defined(__x86_64__)
+    long canary = syscall(SYS_getcpu, (unsigned long)KOALA_SECCOMP_SUPERVISED_ARGUMENT, 0UL, 0UL);
+    if (canary < 0 && errno == KOALA_SECCOMP_SUPERVISED_ERRNO) return 1;
+#endif
+    return -1;
 }
 
 // Self-check, before anything runs: the deny probe and a TCP connect are
@@ -1070,6 +1213,23 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
         }
         return exec_supervised_in_namespaces(path, argv, envp, c, deny_probe, unix_dirs, unix_dir_count, ruleset);
     }
+    // L10A: each supervised directory, opened before the program runs (and
+    // before this process's own Landlock domain); connects resolve beneath them.
+    static int dir_fds[KOALA_UNIX_DIRS_MAX];
+    if (unix_dir_count > KOALA_UNIX_DIRS_MAX) {
+        close(ruleset);
+        return E2BIG;
+    }
+    for (int index = 0; index < unix_dir_count; index++) {
+        dir_fds[index] = open(unix_dirs[index], O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (dir_fds[index] < 0) {
+            failure = errno;
+            while (index-- > 0) close(dir_fds[index]);
+            close(ruleset);
+            return failure;
+        }
+    }
+    supervised_dir_fds = dir_fds;
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
         failure = errno;
         close(ruleset);
@@ -1084,7 +1244,13 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
     // one listener per filter chain. The program runs under its own domain
     // and filter, without a second supervisor; the outer one's directories
     // apply (for Koala's hypervisors, the same run directory).
-    if (unix_dir_count > 0 && ancestor_supervises_connects()) {
+    int ancestor = unix_dir_count > 0 ? ancestor_supervises_connects() : 0;
+    if (ancestor < 0) {
+        static const char message[] = "koala-confine: refused: an outer seccomp listener that is not Koala's\n";
+        (void)!write(2, message, sizeof message - 1);
+        return EPERM;
+    }
+    if (ancestor > 0) {
         length = 0;
         failure = build_filter(c, 0, filter, &length);
         if (failure != 0) return failure;

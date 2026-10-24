@@ -32,6 +32,11 @@ func run(arguments []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
+	if !*vhostUser {
+		if err := coreDumpsOff(); err != nil {
+			return fmt.Errorf("cannot turn core dumps off: %w", err)
+		}
+	}
 	if *vhostUser {
 		if *production {
 			return fmt.Errorf("--vhost-user and --production are separate processes")

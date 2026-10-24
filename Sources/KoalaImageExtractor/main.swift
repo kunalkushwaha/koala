@@ -66,6 +66,11 @@ private struct Envelope: Codable {
             do { try verifyConfined(probe: "/") } catch {
                 throw ImageError.extractionRejected("koala-image-extractor is not confined: \(error)")
             }
+            // L09D: no core of the layers it reads (or the manager's
+            // RLIMIT_CORE and coredump_filter, inherited).
+            do { try CoreDumps.off(.none, inherited: true) } catch {
+                throw ImageError.extractionRejected("koala-image-extractor: \(error)")
+            }
 #endif
             let plan = try JSONDecoder().decode(
                 ExtractionPlan.self, from: readAll(planDescriptor, maximum: 1024 * 1024))

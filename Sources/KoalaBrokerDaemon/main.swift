@@ -41,6 +41,11 @@ do { try verifyConfined(probe: "/") } catch {
     brokerLog("refused: koala-broker is not confined: \(error)")
     exit(1)
 }
+// L09D: no core of the credentials it holds.
+do { try CoreDumps.off(.none, inherited: true) } catch {
+    brokerLog("refused: \(error)")
+    exit(1)
+}
 #endif
 signal(SIGPIPE, SIG_IGN)
 var files = rlimit()

@@ -27,6 +27,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <netinet/in.h>
 #include <sys/un.h>
 #include <sys/uio.h>
@@ -1179,5 +1180,27 @@ int koala_session_bus_has_name(const char *name) {
     close_unref(bus);
     dlclose(library);
     return failed ? -1 : found;
+}
+
+int koala_core_dumps_off(int steps) {
+    if (steps & 1) {
+        struct rlimit none = {0, 0};
+        if (setrlimit(RLIMIT_CORE, &none) != 0) return -errno;
+    }
+    if (steps & 2) {
+        int fd = open("/proc/self/coredump_filter", O_WRONLY | O_CLOEXEC);
+        if (fd < 0) return -errno;
+        ssize_t written = write(fd, "0", 1);
+        int failure = written == 1 ? 0 : (written < 0 ? errno : EIO);
+        close(fd);
+        if (failure != 0) return -failure;
+    }
+    if ((steps & 4) && prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) return -errno;
+    return 0;
+}
+
+int koala_dumpable(void) {
+    int value = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
+    return value < 0 ? -errno : value;
 }
 #endif

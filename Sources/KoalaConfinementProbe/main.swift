@@ -7,6 +7,7 @@
 // `connect-unix-each PATH...` connects to each in turn, one process (L08C4).
 // `wait-term` waits for SIGTERM and exits 9 (L07E3).
 // `signal-source` handles SIGINT through installSignalSource and exits 130 (L08A).
+// `core-state`, `core-dumps-off none|registers` (L09D).
 import KoalaSystem
 #if os(Linux)
 import Dispatch
@@ -45,6 +46,33 @@ if arguments.count >= 3, arguments[1] == "connect-unix-each" {
     exit(0)
 }
 if arguments.count == 3, arguments[1] == "exit", let code = Int32(arguments[2]) { exit(code) }
+// L09D: `core-state` prints `dumpable=D filter=F core=C` (PR_GET_DUMPABLE,
+// /proc/self/coredump_filter, RLIMIT_CORE's soft limit); `core-dumps-off
+// none|registers` applies CoreDumps.off, prints its own state, then runs
+// `core-state` as a child (what a program it starts inherits).
+func coreState() -> String {
+    let filter = (try? String(contentsOfFile: "/proc/self/coredump_filter", encoding: .utf8))?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+    var limit = rlimit()
+    getrlimit(__rlimit_resource_t(RLIMIT_CORE.rawValue), &limit)
+    return "dumpable=\(CoreDumps.dumpable ? 1 : 0) filter=\(filter) core=\(limit.rlim_cur)"
+}
+if arguments.count == 2, arguments[1] == "core-state" { print(coreState()); exit(0) }
+if arguments.count == 3, arguments[1] == "core-dumps-off", ["none", "registers"].contains(arguments[2]) {
+    do { try CoreDumps.off(arguments[2] == "none" ? .none : .registersOnly) } catch { print("\(error)"); exit(70) }
+    print(coreState())
+    fflush(nil)  // before the child's line
+    var pid: pid_t = 0
+    let values: [String] = [arguments[0], "core-state"]
+    var argv = values.map { strdup($0) }; argv.append(nil)
+    let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+    guard spawnMapped(arguments[0], argv, envp, map: [(source: 1, target: 1), (source: 2, target: 2)], pid: &pid) == 0 else {
+        print("spawn failed"); exit(1)
+    }
+    var status: Int32 = 0
+    waitpid(pid, &status, 0)
+    exit(0)
+}
 // L07E3: the same connect from a child process (a supervised program's
 // descendants connect too).
 if arguments.count == 3, arguments[1] == "child-connect-unix" {

@@ -209,6 +209,17 @@ void koala_sleep_monitor_close(void *monitor);
 /// (libsystemd's sd-bus, loaded at run time). 1 yes, 0 no, -1 no session bus
 /// (or no libsystemd).
 int koala_session_bus_has_name(const char *name);
+
+/// L09D: no core dump keeps this process's memory. `steps` names which to
+/// take: 1, RLIMIT_CORE 0; 2, coredump_filter 0 (no memory mapping is
+/// written); both inherited by every child. 4, PR_SET_DUMPABLE 0: the kernel
+/// writes no core at all (a crash-handler pipe, as systemd-coredump, ignores
+/// RLIMIT_CORE); exec resets it. Returns 0, or -errno of the first step that
+/// failed.
+int koala_core_dumps_off(int steps);
+/// L09D: whether this process may be dumped (PR_GET_DUMPABLE), 1 or 0, or
+/// -errno.
+int koala_dumpable(void);
 #endif
 
 #endif

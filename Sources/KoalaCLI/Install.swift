@@ -124,7 +124,12 @@ extension Runner {
                     emit("kept (VMs, volumes, images and runtimes; `system uninstall --purge --yes` deletes them):")
                     for path in report.retained { emit("  \(TerminalText.escape(path))") }
                 }
+                #if os(Linux)
+                // L09E: Linux keeps them in the login keyring (Secret Service), or in files the purge removed.
+                if let count = report.keychainItemsDeleted { emit("deleted \(count) keyring item\(count == 1 ? "" : "s")") }
+                #else
                 if let count = report.keychainItemsDeleted { emit("deleted \(count) keychain items") }
+                #endif
                 if let note = report.note { emit(TerminalText.escape(note)) }
             }
             return 0

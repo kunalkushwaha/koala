@@ -960,7 +960,8 @@ static int confinement_self_check(const struct koala_confinement *c, const char 
 // in there: it confines itself (its ruleset made after the mount, so it names
 // the new /proc), forks the program under its seccomp listener and supervises
 // it, as PID 1 of the namespace. This process, outside, confines itself in a
-// domain of its own, forwards SIGTERM, SIGINT and SIGHUP to the child, and
+// domain of its own (no files, no network, signals not scoped), forwards
+// SIGTERM, SIGINT and SIGHUP to the child, and
 // ends as the program did: the child sends the program's wait status (a PID 1
 // cannot re-raise a signal on itself).
 static void namespace_forward_signal(int number) {
@@ -1015,12 +1016,21 @@ static int exec_supervised_in_namespaces(const char *path, char *const argv[], c
     sigaddset(&forwarded, SIGINT);
     sigaddset(&forwarded, SIGHUP);
     sigprocmask(SIG_UNBLOCK, &forwarded, NULL);
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
+    // This process needs no file and no network from here, so its own domain
+    // allows neither. It does not scope signals: the child is in a domain
+    // that is not nested in this one, and a signal-scoped domain may not
+    // signal it. That would refuse both the forwarded signals and the child's
+    // parent-death SIGKILL (sent as this process when it dies), and the
+    // program would outlive a killed koala-confine.
+    close(ruleset);
+    struct koala_ruleset_attr outside = {KOALA_FS_ALL, 3ULL, 1ULL /* abstract unix */};
+    int own = (int)syscall(SYS_landlock_create_ruleset, &outside, sizeof outside, 0);
+    if (own < 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, own, 0) != 0) {
         kill(child, SIGKILL);
         waitpid(child, NULL, 0);
         _exit(70);
     }
-    close(ruleset);
+    close(own);
     int program_status = 0;
     ssize_t received;
     do { received = read(status_pipe[0], &program_status, sizeof program_status); } while (received < 0 && errno == EINTR);

@@ -148,7 +148,10 @@ for pid in sorted((int(p) for p in os.listdir("/proc") if p.isdigit())):
               "hypervisor": exe.endswith("/cloud-hypervisor"),
               "stopped": re.search(r"/c/[0-9a-f]{8}/", line) is not None}[mode]
     if wanted:
-        print(pid, exe, "filters=" + status.get("Seccomp_filters", "").strip(), "nnp=" + status.get("NoNewPrivs", "").strip())
+        # (L09F2) ppid, and nspid: its PID in its own PID namespace (1 for a
+        # VM inner koala-confine).
+        print(pid, exe, "filters=" + status.get("Seccomp_filters", "").strip(), "nnp=" + status.get("NoNewPrivs", "").strip(),
+              "ppid=" + status.get("PPid", "").strip(), "nspid=" + status.get("NSpid", "").split()[-1])
 PY
   chown koala-test /home/koala-test/pin /home/koala-test/reference /home/koala-test/registry /home/koala-test/procs.py
 ' >"$OUT/setup.log" 2>&1 \

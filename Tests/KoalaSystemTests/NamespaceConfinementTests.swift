@@ -148,6 +148,75 @@ func koalaConfineStartsTheProgramInItsNamespacesUnderSupervision() throws {
     #expect(try confine(profile.filter { !$0.hasPrefix("unix-connect") }, ["exit", "3"], in: root).status == 70)
 }
 
+/// A process's children, from /proc (empty once it is gone).
+private func children(_ pid: pid_t) -> [pid_t] {
+    let text = (try? String(contentsOfFile: "/proc/\(pid)/task/\(pid)/children", encoding: .utf8)) ?? ""
+    return text.split(separator: " ").compactMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+}
+
+/// Ended: gone, or a zombie not yet reaped.
+private func ended(_ pid: pid_t) -> Bool {
+    guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+          let close = stat.lastIndex(of: ")") else { return true }
+    return stat[stat.index(close, offsetBy: 2)] == "Z"
+}
+
+/// koala-confine with `profile`, running the probe's `wait-term`, once it is
+/// ready: the outer koala-confine, the inner supervisor and the program.
+private func startWaitTerm(_ file: URL) throws -> (process: Process, inner: [pid_t], program: [pid_t]) {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: try products("koala-confine"))
+    process.arguments = ["--profile", file.path, "--", try products("KoalaConfinementProbe"), "wait-term"]
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let ready = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+    let inner = children(process.processIdentifier)
+    let program = inner.flatMap(children)
+    #expect(ready == "ready\n" && inner.count == 1 && program.count == 1, "\(ready) \(inner) \(program)")
+    return (process, inner, program)
+}
+
+/// Waits up to 5 s for every one of `pids` to end.
+private func allEnd(_ pids: [pid_t]) -> Bool {
+    for _ in 0..<50 where !pids.allSatisfy(ended) { usleep(100_000) }
+    return pids.allSatisfy(ended)
+}
+
+// The manager's recovery (and S04A2A's idle-kill) SIGKILLs the run's owner,
+// the outer koala-confine. The inner supervisor, PID 1 of the namespaces, and
+// the program under it must end with it, as the worker ends with its
+// koala-confine without namespaces. And a SIGTERM to the outer one reaches the
+// program, which ends as it chose. (Both failed while the outer one's Landlock
+// domain scoped signals: the inner one's domain is not nested in it.)
+@Test(.enabled(if: landlockABI() >= 6 && pidfdGetfdAvailable() && Namespaces.available,
+               "needs Landlock ABI 6, pidfd_getfd and user namespaces"))
+func theProgramEndsWithItsOuterKoalaConfineAndGetsItsSignals() throws {
+    let root = URL(fileURLWithPath: "/tmp/kns-\(UUID().uuidString.prefix(8).lowercased())")
+    let allowed = root.appendingPathComponent("allowed"), outside = root.appendingPathComponent("outside")
+    for url in [root, allowed, outside] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("probe.profile")
+    try (try workerLikeProfile(allowed: allowed, outside: outside).joined(separator: "\n") + "\n")
+        .write(to: file, atomically: true, encoding: .utf8)
+
+    let killed = try startWaitTerm(file)
+    kill(killed.process.processIdentifier, SIGKILL)
+    let survivors = killed.inner + killed.program
+    #expect(allEnd([killed.process.processIdentifier] + survivors),
+            "still running after the outer one was killed: \(survivors.filter { !ended($0) })")
+    for pid in survivors where !ended(pid) { kill(pid, SIGKILL) }
+    killed.process.waitUntilExit()
+
+    let termed = try startWaitTerm(file)
+    kill(termed.process.processIdentifier, SIGTERM)
+    let ends = allEnd([termed.process.processIdentifier] + termed.inner + termed.program)
+    for pid in termed.inner + termed.program where !ended(pid) { kill(pid, SIGKILL) }
+    termed.process.waitUntilExit()
+    #expect(ends && termed.process.terminationStatus == 9, "\(ends) \(termed.process.terminationStatus)")
+}
+
 @Test(.enabled(if: landlockABI() >= 6 && !Namespaces.available, "runs where the host refuses user namespaces"))
 func koalaConfineRefusesNamespacesTheHostRefuses() throws {
     let root = URL(fileURLWithPath: "/tmp/kns-\(UUID().uuidString.prefix(8).lowercased())")

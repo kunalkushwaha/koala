@@ -32,8 +32,8 @@ helpers, and each VM's processes in their own namespaces](diagrams/linux-archite
   it. It also stays as the program's supervisor: Landlock cannot restrict
   Unix-socket connects by path, so every `connect()` reaches it through a
   seccomp user notification, and it allows only sockets inside the run.
-- **Namespaces and a private `/proc`** ([L09F](tasks/L09F.md), after
-  0.1.0-preview.12): where the host
+- **Namespaces and a private `/proc`** ([L09F](tasks/L09F.md), from
+  0.1.0-preview.13): where the host
   allows user namespaces, which Ubuntu does only for programs its AppArmor
   policy names, so the `.deb` installs `/etc/apparmor.d/koala`:
   - the broker, `koala-net`'s session and the image extractor each run in

@@ -137,12 +137,12 @@ archive.
 
 ## What is not done yet on Linux
 
-- Helpers in their own namespaces. In 0.1.0-preview.12 each helper is
-  confined with Landlock and seccomp, but can see other processes' `/proc`
-  entries. Releases after it also run each helper in its own user, PID and
-  mount namespaces, with a private `/proc`, where Koala's AppArmor profile
-  is loaded. The `.deb` installs and loads it; `koala system check` says
-  whether helpers use them.
+- Helpers get their own user, PID and mount namespaces, with a private
+  `/proc`, only where Koala's AppArmor profile is loaded (from
+  0.1.0-preview.13; the `.deb` installs and loads it). Without it, as with
+  an archive install, each helper is still confined with Landlock and
+  seccomp, but can see other processes' `/proc` entries. `koala system
+  check` says which.
 - The network session with a VPN, Wi-Fi changes and sleep, tested on a
   real machine.
 - Install, upgrade and removal were tested on a clean Ubuntu 24.04 system

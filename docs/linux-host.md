@@ -1,15 +1,59 @@
 # Linux host design
 
 Status: **Accepted** with [ADR 0006](decisions/0006-linux-host.md) on
-2026-10-20. This is a design, not evidence. Evidence is in the
-[phase L tasks](tasks/README.md#6--linux-host-adr-0006):
+2026-10-20, and **built** through phase L
+([tasks](tasks/README.md#6--linux-host-adr-0006)). The sections below are the
+design; this first section says what was built and where it differs. Evidence
+is in the task records, not here.
 
-- **L01:** Koala's code builds and its tests pass on Linux, and every host
-  part not yet implemented fails closed.
-- **L02:** feasibility experiments boot VMs on KVM through Cloud Hypervisor.
+## As built (2026-10-24)
 
-No Linux host adapter is implemented yet, and Koala cannot be installed on
-Linux.
+![Koala on a Linux host: the CLI, the manager as a systemd user service, the
+helpers, and each VM's processes in their own namespaces](diagrams/linux-architecture.svg)
+
+- **Installs** from a `linux-amd64` archive or a `.deb` ([L09C](tasks/L09C.md),
+  [L09E](tasks/L09E.md)). Release builds link the Swift runtime in; the
+  pinned `cloud-hypervisor` v52.0 and `virtiofsd` v1.13.3 ship byte for byte
+  ([`packaging/linux/vm-tools.json`](../packaging/linux/vm-tools.json)). Each
+  user's `koala system install` copies the manager and helpers into
+  `~/.local/share/koala/versions/V/` and runs a systemd user service.
+- **The runtime** is published, signed with `koala-release-2`:
+  `ghcr.io/kunalkushwaha/koala-runtime`, tag `0.1.0-linux-amd64.3`
+  ([L05D2](tasks/L05D2.md)).
+- **The Mac's acceptance suites pass on Linux** ([L08](tasks/L08.md)), with the
+  recorded differences in [L08F](tasks/L08F.md).
+
+### What differs from the design below
+
+- **`koala-confine` launches the VM's processes** ([L07E2](tasks/L07E2.md),
+  [L07E3](tasks/L07E3.md)). Linux has no sandbox applied from outside a
+  process, as Seatbelt is, so a small C launcher confines itself with each
+  program's profile (no_new_privs, Landlock, seccomp, a self-check) and execs
+  it. It also stays as the program's supervisor: Landlock cannot restrict
+  Unix-socket connects by path, so every `connect()` reaches it through a
+  seccomp user notification, and it allows only sockets inside the run.
+- **Namespaces and a private `/proc`** ([L09F](tasks/L09F.md)): where the host
+  allows user namespaces, which Ubuntu does only for programs its AppArmor
+  policy names, so the `.deb` installs `/etc/apparmor.d/koala`:
+  - the broker, `koala-net`'s session and the image extractor each run in
+    their own user, PID and mount namespaces, with a private `/proc`;
+  - each VM's worker, `cloud-hypervisor`, `virtiofsd` and network device
+    share their own user, PID, mount and network namespaces, with no network
+    at all. The worker's supervisor is an inner `koala-confine` inside them
+    and in the worker's Landlock domain, because Landlock lets a process read
+    another's memory only within its own domain.
+
+  Without the profile, the helpers run as before; `koala system check` says
+  which.
+- **Core dumps** ([L09D](tasks/L09D.md)): `RLIMIT_CORE` does not stop
+  systemd-coredump. The manager, broker, extractor, `koala-net`'s session and
+  the CLI are not dumpable at all. The VM's processes must stay dumpable for
+  their supervisor, so they inherit `coredump_filter` 0: a core holds
+  registers, never memory or the guest's RAM.
+- **Spawned programs start with no signal blocked** ([L09G](tasks/L09G.md)).
+  Before, a spawn from a Swift thread passed that thread's mask on.
+
+![How Koala confines a VM on Linux](diagrams/linux-confinement.svg)
 
 ## Goal
 
@@ -54,6 +98,7 @@ manager, the secret store and the file system calls.
 | `koala-image-extractor` (App Sandbox, no network) | `koala-image-extractor` (Landlock, seccomp, no network) | |
 | `koala-broker` (App Sandbox, Keychain) | `koala-broker` (Landlock, seccomp, its own secret store) | |
 | `koala-transfer` | `koala-transfer` | `koala-transfer.c` already has `#ifdef __linux__` branches. |
+| (none: Seatbelt is applied from outside) | `koala-confine`, one per VM, and one inside its namespaces | As built (L07E2, L09F2): confines each VM process before exec and supervises its Unix connects. |
 
 The supervision tree, run directories, inherited descriptors and the bootstrap
 handshake stay the same. Linux has no `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the

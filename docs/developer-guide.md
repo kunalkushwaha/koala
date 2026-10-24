@@ -27,8 +27,9 @@ win; the D03 record lists the known differences.
 6. [The guest side](#the-guest-side)
 7. [State](#state)
 8. [Testing](#testing)
-9. [The task loop and committing](#the-task-loop-and-committing)
-10. [How-tos](#how-tos)
+9. [Linux host](#linux-host)
+10. [The task loop and committing](#the-task-loop-and-committing)
+11. [How-tos](#how-tos)
 
 ## Before you start
 
@@ -512,6 +513,93 @@ scripts/prepare-f10.sh && scripts/test-f10.sh       # full schema/OpenAPI valida
 `--check` covers `openapi.json`, `performance-budgets.json`, the state SQL,
 the schemas and fixtures under `docs/contracts/`, and
 `generated/contract-manifest.json`. Run it whenever you touch a contract.
+
+## Linux host
+
+Linux work happens on `dev/linux` (see CLAUDE.md); the design and what was
+built are in [linux-host.md](linux-host.md), with
+[its architecture](diagrams/linux-architecture.svg) and
+[confinement](diagrams/linux-confinement.svg) diagrams. Everything below runs
+on an x86-64 Linux host with Docker and `/dev/kvm`. The build and test image is
+pinned: `swift@sha256:c2f3ac2e…` (6.3.3, noble).
+
+### Build and unit tests
+
+```sh
+docker run --rm -v "$PWD":/src -v koala-linux-build:/build -e KOALA_LINUX_BUILD=/build \
+  swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278 \
+  bash -c 'cd /src && scripts/check-linux.sh'
+```
+
+`check-linux.sh` builds every ported target and runs the unit tests as an
+unprivileged user, serially, then lists every skip and its reason. It is
+build and unit tests only: no evidence about VMs. The build volume
+`koala-linux-build` holds the build, the pinned Go and the package checkouts;
+keep it (and the pinned Swift image) when cleaning Docker.
+
+### VM tests: the system harness
+
+`scripts/linux_system_harness.sh` (L07G2) is sourced by the `test-l0*.sh` and
+`test-l09*.sh` suites. It starts a privileged container of the build image with
+systemd as PID 1 and `/dev/kvm`, a lingering user in the KVM device's group, a
+local TLS registry serving the signed Linux runtime and test images, and a
+payload of the build with the pinned `cloud-hypervisor` and `virtiofsd`
+(`Experiments/L02/.work`). Each suite prints one PASS or FAIL line per check and
+a RESULT line, and keeps its evidence under `.artifacts/TASK/TIME/`.
+
+- `LSH_RELEASE`: run against another signed release folder.
+- `LSH_BUILD_DIR`: use another debug build in the volume (a worktree's).
+- `LSH_EXTRACTOR`, `LSH_NET`, `LSH_BROKER`: other helper binaries.
+- `lsh_user SCRIPT` runs as the user in a login's systemd session through
+  `systemd-run`, which expands `${…}`: write scripts without braces, and with no
+  single quote (the script is one single-quoted argument).
+
+### The Mac's suites on Linux (L08)
+
+- `scripts/l08_run_suite.sh SUITE [PROFILE]` runs a Mac suite in the harness,
+  with its recorded translations (`scripts/l08-preludes/`, `l08-shims/`,
+  `l08-helpers/`); `scripts/l08_run_host_suite.sh SUITE` runs a host-only suite
+  unchanged in the build image. Each translation names its reason; the
+  differences that remain are in [L08F](tasks/L08F.md).
+
+### Namespaces and the AppArmor profile
+
+On Ubuntu, unprivileged user namespaces need Koala's AppArmor profile
+([`packaging/linux/apparmor/koala`](../packaging/linux/apparmor/koala)). For the
+namespace suites (`test-l09f2.sh`) an administrator loads it on the test host:
+
+```sh
+sudo apparmor_parser -r -W packaging/linux/apparmor/koala   # remove: -R
+```
+
+Never install the `apparmor` package in a container that can reach the host's
+securityfs: its `postinst` reloads every profile it ships into the host's
+kernel. As root in a privileged container, namespaces need no profile, so the
+namespace unit tests (`NamespaceConfinementTests`) run there too.
+
+### Releasing for Linux
+
+1. **The runtime** (when it changes): bundle a runtime build with
+   `koala-runtime bundle … --key-id koala-release-2`, verify it, run the VM
+   suites against it (`LSH_RELEASE`), then `koala-runtime publish` it to
+   `ghcr.io/kunalkushwaha/koala-runtime` (a token with `write:packages` on
+   stdin) and pull it back by digest ([L05D2](tasks/L05D2.md)).
+2. **The archive and the `.deb`:** in the build image,
+   `scripts/package-release-linux.sh --version V --runtime-reference
+   ghcr.io/…@sha256:… --vm-tools Experiments/L02/.work --output DIR`. It
+   checks the pins, the libraries every binary needs, and that no crash-test
+   switch is built in, and writes the archive, the `.deb`, their `.sha256` and
+   the notes ([L09C](tasks/L09C.md), [L09E](tasks/L09E.md)).
+3. **Before publishing:** `scripts/test-l09e.sh` installs, upgrades and removes
+   the `.deb` on a clean `ubuntu:24.04` system with systemd and KVM.
+
+### Worktrees
+
+A `git worktree` keeps a long test run's tree unchanged while you work on
+another branch. Two things differ in one: the build image needs the main
+repository's `.git` mounted at its host path (the worktree's `.git` file
+points there), and `Experiments/L02/.work` and `.artifacts/release-linux` must
+be linked from the main checkout (they are not in Git).
 
 ## The task loop and committing
 

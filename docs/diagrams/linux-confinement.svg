@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="720" viewBox="0 0 1180 720" role="img" aria-labelledby="title desc">
+<title id="title">How Koala confines a VM on Linux</title>
+<desc id="desc">Every Koala process runs as your user under no_new_privs, Landlock (which files and TCP ports it may use) and a seccomp allow-list, checks its own confinement before reading any input, and refuses to run unconfined. The VM&#x27;s processes are in their own user, PID, mount and network namespaces: a private /proc, and no network at all; they may open only Unix sockets, and koala-confine decides each Unix connect. The broker reaches only the TCP ports its policies name. Only the network session is on the host&#x27;s network, and it applies the VM&#x27;s rules to every connection. Koala&#x27;s AppArmor profile lets koala-manager and koala-confine create the namespaces; without it, the rest still holds.</desc>
+<rect width="1180" height="720" fill="#f7f9fc"/>
+<style>
+ text { font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif; }
+ .heading { font-size:18px; font-weight:650; fill:#17304b; }
+ .body { font-size:14px; fill:#465d72; }
+ .eyebrow { font-size:12px; font-weight:700; letter-spacing:1.4px; fill:#476889; }
+ .label { font-size:13px; fill:#334f6b; }
+</style>
+<rect x="20" y="20" width="1140" height="680" rx="18" fill="#edf3fb" stroke="#bacde2" stroke-width="1.6"/>
+<text x="38" y="46" class="eyebrow" text-anchor="start">YOUR USER ACCOUNT  /  EVERY KOALA PROCESS: NO_NEW_PRIVS + LANDLOCK + SECCOMP, CHECKED BEFORE INPUT</text>
+<rect x="45" y="70" width="340" height="120" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="61" y="106.0" class="heading" text-anchor="start">Koala manager</text>
+<text x="61" y="128.0" class="body" text-anchor="start">no core dumps (not dumpable)</text>
+<text x="61" y="147.0" class="body" text-anchor="start">starts every helper confined</text>
+<text x="61" y="166.0" class="body" text-anchor="start">checks each helper&#x27;s sha256</text>
+<rect x="420" y="70" width="340" height="120" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="436" y="106.0" class="heading" text-anchor="start">credential broker</text>
+<text x="436" y="128.0" class="body" text-anchor="start">TCP only to its policies&#x27; ports</text>
+<text x="436" y="147.0" class="body" text-anchor="start">its own user, PID, mount ns</text>
+<text x="436" y="166.0" class="body" text-anchor="start">no core dumps</text>
+<rect x="795" y="70" width="340" height="120" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="811" y="106.0" class="heading" text-anchor="start">koala-net session</text>
+<text x="811" y="128.0" class="body" text-anchor="start">host network: the VM&#x27;s rules,</text>
+<text x="811" y="147.0" class="body" text-anchor="start">for every connection</text>
+<text x="811" y="166.0" class="body" text-anchor="start">its own user, PID, mount ns</text>
+<rect x="45" y="215" width="340" height="96" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="61" y="249.0" class="heading" text-anchor="start">image extractor</text>
+<text x="61" y="271.0" class="body" text-anchor="start">no network; layers in,</text>
+<text x="61" y="290.0" class="body" text-anchor="start">a root out; own namespaces</text>
+<rect x="420" y="215" width="715" height="96" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="436" y="259.0" class="heading" text-anchor="start">koala-confine, outside the VM&#x27;s namespaces</text>
+<text x="436" y="281.0" class="body" text-anchor="start">confined in its own Landlock domain; waits for the VM&#x27;s processes and forwards signals</text>
+<rect x="45" y="340" width="1090" height="335" rx="18" fill="#fdf6e9" stroke="#c9a25a" stroke-width="1.6"/>
+<text x="63" y="366" class="eyebrow" text-anchor="start">THE VM&#x27;S NAMESPACES:  USER  +  PID  +  MOUNT  +  NETWORK (EMPTY)</text>
+<rect x="70" y="385" width="360" height="58" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="86" y="410.0" class="heading" text-anchor="start">private /proc</text>
+<text x="86" y="432.0" class="body" text-anchor="start">the host&#x27;s processes are not there</text>
+<rect x="70" y="455" width="360" height="58" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="86" y="480.0" class="heading" text-anchor="start">no network</text>
+<text x="86" y="502.0" class="body" text-anchor="start">only lo: Unix sockets alone (seccomp)</text>
+<rect x="70" y="525" width="360" height="58" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="86" y="550.0" class="heading" text-anchor="start">Unix connects</text>
+<text x="86" y="572.0" class="body" text-anchor="start">decided by the supervisor, into the run only</text>
+<rect x="70" y="595" width="360" height="58" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="86" y="620.0" class="heading" text-anchor="start">cores</text>
+<text x="86" y="642.0" class="body" text-anchor="start">registers only, never memory or guest RAM</text>
+<rect x="470" y="385" width="300" height="128" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="486" y="425.0" class="heading" text-anchor="start">supervisor + worker</text>
+<text x="486" y="447.0" class="body" text-anchor="start">one Landlock domain: the</text>
+<text x="486" y="466.0" class="body" text-anchor="start">supervisor reads the worker&#x27;s</text>
+<text x="486" y="485.0" class="body" text-anchor="start">connect addresses</text>
+<rect x="470" y="530" width="300" height="128" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="486" y="570.0" class="heading" text-anchor="start">the VM&#x27;s other processes</text>
+<text x="486" y="592.0" class="body" text-anchor="start">cloud-hypervisor, virtiofsd,</text>
+<text x="486" y="611.0" class="body" text-anchor="start">koala-net device: each in</text>
+<text x="486" y="630.0" class="body" text-anchor="start">its own narrower sandbox</text>
+<rect x="800" y="385" width="310" height="273" rx="18" fill="#e8f6f1" stroke="#49a792" stroke-width="1.6"/>
+<text x="818" y="411" class="eyebrow" text-anchor="start">KVM BOUNDARY</text>
+<rect x="820" y="430" width="270" height="200" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
+<text x="836" y="486.0" class="heading" text-anchor="start">the VM</text>
+<text x="836" y="508.0" class="body" text-anchor="start">a hostile root user here</text>
+<text x="836" y="527.0" class="body" text-anchor="start">is tested to reach none</text>
+<text x="836" y="546.0" class="body" text-anchor="start">of: your files, other VMs,</text>
+<text x="836" y="565.0" class="body" text-anchor="start">the manager, the network</text>
+<text x="836" y="584.0" class="body" text-anchor="start">beyond its rules</text>
+</svg>

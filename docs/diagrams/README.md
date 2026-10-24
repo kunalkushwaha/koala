@@ -59,3 +59,18 @@ not covered by the render scripts.
   drifted from the renderer.
 
 These files are design artifacts, not runtime components.
+
+## Linux host diagrams
+
+`render_linux.py` draws the Linux host's diagrams ([L09I](../tasks/L09I.md)),
+in the user guide's style (it reuses `render_user_guide.py`'s canvas):
+
+- `linux-architecture.svg`: the processes on a Linux host, and each VM's
+  namespaces ([linux-host.md](../linux-host.md#as-built-2026-10-24)).
+- `linux-confinement.svg`: what confines each process.
+- `../user-guide/images/linux-networking.svg`: a VM's network path.
+- `../user-guide/images/linux-install.svg`: the package, then each user's
+  install.
+
+- `python3 docs/diagrams/render_linux.py` writes them.
+- `python3 docs/diagrams/render_linux.py --check` exits 1 if any has drifted.

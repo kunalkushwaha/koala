@@ -87,7 +87,7 @@ for v in "$V1" "$V2"; do
     /src/scripts/package-release-linux.sh --version "$v" --runtime-reference "$REF" --vm-tools /vm-tools \
     --output "/out/$v" "${BUILD_ARGS[@]}" >"$OUT/package-$v.log" 2>&1 || fail_setup "packaging $v (see $OUT/package-$v.log)"
 done
-DEB1="/out/$V1/koala_${V1/-/\~}_amd64.deb"; DEB2="/out/$V2/koala_${V2/-/\~}_amd64.deb"
+DEB1="/out/$V1/koala_${V1}_amd64.deb"; DEB2="/out/$V2/koala_${V2}_amd64.deb"
 
 # The user: in the KVM device's group, lingering on.
 docker exec -e KVM_GID="$KVM_GID" "$MACHINE" bash -c '

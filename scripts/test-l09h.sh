@@ -18,7 +18,7 @@ set -uo pipefail
 DIR="$(CDPATH= cd -- "$1" && pwd)"; VERSION="$2"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 UBUNTU="ubuntu@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac"  # 24.04
-DEB="koala_${VERSION/-/\~}_amd64.deb"
+DEB="koala_${VERSION}_amd64.deb"
 OUT="$ROOT/.artifacts/l09h/$(date -u +%Y%m%dT%H%M%SZ)"
 MACHINE="koala-l09h-machine-$$"
 mkdir -p "$OUT/user"

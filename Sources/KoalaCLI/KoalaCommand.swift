@@ -827,6 +827,13 @@ struct Runner {
 struct KoalaCommand {
     static func main() async {
         ignoreSigPipe()  // L01C4: Linux has no SO_NOSIGPIPE
+        #if os(Linux)
+        // L09D: no core of a secret typed or piped in (credential set,
+        // secret set, registry login).
+        do { try CoreDumps.off(.none) } catch {
+            say("koala: \(error); nothing was changed."); exit(1)
+        }
+        #endif
         let source = installInterruptHandler()
         if Array(CommandLine.arguments.dropFirst()) == ["--version"] {
             emit("koala \(installedVersion())"); exit(0)

@@ -369,6 +369,12 @@ struct KoalaManagerDaemon {
                   let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
                 throw DaemonError.usage
             }
+            #if os(Linux)
+            // L09D: no core of the manager, which resolves secrets; every
+            // process it starts inherits RLIMIT_CORE 0 and coredump_filter 0
+            // (the worker's memory and the guest's RAM are never in a core).
+            try CoreDumps.off(.none)
+            #endif
             try await Manager(configuration: try DaemonConfiguration.load(arguments[1]),
                               configFile: arguments[1], executable: executable).run()
         } catch {

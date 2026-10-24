@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1180" height="720" viewBox="0 0 1180 720" role="img" aria-labelledby="title desc">
 <title id="title">How Koala confines a VM on Linux</title>
-<desc id="desc">Every Koala process runs as your user under no_new_privs, Landlock (which files and TCP ports it may use) and a seccomp allow-list, checks its own confinement before reading any input, and refuses to run unconfined. The VM&#x27;s processes are in their own user, PID, mount and network namespaces: a private /proc, and no network at all; they may open only Unix sockets, and koala-confine decides each Unix connect. The broker reaches only the TCP ports its policies name. Only the network session is on the host&#x27;s network, and it applies the VM&#x27;s rules to every connection. Koala&#x27;s AppArmor profile lets koala-manager and koala-confine create the namespaces; without it, the rest still holds.</desc>
+<desc id="desc">Everything runs as your user. The manager starts every helper confined: no_new_privs, Landlock (which files and TCP ports it may use) and a seccomp allow-list; each helper checks its own confinement before reading any input, and refuses to run unconfined. The VM&#x27;s processes are in their own user, PID, mount and network namespaces: a private /proc, and no network at all; they may open only Unix sockets, and koala-confine decides each Unix connect. On the host&#x27;s network are only the network session, which applies the VM&#x27;s rules to every connection, and the broker, which reaches only the TCP ports its policies name. Koala&#x27;s AppArmor profile lets koala-manager and koala-confine create the namespaces; without it, the rest still holds.</desc>
 <rect width="1180" height="720" fill="#f7f9fc"/>
 <style>
  text { font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif; }
@@ -10,10 +10,10 @@
  .label { font-size:13px; fill:#334f6b; }
 </style>
 <rect x="20" y="20" width="1140" height="680" rx="18" fill="#edf3fb" stroke="#bacde2" stroke-width="1.6"/>
-<text x="38" y="46" class="eyebrow" text-anchor="start">YOUR USER ACCOUNT  /  EVERY KOALA PROCESS: NO_NEW_PRIVS + LANDLOCK + SECCOMP, CHECKED BEFORE INPUT</text>
+<text x="38" y="46" class="eyebrow" text-anchor="start">YOUR USER ACCOUNT  /  THE HELPERS: NO_NEW_PRIVS + LANDLOCK + SECCOMP, CHECKED BEFORE INPUT</text>
 <rect x="45" y="70" width="340" height="120" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>
 <text x="61" y="106.0" class="heading" text-anchor="start">Koala manager</text>
-<text x="61" y="128.0" class="body" text-anchor="start">no core dumps (not dumpable)</text>
+<text x="61" y="128.0" class="body" text-anchor="start">not sandboxed itself; no core dumps</text>
 <text x="61" y="147.0" class="body" text-anchor="start">starts every helper confined</text>
 <text x="61" y="166.0" class="body" text-anchor="start">checks each helper&#x27;s sha256</text>
 <rect x="420" y="70" width="340" height="120" rx="12" fill="#ffffff" stroke="#cfdae5" stroke-width="1.5"/>

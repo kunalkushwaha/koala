@@ -6,7 +6,7 @@ Status: **Accepted** with [ADR 0006](decisions/0006-linux-host.md) on
 design; this first section says what was built and where it differs. Evidence
 is in the task records, not here.
 
-## As built (2026-10-24)
+## As built (2026-10-25)
 
 ![Koala on a Linux host: the CLI, the manager as a systemd user service, the
 helpers, and each VM's processes in their own namespaces](diagrams/linux-architecture.svg)
@@ -32,14 +32,15 @@ helpers, and each VM's processes in their own namespaces](diagrams/linux-archite
   it. It also stays as the program's supervisor: Landlock cannot restrict
   Unix-socket connects by path, so every `connect()` reaches it through a
   seccomp user notification, and it allows only sockets inside the run.
-- **Namespaces and a private `/proc`** ([L09F](tasks/L09F.md)): where the host
+- **Namespaces and a private `/proc`** ([L09F](tasks/L09F.md), after
+  0.1.0-preview.12): where the host
   allows user namespaces, which Ubuntu does only for programs its AppArmor
   policy names, so the `.deb` installs `/etc/apparmor.d/koala`:
   - the broker, `koala-net`'s session and the image extractor each run in
     their own user, PID and mount namespaces, with a private `/proc`;
   - each VM's worker, `cloud-hypervisor`, `virtiofsd` and network device
-    share their own user, PID, mount and network namespaces, with no network
-    at all. The worker's supervisor is an inner `koala-confine` inside them
+    share their own user, PID, mount and network namespaces, with only
+    loopback. The worker's supervisor is an inner `koala-confine` inside them
     and in the worker's Landlock domain, because Landlock lets a process read
     another's memory only within its own domain.
 

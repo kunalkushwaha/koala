@@ -67,15 +67,16 @@ def architecture():
 
 def confinement():
     c = Canvas(1180, 720, "How Koala confines a VM on Linux",
-               "Every Koala process runs as your user under no_new_privs, Landlock (which files and TCP ports it may "
-               "use) and a seccomp allow-list, checks its own confinement before reading any input, and refuses to run "
-               "unconfined. The VM's processes are in their own user, PID, mount and network namespaces: a private "
-               "/proc, and no network at all; they may open only Unix sockets, and koala-confine decides each Unix "
-               "connect. The broker reaches only the TCP ports its policies name. Only the network session is on the "
-               "host's network, and it applies the VM's rules to every connection. Koala's AppArmor profile lets "
-               "koala-manager and koala-confine create the namespaces; without it, the rest still holds.")
-    c.panel(20, 20, 1140, 680, "YOUR USER ACCOUNT  /  EVERY KOALA PROCESS: NO_NEW_PRIVS + LANDLOCK + SECCOMP, CHECKED BEFORE INPUT")
-    c.box(45, 70, 340, 120, "Koala manager", ["no core dumps (not dumpable)", "starts every helper confined", "checks each helper's sha256"])
+               "Everything runs as your user. The manager starts every helper confined: no_new_privs, Landlock "
+               "(which files and TCP ports it may use) and a seccomp allow-list; each helper checks its own "
+               "confinement before reading any input, and refuses to run unconfined. The VM's processes are in their "
+               "own user, PID, mount and network namespaces: a private /proc, and no network at all; they may open "
+               "only Unix sockets, and koala-confine decides each Unix connect. On the host's network are only the "
+               "network session, which applies the VM's rules to every connection, and the broker, which reaches only "
+               "the TCP ports its policies name. Koala's AppArmor profile lets koala-manager and koala-confine "
+               "create the namespaces; without it, the rest still holds.")
+    c.panel(20, 20, 1140, 680, "YOUR USER ACCOUNT  /  THE HELPERS: NO_NEW_PRIVS + LANDLOCK + SECCOMP, CHECKED BEFORE INPUT")
+    c.box(45, 70, 340, 120, "Koala manager", ["not sandboxed itself; no core dumps", "starts every helper confined", "checks each helper's sha256"])
     c.box(420, 70, 340, 120, "credential broker", ["TCP only to its policies' ports", "its own user, PID, mount ns", "no core dumps"])
     c.box(795, 70, 340, 120, "koala-net session", ["host network: the VM's rules,", "for every connection", "its own user, PID, mount ns"])
     c.box(45, 215, 340, 96, "image extractor", ["no network; layers in,", "a root out; own namespaces"])

@@ -591,15 +591,31 @@ namespace unit tests (`NamespaceConfinementTests`) run there too.
    switch is built in, and writes the archive, the `.deb`, their `.sha256` and
    the notes ([L09C](tasks/L09C.md), [L09E](tasks/L09E.md)).
 3. **Before publishing:** `scripts/test-l09e.sh` installs, upgrades and removes
-   the `.deb` on a clean `ubuntu:24.04` system with systemd and KVM.
+   the `.deb` on a clean `ubuntu:24.04` system with systemd and KVM, and
+   `scripts/test-l09h.sh DIR V` installs the release's own `.deb` there with no
+   local registry: the runtime from ghcr.io, the guide's first example from
+   Docker Hub, then uninstall and `apt-get purge`, leaving nothing
+   ([L09H](tasks/L09H.md)).
+4. **Publishing:** create the GitHub release as a draft on
+   `kunalkushwaha/homebrew-koala`, marked pre-release and not latest, and check
+   the asset names. GitHub turns `~` into `.`, so the `.deb` is named with the
+   release version (`koala_0.1.0-preview.12_amd64.deb`), while the Debian
+   version inside stays `0.1.0~preview.12`. Publish, download the assets and
+   run `sha256sum -c`. Then the user guide goes to the docs site:
+   `scripts/export-user-guide.py` into homebrew-koala, through a pull request
+   whose merge deploys the site. Packaging is reproducible: the same commit
+   gives the same sha256.
 
 ### Worktrees
 
 A `git worktree` keeps a long test run's tree unchanged while you work on
 another branch. Two things differ in one: the build image needs the main
 repository's `.git` mounted at its host path (the worktree's `.git` file
-points there), and `Experiments/L02/.work` and `.artifacts/release-linux` must
-be linked from the main checkout (they are not in Git).
+points there), and `Experiments/L02/.work`, `.artifacts/release-linux` and
+`.artifacts/runtime-linux` must be linked from the main checkout (they are not
+in Git). Run a long chain of suites from a detached worktree at a fixed
+commit, not from the tree you are editing: a suite reads its scripts as it
+goes, so an edit in the middle changes the run.
 
 ## The task loop and committing
 

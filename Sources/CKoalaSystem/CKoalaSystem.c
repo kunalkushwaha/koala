@@ -525,6 +525,16 @@ static int build_filter(const struct koala_confinement *c, int notify_connect, s
         }
         EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (uint32_t)namespace_calls[index].error));
     }
+    // A list learned with clone3 (glibc's first choice) now gets clone, glibc's
+    // fallback, in its place; its namespace flags were refused above.
+    int clone3_number = koala_syscall_number("clone3"), clone_number = koala_syscall_number("clone");
+    for (int index = 0; clone3_number >= 0 && clone_number >= 0 && index < c->syscall_count; index++) {
+        if (c->syscalls[index] != clone3_number) continue;
+        EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
+        EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)clone_number, 0, 1));
+        EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        break;
+    }
     EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
     // The canary: getcpu answers with an errno only a Koala filter uses.
     // L10A: a supervising filter answers getcpu(KOALA_SECCOMP_SUPERVISED_ARGUMENT)

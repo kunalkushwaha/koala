@@ -150,6 +150,13 @@ struct UnixConnectHardeningTests {
         let ran = spawn(probe, ["nested-namespaces"], confinement)
         #expect(ran.started == 0)
         #expect(ran.output == "unshare=\(EPERM) clone=\(EPERM) setns=\(EPERM) clone3=\(ENOSYS) thread=ok child=ok\n", "\(ran)")
+        // A list learned with clone3 and without clone (virtiofsd's): glibc's
+        // fallback to clone is allowed in its place, so threads still start.
+        var learnedWithClone3 = confinement
+        learnedWithClone3.syscalls.removeAll { $0 == "clone" }
+        let fallback = spawn(probe, ["nested-namespaces"], learnedWithClone3)
+        #expect(fallback.output == "unshare=\(EPERM) clone=\(EPERM) setns=\(EPERM) clone3=\(ENOSYS) thread=ok child=ok\n",
+                "\(fallback)")
     }
 
     @Test(.enabled(if: supervisionAvailable, "needs Landlock ABI 6 and pidfd_getfd"))

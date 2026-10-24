@@ -385,24 +385,42 @@ private struct CHWorkerExtension: CHInstanceExtension {
 
 /// Copies the console file into the serial output as it grows, until
 /// stopped (then once more, to the end).
-private final class ConsoleRelay: @unchecked Sendable {
+/// L10E: the guest writes that file, so it must not grow the host's disk without
+/// bound: what has been copied is released (a hole punched up to the copied
+/// offset), and a backlog beyond `backlogLimit` bytes, such as a guest
+/// writing faster than the output takes it, is skipped.
+final class ConsoleRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var stopping = false
     private var thread: Thread?
+    private let backlogLimit: off_t
+
+    init(backlogLimit: off_t = 16 << 20) { self.backlogLimit = backlogLimit }
 
     func start(file: URL, output: FileHandle) {
+        let backlogLimit = backlogLimit
         let thread = Thread { [self] in
             var descriptor: Int32 = -1
+            var offset: off_t = 0, released: off_t = 0
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
             defer { if descriptor >= 0 { close(descriptor) } }
             while true {
                 let finishing = lock.withLock { stopping }
-                if descriptor < 0 { descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
+                // Read-write: punching a hole needs a writable descriptor.
+                if descriptor < 0 { descriptor = open(file.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) }
                 if descriptor >= 0 {
                     while true {
-                        let count = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+                        let count = buffer.withUnsafeMutableBytes { pread(descriptor, $0.baseAddress, $0.count, offset) }
                         guard count > 0 else { break }
+                        offset += off_t(count)
                         try? output.write(contentsOf: Data(buffer[0..<count]))
+                        var info = stat()
+                        if fstat(descriptor, &info) == 0, info.st_size - offset > backlogLimit { offset = info.st_size }
+                    }
+                    let release = offset & ~off_t(4095)
+                    if release > released,
+                       punchHole(descriptor, length: Int64(release)) == 0 {
+                        released = release
                     }
                 }
                 if finishing { return }

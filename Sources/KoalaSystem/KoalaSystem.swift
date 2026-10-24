@@ -391,6 +391,14 @@ public func sparseCopy(_ input: Int32, _ output: Int32) -> Int32 {
     #endif
 }
 
+#if os(Linux)
+/// L10E: releases the blocks of the first `length` bytes of `descriptor`
+/// (a hole punched; the size is kept). Returns 0, or -1 with errno set.
+public func punchHole(_ descriptor: Int32, length: Int64) -> Int32 {
+    koala_punch_hole(descriptor, length)
+}
+#endif
+
 /// The birth time of the open file `descriptor`, whose `fstat` is `status`:
 /// `st_birthtimespec` on Darwin, `statx` on Linux. Nil when the file system
 /// does not record one, or on error (L01B1).

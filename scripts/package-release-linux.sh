@@ -8,7 +8,8 @@
 #   VM_TOOLS holds cloud-hypervisor and virtiofsd (Experiments/L02/.work's
 #   bin/ and virtiofsd/ are fine: each is found by name), checked against
 #   packaging/linux/vm-tools.json.
-# Output: DIR/koala-V-linux-amd64.tar.gz (+ .sha256), DIR/RELEASE_NOTES.md
+# Output: DIR/koala-V-linux-amd64.tar.gz and DIR/koala_DEBV_amd64.deb (each
+# with a .sha256), DIR/RELEASE_NOTES.md
 set -euo pipefail
 umask 022
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -109,6 +110,9 @@ TRUST=("$ROOT/packaging/trust/koala-release-1.json" "$ROOT/packaging/trust/koala
 python3 "$SCRIPT_DIR/release_payload.py" install-json "$PREFIX" "$VERSION" "$REFERENCE" "${TRUST[@]}"
 ARCHIVE="$OUTPUT/koala-$VERSION-linux-amd64.tar.gz"
 SHA="$(python3 "$SCRIPT_DIR/release_payload.py" archive "$STAGE" "$TOP" "$ARCHIVE")"
+# L09E: the same payload as a Debian package.
+DEB="$(bash "$SCRIPT_DIR/package-deb.sh" "$PREFIX" "$VERSION" "$ROOT/packaging/linux/system-libraries.json" "$OUTPUT")"
+DEB_SHA="$(cut -d' ' -f1 "$DEB.sha256")"
 
 # 4. The notes.
 CHANGES=""
@@ -119,6 +123,7 @@ PACKAGES_LINE="$(python3 -c 'import json,sys;print(" ".join(sorted(set(json.load
 pin() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]]["version"])' "$ROOT/packaging/linux/vm-tools.json" "$1"; }
 python3 "$SCRIPT_DIR/release_payload.py" render "$ROOT/packaging/release-notes-linux.md.in" "$OUTPUT/RELEASE_NOTES.md" \
   "CHANGES=$CHANGES" "VERSION=$VERSION" "SHA256=$SHA" "RUNTIME_REFERENCE=$REFERENCE" "KEYS=$KEYS" \
+  "DEB=$(basename "$DEB")" "DEB_SHA256=$DEB_SHA" \
   "PACKAGES=$PACKAGES_LINE" "CH_VERSION=$(pin cloud-hypervisor)" "VIRTIOFSD_VERSION=$(pin virtiofsd)"
 rm -rf "$STAGE"
 printf '%s\n' "$ARCHIVE"

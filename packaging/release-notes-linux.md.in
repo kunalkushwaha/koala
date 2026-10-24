@@ -13,8 +13,10 @@ and CI, each with its own kernel, on KVM with Cloud Hypervisor. On Linux:
   - the developer-attended network session on a bare host (VPN, Wi-Fi,
     sleep);
   - user, PID and mount namespaces for each helper, with a private `/proc`
-    (planned with the `.deb` and its AppArmor profile);
-  - a `.deb` package, and installs tested on a clean machine.
+    (planned with an AppArmor profile in the `.deb`);
+  - a desktop login on a real machine: install, upgrade and uninstall were
+    tested on a clean Ubuntu 24.04 system in a container, with systemd and
+    KVM.
 
 Use it with workloads and on machines you trust.
 @CHANGES@
@@ -37,7 +39,8 @@ Use it with workloads and on machines you trust.
 - Access to `/dev/kvm`: `sudo usermod -aG kvm "$USER"`, then log in again.
 - A systemd user session (a desktop or SSH login). VMs stop when you log out
   unless lingering is on: `sudo loginctl enable-linger "$USER"`.
-- These libraries (most systems have them already):
+- With the archive, these libraries (most systems have them already; the
+  `.deb` installs them itself):
 
   ```sh
   sudo apt install @PACKAGES@
@@ -47,6 +50,20 @@ Use it with workloads and on machines you trust.
 the user session first, and changes nothing if one is missing.
 
 ## Install
+
+With the Debian package:
+
+```sh
+sha256sum @DEB@   # must print @DEB_SHA256@
+sudo apt install ./@DEB@
+koala system install
+```
+
+Each user who runs Koala runs `koala system install`; after an upgrade of
+the package, again. To remove it: `koala system uninstall` (each user),
+then `sudo apt remove koala`.
+
+From the archive:
 
 ```sh
 sha256sum koala-@VERSION@-linux-amd64.tar.gz   # must print @SHA256@
@@ -61,6 +78,7 @@ and helpers are checked against the archive's `install.json` and copied to
 ## Verify
 
 - Archive sha256: `@SHA256@`
+- Package sha256: `@DEB_SHA256@`
 - Runtime release keys (`install.json` trusts both):
 @KEYS@
 

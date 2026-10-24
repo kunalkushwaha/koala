@@ -45,6 +45,9 @@ public enum HostReadiness {
         public var dataDirectory: String = HostReadiness.defaultDataDirectory()
         /// 1 Secret Service present, 0 absent, -1 no session bus.
         public var secretService: @Sendable () -> Int32 = { koala_session_bus_has_name("org.freedesktop.secrets") }
+        /// L09F: nil when helpers can get their own namespaces and a private
+        /// /proc here; otherwise why not.
+        public var namespaces: @Sendable () -> String? = { HostReadiness.probeNamespaces() }
 
         public init() {}
 
@@ -69,7 +72,7 @@ public enum HostReadiness {
 
     public static func checks(_ host: Host = Host()) -> [ReadinessCheck] {
         [user(host), kernel(host), landlock(host), kvm(host), cgroup(host), psi(host), session(host),
-         storage(host), secrets(host)]
+         storage(host), secrets(host), namespaces(host)]
     }
 
     static func user(_ host: Host) -> ReadinessCheck {
@@ -181,6 +184,40 @@ public enum HostReadiness {
         case 0: return ReadinessCheck("secrets", .info, "encrypted files (no Secret Service in the session)")
         default: return ReadinessCheck("secrets", .info, "encrypted files (no session bus)")
         }
+    }
+
+    /// L09F: optional. Without them helpers run as before, seeing other
+    /// processes' /proc entries (L08F4); the koala package's AppArmor profile
+    /// allows them on Ubuntu.
+    static func namespaces(_ host: Host) -> ReadinessCheck {
+        guard let reason = host.namespaces() else {
+            return ReadinessCheck("namespaces", .pass, "each helper gets its own, with a private /proc")
+        }
+        return ReadinessCheck("namespaces", .info,
+                              "unavailable (\(reason)); the koala package's AppArmor profile allows them")
+    }
+
+    /// The probe runs the payload's own koala-confine, which Koala's AppArmor
+    /// profile names; koala itself does not need user namespaces.
+    static func probeNamespaces() -> String? {
+        guard let prefix = InstallPayload.prefix(ofExecutable: "/proc/self/exe") else { return "no koala-confine beside koala" }
+        let confine = prefix.appendingPathComponent("libexec/koala/koala-confine")
+        guard FileManager.default.isExecutableFile(atPath: confine.path) else { return "no koala-confine beside koala" }
+        let process = Process()
+        process.executableURL = confine
+        process.arguments = ["--probe-namespaces"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return "koala-confine did not start" }
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        if process.terminationStatus == 0 { return nil }
+        // "namespaces: unavailable (STEP: REASON)"
+        if let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), open < close {
+            return String(text[text.index(after: open)..<close])
+        }
+        return "koala-confine refused them"
     }
 
     static func read(_ path: String) -> String? {

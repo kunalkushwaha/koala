@@ -220,6 +220,25 @@ int koala_core_dumps_off(int steps);
 /// L09D: whether this process may be dumped (PR_GET_DUMPABLE), 1 or 0, or
 /// -errno.
 int koala_dumpable(void);
+
+/// L09F: the steps of entering Koala's namespaces, for messages.
+enum koala_namespace_step {
+    KOALA_NS_CLONE = 0, KOALA_NS_SETGROUPS, KOALA_NS_UID_MAP, KOALA_NS_GID_MAP, KOALA_NS_PRIVATE_MOUNTS,
+    KOALA_NS_PROC,
+};
+/// L09F: in a process just cloned into new user, mount and PID namespaces:
+/// maps `uid` and `gid` to themselves (the only mapping an unprivileged
+/// process may write; setgroups denied first), makes every mount private,
+/// and mounts a new /proc (this PID namespace's only). Async-signal-safe.
+/// Returns 0, or an errno value with `*step` naming the step that failed.
+int koala_enter_namespaces(unsigned uid, unsigned gid, int *step);
+/// L09F: whether this process may start a child in its own user, mount and
+/// PID namespaces with a private /proc (Ubuntu's AppArmor refuses user
+/// namespaces to programs without a profile allowing them). Tries it in a
+/// child that then exits. Returns 0, or an errno value with `*step` set.
+int koala_namespaces_probe(int *step);
+/// L09F: a step's name ("uid_map", "/proc"...).
+const char *koala_namespace_step_name(int step);
 #endif
 
 #endif

@@ -27,6 +27,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
+#include <sched.h>
 #include <sys/resource.h>
 #include <netinet/in.h>
 #include <sys/un.h>
@@ -1231,5 +1232,92 @@ int koala_core_dumps_off(int steps) {
 int koala_dumpable(void) {
     int value = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
     return value < 0 ? -errno : value;
+}
+
+// MARK: L09F: namespaces
+
+#include <sys/mount.h>
+
+static int write_whole(const char *path, const char *text, size_t length) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return errno;
+    ssize_t written = write(fd, text, length);
+    int failure = written == (ssize_t)length ? 0 : (written < 0 ? errno : EIO);
+    close(fd);
+    return failure;
+}
+
+// "ID ID 1\n" (a map of one ID to itself), without stdio (async-signal-safe).
+static size_t identity_map(char *buffer, unsigned id) {
+    char digits[16];
+    int count = 0;
+    do { digits[count++] = (char)('0' + id % 10); id /= 10; } while (id != 0);
+    size_t length = 0;
+    for (int copy = 0; copy < 2; copy++) {
+        for (int index = count - 1; index >= 0; index--) buffer[length++] = digits[index];
+        buffer[length++] = ' ';
+    }
+    buffer[length++] = '1';
+    buffer[length++] = '\n';
+    return length;
+}
+
+int koala_enter_namespaces(unsigned uid, unsigned gid, int *step) {
+    char map[64];
+    int failure;
+    *step = KOALA_NS_SETGROUPS;
+    if ((failure = write_whole("/proc/self/setgroups", "deny", 4)) != 0) return failure;
+    *step = KOALA_NS_UID_MAP;
+    if ((failure = write_whole("/proc/self/uid_map", map, identity_map(map, uid))) != 0) return failure;
+    *step = KOALA_NS_GID_MAP;
+    if ((failure = write_whole("/proc/self/gid_map", map, identity_map(map, gid))) != 0) return failure;
+    *step = KOALA_NS_PRIVATE_MOUNTS;
+    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) return errno;
+    *step = KOALA_NS_PROC;
+    if (mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0) return errno;
+    return 0;
+}
+
+int koala_namespaces_probe(int *step) {
+    int report[2];
+    *step = KOALA_NS_CLONE;
+    if (pipe2(report, O_CLOEXEC) != 0) return errno;
+    unsigned uid = getuid(), gid = getgid();
+    // A raw clone without CLONE_VM is a fork into the new namespaces; the
+    // child makes only async-signal-safe calls.
+    pid_t child = (pid_t)syscall(SYS_clone, CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | SIGCHLD, NULL, NULL, NULL, 0);
+    if (child < 0) {
+        int failure = errno;
+        close(report[0]);
+        close(report[1]);
+        return failure;
+    }
+    if (child == 0) {
+        int result[2] = {KOALA_NS_CLONE, 0};
+        result[1] = koala_enter_namespaces(uid, gid, &result[0]);
+        (void)!write(report[1], result, sizeof result);
+        _exit(0);
+    }
+    close(report[1]);
+    int result[2] = {KOALA_NS_CLONE, EIO};
+    ssize_t received;
+    do { received = read(report[0], result, sizeof result); } while (received < 0 && errno == EINTR);
+    close(report[0]);
+    while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+    if (received != (ssize_t)sizeof result) return EIO;
+    *step = result[0];
+    return result[1];
+}
+
+const char *koala_namespace_step_name(int step) {
+    switch (step) {
+    case KOALA_NS_CLONE: return "clone";
+    case KOALA_NS_SETGROUPS: return "setgroups";
+    case KOALA_NS_UID_MAP: return "uid_map";
+    case KOALA_NS_GID_MAP: return "gid_map";
+    case KOALA_NS_PRIVATE_MOUNTS: return "private mounts";
+    case KOALA_NS_PROC: return "/proc";
+    default: return "unknown step";
+    }
 }
 #endif

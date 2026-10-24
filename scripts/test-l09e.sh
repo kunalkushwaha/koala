@@ -47,6 +47,12 @@ docker run -d --name "$MACHINE" --privileged --cgroupns=private --tmpfs /run --t
 for i in $(seq 900); do docker exec "$MACHINE" systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
 docker exec "$MACHINE" systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" || fail_setup "the machine never ran systemd"
 docker exec "$MACHINE" bash -c 'dpkg -l | awk "/^ii/ {print \$2}"' >"$OUT/machine-packages-before.txt"
+# The package Recommends apparmor, whose postinst reloads every profile it
+# ships when it can reach the kernel's securityfs. The machine shares this
+# host's kernel, so it must not see securityfs (L09F1: nothing but the user
+# loads AppArmor policy on this host).
+docker exec "$MACHINE" grep -q securityfs /proc/mounts \
+  && fail_setup "securityfs is mounted in the machine; refusing (AppArmor policy would reach this host's kernel)"
 
 # The registry, in the machine's network namespace.
 docker run -d --name "$REGISTRY" --network "container:$MACHINE" -v "$ROOT":/src:ro -v koala-linux-build:/build \
@@ -103,6 +109,8 @@ U=/out/user
 as_root "apt-get install -y $DEB1 >/out/apt-install-1.log 2>&1; echo \$? >/out/apt-install-1.exit
   dpkg-query -W -f '\${Version}' koala >/out/dpkg-version-1.txt
   readlink -f /usr/bin/koala >/out/koala-link.txt
+  ls -l /etc/apparmor.d/koala >/out/profile-file.txt 2>&1
+  dpkg-query -W -f '\${Conffiles}' koala >/out/conffiles.txt
   ls /usr/lib/swift >/out/swift.txt 2>&1"
 as_user "
   koala --version >$U/version-1.txt 2>&1
@@ -114,6 +122,7 @@ as_user "
   koala exec box -- /bin/sh -c 'echo l09e-v1; busybox uname -m' >$U/exec-1.txt 2>&1; echo \$? >$U/exec-1.exit
   koala stop box --wait >$U/stop-1.txt 2>&1
   koala list >$U/list-1.txt 2>&1
+  grep "namespaces:" ~/.local/share/koala/logs/manager.log >$U/manager-namespaces.txt 2>&1
 " >"$OUT/user-1.log" 2>&1
 
 # 3. Upgrade to V2.
@@ -135,7 +144,10 @@ as_user "
 as_root "apt-get remove -y koala >/out/apt-remove.log 2>&1; echo \$? >/out/apt-remove.exit
   { ls -d /usr/lib/koala /usr/bin/koala /home/koala-user/.local/share/koala /home/koala-user/.config/koala \
       /home/koala-user/.config/systemd/user/koala-manager.service; } >/out/after.txt 2>&1
-  pgrep -u koala-user -l 'koala|cloud-hyperv|virtiofsd' >/out/processes-after.txt; true"
+  pgrep -u koala-user -l 'koala|cloud-hyperv|virtiofsd' >/out/processes-after.txt
+  ls /etc/apparmor.d/koala >/out/profile-after-remove.txt 2>&1
+  apt-get purge -y koala >/out/apt-purge.log 2>&1; echo \$? >/out/apt-purge.exit
+  ls /etc/apparmor.d/koala >/out/profile-after-purge.txt 2>&1; true"
 docker exec "$MACHINE" bash -c 'dpkg -l | awk "/^ii/ {print \$2}"' >"$OUT/machine-packages-after.txt"
 
 python3 -I - "$OUT" "$V1" "$V2" <<'PY'
@@ -159,6 +171,17 @@ check("Each user runs: koala system install" in read("apt-install-1.log"), "apt 
 check(read("koala-link.txt") == "/usr/lib/koala/bin/koala", "/usr/bin/koala is the package's", read("koala-link.txt"))
 check(read("user/version-1.txt") == f"koala {v1}", "koala --version names V1", read("user/version-1.txt"))
 check(read("user/check.exit") == "0", "koala system check passes for the user", read("user/check.txt"))
+# L09F1: the package ships Koala's AppArmor profile as a conffile. This machine
+# has no AppArmor tools (and this host refuses unconfined user namespaces), so
+# nothing is loaded: namespaces are reported unavailable, and Koala runs as before.
+check("/etc/apparmor.d/koala" in read("profile-file.txt") and "/etc/apparmor.d/koala" in read("conffiles.txt"),
+      "the package installs its AppArmor profile as a conffile", read("profile-file.txt") + read("conffiles.txt"))
+check(any(l.split()[:2] == ["namespaces", "info"] and "unavailable" in l for l in read("user/check.txt").splitlines()),
+      "without the profile loaded, koala system check reports namespaces unavailable, and still Ready",
+      read("user/check.txt"))
+check("namespaces: unavailable" in read("user/manager-namespaces.txt") and "helpers run without a private /proc"
+      in read("user/manager-namespaces.txt"), "the manager logs that helpers run without a private /proc",
+      read("user/manager-namespaces.txt"))
 check(read("user/install-1.exit") == "0", "koala system install installs V1", read("user/install-1.txt"))
 check(f"/versions/{v1}/koala-manager" in read("user/execstart-1.txt"), "the service runs V1's manager", read("user/execstart-1.txt"))
 check(read("user/create.exit") == "0" and read("user/start-1.exit") == "0", "a VM is created and starts",
@@ -178,6 +201,10 @@ check("keyring item" in read("user/uninstall.txt") and "keychain" not in read("u
 check(read("apt-remove.exit") == "0", "apt removes koala", read("apt-remove.log"))
 check(read("after.txt").count("No such file") == 5, "nothing of Koala is left on the system or in the home", read("after.txt"))
 check(read("processes-after.txt") == "", "no Koala process is left", read("processes-after.txt"))
+check("No such file" not in read("profile-after-remove.txt") and read("apt-purge.exit") == "0"
+      and "No such file" in read("profile-after-purge.txt"),
+      "apt remove keeps the profile (a conffile); apt purge removes it",
+      read("profile-after-remove.txt") + read("profile-after-purge.txt"))
 print(f"RESULT {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
 PY

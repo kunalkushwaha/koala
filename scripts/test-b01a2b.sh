@@ -227,7 +227,8 @@ call() {  # NAME BODY [PORT] [PATH]: POST from the guest, via busybox wget
     http://openai.broker.koala.internal:$port$path 2>&1; echo \" exit=\$?\""
 }
 gx env agent 'env | grep -E "^OPENAI_" | sort'
-gx dns agent 'nslookup openai.broker.koala.internal 2>&1 | tail -3'
+# B01A2B1: the whole output; busybox prints the A and AAAA answers in either order.
+gx dns agent 'nslookup openai.broker.koala.internal 2>&1'
 call chat-1 '{"model":"model-a","marker":"m-b01a2b-one"}'
 call reflect '{"model":"model-a","fixture":"reflect"}'
 call model-b '{"model":"model-b"}'

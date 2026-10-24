@@ -117,7 +117,9 @@ check(len(brokers) == 1 and brokers[0].get("name") == "openai.broker.koala.inter
 env = guest("env")
 check("OPENAI_BASE_URL=http://openai.broker.koala.internal/v1" in env and "OPENAI_API_KEY=koala-brokered" in env,
       "AC4 the policy's guest environment reaches exec", env)
-check("198.19.0.1" in guest("dns"), "guest DNS resolves the broker alias", guest("dns"))
+# B01A2B1: an answer line, wherever it is (the server line is 192.168.127.1:53).
+check(re.search(r"^Address:\s+198\.19\.0\.1\s*$", guest("dns"), re.M) is not None,
+      "guest DNS resolves the broker alias", guest("dns"))
 check("echo:m-b01a2b-one" in guest("chat-1") and exit_of("chat-1") == 0,
       "AC2 the guest's call reaches the upstream through the broker (internet off)", guest("chat-1")[:200])
 check("502" in guest("reflect") and exit_of("reflect") != 0, "a reflected credential is refused (502)", guest("reflect")[:200])

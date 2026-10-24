@@ -16,12 +16,14 @@
 ```
 
 
-**Run Linux workloads, each in its own lightweight virtual machine, on your
-Mac or your Linux machine.**
+**Run AI agents and other Linux workloads, each in its own lightweight
+virtual machine, on your Mac or on a Linux machine at home or in your lab.**
 
-Koala is a command-line tool for developers. It runs jobs, services, agents
-and development environments in Linux VMs. Each VM has its own kernel, disk
-and network, and gets only the access you grant it. The same `koala`
+Koala is a command-line tool for hosting agents, services, jobs and
+development environments in Linux VMs, whether you are a developer at your
+desk or running agents on a home server or an on-premises lab machine. Each VM
+has its own kernel, disk and network, and gets only the access you grant it.
+With the broker, an agent's API keys stay outside its VM. The same `koala`
 commands, VM specs and policies work on both hosts.
 
 [![Watch the explainer: Koala - run agents with confidence (YouTube)](https://img.youtube.com/vi/1--kPBb8dOU/maxresdefault.jpg)](https://youtu.be/1--kPBb8dOU)
@@ -58,6 +60,12 @@ differ. See the [Linux host design](docs/linux-host.md) and
   command ends.
 - **Keep an environment or a service:** a VM that keeps running after your
   terminal closes. Run commands in it, open a shell, and copy files in and out.
+- **Host agents at home or in a lab:** on a Linux server, Koala's manager
+  is a systemd user service, and with lingering on your VMs keep running
+  with nobody logged in (see
+  [Koala on Linux](docs/user-guide/linux.md#logging-out)). Nothing starts by
+  itself after the machine restarts: run `koala system start`, then
+  `koala start` for each VM. On a Mac, VMs run while you are logged in.
 - **Run an AI agent without giving it your keys:** the
   [broker](docs/user-guide/broker.md) adds your API key to the requests your
   policy allows, so the key never enters the VM.

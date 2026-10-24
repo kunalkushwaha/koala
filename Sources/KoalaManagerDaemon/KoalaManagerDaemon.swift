@@ -374,6 +374,13 @@ struct KoalaManagerDaemon {
             // process it starts inherits RLIMIT_CORE 0 and coredump_filter 0
             // (the worker's memory and the guest's RAM are never in a core).
             try CoreDumps.off(.none)
+            // L09F: whether helpers can get their own namespaces and a private /proc here.
+            if let reason = Namespaces.probe() {
+                log("namespaces: unavailable (\(reason)); helpers run without a private /proc"
+                    + " (the koala package's AppArmor profile allows them)")
+            } else {
+                log("namespaces: available")
+            }
             #endif
             try await Manager(configuration: try DaemonConfiguration.load(arguments[1]),
                               configFile: arguments[1], executable: executable).run()

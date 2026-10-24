@@ -12,6 +12,9 @@
 // (koala_exec_supervised in CKoalaSystem). Any failure exits 70 without
 // running the program, with one line on stderr.
 //
+// `koala-confine --probe-namespaces` (L09F) says whether this host lets it
+// use user, PID and mount namespaces.
+//
 // Profile lines:
 //   program PATH        the real program (by-name mode)
 //   arg ARG             appended to the program's arguments
@@ -136,6 +139,18 @@ static void derive_from_virtiofsd(int argc, char **argv) {
 int main(int argc, char **argv) {
     char **program_args;
     int program_argc;
+    // L09F: whether this host lets koala-confine start a program in its own
+    // user, PID and mount namespaces (Ubuntu: only with Koala's AppArmor
+    // profile). Prints one line; exits 0 if so, 1 if not.
+    if (argc == 2 && !strcmp(argv[1], "--probe-namespaces")) {
+        int step = 0, failure = koala_namespaces_probe(&step);
+        if (failure == 0) {
+            printf("namespaces: available\n");
+            return 0;
+        }
+        printf("namespaces: unavailable (%s: %s)\n", koala_namespace_step_name(step), strerror(failure));
+        return 1;
+    }
     if (argc >= 4 && !strcmp(argv[1], "--profile")) {
         if (strcmp(argv[3], "--") || argc < 5) refuse("usage: koala-confine --profile FILE -- PROGRAM ARGS...", NULL);
         load_profile(argv[2]);

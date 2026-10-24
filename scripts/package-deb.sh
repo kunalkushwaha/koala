@@ -6,7 +6,8 @@
 # /usr/lib/koala/bin/koala (the CLI finds its payload through the link).
 # Depends: the system libraries the payload needs (system-libraries.json's
 # packages), and systemd with a user bus (Koala's manager is a systemd user
-# service). Deterministic: one fixed time, root ownership.
+# service). L09F: /etc/apparmor.d/koala, loaded on install and unloaded on
+# removal. Deterministic: one fixed time, root ownership.
 #   package-deb.sh PREFIX VERSION LIBRARIES OUTPUT_DIR
 # Output: OUTPUT_DIR/koala_DEBVERSION_amd64.deb (+ .sha256), its path printed.
 set -euo pipefail
@@ -17,9 +18,13 @@ FIXED_TIME=1759276800  # release_payload.py's FIXED_MTIME
 DEB_VERSION="$(printf %s "$VERSION" | sed 's/-/~/')"
 ROOT="$OUTPUT/deb-root"
 rm -rf "$ROOT"
-mkdir -p "$ROOT/usr/lib" "$ROOT/usr/bin" "$ROOT/usr/share/doc/koala" "$ROOT/DEBIAN"
+mkdir -p "$ROOT/usr/lib" "$ROOT/usr/bin" "$ROOT/usr/share/doc/koala" "$ROOT/DEBIAN" "$ROOT/etc/apparmor.d"
 cp -a "$PREFIX" "$ROOT/usr/lib/koala"
 ln -s ../lib/koala/bin/koala "$ROOT/usr/bin/koala"
+# L09F: the AppArmor profile that lets koala-manager and koala-confine use user
+# namespaces (a conffile; loaded by postinst, unloaded by prerm).
+install -m 0644 "$SCRIPT_DIR/../packaging/linux/apparmor/koala" "$ROOT/etc/apparmor.d/koala"
+echo /etc/apparmor.d/koala >"$ROOT/DEBIAN/conffiles"
 cat >"$ROOT/usr/share/doc/koala/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: koala
@@ -39,7 +44,7 @@ Architecture: amd64
 Maintainer: Koala <kunal.kushwaha@gmail.com>
 Installed-Size: $SIZE
 Depends: $DEPENDS
-Recommends: libsecret-1-0
+Recommends: libsecret-1-0, apparmor
 Section: admin
 Priority: optional
 Homepage: https://github.com/kunalkushwaha/koala
@@ -49,16 +54,28 @@ Description: Linux VMs for development and CI (preview)
  each user then runs "koala system install" to start Koala as a systemd
  user service.
 EOF
-# One line after install, as apt shows it; nothing to do for the users.
-cat >"$ROOT/DEBIAN/postinst" <<'EOF'
+# One line after install, as apt shows it; nothing to do for the users. The
+# AppArmor profile is loaded when AppArmor is on (a failure leaves Koala
+# working without namespaces, as `koala system check` then says).
+cat >"$ROOT/DEBIAN/postinst" <<'POSTINST'
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
+  if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+    apparmor_parser -r -W /etc/apparmor.d/koala || echo "koala: the AppArmor profile did not load; Koala runs without namespaces"
+  fi
   echo "Koala is installed. Each user runs: koala system install"
   echo "(after an upgrade too; before removing the package: koala system uninstall)"
 fi
-EOF
-chmod 0755 "$ROOT/DEBIAN/postinst"
+POSTINST
+cat >"$ROOT/DEBIAN/prerm" <<'PRERM'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+  apparmor_parser -R /etc/apparmor.d/koala 2>/dev/null || true
+fi
+PRERM
+chmod 0755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/prerm"
 find "$ROOT" -exec touch -h -d "@$FIXED_TIME" {} +
 DEB="$OUTPUT/koala_${DEB_VERSION}_amd64.deb"
 SOURCE_DATE_EPOCH="$FIXED_TIME" dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$DEB" >/dev/null

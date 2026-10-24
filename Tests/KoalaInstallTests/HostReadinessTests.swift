@@ -37,6 +37,7 @@ private struct Tree {
         host.runtimeDirectory = root.appendingPathComponent("run/user/1000").path
         host.dataDirectory = root.appendingPathComponent("data/koala").path
         host.secretService = { 0 }
+        host.namespaces = { nil }
         return host
     }
 }
@@ -48,7 +49,8 @@ private func check(_ name: String, _ host: HostReadiness.Host) -> ReadinessCheck
 @Test func aReadyHostPassesEveryCheck() throws {
     let tree = try Tree(); defer { tree.remove() }
     let checks = HostReadiness.checks(try tree.host())
-    #expect(checks.map(\.name) == ["user", "kernel", "landlock", "kvm", "cgroup", "psi", "session", "storage", "secrets"])
+    #expect(checks.map(\.name) == ["user", "kernel", "landlock", "kvm", "cgroup", "psi", "session", "storage", "secrets",
+                                   "namespaces"])
     #expect(HostReadiness.ready(checks), "\(checks.filter { $0.result == .fail })")
     #expect(checks.filter { $0.result == .info }.map(\.name) == ["storage", "secrets"])
     #expect(checks.allSatisfy { $0.fix == nil })
@@ -117,9 +119,22 @@ private func check(_ name: String, _ host: HostReadiness.Host) -> ReadinessCheck
 }
 
 /// The real host (the test container: no user session, maybe no KVM).
+/// L09F: namespaces are optional: without them the host is still ready, and
+/// the detail says what allows them.
+@Test func namespacesAreReportedNotRequired() throws {
+    let tree = try Tree(); defer { tree.remove() }
+    var host = try tree.host()
+    #expect(HostReadiness.namespaces(host) == ReadinessCheck("namespaces", .pass, "each helper gets its own, with a private /proc"))
+    host.namespaces = { "uid_map: Operation not permitted" }
+    let refused = HostReadiness.namespaces(host)
+    #expect(refused == ReadinessCheck("namespaces", .info,
+        "unavailable (uid_map: Operation not permitted); the koala package's AppArmor profile allows them"))
+    #expect(HostReadiness.ready(HostReadiness.checks(host)))
+}
+
 @Test func theRealHostIsChecked() {
     let checks = HostReadiness.checks()
-    #expect(checks.count == 9)
+    #expect(checks.count == 10)
     #expect(checks.first { $0.name == "landlock" }?.result == (KoalaSystem.landlockABI() >= 6 ? .pass : .fail))
     #expect(checks.filter { $0.result == .fail }.allSatisfy { $0.fix != nil })
 }

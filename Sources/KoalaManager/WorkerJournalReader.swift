@@ -40,7 +40,9 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
         journal: URL, runID: String, workerInstanceID: String,
         after sequence: Int64, through highWater: Int64
     ) throws -> ([WorkerEventInput], Int64) {
-        let descriptor = open(journal.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        // L10C: non-blocking, so a FIFO put in the journal's place (by a
+        // compromised worker) is refused below instead of blocking here.
+        let descriptor = open(journal.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard descriptor >= 0 else { throw ManagerError.journal("open errno \(errno)") }
         defer { close(descriptor) }
         var info = stat()
@@ -53,7 +55,7 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
         }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
         let data: Data
-        do { data = try file.readToEnd() ?? Data() }
+        do { data = try file.read(upToCount: maximumBytes + 1) ?? Data() }
         catch { throw ManagerError.journal("read failed") }
         guard data.count <= maximumBytes else {
             throw ManagerError.journal("journal grew beyond limit")

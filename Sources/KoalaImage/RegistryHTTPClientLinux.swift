@@ -104,12 +104,17 @@ public final class RegistryHTTPClient: @unchecked Sendable {
             guard head.status == 401 else { throw ImageError.httpStatus(head.status) }
             await bearerTokens.remove(cacheKey)
         }
-        let (head, _) = try await send(.HEAD, url, accept: accept, authorization: nil, consume: Self.discard)
+        let (head, answered) = try await send(.HEAD, url, accept: accept, authorization: nil, consume: Self.discard)
         if (200...299).contains(head.status) { return nil }
         guard head.status == 401, let raw = head.headers.first(name: "WWW-Authenticate") else {
             throw ImageError.httpStatus(head.status)
         }
         if let credential, credential.registry != registry { throw ImageError.unauthorized }
+        // L10G: a login is sent only where the registry itself asked for it: a
+        // challenge from wherever a redirect ended gets no credential.
+        if credential != nil, !Self.redirectPreservesAuthorization(from: url, to: answered) {
+            throw ImageError.unauthorized
+        }
         let challenge = try RegistryChallenge.parse(raw)
         let basicHeader = credential.map {
             "Basic \((Data("\($0.username):".utf8) + $0.secret).base64EncodedString())"

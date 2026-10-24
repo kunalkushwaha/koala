@@ -189,7 +189,29 @@ static void reset_signals_for_exec(void) {
 struct prepared_confinement {
     int ruleset;                       // Landlock ruleset (O_CLOEXEC), kept across close_range
     struct sock_fprog program;         // seccomp allow-list
+    int namespaces;                    // L09F3: koala_confinement's
+    unsigned long long proc_access;    // L09F3: the private /proc's rule
+    unsigned uid, gid;                 // L09F3: this user, mapped to itself
 };
+
+static int namespace_clone_flags(int namespaces) {
+    return CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | (namespaces == 2 ? CLONE_NEWNET : 0);
+}
+
+// L09F2/L09F3: in a child just cloned into its namespaces: the identity maps,
+// private mounts and a new /proc, then (with `proc_access`) a Landlock rule
+// for that /proc in `ruleset`, which is not enforced yet. Async-signal-safe.
+static int enter_namespaces_with_proc_rule(unsigned uid, unsigned gid, int ruleset, unsigned long long proc_access) {
+    int step = 0;
+    int failure = koala_enter_namespaces(uid, gid, &step);
+    if (failure != 0 || proc_access == 0) return failure;
+    int proc = open("/proc", O_PATH | O_CLOEXEC | O_DIRECTORY);
+    if (proc < 0) return errno;
+    struct { uint64_t allowed_access; int32_t parent_fd; } __attribute__((packed)) rule = {proc_access, proc};
+    failure = syscall(SYS_landlock_add_rule, ruleset, 1 /* LANDLOCK_RULE_PATH_BENEATH */, &rule, 0) == 0 ? 0 : errno;
+    close(proc);
+    return failure;
+}
 
 static int spawn_mapped(const char *path, char *const argv[], char *const envp[],
                         const int *sources, const int *targets, int count,
@@ -255,7 +277,11 @@ static int spawn_mapped(const char *path, char *const argv[], char *const envp[]
         keep[j + 1] = value;
     }
 
-    pid_t child = fork();
+    // L09F3: with namespaces, a raw clone without CLONE_VM (a fork into them):
+    // the child is its PID namespace's first process.
+    pid_t child = confine != NULL && confine->namespaces
+        ? (pid_t)syscall(SYS_clone, namespace_clone_flags(confine->namespaces) | SIGCHLD, NULL, NULL, NULL, 0)
+        : fork();
     if (child < 0) {
         int failure = errno;
         close(report[0]);
@@ -283,6 +309,12 @@ static int spawn_mapped(const char *path, char *const argv[], char *const envp[]
         }
         if (failure == 0 && close_all_except(keep, kept) != 0) {
             failure = errno;
+        }
+        // L09F3: the namespaces' maps, mounts and private /proc come before
+        // the Landlock domain, which then grants that /proc (a new mount: new
+        // inodes, which a rule made before it could not name).
+        if (failure == 0 && confine != NULL && confine->namespaces) {
+            failure = enter_namespaces_with_proc_rule(confine->uid, confine->gid, ruleset, confine->proc_access);
         }
         // L04B1: confinement is the last step before execve: no_new_privs,
         // the Landlock domain, then the seccomp filter (which allows execve).
@@ -512,6 +544,18 @@ static int prepare_ruleset(const struct koala_confinement *c, int *out) {
             failure = errno;
         }
     }
+    // L09F2: the /proc this process sees now (inside its namespaces, the
+    // private one, which the caller's path_fds could not name).
+    if (failure == 0 && c->proc_access != 0) {
+        int proc = open("/proc", O_PATH | O_CLOEXEC | O_DIRECTORY);
+        if (proc < 0) {
+            failure = errno;
+        } else {
+            struct koala_path_beneath rule = {c->proc_access, proc};
+            if (syscall(SYS_landlock_add_rule, ruleset, 1 /* LANDLOCK_RULE_PATH_BENEATH */, &rule, 0) != 0) failure = errno;
+            close(proc);
+        }
+    }
     for (int index = 0; failure == 0 && c->handle_tcp && index < c->connect_port_count; index++) {
         struct koala_net_port rule = {2ULL /* CONNECT_TCP */, c->connect_ports[index]};
         if (syscall(SYS_landlock_add_rule, ruleset, 2 /* LANDLOCK_RULE_NET_PORT */, &rule, 0) != 0) {
@@ -540,7 +584,8 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
     int length = 0;
     failure = build_filter(c, 0, filter, &length);
     if (failure == 0) {
-        struct prepared_confinement prepared = {ruleset, {(unsigned short)length, filter}};
+        struct prepared_confinement prepared = {ruleset, {(unsigned short)length, filter},
+                                                c->namespaces, c->proc_access, getuid(), getgid()};
         failure = spawn_mapped(path, argv, envp, sources, targets, count, &prepared, pid);
     }
     pthread_mutex_unlock(&filter_lock);
@@ -557,6 +602,9 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
 static const char *const *supervised_dirs;
 static int supervised_dir_count;
 static pid_t supervised_child;
+// L09F2: inside a program's namespaces, where the supervisor sends the
+// program's wait status to the koala-confine outside (-1: not inside).
+static int namespace_status_fd = -1;
 
 /// A Unix socket path inside one of the supervised directories: absolute,
 /// with no `.`, `..` or empty components.
@@ -704,6 +752,9 @@ static void supervise_connects(pid_t child, int listener) {
     while (waitpid(child, &status, 0) < 0) {
         if (errno != EINTR) _exit(70);
     }
+    // L09F2: as PID 1 of the program's namespaces, the outer koala-confine
+    // ends as the program did (a PID 1 cannot re-raise a signal on itself).
+    if (namespace_status_fd >= 0) (void)!write(namespace_status_fd, &status, sizeof status);
     if (WIFSIGNALED(status)) {
         signal(WTERMSIG(status), SIG_DFL);
         raise(WTERMSIG(status));
@@ -867,28 +918,10 @@ static int ancestor_supervises_connects(void) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 1;
 }
 
-int koala_exec_supervised(const char *path, char *const argv[], char *const envp[],
-                          const struct koala_confinement *c, const char *deny_probe,
-                          const char *const *unix_dirs, int unix_dir_count) {
-    static struct sock_filter filter[KOALA_FILTER_MAX];
-    int ruleset = -1;
-    int failure = prepare_ruleset(c, &ruleset);
-    if (failure != 0) return failure;
-    int length = 0;
-    failure = build_filter(c, unix_dir_count > 0, filter, &length);
-    if (failure != 0) {
-        close(ruleset);
-        return failure;
-    }
-    struct sock_fprog program = {(unsigned short)length, filter};
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
-        failure = errno;
-        close(ruleset);
-        return failure;
-    }
-    close(ruleset);
-    // Self-check, before anything runs: the deny probe and a TCP connect are
-    // refused by Landlock (EACCES), when the profile handles them.
+// Self-check, before anything runs: the deny probe and a TCP connect are
+// refused by Landlock (EACCES), when the profile handles them. Returns 0, or
+// EPERM (or the socket error). Async-signal-safe.
+static int confinement_self_check(const struct koala_confinement *c, const char *deny_probe) {
     if (deny_probe != NULL) {
         int fd = open(deny_probe, O_RDONLY | O_CLOEXEC);
         int error = errno;
@@ -914,6 +947,127 @@ int koala_exec_supervised(const char *path, char *const argv[], char *const envp
             if (connected == 0 || error != EACCES) return EPERM;
         }
     }
+    return 0;
+}
+
+// L09F2: koala_exec_supervised for a program in its own namespaces (the
+// worker). Landlock lets a confined process read another's memory only when
+// that process's domain is its own or nested in it, and forbids a confined
+// process to mount. So the supervisor cannot confine itself first (the child
+// could not mount its private /proc) nor after (the child's domain would not
+// be nested in its own). Instead this process clones a child into the
+// namespaces, which mounts its /proc and then runs the plain supervised path
+// in there: it confines itself (its ruleset made after the mount, so it names
+// the new /proc), forks the program under its seccomp listener and supervises
+// it, as PID 1 of the namespace. This process, outside, confines itself in a
+// domain of its own, forwards SIGTERM, SIGINT and SIGHUP to the child, and
+// ends as the program did: the child sends the program's wait status (a PID 1
+// cannot re-raise a signal on itself).
+static void namespace_forward_signal(int number) {
+    if (supervised_child > 0) kill(supervised_child, number);
+}
+
+static int exec_supervised_in_namespaces(const char *path, char *const argv[], char *const envp[],
+                                         const struct koala_confinement *c, const char *deny_probe,
+                                         const char *const *unix_dirs, int unix_dir_count, int ruleset) {
+    int status_pipe[2];
+    if (pipe2(status_pipe, O_CLOEXEC) != 0) {
+        int failure = errno;
+        close(ruleset);
+        return failure;
+    }
+    unsigned uid = getuid(), gid = getgid();
+    pid_t child = (pid_t)syscall(SYS_clone, namespace_clone_flags(c->namespaces) | SIGCHLD, NULL, NULL, NULL, 0);
+    if (child < 0) {
+        int failure = errno;
+        close(status_pipe[0]);
+        close(status_pipe[1]);
+        close(ruleset);
+        return failure;
+    }
+    if (child == 0) {
+        close(status_pipe[0]);
+        close(ruleset);
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) _exit(70);
+        int step = 0;
+        int failure = koala_enter_namespaces(uid, gid, &step);
+        if (failure == 0) {
+            namespace_status_fd = status_pipe[1];
+            struct koala_confinement inside = *c;
+            inside.namespaces = 0;  // the plain path, from here: its ruleset names this /proc
+            failure = koala_exec_supervised(path, argv, envp, &inside, deny_probe, unix_dirs, unix_dir_count);
+        }
+        static const char message[] = "koala-confine: refused: the program's namespaces or confinement failed\n";
+        (void)!write(2, message, sizeof message - 1);
+        _exit(70);
+    }
+    close(status_pipe[1]);
+    supervised_child = child;
+    struct sigaction forward;
+    memset(&forward, 0, sizeof forward);
+    forward.sa_handler = namespace_forward_signal;
+    sigaction(SIGTERM, &forward, NULL);
+    sigaction(SIGINT, &forward, NULL);
+    sigaction(SIGHUP, &forward, NULL);
+    sigset_t forwarded;
+    sigemptyset(&forwarded);
+    sigaddset(&forwarded, SIGTERM);
+    sigaddset(&forwarded, SIGINT);
+    sigaddset(&forwarded, SIGHUP);
+    sigprocmask(SIG_UNBLOCK, &forwarded, NULL);
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
+        kill(child, SIGKILL);
+        waitpid(child, NULL, 0);
+        _exit(70);
+    }
+    close(ruleset);
+    int program_status = 0;
+    ssize_t received;
+    do { received = read(status_pipe[0], &program_status, sizeof program_status); } while (received < 0 && errno == EINTR);
+    close(status_pipe[0]);
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) _exit(70);
+    }
+    if (received == (ssize_t)sizeof program_status) status = program_status;  // the program's own
+    if (WIFSIGNALED(status)) {
+        signal(WTERMSIG(status), SIG_DFL);
+        raise(WTERMSIG(status));
+        _exit(128 + WTERMSIG(status));
+    }
+    _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 70);
+}
+
+int koala_exec_supervised(const char *path, char *const argv[], char *const envp[],
+                          const struct koala_confinement *c, const char *deny_probe,
+                          const char *const *unix_dirs, int unix_dir_count) {
+    static struct sock_filter filter[KOALA_FILTER_MAX];
+    int ruleset = -1;
+    int failure = prepare_ruleset(c, &ruleset);
+    if (failure != 0) return failure;
+    int length = 0;
+    failure = build_filter(c, unix_dir_count > 0, filter, &length);
+    if (failure != 0) {
+        close(ruleset);
+        return failure;
+    }
+    struct sock_fprog program = {(unsigned short)length, filter};
+    // L09F2: a program in its own namespaces is always supervised (the worker).
+    if (c->namespaces) {
+        if (unix_dir_count == 0) {
+            close(ruleset);
+            return EINVAL;
+        }
+        return exec_supervised_in_namespaces(path, argv, envp, c, deny_probe, unix_dirs, unix_dir_count, ruleset);
+    }
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) {
+        failure = errno;
+        close(ruleset);
+        return failure;
+    }
+    close(ruleset);
+    failure = confinement_self_check(c, deny_probe);
+    if (failure != 0) return failure;
     // L07E3: inside a supervised program (a hypervisor started by the
     // supervised worker), every connect already goes to that supervisor: an
     // inner ALLOW never overrides an outer USER_NOTIF, and the kernel allows
@@ -1265,7 +1419,12 @@ static size_t identity_map(char *buffer, unsigned id) {
 int koala_enter_namespaces(unsigned uid, unsigned gid, int *step) {
     char map[64];
     int failure;
+    // A child of a non-dumpable process (the manager, L09D) is non-dumpable
+    // too, and then its /proc/self files belong to root, so it could not write
+    // its own maps (EACCES). It is dumpable until it execs the helper, which
+    // sets its own (and exec resets it anyway).
     *step = KOALA_NS_SETGROUPS;
+    if (prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) != 0) return errno;
     if ((failure = write_whole("/proc/self/setgroups", "deny", 4)) != 0) return failure;
     *step = KOALA_NS_UID_MAP;
     if ((failure = write_whole("/proc/self/uid_map", map, identity_map(map, uid))) != 0) return failure;

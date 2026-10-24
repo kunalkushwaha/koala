@@ -555,8 +555,11 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         map: [(source: Int32, target: Int32)], pid: inout pid_t, confined: Bool, syscalls: [String]?
     ) -> Int32 {
         guard confined else { return spawnMapped(path, argv, envp, map: map, pid: &pid) }
-        let profile = syscalls.map { NetworkHelperProfile.profile(helper: path, syscalls: $0) }
+        var profile = syscalls.map { NetworkHelperProfile.profile(helper: path, syscalls: $0) }
             ?? NetworkHelperProfile.profile(helper: path)
+        // L09F3: its own namespaces and a private /proc where the host allows
+        // them; the session's network is the host's, which it serves.
+        profile.namespaces = Namespaces.available ? .privateProc : .none
         return spawnConfined(path, argv, envp, map: map, confinement: profile, pid: &pid)
     }
     #endif

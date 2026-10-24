@@ -494,9 +494,11 @@ public actor BrokerSupervisor {
             }
             let ports = Self.neededPorts(directory: configuration.policies)
             allowedPorts = Set(ports)
-            let profile = spawnSyscalls.map {
+            var profile = spawnSyscalls.map {
                 BrokerProfile.profile(helper: helper, credentials: credentials, tcpPorts: ports, syscalls: $0)
             } ?? BrokerProfile.profile(helper: helper, credentials: credentials, tcpPorts: ports)
+            // L09F3: its own namespaces and a private /proc where the host allows them (its network stays).
+            profile.namespaces = Namespaces.available ? .privateProc : .none
             result = spawnConfined(helper, argv, envp, map: map, confinement: profile, pid: &child)
         } else {
             result = spawnMapped(helper, argv, envp, map: map, pid: &child)

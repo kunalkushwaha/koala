@@ -9,7 +9,9 @@
 #   lsh_init TASK [RELEASE [RUNTIME_BUILD]]   evidence directory, digests, NAME
 #   lsh_start                                 the container, until systemd runs
 #   lsh_setup [MANAGER [VERSION]]             user, registry, release, payload
-#                                             (MANAGER: the koala-manager to
+#                                             (LSH_BUILD_DIR, L09F2: the debug
+#                                             build's directory, /build/debug
+#                                             by default; MANAGER: the koala-manager to
 #                                             ship, a path in the container;
 #                                             LSH_EXTRACTOR, L08D2: the image
 #                                             extractor, the debug build's by
@@ -73,11 +75,14 @@ lsh_start() {
 # Setup, as root: the user (kvm group), the registry with the busybox image,
 # the release published to it, and the payload.
 lsh_setup() {
-  local manager="${1:-/build/debug/koala-manager}" version="${2:-0.0.1-$(basename "$(dirname "$OUT")")}"
-  local extractor="${LSH_EXTRACTOR:-/build/debug/koala-image-extractor}"
-  local net="${LSH_NET:-/build/koala-net}" broker="${LSH_BROKER:-/build/debug/koala-broker}"
+  # (L09F2) LSH_BUILD_DIR: the debug build's directory in the build volume
+  # (another task's build, beside /build/debug).
+  local build="${LSH_BUILD_DIR:-/build/debug}"
+  local manager="${1:-$build/koala-manager}" version="${2:-0.0.1-$(basename "$(dirname "$OUT")")}"
+  local extractor="${LSH_EXTRACTOR:-$build/koala-image-extractor}"
+  local net="${LSH_NET:-/build/koala-net}" broker="${LSH_BROKER:-$build/koala-broker}"
   docker exec -e KVM_GID="$KVM_GID" -e MANAGER="$manager" -e VERSION="$version" -e EXTRACTOR="$extractor" \
-    -e NET="$net" -e BROKER="$broker" "$NAME" bash -c '
+    -e NET="$net" -e BROKER="$broker" -e B="$build" "$NAME" bash -c '
   set -e
   groupadd -g "$KVM_GID" kvm-host 2>/dev/null || true
   useradd -m -G "$(getent group "$KVM_GID" | cut -d: -f1)" koala-test && loginctl enable-linger koala-test
@@ -97,14 +102,14 @@ lsh_setup() {
   for i in $(seq 100); do [ -f $R/ready.json ] && break; sleep 0.1; done
   REGISTRY=$(python3 -c "import json;print(json.load(open(\"$R/ready.json\"))[\"registry\"])")
   setpriv --reuid "$(stat -c %u /release)" --regid "$(stat -c %g /release)" --clear-groups env HOME=/tmp \
-    /build/debug/koala-runtime publish --release /release --trust /src/packaging/trust/koala-release-2.json \
+    $B/koala-runtime publish --release /release --trust /src/packaging/trust/koala-release-2.json \
     --repository $REGISTRY/koala/runtime --tag 0.1.0-linux-amd64.1 --username developer --password-stdin \
     --pin-leaf-sha256 $(cat $R/pin) < $R/password > $R/publish.json
   python3 -c "import json;print(json.load(open(\"$R/publish.json\"))[\"reference\"])" > $R/reference
   P=/home/koala-test/payload; mkdir -p $P/bin $P/libexec/koala $P/share/koala
-  cp /build/debug/koala /build/debug/koala-transfer $P/bin/
+  cp $B/koala $B/koala-transfer $P/bin/
   cp "$MANAGER" "$EXTRACTOR" "$BROKER" "$NET" \
-     /build/debug/koala-confine /tools/bin/cloud-hypervisor /tools/virtiofsd/virtiofsd $P/libexec/koala/
+     $B/koala-confine /tools/bin/cloud-hypervisor /tools/virtiofsd/virtiofsd $P/libexec/koala/
   cp /src/LICENSE $P/
   chmod -R go-w $P
   (cd $P && python3 - "$(cat $R/reference)" <<PY

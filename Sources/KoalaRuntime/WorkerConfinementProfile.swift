@@ -151,9 +151,12 @@ public struct WorkerConfinementProfile: Sendable {
 
     /// `syscalls` replaces the learned list in tests only (a learning run
     /// passes every name, so that strace sees what the worker makes).
+    /// `namespaces` (L09F2): whether koala-confine starts the worker in its own
+    /// namespaces (`Namespaces.available`; tests pass it).
     public static func make(
         executable: URL, plan: WorkerLaunchPlan, runDirectory: URL, shares: [ShareGrantRecord],
-        hypervisorDirectory: URL? = nil, syscalls override: [String]? = nil
+        hypervisorDirectory: URL? = nil, syscalls override: [String]? = nil,
+        namespaces: Bool = Namespaces.available
     ) throws -> WorkerConfinementProfile {
         let worker = try WorkerSandboxProfile.resolved(executable.path, type: S_IFREG)
         let run = try WorkerSandboxProfile.resolved(runDirectory.path, type: S_IFDIR)
@@ -210,6 +213,10 @@ public struct WorkerConfinementProfile: Sendable {
                   "deny-probe \(runDirectory.deletingLastPathComponent().path)"]
         if plan.hypervisorTools != nil, let hypervisorDirectory {
             lines.append("unix-connect \(hypervisorDirectory.path)")
+            // L09F2: where the host allows them, the worker gets its own user,
+            // PID, mount and network namespaces: a private /proc and no network.
+            // Its hypervisors, virtiofsd and koala-net device inherit them.
+            if namespaces { lines.append("no-network") }
         }
         lines += syscalls.sorted().map { "syscall \($0)" }
         return WorkerConfinementProfile(confinement: confinement, text: lines.joined(separator: "\n") + "\n")

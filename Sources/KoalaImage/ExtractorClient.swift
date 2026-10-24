@@ -156,8 +156,10 @@ public struct ExtractorClient: Sendable {
             // L04B2: started confined, or not at all.
             let map = [(source: stdout, target: Int32(1)), (source: stderr, target: Int32(2))]
                 + inherited.map { (source: $0, target: $0) }
-            let profile = syscalls.map { ExtractorConfinement.profile(executable: executable.path, output: output, syscalls: $0) }
+            var profile = syscalls.map { ExtractorConfinement.profile(executable: executable.path, output: output, syscalls: $0) }
                 ?? ExtractorConfinement.profile(executable: executable.path, output: output)
+            // L09F3: its own namespaces and a private /proc where the host allows them.
+            profile.namespaces = Namespaces.available ? .privateProc : .none
             spawned = spawnConfined(executable.path, argv, environment, map: map, confinement: profile, pid: &pid)
             if spawned == ENOSYS {
                 throw ImageError.filesystem("spawn extractor: this kernel cannot confine it (Landlock ABI 6, kernel 6.12+, is required)")

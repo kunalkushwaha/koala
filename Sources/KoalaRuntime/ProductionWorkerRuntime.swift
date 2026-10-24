@@ -487,17 +487,22 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     /// exec, and koala-confine installed the filter before it) with
     /// no_new_privs and Koala's filter on top of this process's, within five
     /// seconds. A child still running koala-confine, such as its own probe
-    /// of an ancestor's listener, never counts.
+    /// of an ancestor's listener, never counts. L09F2: in its own namespaces
+    /// the worker is the supervisor's grandchild (an inner koala-confine
+    /// supervises it there), so grandchildren count too.
     static func supervisedWorkerIsConfined(supervisor: Int32, executable: URL) -> Bool {
         guard let own = confinementStatus(pid: 0) else { return false }
         let expected = executable.resolvingSymlinksInPath().path
-        for _ in 0..<500 {
-            let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(supervisor)/task")) ?? []
-            let children = tasks.flatMap { task in
-                ((try? String(contentsOfFile: "/proc/\(supervisor)/task/\(task)/children", encoding: .utf8)) ?? "")
+        func children(of pid: Int32) -> [Int32] {
+            let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task")) ?? []
+            return tasks.flatMap { task in
+                ((try? String(contentsOfFile: "/proc/\(pid)/task/\(task)/children", encoding: .utf8)) ?? "")
                     .split(separator: " ").compactMap { Int32($0) }
             }
-            for worker in children {
+        }
+        for _ in 0..<500 {
+            let direct = children(of: supervisor)
+            for worker in direct + direct.flatMap(children(of:)) {
                 guard (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(worker)/exe")) == expected,
                       let status = confinementStatus(pid: worker),
                       status.noNewPrivs, status.seccompFilters > own.seccompFilters else { continue }

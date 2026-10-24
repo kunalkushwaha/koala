@@ -1274,6 +1274,21 @@ private actor Gate {
     #expect(try await stopping.value.observedState == .stopped, "the stop proceeded after the reader")
 }
 
+// L09F2: a worker that just died, its owner still found, refuses its control
+// socket with the real client's error; readers get a ManagerError (which the
+// execution service answers keyed retries from), not an unknown error.
+@Test func aRefusedControlSocketIsAnUnavailableWorker() async throws {
+    let value = try await context("refused")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("refused"), expectedFilesystemDevice: 7))
+    await value.control.setStatusError(WorkerError.backend("connect control client: errno 111"))
+    await #expect(throws: ManagerError.self) {
+        _ = try await value.manager.withReadyWorker(vmID: "refused", runID: "run-refused") { _, _, _ in 1 }
+    }
+    await value.control.setStatusError(nil)
+    #expect(try await value.manager.withReadyWorker(vmID: "refused", runID: "run-refused") { _, _, _ in 2 } == 2)
+}
+
 // W08C: an idle VM whose worker died is noticed without any request.
 @Test func livenessReconcilesOnlyConfirmedWorkerLoss() async throws {
     let value = try await context("liveness")

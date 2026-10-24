@@ -12,8 +12,9 @@ and CI, each with its own kernel, on KVM with Cloud Hypervisor. On Linux:
 - Not done:
   - the developer-attended network session on a bare host (VPN, Wi-Fi,
     sleep);
-  - user, PID and mount namespaces for each helper, with a private `/proc`
-    (planned with an AppArmor profile in the `.deb`);
+  - user, PID and mount namespaces for each helper, with a private `/proc`:
+    the `.deb` installs the AppArmor profile that allows them, and
+    `koala system check` reports them, but helpers do not use them yet;
   - a desktop login on a real machine: install, upgrade and uninstall were
     tested on a clean Ubuntu 24.04 system in a container, with systemd and
     KVM.

@@ -81,6 +81,24 @@ private func refusal(_ body: () throws -> Void) -> String? {
     #expect(refusal { _ = try policy.match(method: "GET", target: "/v1/models?x=1", headers: []) } == "query_not_allowed")
 }
 
+// L10D: a malformed percent escape in a query value is refused; Foundation's
+// percentEncodedQuery setter, which builds the upstream URL, would trap on it
+// and end the broker every VM shares.
+@Test func malformedPercentEscapesInAQueryAreRefused() throws {
+    let policy = try BrokerPolicy.parse(policyJSON())
+    for value in ["%", "%4", "%zz", "a%", "%4g", "%%41", "2%2"] {
+        #expect(refusal { _ = try policy.match(method: "GET", target: "/repos/acme/app/pulls?page=\(value)", headers: []) }
+            == "bad_query", "\(value)")
+    }
+    for value in ["%41", "%2b%2C", "a+b", "a,b", "2", "%e2%82%ac"] {
+        let matched = try policy.match(method: "GET", target: "/repos/acme/app/pulls?page=\(value)", headers: [])
+        // What the broker then builds: the setter accepts every value match allowed.
+        var components = URLComponents(string: "https://api.github.com")!
+        components.percentEncodedQuery = matched.query.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+        #expect(components.url != nil && components.percentEncodedQuery == "page=\(value)", "\(value)")
+    }
+}
+
 @Test func onlyAllowlistedHeadersAreForwardedAndReservedOnesNever() throws {
     let policy = try BrokerPolicy.parse(policyJSON())
     let matched = try policy.match(method: "POST", target: "/v1/chat/completions", headers: [

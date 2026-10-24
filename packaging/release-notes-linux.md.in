@@ -8,13 +8,15 @@ and CI, each with its own kernel, on KVM with Cloud Hypervisor. On Linux:
     journeys, networking, a hostile guest's root user (S02), the
     secret-free host broker (S03), crash testing (S04) and fuzzing;
   - every helper runs confined with Landlock and seccomp; under each of a
-    running VM's sandboxes an escape probe's every attempt is refused.
+    running VM's sandboxes an escape probe's every attempt is refused;
+  - where Koala's AppArmor profile is loaded (the `.deb` installs and
+    loads it), each helper also runs in its own user, PID and mount
+    namespaces with a private `/proc`, and a VM's processes in a network
+    namespace with only loopback. `koala system check` says whether they
+    are in use.
 - Not done:
   - the developer-attended network session on a bare host (VPN, Wi-Fi,
     sleep);
-  - user, PID and mount namespaces for each helper, with a private `/proc`:
-    the `.deb` installs the AppArmor profile that allows them, and
-    `koala system check` reports them, but helpers do not use them yet;
   - a desktop login on a real machine: install, upgrade and uninstall were
     tested on a clean Ubuntu 24.04 system in a container, with systemd and
     KVM.

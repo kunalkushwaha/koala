@@ -81,6 +81,11 @@ struct koala_confinement {
 /// own Koala filter from an outer one (koala_confinement_canary).
 #define KOALA_SECCOMP_CANARY_ERRNO EOWNERDEAD
 
+/// L10B: the koala-confine profile language this build speaks
+/// (`koala-confine --protocol`). The manager starts helpers through the
+/// package's koala-confine only when it speaks the same.
+#define KOALA_CONFINE_PROTOCOL 2
+
 /// L10A: a Koala filter whose connects go to a supervisor also answers
 /// `getcpu(KOALA_SECCOMP_SUPERVISED_ARGUMENT, ...)` with this errno, so a
 /// nested koala-confine can tell Koala's listener from a foreign one.

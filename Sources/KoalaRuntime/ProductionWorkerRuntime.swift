@@ -234,8 +234,12 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 throw RuntimeProcessError.invalidConfiguration("the plan names no hypervisor")
             }
             try tools.verify()
+            // L10B: where the package's koala-confine is the namespaces' route,
+            // it starts the worker (the profile asks for namespaces exactly
+            // then); the VM's own processes still start through the run's copy.
+            let confine = Namespaces.gateway ?? tools.confinePath
             let pid = try Self.spawnSupervisedWorker(
-                confine: URL(fileURLWithPath: tools.confinePath), profile: layout.sandboxProfile,
+                confine: URL(fileURLWithPath: confine), profile: layout.sandboxProfile,
                 executable: configuration.executable,
                 arguments: ["worker", "--run-dir", layout.directory.path],
                 descriptors: mapping, temporaryDirectory: layout.temporaryDirectory,

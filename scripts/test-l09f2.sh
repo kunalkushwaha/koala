@@ -5,7 +5,9 @@
 # koala-confine, under ~/.local/share/koala/versions/, create user namespaces);
 # without it the test stops at its first check. In L07G2's harness, with this
 # tree's debug build (LSH_BUILD_DIR, built here first):
-#   1. The manager finds namespaces available.
+#   1. The manager finds namespaces available, through the package's
+#      koala-confine (L10B), which starts the broker, koala-net's session and
+#      each VM's worker.
 #   2. With two VMs running (one with a network and a shared folder) and the
 #      broker holding a credential, each process's namespaces, against the
 #      manager's (/proc/PID/ns, readable to the user that owns them):
@@ -86,7 +88,14 @@ for pid in ["self"] + sorted(int(p) for p in os.listdir("/proc") if p.isdigit())
     try:
         devices = sorted(l.split(":")[0].strip() for l in open(f"/proc/{pid}/net/dev").read().splitlines()[2:])
     except Exception: devices = ["unreadable"]
-    print(r, pid, " ".join(f"{k}={v}" for k, v in ns.items()), f"procs={seen}", "netdevs=" + ",".join(devices))
+    # (L10B) the program of the parent, by its command line (the outer
+    # koala-confine is not readable through /proc/PID/exe).
+    try: ppid = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1]) if pid != "self" else 0
+    except Exception: ppid = 0
+    parent = ((words(ppid) or ["-"])[0] or "-") if ppid else "-"
+    program = ((words(pid) or ["-"])[0] or "-") if pid != "self" else "-"
+    print(r, pid, " ".join(f"{k}={v}" for k, v in ns.items()), f"procs={seen}", "netdevs=" + ",".join(devices),
+          "parent=" + parent, "program=" + program)
 PY
   K stop box --wait >stop.out 2>&1; echo $? >stop.exit
   K stop box2 --wait >stop2.out 2>&1; echo $? >stop2.exit
@@ -130,7 +139,17 @@ for role in ("broker", "koala-net-session"):
     check(bool(found) and all(same(r, manager, ("net",)) for r in found), f"{role}: the host's network", str(found))
     check(bool(found) and all(isinstance(r["procs"], str) and r["procs"].isdigit() and int(r["procs"]) <= 2 for r in found),
           f"{role}: its /proc lists only its own namespace's processes", str(found))
+# L10B: the package's koala-confine starts the namespaced helpers.
+gateway = "/usr/lib/koala/libexec/koala/koala-confine"
+check(f"helpers start through {gateway}" in read("manager-namespaces.txt"),
+      "the manager starts its helpers through the package's koala-confine", read("manager-namespaces.txt"))
+for role in ("broker", "koala-net-session"):
+    found = rows.get(role, [])
+    check(bool(found) and all(r.get("parent") == gateway for r in found),
+          f"{role}: started by the package's koala-confine", str(found))
 outer = rows.get("outer-supervisor", [])
+check(bool(outer) and all(r.get("program") == gateway for r in outer),
+      "each VM's outer koala-confine is the package's", str(outer))
 check(len(outer) == 2 and all(same(r, manager, ("user", "pid", "mnt", "net")) for r in outer),
       "each VM's outer koala-confine stays in the manager's namespaces", str(outer))
 vm_roles = ("inner-supervisor", "worker", "cloud-hypervisor", "koala-net-device")

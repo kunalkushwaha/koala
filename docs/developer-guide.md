@@ -572,10 +572,16 @@ namespace suites (`test-l09f2.sh`) an administrator loads it on the test host:
 sudo apparmor_parser -r -W packaging/linux/apparmor/koala   # remove: -R
 ```
 
+Since L10B the profile names only `/usr/lib/koala/libexec/koala/koala-confine`.
+The harness installs the build's `koala-confine` there in each suite's
+container, as the `.deb` does (`LSH_NO_GATEWAY=1` leaves it out), and the
+manager starts its helpers through it.
+
 Never install the `apparmor` package in a container that can reach the host's
 securityfs: its `postinst` reloads every profile it ships into the host's
 kernel. As root in a privileged container, namespaces need no profile, so the
-namespace unit tests (`NamespaceConfinementTests`) run there too.
+namespace unit tests (`NamespaceConfinementTests`, `NamespaceGatewayTests`
+with `koala-confine` installed at the package path) run there too.
 
 ### Releasing for Linux
 

@@ -96,6 +96,13 @@ hypervisor = [l for l in step("procs hypervisor").splitlines() if "cloud-hypervi
 def field(line, name):
     found = re.search(name + r"=(\S+)", line)
     return found.group(1) if found else None
+# (L10B) Through the gateway, the broker's and koala-net's koala-confine are
+# listed too: keep the worker's parent and that one's parent.
+by_pid = {l.split()[0]: l for l in supervisor}
+chain, parent = [], field(worker[0], "ppid") if len(worker) == 1 else None
+while parent in by_pid and len(chain) < 2:
+    chain.insert(0, by_pid[parent]); parent = field(by_pid[parent], "ppid")
+if chain: supervisor = chain
 pids = [l.split()[0] for l in supervisor]
 nested = (len(supervisor) == 2 and field(supervisor[1], "ppid") == pids[0]
           and field(supervisor[0], "nspid") == pids[0] and field(supervisor[1], "nspid") == "1")

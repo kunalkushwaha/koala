@@ -69,12 +69,23 @@ struct koala_confinement {
     /// /proc (0: none). The /proc rule among path_fds names the old /proc,
     /// which the new mount hides; this one is made after the mount.
     unsigned long long proc_access;
+    /// L10A: no way to connect a Unix socket: socket(AF_UNIX) fails with
+    /// EACCES, and socketpair is allowed only for SOCK_STREAM (a connected
+    /// stream pair cannot be connected again; a datagram pair could).
+    /// Descriptors the program is given are unaffected.
+    int deny_unix_connect;
 };
 
 /// L04B1: the canary. A Koala filter answers `getcpu` with this errno, which
 /// no other sandbox (a container's, systemd's) uses, so a program can tell its
 /// own Koala filter from an outer one (koala_confinement_canary).
 #define KOALA_SECCOMP_CANARY_ERRNO EOWNERDEAD
+
+/// L10A: a Koala filter whose connects go to a supervisor also answers
+/// `getcpu(KOALA_SECCOMP_SUPERVISED_ARGUMENT, ...)` with this errno, so a
+/// nested koala-confine can tell Koala's listener from a foreign one.
+#define KOALA_SECCOMP_SUPERVISED_ERRNO ENOTRECOVERABLE
+#define KOALA_SECCOMP_SUPERVISED_ARGUMENT 0x4b4f414cU
 
 /// Landlock access rights (`path_access`), as the kernel defines them.
 #define KOALA_LANDLOCK_EXECUTE (1ULL << 0)
@@ -121,6 +132,17 @@ int koala_spawn_confined(const char *path, char *const argv[], char *const envp[
 int koala_exec_supervised(const char *path, char *const argv[], char *const envp[],
                           const struct koala_confinement *confinement, const char *deny_probe,
                           const char *const *unix_dirs, int unix_dir_count);
+
+/// L10A: for KoalaConfinementProbe's tests only: sets no_new_privs and
+/// installs a seccomp filter that allows everything, with a user-notification
+/// listener (as LXD's or sysbox's interception has), kept open across exec.
+/// Returns 0 or an errno.
+int koala_test_install_foreign_listener(void);
+
+/// L10A: for KoalaConfinementProbe's tests only: tries unshare, a raw clone
+/// (whose child exits at once) and clone3, each asking for a new user
+/// namespace, and setns; each result is 0 or the call's errno.
+void koala_test_nested_namespaces(int *unshared, int *cloned, int *joined, int *cloned3);
 
 /// L07E2: whether this process may take another process's descriptor with
 /// pidfd_getfd (the supervisor's connect needs it; a container's default

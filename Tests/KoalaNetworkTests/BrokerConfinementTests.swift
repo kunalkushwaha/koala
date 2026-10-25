@@ -175,6 +175,36 @@ struct BrokerConfinementTests {
         #expect(confinedRun("/usr/bin/bash", ["-c", "exec 3<>/dev/tcp/127.0.0.1/\(allowed.port)"], none) != 0)
     }
 
+    /// L10A: neither the broker's profile nor koala-net's lets the program
+    /// connect a Unix socket (Landlock does not mediate that connect), and a
+    /// stream socketpair (koala-net's broker channel) still works.
+    @Test func theBrokerAndNetworkProfilesConnectNoUnixSocket() throws {
+        let directory = "/tmp/kbu-\(UUID().uuidString.prefix(8).lowercased())"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let socketPath = directory + "/manager.sock"
+        let server = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        defer { close(server) }
+        var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            for (index, byte) in socketPath.utf8.enumerated() { buffer[index] = byte }
+        }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        try #require(bound == 0 && listen(server, 4) == 0)
+        let probe = try products("KoalaConfinementProbe")
+        var network = NetworkHelperProfile.profile(helper: probe, syscalls: allSyscallNames())
+        network.procfsRead = true  // the probe is a Swift program; koala-net (Go) needs no /proc
+        for profile in [BrokerProfile.profile(helper: probe, syscalls: allSyscallNames()), network] {
+            #expect(confinedOutput(probe, ["connect-unix", socketPath], profile) == "errno \(EACCES)\n")
+            #expect(confinedOutput(probe, ["socketpair", "stream"], profile) == "ok\n")
+            #expect(confinedOutput(probe, ["socketpair", "dgram"], profile) == "errno \(EACCES)\n")
+        }
+        // Unconfined, the probe connects: the refusal is the profile's.
+        #expect(confinedOutput(probe, ["connect-unix", socketPath], nil) == "connected\n")
+    }
+
     /// A policy with a new port restarts the broker with the wider list
     /// (after cancelling its in-flight requests); fewer ports do not.
     @Test func aPolicyWithANewPortRestartsTheBroker() async throws {
@@ -313,6 +343,29 @@ private func confinedRun(_ program: String, _ arguments: [String], _ confinement
     var status: Int32 = 0
     waitpid(pid, &status, 0)
     return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+}
+
+/// L10A: `program arguments` under `confinement` (or unconfined); its stdout.
+private func confinedOutput(_ program: String, _ arguments: [String], _ confinement: Confinement?) -> String {
+    var out: [Int32] = [0, 0]
+    _ = pipe(&out)
+    let null = open("/dev/null", O_RDWR)
+    defer { close(null) }
+    let argv: [UnsafeMutablePointer<CChar>?] = ([program] + arguments).map { (value: String) in strdup(value) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+    defer { argv.forEach { free($0) } }
+    var pid: pid_t = 0
+    let map: [(source: Int32, target: Int32)] = [(null, 0), (out[1], 1), (null, 2)]
+    let started = confinement.map { spawnConfined(program, argv, envp, map: map, confinement: $0, pid: &pid) }
+        ?? spawnMapped(program, argv, envp, map: map, pid: &pid)
+    close(out[1])
+    var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
+    while true { let n = read(out[0], &buffer, buffer.count); if n <= 0 { break }; data.append(buffer, count: n) }
+    close(out[0])
+    guard started == 0 else { return "spawn failed: \(started)" }
+    var status: Int32 = 0
+    waitpid(pid, &status, 0)
+    return String(decoding: data, as: UTF8.self)
 }
 
 /// `cat PATH` under `confinement`; its exit status.

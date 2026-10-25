@@ -32,6 +32,15 @@ helpers, and each VM's processes in their own namespaces](diagrams/linux-archite
   it. It also stays as the program's supervisor: Landlock cannot restrict
   Unix-socket connects by path, so every `connect()` reaches it through a
   seccomp user notification, and it allows only sockets inside the run.
+  Since [L10A](tasks/L10A.md) it resolves the path beneath the allowed
+  directory with no symlink (`openat2`, `RESOLVE_BENEATH |
+  RESOLVE_NO_SYMLINKS`), requires a socket, and connects to that descriptor.
+  It refuses to run under a seccomp listener that is not Koala's.
+- **Helpers that connect no Unix socket** ([L10A](tasks/L10A.md)): the broker
+  and `koala-net`'s session are not supervised, so their filters refuse
+  `socket(AF_UNIX)` and allow `socketpair` for stream pairs only. Every Koala
+  filter refuses nested namespaces (`clone` and `unshare` with `CLONE_NEW*`,
+  `setns`; `clone3` is ENOSYS).
 - **Namespaces and a private `/proc`** ([L09F](tasks/L09F.md), from
   0.1.0-preview.13): where the host
   allows user namespaces, which Ubuntu does only for programs its AppArmor
@@ -423,9 +432,10 @@ only). With no policies it has no TCP at all.
   makes the supervisor cancel every in-flight brokered request (503
   `policy_changed`) and restart the broker with the wider list. Live runs
   are attached again. Fewer ports need no restart.
-- Landlock rules TCP by port, not by address. UDP (DNS) and Unix sockets
-  are not covered by this rule; the broker's seccomp list and filesystem
-  rules still apply.
+- Landlock rules TCP by port, not by address. UDP (DNS) is not covered by
+  this rule; the broker's seccomp list and filesystem rules still apply. It
+  cannot connect a Unix socket at all: its filter refuses `socket(AF_UNIX)`
+  (L10A).
 - **Upstream requests (L06D3b)** use `HTTPExchange` (KoalaHTTPClient), a
   blocking HTTP/1.1 client on SwiftNIO run on the request's own thread. It
   holds the server's reads while the guest is slow, so a guest that stops

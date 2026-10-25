@@ -94,8 +94,11 @@ enum BrokerProfile {
         let store: [(path: String, access: Confinement.Access)] =
             credentials.map { [($0.root, .readWrite), ($0.keyDirectory, .readWrite)] } ?? []
         let upstream = tcpPorts.isEmpty ? [] : upstreamPaths().map { (path: $0, access: Confinement.Access.read) }
-        return Confinement(paths: [(helper, .readExecute)] + programLoadingPaths() + store + upstream,
-                           tcpConnectPorts: tcpPorts, syscalls: syscalls, procfsRead: true)
+        var confinement = Confinement(paths: [(helper, .readExecute)] + programLoadingPaths() + store + upstream,
+                                      tcpConnectPorts: tcpPorts, syscalls: syscalls, procfsRead: true)
+        // L10A: its Unix sockets are the ones it is given; it never connects one.
+        confinement.denyUnixConnect = true
+        return confinement
     }
 
     /// L06D3b: what an upstream request reads: name resolution (glibc's

@@ -9,8 +9,13 @@
 // `signal-source` handles SIGINT through installSignalSource and exits 130 (L08A).
 // `core-state`, `core-dumps-off none|registers` (L09D); `signal-mask` (L09G);
 // `namespace-state DENY` (L09F2).
+// L10A: `socketpair stream|dgram` prints `ok` or `errno N`; `nested-namespaces`
+// tries each way to make a namespace, then a thread and a child process;
+// `foreign-listener PROGRAM ARGS...` installs a seccomp filter with a
+// listener that is not Koala's (it allows everything) and runs PROGRAM.
 import KoalaSystem
 #if os(Linux)
+import CKoalaSystem
 import Dispatch
 import Glibc
 #endif
@@ -20,6 +25,7 @@ let arguments = CommandLine.arguments
 /// `connected` or `errno N`, for one connect on a new socket.
 func connectUnix(_ path: String, fullLength: Bool = false) -> String {
     let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+    if fd < 0 { return "errno \(errno)" }  // L10A: no Unix socket at all
     defer { close(fd) }
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
@@ -47,6 +53,37 @@ if arguments.count >= 3, arguments[1] == "connect-unix-each" {
     exit(0)
 }
 if arguments.count == 3, arguments[1] == "exit", let code = Int32(arguments[2]) { exit(code) }
+if arguments.count == 3, arguments[1] == "socketpair", ["stream", "dgram"].contains(arguments[2]) {
+    var pair: [Int32] = [-1, -1]
+    let type = arguments[2] == "stream" ? SOCK_STREAM : SOCK_DGRAM
+    let made = socketpair(AF_UNIX, Int32(type.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0, &pair)
+    print(made == 0 ? "ok" : "errno \(errno)")
+    exit(0)
+}
+// L10A: `unshare=E clone=E setns=E clone3=E thread=T child=C`, each the
+// call's errno (0: it succeeded) and whether a thread and a child process
+// still start.
+if arguments.count == 2, arguments[1] == "nested-namespaces" {
+    var unshared: Int32 = 0, cloned: Int32 = 0, joined: Int32 = 0, cloned3: Int32 = 0
+    koala_test_nested_namespaces(&unshared, &cloned, &joined, &cloned3)
+    var thread = pthread_t()
+    let threaded = pthread_create(&thread, nil, { _ in nil }, nil) == 0 && pthread_join(thread, nil) == 0
+    var pid: pid_t = 0
+    let values: [String] = [arguments[0], "exit", "0"]
+    var argv = values.map { strdup($0) }; argv.append(nil)
+    let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+    var status: Int32 = -1
+    if spawnMapped(arguments[0], argv, envp, map: [(source: 2, target: 2)], pid: &pid) == 0 { waitpid(pid, &status, 0) }
+    print("unshare=\(unshared) clone=\(cloned) setns=\(joined) clone3=\(cloned3) thread=\(threaded ? "ok" : "failed") child=\(status == 0 ? "ok" : "failed")")
+    exit(0)
+}
+if arguments.count >= 3, arguments[1] == "foreign-listener" {
+    let installed = koala_test_install_foreign_listener()
+    guard installed == 0 else { print("foreign listener: errno \(installed)"); exit(1) }
+    var argv = arguments.dropFirst(2).map { strdup($0) }; argv.append(nil)
+    execv(arguments[2], argv)
+    print("exec: errno \(errno)"); exit(1)
+}
 // L09D: `core-state` prints `dumpable=D filter=F core=C` (PR_GET_DUMPABLE,
 // /proc/self/coredump_filter, RLIMIT_CORE's soft limit); `core-dumps-off
 // none|registers` applies CoreDumps.off, prints its own state, then runs

@@ -356,6 +356,7 @@ macOS suites unchanged.
 | [L07](L07.md) | Production Cloud Hypervisor worker | [L03](L03.md), [L04](L04.md), [L05](L05.md), [L06](L06.md) |
 | [L08](L08.md) | Linux parity gate: existing suites unchanged on Linux | [L07](L07.md) |
 | [L09](L09.md) | Linux distribution | [L08](L08.md) |
+| [L10](L10.md) | Fixes from the 2026-10-25 security review: [L10A](L10A.md) Unix connects and nested namespaces, [L10B](L10B.md) the AppArmor profile names only the package's `koala-confine`, [L10C](L10C.md)–[L10G](L10G.md) the medium and low findings, L10H 0.1.0-preview.14 | [L09](L09.md) |
 
 ## Requirement traceability
 

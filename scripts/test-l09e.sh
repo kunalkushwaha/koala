@@ -172,16 +172,28 @@ check(read("koala-link.txt") == "/usr/lib/koala/bin/koala", "/usr/bin/koala is t
 check(read("user/version-1.txt") == f"koala {v1}", "koala --version names V1", read("user/version-1.txt"))
 check(read("user/check.exit") == "0", "koala system check passes for the user", read("user/check.txt"))
 # L09F1: the package ships Koala's AppArmor profile as a conffile. This machine
-# has no AppArmor tools (and this host refuses unconfined user namespaces), so
-# nothing is loaded: namespaces are reported unavailable, and Koala runs as before.
+# has no AppArmor tools and no securityfs, so the package loads nothing. (L10B)
+# Whether namespaces are available depends on this host's kernel: where its
+# user loaded Koala's profile, it applies by path to the machine's
+# /usr/lib/koala/libexec/koala/koala-confine. Either way Koala is Ready, and the
+# check and the manager's log agree; available means through the package's
+# koala-confine (the gateway), never the user's own copy.
 check("/etc/apparmor.d/koala" in read("profile-file.txt") and "/etc/apparmor.d/koala" in read("conffiles.txt"),
       "the package installs its AppArmor profile as a conffile", read("profile-file.txt") + read("conffiles.txt"))
-check(any(l.split()[:2] == ["namespaces", "info"] and "unavailable" in l for l in read("user/check.txt").splitlines()),
-      "without the profile loaded, koala system check reports namespaces unavailable, and still Ready",
-      read("user/check.txt"))
-check("namespaces: unavailable" in read("user/manager-namespaces.txt") and "helpers run without a private /proc"
-      in read("user/manager-namespaces.txt"), "the manager logs that helpers run without a private /proc",
-      read("user/manager-namespaces.txt"))
+namespace_lines = [l for l in read("user/check.txt").splitlines() if l.split()[:1] == ["namespaces"]]
+logged = read("user/manager-namespaces.txt")
+if any("unavailable" in l for l in namespace_lines):
+    check(any(l.split()[:2] == ["namespaces", "info"] for l in namespace_lines),
+          "without the profile in the kernel, koala system check reports namespaces unavailable, and still Ready",
+          read("user/check.txt"))
+    check("namespaces: unavailable" in logged and "helpers run without a private /proc" in logged,
+          "the manager logs that helpers run without a private /proc", logged)
+else:
+    check(any(l.split()[:2] == ["namespaces", "pass"] for l in namespace_lines),
+          "with this host's profile in the kernel, koala system check reports namespaces in use",
+          read("user/check.txt"))
+    check("namespaces: available (helpers start through /usr/lib/koala/libexec/koala/koala-confine)" in logged,
+          "the manager starts its helpers through the package's koala-confine", logged)
 check(read("user/install-1.exit") == "0", "koala system install installs V1", read("user/install-1.txt"))
 check(f"/versions/{v1}/koala-manager" in read("user/execstart-1.txt"), "the service runs V1's manager", read("user/execstart-1.txt"))
 check(read("user/create.exit") == "0" and read("user/start-1.exit") == "0", "a VM is created and starts",

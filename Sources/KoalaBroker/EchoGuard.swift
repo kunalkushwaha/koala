@@ -25,6 +25,30 @@ public final class BrokerCredential: @unchecked Sendable {
         // B01C1: inside larger base64 (a file from GitHub's contents API), the
         // key may start at any byte offset: its base64 at each alignment.
         for encoded in Self.base64Cores(bytes) where !forms.contains(encoded) { forms.append(encoded) }
+        // L10G: hex and percent-escapes in the other case, and JSON's `\/`
+        // for every form with a slash (a JSON encoder may escape it).
+        let upper = Array("0123456789ABCDEF".utf8)
+        var extra: [[UInt8]] = [bytes.flatMap { [upper[Int($0 >> 4)], upper[Int($0 & 15)]] }]
+        for form in forms where form.contains(0x25) { extra.append(Self.lowercasingEscapes(form)) }
+        for form in forms + extra where form.contains(0x2f) {
+            extra.append(form.flatMap { $0 == 0x2f ? [0x5c, 0x2f] : [$0] })
+        }
+        for encoded in extra where !forms.contains(encoded) { forms.append(encoded) }
+    }
+
+    /// `form` with the two hex digits after each `%` in lower case.
+    static func lowercasingEscapes(_ form: [UInt8]) -> [UInt8] {
+        var result = form
+        var index = 0
+        while index < result.count {
+            if result[index] == 0x25, index + 2 < result.count {
+                for offset in 1...2 where (0x41...0x46).contains(result[index + offset]) { result[index + offset] += 0x20 }
+                index += 3
+            } else {
+                index += 1
+            }
+        }
+        return result
     }
 
     /// The characters of base64(PAD + key + MORE) that the key alone fixes,

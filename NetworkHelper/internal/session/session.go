@@ -563,7 +563,14 @@ func (s *Session) installDNS() error {
 	}
 	handler := mdns.HandlerFunc(s.handleDNS)
 	udpServer := &mdns.Server{PacketConn: udpConn, Handler: handler, UDPSize: 1232}
-	tcpServer := &mdns.Server{Listener: tcpListener, Handler: handler}
+	// L10G: DNS over TCP from the guest is bounded: a few connections at a
+	// time (further ones wait in the stack's backlog), a short read timeout
+	// and idle time, and a few queries per connection.
+	tcpServer := &mdns.Server{
+		Listener: newLimitListener(tcpListener, dnsTCPConnections), Handler: handler,
+		ReadTimeout: 2 * time.Second, MaxTCPQueries: 16,
+		IdleTimeout: func() time.Duration { return 4 * time.Second },
+	}
 	s.dnsClosers = append(s.dnsClosers, udpConn, tcpListener)
 	s.wg.Add(2)
 	go func() { defer s.wg.Done(); _ = udpServer.ActivateAndServe() }()

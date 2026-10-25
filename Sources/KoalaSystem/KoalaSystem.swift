@@ -527,9 +527,15 @@ public func userRuntimeDirectory() -> String? {
     let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
     return length > 0 && length <= buffer.count ? String(cString: buffer) : nil
     #else
-    guard let value = ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"],
-          value.hasPrefix("/") else { return nil }
-    return value
+    if let value = ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"], value.hasPrefix("/") { return value }
+    // L10G: without the variable (a shell outside a login session), the
+    // user's systemd runtime directory when it exists and is theirs alone,
+    // rather than the shared /tmp, where another user could take the name.
+    let candidate = "/run/user/\(getuid())"
+    var info = stat()
+    guard lstat(candidate, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid(),
+          info.st_mode & 0o077 == 0 else { return nil }
+    return candidate
     #endif
 }
 

@@ -7,6 +7,7 @@ import SystemPackage
 enum DiskFilesystem {
     static let minimumCapacity: Int64 = 128 * 1024 * 1024
     private static let uuidOffset: off_t = 1024 + 104
+    private static let superblockMagicOffset = 56  // within the superblock: 0xEF53, little-endian
     private static let hasJournal: UInt32 = 0x4
     private static let sparseSuper2: UInt32 = 0x200
     private static let metadataChecksum: UInt32 = 0x400
@@ -34,11 +35,26 @@ enum DiskFilesystem {
         } catch { throw mapped(error, "format ext4") }
     }
 
+    /// L10C: the UUID from the ext4 superblock, read directly: 1 KiB at
+    /// offset 1024, its magic checked. A writable disk's contents are the
+    /// guest's, so no ext4 parser runs on them here (EXT4Reader walks the
+    /// whole filesystem when it is made, and traps on some malformed fields).
     static func filesystemUUID(_ url: URL) throws -> String {
-        do {
-            let block = try EXT4.EXT4Reader(blockDevice: FilePath(url.path)).superBlock
-            return uuidString(withUnsafeBytes(of: block.uuid) { Array($0.prefix(16)) })
-        } catch { throw StorageError.unsupportedFilesystem("\(error)") }
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { throw StorageError.unsupportedFilesystem("open: errno \(errno)") }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw StorageError.unsupportedFilesystem("not a regular file")
+        }
+        var block = [UInt8](repeating: 0, count: 1024)
+        let count = block.withUnsafeMutableBytes { pread(descriptor, $0.baseAddress, 1024, 1024) }
+        guard count == 1024 else { throw StorageError.unsupportedFilesystem("short superblock") }
+        guard block[superblockMagicOffset] == 0x53, block[superblockMagicOffset + 1] == 0xef else {
+            throw StorageError.unsupportedFilesystem("not ext4")
+        }
+        let start = Int(uuidOffset) - 1024
+        return uuidString(Array(block[start..<(start + 16)]))
     }
 
     static func assignUniqueUUID(_ url: URL, value: UUID = UUID()) throws -> String {

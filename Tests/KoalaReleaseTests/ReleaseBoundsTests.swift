@@ -334,3 +334,29 @@ private func signedIndex(files: [ReleaseIndex.File]) throws -> SignedIndex {
     }()
     #expect(trustMessage.contains("larger than"), "\(trustMessage)")
 }
+
+// L10G: a release manifest's layer digest names a file under the pull's
+// directory, so one that is not `sha256:` and 64 lower-case hex digits is
+// refused before anything is fetched.
+@Test func aLayerDigestThatIsNotOneIsRefused() async throws {
+    let root = try scratch("digest"); defer { try? FileManager.default.removeItem(at: root) }
+    let name = host()
+    for bad in ["sha256:../../escape", "sha256:" + String(repeating: "A", count: 64), "sha512:" + String(repeating: "0", count: 64)] {
+        let layer = ReleaseOCI.Layer(mediaType: ReleaseOCI.chunkMediaType, digest: bad, size: 4,
+                                     annotations: ["org.opencontainers.image.title": ReleaseIndex.fileName,
+                                                   "dev.koala.chunk.index": "0", "dev.koala.chunk.count": "1",
+                                                   "dev.koala.file.sha256": String(repeating: "0", count: 64)])
+        let config = ReleaseOCI.Descriptor(mediaType: ReleaseOCI.emptyMediaType, digest: "sha256:" + sha(ReleaseOCI.emptyConfig),
+                                           size: Int64(ReleaseOCI.emptyConfig.count))
+        let manifest = try JSONEncoder().encode(ReleaseOCI.Manifest(config: config, layers: [layer], annotations: [:]))
+        let digest = "sha256:" + sha(manifest)
+        ReleaseRegistryFake.install(name) { request in
+            (request.url?.path ?? "").hasSuffix("/manifests/\(digest)") ? .data(200, [:], manifest) : .data(404, [:], Data())
+        }
+        let message = await messageOf {
+            _ = try await ReleaseOCI.pull(digest: digest, client: client(name), trust: [:],
+                                          output: root.appendingPathComponent("out"))
+        }
+        #expect(message.contains("unexpected layer in the release manifest"), "\(bad): \(message)")
+    }
+}

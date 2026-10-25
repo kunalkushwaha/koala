@@ -290,6 +290,39 @@ private func validateTar(
     }
 }
 
+// L10E: the budget counts each layer's whole decompressed stream, which is
+// what its scratch file holds, not only its files' bytes: data after a tar's
+// end (here 64 KiB of zeros per layer, 3 bytes of files) is charged too.
+@Test func theExpansionBudgetCountsWholeStreams() async throws {
+    let root = try temporaryRoot("streams")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var descriptors: [Int32] = []
+    defer { descriptors.forEach { close($0) } }
+    func layer(_ index: Int) throws -> ExtractionLayer {
+        let archive = tarFixture([TarFixtureEntry("file-\(index)", body: Data("abc".utf8))]) + Data(count: 64 * 1024)
+        let digest = "sha256:" + SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+        let url = root.appendingPathComponent("layer-\(index).tar")
+        try archive.write(to: url)
+        let input = open(url.path, O_RDONLY | O_CLOEXEC)
+        let scratch = open(root.appendingPathComponent("scratch-\(index)").path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        try #require(input >= 0 && scratch >= 0)
+        descriptors += [input, scratch]
+        return ExtractionLayer(
+            descriptor: OCIDescriptor(mediaType: "application/vnd.oci.image.layer.v1.tar", digest: digest,
+                                      size: Int64(archive.count)),
+            diffID: digest, inputDescriptor: input, scratchDescriptor: scratch)
+    }
+    let first = try layer(0), second = try layer(1)
+    let limits = ExtractionLimits(maximumExpandedBytes: 100 * 1024)
+    // One layer's stream (about 74 KiB) fits.
+    let one = try await LayerExtractor.inspect(ExtractionPlan(layers: [first], outputBytes: 128 * 1024 * 1024, limits: limits))
+    #expect(one.expandedBytes == 3)
+    // Two do not, although their files total 6 bytes.
+    await #expect(throws: ImageError.expansionLimit) {
+        try await LayerExtractor.inspect(ExtractionPlan(layers: [first, second], outputBytes: 128 * 1024 * 1024, limits: limits))
+    }
+}
+
 @Test func extractorClientEnforcesManagerDeadlineAndCancellation() async throws {
     let root = try temporaryRoot("extractor-timeout")
     defer { try? FileManager.default.removeItem(at: root) }

@@ -202,6 +202,10 @@ int koala_clone_at(int source, int directory, const char *name);
 /// Returns 0, or -1 with errno set.
 int koala_sparse_copy(int input, int output);
 
+/// L10E: releases the blocks of `descriptor`'s first `length` bytes (a hole
+/// punched, the size kept). Returns 0, or -1 with errno set.
+int koala_punch_hole(int descriptor, long long length);
+
 /// L01B1: the birth time of an open file. Returns 0, 1 when the file system
 /// does not report one, or -1 with errno set.
 int koala_birth_time(int descriptor, long long *seconds, long *nanoseconds);

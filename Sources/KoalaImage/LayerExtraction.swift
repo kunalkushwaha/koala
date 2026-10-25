@@ -158,6 +158,9 @@ public enum LayerExtractor {
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(plan.limits.timeoutSeconds))
         var expanded: Int64 = 0, xattrs: Int64 = 0, entries = 0
+        // L10E: what the layers' scratch files hold: each whole decompressed
+        // stream (data after a tar's end counts too), against the same budget.
+        var streamed: Int64 = 0
         var diffIDs: [String] = []
         var users = UserFileTracker()
         for layer in plan.layers {
@@ -179,8 +182,9 @@ public enum LayerExtractor {
             let expandedLayer = try expand(
                 input: layer.inputDescriptor, output: layer.scratchDescriptor,
                 compression: compression,
-                maximumBytes: plan.limits.maximumExpandedBytes - expanded,
+                maximumBytes: plan.limits.maximumExpandedBytes - streamed,
                 deadline: deadline)
+            streamed = try checkedAdd(streamed, expandedLayer.bytes)
             guard expandedLayer.digest == layer.diffID else {
                 throw ImageError.diffIDMismatch(
                     expected: layer.diffID, actual: expandedLayer.digest)

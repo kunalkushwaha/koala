@@ -107,7 +107,10 @@ public enum ReleaseOCI {
         }
         var files: [String: [Layer]] = [:]
         for layer in manifest.layers {
+            // L10G: the digest names a file below (`.pull/<hex>`): its form is checked.
             guard layer.mediaType == chunkMediaType, layer.size <= Int64(maximumChunkBytes) + 1_048_576,
+                  layer.digest.utf8.count == 71, layer.digest.hasPrefix("sha256:"),
+                  layer.digest.utf8.dropFirst(7).allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }),
                   let path = layer.annotations["org.opencontainers.image.title"], safe(path) else {
                 throw ReleaseError.verification("unexpected layer in the release manifest")
             }

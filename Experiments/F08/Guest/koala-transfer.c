@@ -541,7 +541,8 @@ static void finish_file(receive_t *r) {
   uint8_t digest[32];
   sha256_final(&r->open_hash, digest);
   if (memcmp(digest, r->open_entry->digest, 32) != 0) fail("TRANSFER_CHECKSUM");
-  if (fchmod(r->open_fd, (mode_t)r->open_entry->mode) != 0 || fsync(r->open_fd) != 0)
+  /* L10F: never group- or other-writable, whatever the sender asked. */
+  if (fchmod(r->open_fd, (mode_t)(r->open_entry->mode & ~022u)) != 0 || fsync(r->open_fd) != 0)
     fail("TRANSFER_IO");
   checkpoint("file-fsynced");
   close(r->open_fd);
@@ -716,6 +717,42 @@ static void require_parent_unmoved(const char *dest, int parent) {
   if (!same) fail("TRANSFER_PARENT_MOVED");
 }
 
+/* L10F: at commit, with every entry known. A link's target, resolved from
+   the link's directory, must not pass through another link of this transfer:
+   each link's own check (valid_target) is then the whole truth, as a chain
+   such as `up -> ../..` followed by `k -> up/../x` could otherwise leave the
+   tree. Ending at another link is fine (that link is checked itself). */
+static int target_crosses_link(const entry_t *link) {
+  char resolved[2 * MAX_PATH_BYTES + 2];
+  size_t used = 0;
+  const char *slash = strrchr(link->path, '/');
+  if (slash) {
+    used = (size_t)(slash - link->path);
+    memcpy(resolved, link->path, used);
+  }
+  const char *part = link->target;
+  while (*part) {
+    const char *end = strchr(part, '/');
+    size_t len = end ? (size_t)(end - part) : strlen(part);
+    if (len == 0 || (len == 1 && part[0] == '.')) {
+      /* nothing */
+    } else if (len == 2 && part[0] == '.' && part[1] == '.') {
+      while (used > 0 && resolved[used - 1] != '/') used--;
+      if (used > 0) used--; /* the slash */
+    } else {
+      if (used + 1 + len >= sizeof resolved) return 1;
+      if (used > 0) resolved[used++] = '/';
+      memcpy(resolved + used, part, len);
+      used += len;
+      entry_t *e = find_entry(resolved, used);
+      if (e && e->kind == K_SYMLINK && end && end[1] != 0) return 1;
+    }
+    if (!end) break;
+    part = end + 1;
+  }
+  return 0;
+}
+
 static void commit(receive_t *r, size_t length, int staging, int parent, const char *name,
                    int replace, int state, const char *id, const char *dest) {
   if (length != 1 + 32 + 16) fail("TRANSFER_PROTOCOL");
@@ -726,13 +763,16 @@ static void commit(receive_t *r, size_t length, int staging, int parent, const c
   if (memcmp(digest, frame + 1, 32) != 0 || get_u64(frame + 33) != entry_count ||
       get_u64(frame + 41) != bytes || bytes != r->received)
     fail("TRANSFER_MANIFEST");
+  for (size_t i = 0; i < entry_count; i++) {
+    if (entries[i].kind == K_SYMLINK && target_crosses_link(&entries[i])) fail("TRANSFER_INVALID_ENTRY");
+  }
   /* Children follow their parents, so reverse order finishes children first. */
   for (size_t i = entry_count; i-- > 0;) {
     if (entries[i].kind != K_DIR) continue;
     const char *last;
     int dir_parent = open_entry_parent(staging, entries[i].path, &last);
     int fd = dir_parent >= 0 ? open_dir_at(dir_parent, last) : -1;
-    if (fd < 0 || fchmod(fd, (mode_t)entries[i].mode) != 0 || fsync(fd) != 0) fail("TRANSFER_IO");
+    if (fd < 0 || fchmod(fd, (mode_t)(entries[i].mode & ~022u)) != 0 || fsync(fd) != 0) fail("TRANSFER_IO");
     close(fd);
     close(dir_parent);
   }

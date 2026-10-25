@@ -79,9 +79,9 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
             var all = headers
             if let token = lock.withLock({ token }) { all.append(("Authorization", "Bearer \(token)")) }
             let collected = Collected(limit: Self.maximumResponseBytes)
-            let head: RegistryHTTPHead
+            let head: RegistryHTTPHead, answered: URL
             do {
-                head = try await exchange(method, url, headers: all, body: body) { head in
+                (head, answered) = try await exchange(method, url, headers: all, body: body) { head in
                     // A reply that declares more than the limit is refused unread.
                     if method != .HEAD, let length = head.contentLength, length > Int64(Self.maximumResponseBytes) {
                         throw ImageError.responseTooLarge
@@ -92,6 +92,11 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
                 throw ReleaseError.invalid("\(registry) sent a response larger than \(Self.maximumResponseBytes) bytes")
             }
             if head.status == 401, attempt == 0, let raw = head.headers.first(name: "WWW-Authenticate") {
+                // L10G: credentials go only where the registry itself asked:
+                // never to a challenge from wherever a redirect ended.
+                if credential != nil, !RegistryHTTPClient.redirectPreservesAuthorization(from: url, to: answered) {
+                    throw ReleaseError.invalid("\(registry) redirected to another address before asking for credentials")
+                }
                 try await authenticate(challenge: raw)
                 continue
             }
@@ -103,7 +108,7 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
     /// One request and its redirects (GET and HEAD only): never from https
     /// to http, and `Authorization` only to the same origin.
     private func exchange(_ method: HTTPMethod, _ url: URL, headers: [(String, String)], body: ByteBuffer?,
-                          consume: Consume) async throws -> RegistryHTTPHead {
+                          consume: Consume) async throws -> (RegistryHTTPHead, URL) {
         let transport: RegistryTransport
         do { transport = try self.transport.get() } catch {
             throw ReleaseError.invalid("cannot reach \(registry): \(error)")
@@ -126,7 +131,7 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
             } catch {
                 throw ReleaseError.invalid("cannot reach \(registry): \(error)")
             }
-            guard follows, Self.isRedirect(head.status) else { return head }
+            guard follows, Self.isRedirect(head.status) else { return (head, current) }
             guard let location = head.headers.first(name: "Location"),
                   let next = URL(string: location, relativeTo: current)?.absoluteURL,
                   next.scheme?.lowercased() == "https" else {
@@ -160,7 +165,7 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
         }
         let collected = Collected(limit: Self.maximumTokenBytes)
         let head: RegistryHTTPHead
-        do { head = try await exchange(.GET, tokenURL, headers: headers, body: nil) { _ in collected.append } }
+        do { (head, _) = try await exchange(.GET, tokenURL, headers: headers, body: nil) { _ in collected.append } }
         catch { throw ReleaseError.invalid("\(registry) did not issue a token: \(error)") }
         guard head.status == 200,
               let object = try? BoundedJSON.object(collected.data) as? [String: Any],
@@ -226,7 +231,7 @@ public final class ReleaseRegistryClient: @unchecked Sendable {
         defer { file.close() }
         let head: RegistryHTTPHead
         do {
-            head = try await exchange(.GET, try url("blobs/\(digest)"), headers: headers, body: nil) { head in
+            (head, _) = try await exchange(.GET, try url("blobs/\(digest)"), headers: headers, body: nil) { head in
                 guard head.status == 200 else { return Collected(limit: Self.maximumRedirectBodyBytes).append }
                 if let length = head.contentLength, length > size { throw ImageError.responseTooLarge }
                 try file.open(temporary)

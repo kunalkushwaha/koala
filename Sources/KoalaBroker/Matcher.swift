@@ -68,7 +68,7 @@ extension BrokerPolicy {
                 guard value.utf8.count <= 256, value.utf8.allSatisfy({ byte in
                     (0x30...0x39).contains(byte) || (0x41...0x5a).contains(byte) || (0x61...0x7a).contains(byte)
                         || [0x2d, 0x2e, 0x5f, 0x7e, 0x25, 0x2b, 0x2c].contains(byte)  // B01B2: `,` (Slack's types=a,b)
-                }) else { throw Refusal(400, "bad_query") }
+                }), Self.wellFormedPercents(value) else { throw Refusal(400, "bad_query") }
                 query.append((key, value))
             }
         }
@@ -76,7 +76,7 @@ extension BrokerPolicy {
         for (name, value) in headers {
             let lower = name.lowercased()
             // Never forwarded, whatever the policy says.
-            if requestHeaderForbidden(lower) { continue }
+            if requestHeaderForbidden(lower) || strippedRequestHeaders.contains(lower) { continue }
             guard requestHeaders.contains(lower) else { continue }
             guard value.utf8.count <= 1024, value.utf8.allSatisfy({ (0x20...0x7e).contains($0) || $0 == 0x09 }) else {
                 throw Refusal(400, "header_not_allowed")
@@ -84,6 +84,27 @@ extension BrokerPolicy {
             forwarded.append((lower, value))
         }
         return MatchedRequest(rule: rule, path: path, query: query, headers: forwarded)
+    }
+
+    /// L10D: every `%` starts an escape of two hex digits. The upstream URL
+    /// is built with `URLComponents.percentEncodedQuery`, which traps on a
+    /// malformed escape (Foundation's fatalError, which would end the shared
+    /// broker), so one is refused here.
+    static func wellFormedPercents(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        func hex(_ byte: UInt8) -> Bool {
+            (0x30...0x39).contains(byte) || (0x41...0x46).contains(byte) || (0x61...0x66).contains(byte)
+        }
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == 0x25 {
+                guard index + 2 < bytes.count, hex(bytes[index + 1]), hex(bytes[index + 2]) else { return false }
+                index += 3
+            } else {
+                index += 1
+            }
+        }
+        return true
     }
 
     static func matches(_ rule: Rule, _ segments: [String]) -> Bool {

@@ -94,4 +94,3 @@ node <kit>/scripts/verify.mjs OUT-STANDALONE.html --shots SHOTS   # then read th
 ```
 
 Every label must still match the guide, as [D17](../tasks/D17.md) records.
-

@@ -19,7 +19,7 @@ class Koala < Formula
 
   def caveats
     <<~EOS
-      Koala @VERSION@ is a preview: its security proofs are not complete.
+      Koala @VERSION@ is a preview: commands and formats may change between previews.
       Finish the installation for your user (no sudo):
         koala system install
       Before `brew uninstall koala`, run:

@@ -3,9 +3,9 @@
 **This is a preview release, for macOS and Linux.** Koala runs Linux VMs for
 development and CI, each with its own kernel: on Apple silicon Macs with
 Apple's Virtualization framework, and on Linux with KVM and Cloud Hypervisor.
-Its security work is not complete:
+How it is tested, and what is still to come:
 
-- Done:
+- Tested:
   - testing against a VM whose root user is hostile (S02);
   - the secret-free host broker: API keys stay on your computer, and a VM
     gets only the requests a policy allows (S03);
@@ -15,11 +15,12 @@ Its security work is not complete:
     Linux, every helper runs confined with Landlock and seccomp, and, where
     Koala's AppArmor profile is loaded, in its own namespaces;
   - the Mac's acceptance suites, run on a Linux host with KVM.
-- Not done: endurance, storage and memory pressure, and the density checks
+- Still to come: endurance, storage and memory pressure, and the density checks
   (S04, R03); on Linux, the developer-attended network session on a bare
   host (VPN, Wi-Fi, sleep) and a desktop login on a real machine.
 
-Use it with workloads and on machines you trust.
+v0.1 is still in development: commands and file formats may change between
+previews.
 @CHANGES@
 ## macOS
 

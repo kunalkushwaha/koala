@@ -74,3 +74,24 @@ in the user guide's style (it reuses `render_user_guide.py`'s canvas):
 
 - `python3 docs/diagrams/render_linux.py` writes them.
 - `python3 docs/diagrams/render_linux.py --check` exits 1 if any has drifted.
+
+## The website's animated diagrams (D17)
+
+`site/` holds the sources of the four scenes on the website's home page,
+made with the animated-diagrams kit:
+- `site-two-hosts.html`
+- `site-template.html`
+- `site-broker.html`
+- `site-tested.html`
+
+Each is a kit template with Koala's content. To change one, edit its source,
+then build the paste-in fragment with the kit and replace the copy in
+`homebrew-koala`'s `src/diagrams/`:
+
+```sh
+node <kit>/scripts/build.mjs docs/diagrams/site/NAME.html --fragment -o OUT/NAME.html
+node <kit>/scripts/verify.mjs OUT-STANDALONE.html --shots SHOTS   # then read the screenshots
+```
+
+Every label must still match the guide, as [D17](../tasks/D17.md) records.
+

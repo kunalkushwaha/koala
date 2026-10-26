@@ -31,8 +31,8 @@ commands, VM specs and policies work on both hosts.
 *Watch the explainer: [Koala - run agents with confidence](https://youtu.be/1--kPBb8dOU) (YouTube).*
 
 > **Preview:** Koala is in preview, and v0.1 is in development. The latest
-> releases are `0.1.0-preview.11` for macOS and `0.1.0-preview.14` for
-> Linux, on the [releases page](https://github.com/kunalkushwaha/homebrew-koala/releases).
+> release is `0.1.0-preview.15`, for macOS and Linux together, on the
+> [releases page](https://github.com/kunalkushwaha/homebrew-koala/releases).
 > Its security work is not complete, so use it with workloads and on
 > machines you trust.
 
@@ -40,7 +40,7 @@ commands, VM specs and policies work on both hosts.
 
 | | macOS | Linux |
 | --- | --- | --- |
-| Status | Preview: [0.1.0-preview.11](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-preview.11) | Preview: [0.1.0-preview.14](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-preview.14) ([what works](docs/linux-status.md)) |
+| Status | Preview: [0.1.0-preview.15](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-preview.15) | Preview: [0.1.0-preview.15](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-preview.15) ([what works](docs/linux-status.md)) |
 | Host | Apple silicon, macOS 26 or newer | x86-64 Ubuntu 24.04, kernel 6.12 or newer ([why](docs/linux-host.md#why-the-kernel-floor-is-612)), access to `/dev/kvm` |
 | Hypervisor | Apple's Virtualization framework | KVM, through Cloud Hypervisor |
 | Images | `linux/arm64` | `linux/amd64` |
@@ -87,7 +87,7 @@ koala system install
 ```
 
 On Linux, download the `.deb` from the
-[latest Linux release](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-preview.14),
+[latest release](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-preview.15),
 then:
 
 ```sh

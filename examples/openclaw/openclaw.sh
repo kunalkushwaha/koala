@@ -1,7 +1,7 @@
 #!/bin/bash
 # OpenClaw's gateway in a Koala VM: no internet, the model key on your computer
 # (through Koala's broker), its state on a volume, and the Control UI on
-# 127.0.0.1. Tested on Linux with OpenClaw 2026.10.7. See README.md.
+# 127.0.0.1. Tested on Linux and macOS with OpenClaw 2026.10.7. See README.md.
 #
 #   openclaw.sh up [--model M] [--origin URL] [--port N]
 #                              create and start the VM (asks for your API key once)

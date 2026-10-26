@@ -1,7 +1,7 @@
 #!/bin/sh
 # OpenClaw's gateway in a Koala VM: the VM's main command, run as root from
 # /openclaw/vm/start.sh (openclaw.sh up shares this folder there, read-only).
-# Tested on Linux with OpenClaw 2026.10.7; written from OpenClaw's
+# Tested on Linux and macOS with OpenClaw 2026.10.7; written from OpenClaw's
 # documentation of its image.
 #
 # 1. Gives the state volume (/home/node/.openclaw) to node, the user

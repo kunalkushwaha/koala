@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One Koala, two hosts</title>
+<!-- dg:preview-wrapper:start -->
+<style>
+  html,body{margin:0;min-height:100%}
+  body{background:#FFFFFF;display:grid;place-items:center;padding:48px 40px;box-sizing:border-box}
+  .dg{max-width:1200px}
+</style>
+<!-- dg:preview-wrapper:end -->
+</head>
+<body>
+
+<!-- ============ EMBEDDABLE FRAGMENT START ============ -->
+<div class="dg dg--stack" data-dg-id="kt-hosts" data-dg-mode="auto" data-dg-delay="1100"
+     role="img"
+     aria-label="One Koala, two hosts. Shared on both hosts: the koala CLI, the same /v1 API, the same VM specs, policy templates and security model, and a per-user manager that runs as you with no root daemon. Below that the host provides the rest. On macOS (Apple silicon, macOS 26 or newer): a launchd agent, Apple's Virtualization framework, App Sandbox for the helpers and a Seatbelt profile per VM run, the login Keychain, linux/arm64 images, installed with Homebrew. On Linux, in preview (x86-64 Ubuntu 24.04, kernel 6.12 or newer, /dev/kvm): a systemd user service, KVM through Cloud Hypervisor, Landlock and seccomp plus namespaces where Koala's AppArmor profile is loaded, the desktop keyring (Secret Service) or encrypted files, linux/amd64 images, installed as a Debian package. On both, each VM has its own kernel, disk and network.">
+
+<style data-dg-core>/* dg:core-css */</style>
+
+<style>
+  .dg[data-dg-id="kt-hosts"] .h1 { font-size: 22px; font-weight: 600; fill: var(--dg-text); }
+  .dg[data-dg-id="kt-hosts"] .v { font-size: 16px; font-weight: 500; fill: var(--dg-text); }
+  .dg[data-dg-id="kt-hosts"] .s { font-size: 14px; fill: var(--dg-text-dim); }
+  .dg[data-dg-id="kt-hosts"] .t { font-size: 18px; font-weight: 600; fill: var(--dg-text); }
+  .dg[data-dg-id="kt-hosts"] .k { font-size: 13px; font-weight: 600; fill: var(--dg-text-muted);
+    letter-spacing: .08em; text-transform: uppercase; text-anchor: middle; }
+  .dg[data-dg-id="kt-hosts"] .dg-t-eyebrow { font-size: 12px; }
+  .dg[data-dg-id="kt-hosts"] .m { font-family: var(--dg-font-mono); }
+  .dg[data-dg-id="kt-hosts"] .band { fill: var(--dg-accent); }
+  .dg[data-dg-id="kt-hosts"][data-dg-ready] .dg-reveal:not(.is-on),
+  .dg[data-dg-id="kt-hosts"][data-dg-ready] .dg-scale:not(.is-on) { opacity: 0; }
+  .dg[data-dg-id="kt-hosts"] .dg-dimmable.is-dim.is-on { opacity: .3; }
+  .dg[data-dg-id="kt-hosts"] .cap { display: grid; }
+  .dg[data-dg-id="kt-hosts"] .cap > span { grid-area: 1 / 1; visibility: hidden; }
+  .dg[data-dg-id="kt-hosts"] .cap > .z,
+  .dg[data-dg-id="kt-hosts"][data-dg-state="step-1"] .cap > .c1,
+  .dg[data-dg-id="kt-hosts"][data-dg-state="step-2"] .cap > .c2,
+  .dg[data-dg-id="kt-hosts"][data-dg-state="step-3"] .cap > .c3,
+  .dg[data-dg-id="kt-hosts"][data-dg-state="step-4"] .cap > .c4,
+  .dg[data-dg-id="kt-hosts"][data-dg-state="step-5"] .cap > .c5 { visibility: visible; }
+  .dg[data-dg-id="kt-hosts"][data-dg-state^="step-"] .cap > .z,
+  .dg[data-dg-id="kt-hosts"][data-dg-state="idle"] .cap > .z { visibility: hidden; }
+</style>
+
+<svg class="dg-canvas" viewBox="0 0 1200 675" xmlns="http://www.w3.org/2000/svg"
+     preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">
+
+  <defs>
+    <marker id="dgTick-kt" viewBox="0 0 8 8" refX="6.5" refY="4"
+            markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M1,1 L6.5,4 L1,7" fill="none" stroke="context-stroke" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <text class="dg-t-eyebrow" x="40" y="40">How it works</text>
+  <text class="h1" x="40" y="68">One Koala, two hosts</text>
+
+  <!-- 1 · shared on both hosts -->
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1">
+    <rect class="dg-panel dg-panel--group" x="40" y="86" width="1120" height="110" rx="14"/>
+    <text class="dg-t-eyebrow" x="58" y="107">Same on both hosts</text>
+    <rect class="dg-panel" x="56" y="116" width="263" height="66" rx="10"/>
+    <rect class="band" x="56" y="116" width="4" height="66" rx="2"/>
+    <text class="v" x="76" y="154">The <tspan class="m">koala</tspan> CLI</text>
+    <rect class="dg-panel" x="331" y="116" width="263" height="66" rx="10"/>
+    <rect class="band" x="331" y="116" width="4" height="66" rx="2"/>
+    <text class="v" x="351" y="154">The same <tspan class="m">/v1</tspan> API</text>
+    <rect class="dg-panel" x="606" y="116" width="263" height="66" rx="10"/>
+    <rect class="band" x="606" y="116" width="4" height="66" rx="2"/>
+    <text class="v" x="626" y="144">VM specs, policy templates</text>
+    <text class="s" x="626" y="164">and the security model</text>
+    <rect class="dg-panel" x="881" y="116" width="263" height="66" rx="10"/>
+    <rect class="band" x="881" y="116" width="4" height="66" rx="2"/>
+    <text class="v" x="901" y="144">Per-user manager</text>
+    <text class="s" x="901" y="164">runs as you (no root daemon)</text>
+  </g>
+
+  <!-- 2 · the split -->
+  <g class="dg-reveal" data-dg-step="2">
+    <path class="dg-link dg-draw" data-dg-step="2" d="M600,196V213H280V229" marker-end="url(#dgTick-kt)"/>
+    <path class="dg-link dg-draw" data-dg-step="2" d="M600,196V213H920V229" marker-end="url(#dgTick-kt)"/>
+  </g>
+  <g class="dg-reveal dg-dimmable" data-dg-step="2" data-dg-focus="2" style="--dg-delay:200ms">
+    <rect class="dg-panel dg-panel--raised" x="40" y="234" width="480" height="48" rx="10"/>
+    <text class="t" x="58" y="256">macOS</text>
+    <text class="s" x="58" y="274">Apple silicon · macOS 26 or newer</text>
+    <text class="k" x="600" y="263">Host</text>
+    <rect class="dg-panel dg-panel--raised" x="680" y="234" width="480" height="48" rx="10"/>
+    <text class="t" x="698" y="256">Linux (preview)</text>
+    <text class="s" x="698" y="274">x86-64 Ubuntu 24.04 · kernel 6.12 or newer · <tspan class="m">/dev/kvm</tspan></text>
+  </g>
+
+  <!-- 3 · manager + hypervisor -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="3" data-dg-focus="3">
+    <rect class="dg-panel" x="40" y="292" width="480" height="48" rx="8"/>
+    <text class="v" x="58" y="322">a launchd agent</text>
+    <text class="k" x="600" y="321">Manager</text>
+    <rect class="dg-panel" x="680" y="292" width="480" height="48" rx="8"/>
+    <text class="v" x="698" y="322">a systemd user service</text>
+  </g>
+  <g class="dg-reveal dg-dimmable" data-dg-step="3" data-dg-focus="3" style="--dg-delay:120ms">
+    <rect class="dg-panel" x="40" y="344" width="480" height="48" rx="8"/>
+    <text class="v" x="58" y="374">Apple's Virtualization framework</text>
+    <text class="k" x="600" y="373">Hypervisor</text>
+    <rect class="dg-panel" x="680" y="344" width="480" height="48" rx="8"/>
+    <text class="v" x="698" y="374">KVM, through Cloud Hypervisor</text>
+  </g>
+
+  <!-- 4 · sandboxes + secrets -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="4" data-dg-focus="4">
+    <rect class="dg-panel" x="40" y="396" width="480" height="48" rx="8"/>
+    <text class="v" x="58" y="417">App Sandbox for the helpers</text>
+    <text class="s" x="58" y="435">a Seatbelt profile per VM run</text>
+    <text class="k" x="600" y="425">Sandboxes</text>
+    <rect class="dg-panel" x="680" y="396" width="480" height="48" rx="8"/>
+    <text class="v" x="698" y="417">Landlock and seccomp</text>
+    <text class="s" x="698" y="435">namespaces where Koala's AppArmor profile is loaded</text>
+  </g>
+  <g class="dg-reveal dg-dimmable" data-dg-step="4" data-dg-focus="4" style="--dg-delay:120ms">
+    <rect class="dg-panel" x="40" y="448" width="480" height="48" rx="8"/>
+    <text class="v" x="58" y="478">the login Keychain</text>
+    <text class="k" x="600" y="477">Secrets</text>
+    <rect class="dg-panel" x="680" y="448" width="480" height="48" rx="8"/>
+    <text class="v" x="698" y="469">desktop keyring (Secret Service)</text>
+    <text class="s" x="698" y="487">or encrypted files</text>
+  </g>
+
+  <!-- 5 · images + install -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="5" data-dg-focus="5">
+    <rect class="dg-panel" x="40" y="500" width="480" height="48" rx="8"/>
+    <text class="v m" x="58" y="530">linux/arm64</text>
+    <text class="k" x="600" y="529">Images</text>
+    <rect class="dg-panel" x="680" y="500" width="480" height="48" rx="8"/>
+    <text class="v m" x="698" y="530">linux/amd64</text>
+  </g>
+  <g class="dg-reveal dg-dimmable" data-dg-step="5" data-dg-focus="5" style="--dg-delay:120ms">
+    <rect class="dg-panel" x="40" y="552" width="480" height="48" rx="8"/>
+    <text class="v" x="58" y="582">Homebrew</text>
+    <text class="k" x="600" y="581">Install</text>
+    <rect class="dg-panel" x="680" y="552" width="480" height="48" rx="8"/>
+    <text class="v" x="698" y="582">a Debian package</text>
+  </g>
+
+  <!-- 6 · a VM on each side -->
+  <g class="dg-scale dg-dimmable" data-dg-step="6" data-dg-focus="6">
+    <rect class="dg-chip" x="40" y="610" width="480" height="46" rx="10"/>
+    <text class="v" x="58" y="638">VM <tspan class="s" dx="8">its own kernel, disk and network</tspan></text>
+    <text class="k" x="600" y="638">Each VM</text>
+    <rect class="dg-chip" x="680" y="610" width="480" height="46" rx="10"/>
+    <text class="v" x="698" y="638">VM <tspan class="s" dx="8">its own kernel, disk and network</tspan></text>
+  </g>
+</svg>
+
+<p class="dg-caption cap">
+  <span class="c1">Shared on both hosts: the <code>koala</code> CLI, the <code>/v1</code> API, VM specs, policy templates, the security model, and a per-user manager that runs as you.</span>
+  <span class="c2">Below that, each host provides its own parts.</span>
+  <span class="c3">Each host runs the manager in the background and provides the hypervisor.</span>
+  <span class="c4">Each host has its own sandboxes and its own store for secrets.</span>
+  <span class="c5">Images: <code>linux/arm64</code> on a Mac, <code>linux/amd64</code> on Linux. Install with Homebrew or a Debian package.</span>
+  <span class="z"><b>One code base: only the parts the host provides differ.</b></span>
+</p>
+
+<ol class="dg-sr">
+  <li>Shared on both hosts: the koala CLI, the same /v1 API, the same VM specs, policy templates and security model, and a per-user manager that runs as you, with no root daemon.</li>
+  <li>The stack splits by host: macOS on Apple silicon, macOS 26 or newer; Linux in preview on x86-64 Ubuntu 24.04, kernel 6.12 or newer, with /dev/kvm.</li>
+  <li>Background manager: a launchd agent on macOS, a systemd user service on Linux. Hypervisor: Apple's Virtualization framework on macOS, KVM through Cloud Hypervisor on Linux.</li>
+  <li>Sandboxes: App Sandbox for the helpers and a Seatbelt profile per VM run on macOS; Landlock and seccomp, and namespaces where Koala's AppArmor profile is loaded, on Linux. Secrets: the login Keychain on macOS; the desktop keyring (Secret Service) or encrypted files on Linux.</li>
+  <li>Images: linux/arm64 on macOS, linux/amd64 on Linux. Install: Homebrew on macOS, a Debian package on Linux.</li>
+  <li>On each host, every VM has its own kernel, disk and network. One code base: only the parts the host provides differ.</li>
+</ol>
+
+<script data-dg-core>/* dg:core-js */</script>
+</div>
+<!-- ============ EMBEDDABLE FRAGMENT END ============ -->
+
+</body>
+</html>

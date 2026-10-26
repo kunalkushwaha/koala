@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>An agent in one command</title>
+<!-- dg:preview-wrapper:start -->
+<style>
+  html,body{margin:0;min-height:100%}
+  body{background:#FFFFFF;display:grid;place-items:center;padding:48px 40px;box-sizing:border-box}
+  .dg{max-width:1200px}
+</style>
+<!-- dg:preview-wrapper:end -->
+</head>
+<body>
+
+<!-- ============ EMBEDDABLE FRAGMENT START ============ -->
+<div class="dg dg--pipeline" data-dg-id="kt-template" data-dg-mode="auto" data-dg-delay="1000"
+     role="img"
+     aria-label="What koala create hermes --template hermes does, in six stages. It checks first and, if something is wrong, stops with nothing changed. It shows the plan: the VM hermes, the credential hermes-openai, the policy hermes-openai, the new volume hermes-data and the setup commands. It asks Continue, unless --yes is given. It makes each part: it stores the key, read without echo (in the login Keychain on a Mac), stores the policy, creates the volume and the VM and starts the VM. It waits until the agent is ready, runs the setup commands in the VM and restarts the VM as the template asks. It prints hermes is running, with the agent listening on 127.0.0.1:8642.">
+
+<style data-dg-core>/* dg:core-css */</style>
+
+<style>
+  .dg[data-dg-id="kt-template"][data-dg-ready] .dg-reveal:not(.is-on),
+  .dg[data-dg-id="kt-template"][data-dg-ready] .dg-scale:not(.is-on) { opacity: 0; }
+  .dg[data-dg-id="kt-template"] .dg-dimmable.is-dim.is-on { opacity: .3; }
+  .dg[data-dg-id="kt-template"][data-dg-ready] .kt-unfold { transform-origin: top center; }
+  .dg[data-dg-id="kt-template"][data-dg-ready] .kt-unfold:not(.is-on) { transform: scaleY(.55); }
+  .dg[data-dg-id="kt-template"] .kt-h1 { font-size: 22px; font-weight: 600; fill: var(--dg-text); }
+  .dg[data-dg-id="kt-template"] .kt-num { font-size: 12px; font-weight: 600; fill: var(--dg-text-muted);
+                                          font-variant-numeric: tabular-nums; }
+  .dg[data-dg-id="kt-template"] .kt-ring { fill: var(--dg-surface); stroke: var(--dg-accent-edge); stroke-width: 1; }
+  .dg[data-dg-id="kt-template"] .kt-rail { stroke: var(--dg-line); stroke-width: 3; stroke-linecap: round; fill: none; }
+  .dg[data-dg-id="kt-template"] .kt-fill { stroke: var(--dg-accent); stroke-width: 3; stroke-linecap: round; fill: none; }
+  .dg[data-dg-id="kt-template"] .kt-cmd { font-family: var(--dg-font-mono); font-size: 15px; fill: var(--dg-text); }
+  .dg[data-dg-id="kt-template"] .kt-cmd tspan { fill: var(--dg-text-muted); }
+  .dg[data-dg-id="kt-template"] .kt-name { font-family: var(--dg-font-mono); font-size: 13px; font-weight: 600;
+                                           fill: var(--dg-text); }
+  .dg[data-dg-id="kt-template"] .kt-sep { stroke: var(--dg-border); stroke-width: 1; }
+  .dg[data-dg-id="kt-template"] .kt-lit { fill: var(--dg-accent-soft); }
+  .dg[data-dg-id="kt-template"] .kt-chip-t { font-family: var(--dg-font-mono); font-size: 12px;
+                                             fill: var(--dg-accent-bright); text-anchor: middle; }
+  .dg[data-dg-id="kt-template"] .kt-ico { color: var(--dg-text-dim); }
+  .dg[data-dg-id="kt-template"] .kt-cap { display: grid; }
+  .dg[data-dg-id="kt-template"] .kt-cap > span { grid-area: 1 / 1; visibility: hidden; }
+  .dg[data-dg-id="kt-template"] .kt-cap > .kt-c0 { visibility: visible; }
+  .dg[data-dg-id="kt-template"][data-dg-state^="step-"] .kt-cap > .kt-c0 { visibility: hidden; }
+  .dg[data-dg-id="kt-template"][data-dg-state="step-1"] .kt-c1,
+  .dg[data-dg-id="kt-template"][data-dg-state="step-2"] .kt-c2,
+  .dg[data-dg-id="kt-template"][data-dg-state="step-3"] .kt-c3,
+  .dg[data-dg-id="kt-template"][data-dg-state="step-4"] .kt-c4,
+  .dg[data-dg-id="kt-template"][data-dg-state="step-5"] .kt-c5 { visibility: visible; }
+</style>
+
+<svg class="dg-canvas" viewBox="0 0 1200 675" xmlns="http://www.w3.org/2000/svg"
+     preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">
+
+  <text class="dg-t-eyebrow" x="40" y="44">VM templates</text>
+  <text class="kt-h1" x="40" y="76">An agent in one command</text>
+
+  <!-- ======================= the command ======================= -->
+  <rect class="dg-panel dg-panel--group" x="40" y="100" width="560" height="44" rx="10"/>
+  <text class="kt-cmd" x="62" y="127"><tspan>$</tspan> koala create hermes --template hermes</text>
+
+  <g class="dg-reveal" data-dg-step="1">
+    <path class="dg-link dg-link--ghost" d="M604,122 H648"/>
+  </g>
+  <g class="dg-reveal" data-dg-step="2">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="2" d="M72,144 V170"/>
+  </g>
+
+  <!-- ======================= the plan card ======================= -->
+  <g class="dg-scale kt-unfold" data-dg-step="2">
+    <rect class="dg-panel" x="40" y="170" width="560" height="452" rx="12"/>
+    <text class="dg-t-eyebrow" x="64" y="198">The plan</text>
+    <text class="dg-t-sub" x="576" y="198" text-anchor="end">shown before anything is made</text>
+    <path class="kt-sep" d="M56,214 H584 M56,318 H584 M56,404 H584 M56,472 H584 M56,540 H584"/>
+  </g>
+
+  <!-- parts light up as they are made (behind the row text) -->
+  <g class="dg-reveal" data-dg-step="4" style="--dg-delay:300ms">
+    <rect class="kt-lit" x="50" y="218" width="540" height="96" rx="8"/>
+    <rect class="dg-chip" x="496" y="228" width="80" height="22" rx="11"/>
+    <text class="kt-chip-t" x="536" y="243">started</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="4">
+    <rect class="kt-lit" x="50" y="322" width="540" height="78" rx="8"/>
+    <rect class="dg-chip" x="496" y="332" width="80" height="22" rx="11"/>
+    <text class="kt-chip-t" x="536" y="347">stored</text>
+    <text class="dg-t-sub dg-t-accent" x="196" y="383">not echoed · stored in the login Keychain on a Mac</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="4" style="--dg-delay:100ms">
+    <rect class="kt-lit" x="50" y="408" width="540" height="60" rx="8"/>
+    <rect class="dg-chip" x="496" y="418" width="80" height="22" rx="11"/>
+    <text class="kt-chip-t" x="536" y="433">stored</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="4" style="--dg-delay:200ms">
+    <rect class="kt-lit" x="50" y="476" width="540" height="60" rx="8"/>
+    <rect class="dg-chip" x="496" y="486" width="80" height="22" rx="11"/>
+    <text class="kt-chip-t" x="536" y="501">created</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="5" style="--dg-delay:300ms">
+    <rect class="kt-lit" x="50" y="544" width="540" height="60" rx="8"/>
+    <rect class="dg-chip" x="496" y="554" width="80" height="22" rx="11"/>
+    <text class="kt-chip-t" x="536" y="569">ran</text>
+  </g>
+
+  <!-- plan rows -->
+  <g class="dg-reveal" data-dg-step="2" style="--dg-delay:120ms">
+    <use class="kt-ico" href="#dgi-server" x="62" y="228" width="20" height="20"/>
+    <text class="dg-t-eyebrow" x="96" y="243">VM</text>
+    <text class="kt-name" x="196" y="243">hermes</text>
+    <text class="dg-t-sub" x="196" y="261">lean service · internet off</text>
+    <text class="dg-t-sub" x="196" y="279">127.0.0.1:8642 published · volume hermes-data</text>
+    <text class="dg-t-sub" x="196" y="297">broker grant openai → policy hermes-openai</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="2" style="--dg-delay:190ms">
+    <use class="kt-ico" href="#dgi-key-round" x="62" y="332" width="20" height="20"/>
+    <text class="dg-t-eyebrow" x="96" y="347">Credential</text>
+    <text class="kt-name" x="196" y="347">hermes-openai</text>
+    <text class="dg-t-sub" x="196" y="365">koala asks for the key</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="2" style="--dg-delay:260ms">
+    <use class="kt-ico" href="#dgi-shield" x="62" y="418" width="20" height="20"/>
+    <text class="dg-t-eyebrow" x="96" y="433">Policy</text>
+    <text class="kt-name" x="196" y="433">hermes-openai</text>
+    <text class="dg-t-sub" x="196" y="451">openai · models gpt-4.1-mini</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="2" style="--dg-delay:330ms">
+    <use class="kt-ico" href="#dgi-hard-drive" x="62" y="486" width="20" height="20"/>
+    <text class="dg-t-eyebrow" x="96" y="501">Volume</text>
+    <text class="kt-name" x="196" y="501">hermes-data</text>
+    <text class="dg-t-sub" x="196" y="519">new</text>
+  </g>
+  <g class="dg-reveal" data-dg-step="2" style="--dg-delay:400ms">
+    <use class="kt-ico" href="#dgi-wrench" x="62" y="554" width="20" height="20"/>
+    <text class="dg-t-eyebrow" x="96" y="569">Setup</text>
+    <text class="dg-t-label" x="196" y="569">the setup commands</text>
+    <text class="dg-t-sub" x="196" y="587">run in the VM once the agent is ready</text>
+  </g>
+
+  <!-- ============================ rail ============================ -->
+  <path class="kt-rail" d="M664,122 V582"/>
+  <path class="kt-fill dg-draw" data-dg-step="2" d="M664,122 V214"/>
+  <path class="kt-fill dg-draw" data-dg-step="3" d="M664,214 V306"/>
+  <path class="kt-fill dg-draw" data-dg-step="4" d="M664,306 V398"/>
+  <path class="kt-fill dg-draw" data-dg-step="5" d="M664,398 V490"/>
+  <path class="kt-fill dg-draw" data-dg-step="6" d="M664,490 V582"/>
+
+  <!-- ========================== stages ========================== -->
+  <g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1">
+    <circle class="kt-ring" cx="664" cy="122" r="9"/>
+    <circle cx="664" cy="122" r="3.5" fill="var(--dg-accent)"/>
+    <text class="kt-num" x="686" y="127">01</text>
+    <text class="dg-t-label" x="714" y="127">Checks first</text>
+    <text class="dg-t-sub" x="714" y="147">The VM name is free; any policy with the same name is identical;</text>
+    <text class="dg-t-sub" x="714" y="164">everything the VM uses that the template doesn't create exists.</text>
+    <text class="dg-t-sub" x="714" y="181">If something is wrong, it stops and nothing changes.</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="2" data-dg-focus="2">
+    <circle class="kt-ring" cx="664" cy="214" r="9"/>
+    <circle cx="664" cy="214" r="3.5" fill="var(--dg-accent)"/>
+    <text class="kt-num" x="686" y="219">02</text>
+    <text class="dg-t-label" x="714" y="219">Shows the plan</text>
+    <text class="dg-t-sub" x="714" y="239">The VM, its credential, policy and volume, and the setup commands.</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="3" data-dg-focus="3">
+    <circle class="kt-ring" cx="664" cy="306" r="9"/>
+    <circle cx="664" cy="306" r="3.5" fill="var(--dg-accent)"/>
+    <text class="kt-num" x="686" y="311">03</text>
+    <text class="dg-t-label" x="714" y="311">Asks</text>
+    <text class="dg-t-mono dg-t-accent" x="714" y="331">Continue? [y/N]</text>
+    <text class="dg-t-sub" x="714" y="348">With --yes, it doesn't ask.</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="4" data-dg-focus="4">
+    <circle class="kt-ring" cx="664" cy="398" r="9"/>
+    <circle cx="664" cy="398" r="3.5" fill="var(--dg-accent)"/>
+    <text class="kt-num" x="686" y="403">04</text>
+    <text class="dg-t-label" x="714" y="403">Makes it</text>
+    <text class="dg-t-sub" x="714" y="423">Asks for the missing key without echoing it, and stores it.</text>
+    <text class="dg-t-sub" x="714" y="440">Stores the policy, creates the volume and the VM, starts the VM.</text>
+    <text class="dg-t-sub" x="714" y="457">The first start downloads the image.</text>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="5" data-dg-focus="5">
+    <circle class="kt-ring" cx="664" cy="490" r="9"/>
+    <circle cx="664" cy="490" r="3.5" fill="var(--dg-accent)"/>
+    <text class="kt-num" x="686" y="495">05</text>
+    <text class="dg-t-label" x="714" y="495">Waits until the agent is ready</text>
+    <text class="dg-t-sub" x="714" y="515">Waits for its health check, runs the setup commands in the VM,</text>
+    <text class="dg-t-sub" x="714" y="532">and restarts the VM as the template asks.</text>
+    <g class="dg-reveal" data-dg-step="5" style="--dg-delay:400ms">
+      <circle class="dg-pulse" cx="664" cy="490" r="9" style="stroke:var(--dg-accent)"/>
+    </g>
+  </g>
+
+  <g class="dg-scale dg-dimmable" data-dg-step="6" data-dg-focus="6">
+    <circle class="kt-ring" cx="664" cy="582" r="9"/>
+    <circle cx="664" cy="582" r="3.5" fill="var(--dg-success)"/>
+    <text class="kt-num" x="686" y="587">06</text>
+    <text class="dg-t-label" x="714" y="587">Prints</text>
+    <text class="dg-t-mono dg-t-ok" x="714" y="607">hermes is running</text>
+    <text class="dg-t-sub" x="714" y="624">with where the agent listens: 127.0.0.1:8642</text>
+  </g>
+
+</svg>
+
+<p class="dg-caption kt-cap">
+  <span class="kt-c0"><b>One command:</b> the agent's VM, its key kept outside the VM, its volume and its setup, after showing you the plan.</span>
+  <span class="kt-c1"><b>Checks first.</b> If something is wrong, it stops and nothing changes.</span>
+  <span class="kt-c2"><b>Shows the plan</b> before it makes anything.</span>
+  <span class="kt-c3"><b>Asks before it goes on.</b> With --yes, it doesn't ask.</span>
+  <span class="kt-c4"><b>Makes it:</b> stores the key and the policy, creates the volume and the VM, and starts the VM.</span>
+  <span class="kt-c5"><b>Waits until the agent is ready,</b> then runs the setup commands in the VM.</span>
+</p>
+
+<ol class="dg-sr">
+  <li>Checks first: the VM name is free, any policy of the same name is identical, and everything the VM uses that the template doesn't create exists. If something is wrong, it stops and nothing changes.</li>
+  <li>Shows the plan: VM hermes (lean service, internet off, 127.0.0.1:8642 published, volume hermes-data, broker grant openai to policy hermes-openai); credential hermes-openai, for which koala asks for the key; policy hermes-openai (openai, models gpt-4.1-mini); new volume hermes-data; and the setup commands.</li>
+  <li>Asks Continue? [y/N]. With --yes, it doesn't ask.</li>
+  <li>Makes it: asks for the missing key without echoing it and stores it (in the login Keychain on a Mac), stores the policy, creates the volume and the VM, and starts the VM. The first start downloads the image.</li>
+  <li>Waits until the agent is ready (its health check), runs the setup commands in the VM, and restarts the VM as the template asks.</li>
+  <li>Prints hermes is running, with where the agent listens: 127.0.0.1:8642.</li>
+</ol>
+
+<script data-dg-core>/* dg:core-js */</script>
+</div>
+<!-- ============ EMBEDDABLE FRAGMENT END ============ -->
+
+</body>
+</html>

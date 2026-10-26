@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tested by attacking it</title>
+<!-- dg:preview-wrapper:start -->
+<style>
+  html,body{margin:0;min-height:100%}
+  body{background:#FFFFFF;display:grid;place-items:center;padding:48px 40px;box-sizing:border-box}
+  .dg{max-width:1200px}
+</style>
+<!-- dg:preview-wrapper:end -->
+</head>
+<body>
+
+<!-- ============ EMBEDDABLE FRAGMENT START ============ -->
+<div class="dg" data-dg-id="kt-tested" data-dg-mode="auto" data-dg-delay="1400"
+     role="img"
+     aria-label="Koala's tests: attacks by root inside a VM are refused at its boundary, fuzzing and crash checks hit its parsers and processes, and a canary key is not found in the VM's disk, volumes or image. The same suites run on a Mac and on Linux, and on every release.">
+
+<style data-dg-core>/* dg:core-css */</style>
+
+<style>
+.dg[data-dg-id="kt-tested"] .kt-h1{font-size:22px;font-weight:600;fill:var(--dg-text)}
+.dg[data-dg-id="kt-tested"] .kt-mono{font-family:var(--dg-font-mono)}
+.dg[data-dg-id="kt-tested"] .kt-s{font-size:13px;fill:var(--dg-text-dim)}
+.dg[data-dg-id="kt-tested"] .kt-bound{stroke:var(--dg-accent);stroke-width:2}
+.dg[data-dg-id="kt-tested"] .kt-box{fill:none;stroke:var(--dg-line-strong);stroke-dasharray:3 4}
+.dg[data-dg-id="kt-tested"] .kt-red,.dg[data-dg-id="kt-tested"] .kt-x{stroke:var(--dg-danger)}
+.dg[data-dg-id="kt-tested"] .kt-x{fill:var(--dg-surface);stroke-width:1.6;stroke-linecap:round}
+.dg[data-dg-id="kt-tested"] .kt-atk{fill:var(--dg-danger);animation-duration:1.6s}
+.dg[data-dg-id="kt-tested"] .kt-ok{stroke:var(--dg-success)}
+.dg[data-dg-id="kt-tested"] .kt-p2{animation-delay:.5s}
+.dg[data-dg-id="kt-tested"] .kt-n{fill:var(--dg-surface);stroke:var(--dg-border-strong)}
+.dg[data-dg-id="kt-tested"] .kt-last{font-size:15px;font-weight:500;fill:var(--dg-text)}
+.dg[data-dg-id="kt-tested"][data-dg-ready] .dg-reveal:not(.is-on),.dg[data-dg-id="kt-tested"][data-dg-ready] .dg-scale:not(.is-on){opacity:0}
+.dg[data-dg-id="kt-tested"] .dg-dimmable.is-dim.is-on{opacity:.3}
+@media (prefers-reduced-motion:no-preference){.dg[data-dg-id="kt-tested"][data-dg-state="step-4"] .kt-proc{animation:kt-tested-kill 1.3s ease-in-out}}
+@keyframes kt-tested-kill{0%,100%{opacity:1}25%,55%{opacity:.2}}
+</style>
+
+<svg class="dg-canvas" viewBox="0 0 1200 675" aria-hidden="true">
+
+<defs>
+<marker id="dgArrow-kt" viewBox="0 0 8 8" refX="6.5" refY="4"
+markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M1,1 L6.5,4 L1,7" fill="none" stroke="context-stroke" stroke-width="1.4"
+stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+
+
+<text class="dg-t-eyebrow" x="40" y="44">How Koala is tested</text>
+<text class="kt-h1" x="40" y="76">Tested by attacking it</text>
+
+<!-- ===== step 1: host, guest and its boundary, sandboxed host processes ===== -->
+<g class="dg-scale" data-dg-step="1">
+<rect class="dg-panel dg-panel--group" x="40" y="112" width="620" height="458" rx="14"/>
+<text class="dg-t-eyebrow" x="60" y="138">Host</text>
+<text class="dg-t-eyebrow" x="428" y="162">Sandboxed host processes</text>
+</g>
+
+<g class="dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="2" style="--dg-delay:120ms">
+<rect class="dg-panel kt-bound" x="60" y="156" width="350" height="322" rx="12"/>
+<text class="dg-t-eyebrow" x="80" y="182">Koala VM</text>
+<text class="dg-t-label" x="80" y="202">Guest, inside its boundary</text>
+</g>
+
+<g class="dg-scale kt-proc" data-dg-step="1" style="--dg-delay:240ms">
+<rect class="kt-box" x="428" y="170" width="208" height="60" rx="10"/>
+<rect class="dg-panel" x="434" y="176" width="196" height="48" rx="8"/>
+<text class="dg-t-label" x="450" y="197">VM process</text>
+<text class="dg-t-sub" x="450" y="214">one per VM</text>
+</g>
+<g class="dg-scale kt-proc" data-dg-step="1" style="--dg-delay:320ms">
+<rect class="kt-box" x="428" y="242" width="208" height="60" rx="10"/>
+<rect class="dg-panel" x="434" y="248" width="196" height="48" rx="8"/>
+<text class="dg-t-label kt-mono" x="450" y="269">koala-net</text>
+<text class="dg-t-sub" x="450" y="286">network helper</text>
+</g>
+<g class="dg-scale kt-proc" data-dg-step="1" style="--dg-delay:400ms">
+<rect class="kt-box" x="428" y="314" width="208" height="60" rx="10"/>
+<rect class="dg-panel" x="434" y="320" width="196" height="48" rx="8"/>
+<text class="dg-t-label kt-mono" x="450" y="341">koala-broker</text>
+<text class="dg-t-sub" x="450" y="358">broker</text>
+</g>
+
+<!-- ===== step 2: root in the guest attacks; refused at the boundary ===== -->
+<g class="dg-dimmable" data-dg-focus="2">
+<g class="dg-reveal" data-dg-step="2">
+<text class="dg-t-eyebrow" x="80" y="232">Root in the guest attacks</text>
+<text class="dg-t-label" x="80" y="254">Guest channels</text>
+<text class="dg-t-sub" x="80" y="271">lengths, credits, order</text>
+<text class="dg-t-label" x="80" y="298">Network</text>
+<text class="dg-t-sub" x="80" y="315">spoofing, fragments, floods</text>
+<text class="dg-t-sub" x="80" y="331">under resource limits</text>
+<text class="dg-t-label" x="80" y="360">Storage</text>
+<text class="dg-t-label" x="80" y="388">Credentials</text>
+
+<path class="dg-link kt-red dg-draw" data-dg-step="2" d="M270,249 H396" marker-end="url(#dgArrow-kt)"/>
+<path class="dg-link kt-red dg-draw" data-dg-step="2" d="M270,293 H396" marker-end="url(#dgArrow-kt)"/>
+<path class="dg-link kt-red dg-draw" data-dg-step="2" d="M270,355 H396" marker-end="url(#dgArrow-kt)"/>
+<path class="dg-link kt-red dg-draw" data-dg-step="2" d="M270,383 H396" marker-end="url(#dgArrow-kt)"/>
+<circle class="dg-packet kt-atk" r="3.5" style="offset-path:path('M270,249 H400')"/>
+<circle class="dg-packet kt-atk kt-p2" r="3.5" style="offset-path:path('M270,293 H400')"/>
+<circle class="dg-packet kt-atk" r="3.5" style="offset-path:path('M270,355 H400')"/>
+<circle class="dg-packet kt-atk kt-p2" r="3.5" style="offset-path:path('M270,383 H400')"/>
+</g>
+
+<g class="dg-reveal" data-dg-step="2" style="--dg-delay:450ms">
+<g class="kt-x"><circle cx="410" cy="249" r="8"/><circle cx="410" cy="293" r="8"/><circle cx="410" cy="355" r="8"/><circle cx="410" cy="383" r="8"/>
+<path d="M407,246l6,6m0-6l-6,6M407,290l6,6m0-6l-6,6M407,352l6,6m0-6l-6,6M407,380l6,6m0-6l-6,6"/></g>
+<rect class="dg-chip dg-chip--bad" x="236" y="122" width="174" height="24" rx="6"/>
+<text class="dg-t-sub dg-t-bad" x="250" y="138">✕ refused at the boundary</text>
+</g>
+
+<g class="dg-scale" data-dg-step="2" style="--dg-delay:650ms">
+<rect class="dg-panel" x="60" y="494" width="350" height="62" rx="10" stroke="var(--dg-accent-edge)"/>
+<g transform="translate(88,525)">
+<circle class="dg-pulse kt-ok" r="6"/>
+<circle r="3.5" fill="var(--dg-success)"/>
+</g>
+<text class="dg-t-label" x="114" y="520">Control VM</text>
+<text class="dg-t-sub" x="114" y="538">beside it, keeps working</text>
+<rect class="dg-chip dg-chip--ok" x="318" y="513" width="76" height="24" rx="6"/>
+<text class="dg-t-sub dg-t-ok" x="332" y="529">working</text>
+</g>
+
+<g class="dg-scale" data-dg-step="2" style="--dg-delay:850ms">
+<rect class="dg-panel" x="428" y="390" width="208" height="102" rx="8"/>
+<text class="dg-t-eyebrow" x="442" y="412">On Linux</text>
+<text class="dg-t-label" x="442" y="432">Escape probe</text>
+<text class="dg-t-sub" x="442" y="450">under each production sandbox</text>
+<rect class="dg-chip dg-chip--bad" x="442" y="460" width="148" height="22" rx="6"/>
+<text class="dg-t-sub dg-t-bad" x="453" y="475">every attempt refused</text>
+</g>
+</g>
+
+<!-- ===== step 3: fuzzing ===== -->
+<g class="dg-dimmable" data-dg-focus="3">
+<g class="dg-reveal" data-dg-step="3">
+<path class="dg-link" d="M642,176 H650 V368 H642"/>
+<path class="dg-link dg-link--active dg-draw" data-dg-step="3" d="M724,214 H656" marker-end="url(#dgArrow-kt)"/>
+<circle class="dg-packet" r="3.5" style="offset-path:path('M724,214 H656')"/>
+<circle class="dg-packet kt-p2" r="3.5" style="offset-path:path('M724,214 H656')"/>
+</g>
+<g class="dg-scale" data-dg-step="3">
+<rect class="dg-panel dg-panel--raised" x="724" y="112" width="436" height="144" rx="12"/>
+<text class="dg-t-eyebrow" x="744" y="136">Fuzzing</text>
+<text class="dg-t-title" x="744" y="160">More than 40 fuzz targets: Swift, Go and C</text>
+<text class="dg-t-sub" x="744" y="180">They hit every parser of guest data.</text>
+<text x="744" y="216"><tspan class="kt-s">at least</tspan><tspan class="dg-t-num" dx="7"
+data-dg-count="100000" data-dg-step="3">100,000</tspan><tspan class="kt-s" dx="7">generated inputs each</tspan></text>
+<text class="dg-t-sub" x="744" y="240">The Swift and C targets run under AddressSanitizer.</text>
+</g>
+</g>
+
+<!-- ===== step 4: crash testing ===== -->
+<g class="dg-dimmable" data-dg-focus="4">
+<g class="dg-scale" data-dg-step="4">
+<rect class="dg-panel dg-panel--raised" x="724" y="270" width="436" height="172" rx="12"/>
+<text class="dg-t-eyebrow" x="744" y="294">Crash testing</text>
+<text class="dg-t-title" x="744" y="318">About 1,400 crash checks on each platform</text>
+<text class="dg-t-sub" x="744" y="340">Kill the manager, each VM's process and every helper</text>
+<text class="dg-t-sub" x="744" y="357">(image extractor, file transfer, network helper, broker)</text>
+<text class="dg-t-sub" x="744" y="374">at chosen moments. Each case checks that nothing is lost</text>
+<text class="dg-t-sub" x="744" y="391">or left behind, and that the VM starts again.</text>
+</g>
+<g class="dg-reveal" data-dg-step="4" style="--dg-delay:200ms">
+<rect class="dg-chip dg-chip--bad" x="744" y="404" width="64" height="24" rx="6"/>
+<text class="dg-t-sub dg-t-bad" x="755" y="420">✕ killed</text>
+</g>
+<g class="dg-reveal" data-dg-step="4" style="--dg-delay:900ms">
+<path class="dg-link" d="M814,416 H842" marker-end="url(#dgArrow-kt)"/>
+<rect class="dg-chip dg-chip--ok" x="848" y="404" width="136" height="24" rx="6"/>
+<text class="dg-t-sub dg-t-ok" x="859" y="420">✓ the VM starts again</text>
+</g>
+</g>
+
+<!-- ===== step 5: canary key ===== -->
+<g class="dg-dimmable" data-dg-focus="5">
+<g class="dg-reveal" data-dg-step="5">
+<path class="dg-link" d="M80,406 H390"/>
+<text class="dg-t-eyebrow" x="80" y="430">Canary key · not found in</text>
+<rect class="kt-n" x="80" y="440" width="104" height="24" rx="6"/>
+<text class="dg-t-sub" x="91" y="456">the VM's disk</text>
+<rect class="kt-n" x="192" y="440" width="88" height="24" rx="6"/>
+<text class="dg-t-sub" x="203" y="456">its volumes</text>
+<rect class="kt-n" x="288" y="440" width="78" height="24" rx="6"/>
+<text class="dg-t-sub" x="299" y="456">the image</text>
+</g>
+<g class="dg-reveal" data-dg-step="5" style="--dg-delay:500ms">
+<text class="dg-t-sub" x="540" y="530">upstream request</text>
+<path class="dg-link dg-link--active dg-draw" data-dg-step="5" d="M540,540 H718" marker-end="url(#dgArrow-kt)"/>
+</g>
+<g class="dg-scale" data-dg-step="5" style="--dg-delay:600ms">
+<rect class="dg-panel dg-panel--raised" x="724" y="456" width="436" height="114" rx="12"/>
+<text class="dg-t-eyebrow" x="744" y="480">Outside the VM</text>
+<text class="dg-t-title" x="744" y="504">API service</text>
+<text class="dg-t-sub" x="744" y="524">The canary key appears only on the upstream request.</text>
+<rect class="dg-chip" x="744" y="536" width="108" height="24" rx="6"/>
+<g class="dg-icon dg-icon--accent" transform="translate(756,548)">
+<circle r="4"/><path d="M4,0 H14 M10,0 V4 M13,0 V3"/>
+</g>
+<text class="dg-t-sub dg-t-accent" x="776" y="552">canary key</text>
+</g>
+</g>
+
+<!-- ===== step 6 (settled) ===== -->
+<g class="dg-reveal" data-dg-step="6">
+<rect class="dg-chip" x="320" y="594" width="560" height="36" rx="18"/>
+<text class="kt-last" x="600" y="617" text-anchor="middle">The same suites run on a Mac and on Linux, and on every release.</text>
+</g>
+
+</svg>
+
+<p class="dg-caption">
+<b>Koala is tested by attacking it.</b> Root in the guest attacks the boundary, fuzzers hit every
+parser of guest data, and crash checks kill the manager, VM processes and helpers at chosen moments.
+</p>
+
+<ol class="dg-sr">
+<li>A Koala VM inside its boundary; sandboxed around it on the host: the VM's process, the network helper koala-net and the broker koala-broker.</li>
+<li>Root inside the guest attacks the guest channels (lengths, credits, order), the network (spoofing, fragments, floods under resource limits), storage and credentials. Each is refused at the boundary; a control VM beside it keeps working. On Linux, an escape probe under each production sandbox has every attempt refused.</li>
+<li>More than 40 fuzz targets in Swift, Go and C hit every parser of guest data, each with at least 100,000 generated inputs; the Swift and C ones run under AddressSanitizer.</li>
+<li>About 1,400 crash checks on each platform kill the manager, each VM's process and every helper (image extractor, file transfer, network helper, broker) at chosen moments. Each case checks that nothing is lost or left behind and that the VM starts again.</li>
+<li>A canary key is hunted through the VM's disk, its volumes and the image: not found there. It appears only on the upstream request to the API service, outside the VM.</li>
+<li>The same suites run on a Mac and on Linux, and on every release.</li>
+</ol>
+
+<script data-dg-core>/* dg:core-js */</script>
+</div>
+<!-- ============ EMBEDDABLE FRAGMENT END ============ -->
+
+</body>
+</html>

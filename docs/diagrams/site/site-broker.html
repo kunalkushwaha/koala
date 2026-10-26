@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Keys never enter the VM</title>
+<!-- dg:preview-wrapper:start -->
+<style>
+  html,body{margin:0;min-height:100%}
+  body{background:#FFFFFF;display:grid;place-items:center;padding:48px 40px;box-sizing:border-box}
+  .dg{max-width:1200px}
+</style>
+<!-- dg:preview-wrapper:end -->
+</head>
+<body>
+
+<!-- ============ EMBEDDABLE FRAGMENT START ============ -->
+<div class="dg dg--network" data-dg-id="kt-broker" data-dg-mode="auto" data-dg-delay="1500"
+     role="img"
+     aria-label="An AI agent runs in a Koala VM with the internet off; inside the VM its OPENAI_API_KEY is only a placeholder, and it calls http://openai.broker.koala.internal/v1. The request goes from the VM to koala-net, the VM's network helper on the host, which passes it to koala-broker over the VM's private channel; the broker has no listening port. The broker checks the policy: the allowed requests, such as chat completions and the model list, the allowed models, such as gpt-4.1-mini, and limits. An allowed request gets the real key from the key store (the login Keychain on a Mac, encrypted files on Linux) on the way out only, and goes to api.openai.com over TLS; the response comes back to the agent. A request for another path or model is refused with 403 and never reaches the service. The key never travels toward the VM.">
+
+<style data-dg-core>/* dg:core-css */</style>
+
+<style>
+  /* local — scoped to this instance only */
+  .dg[data-dg-id="kt-broker"] .kb-h1 { font-size: 22px; font-weight: 600; fill: var(--dg-text); }
+  .dg[data-dg-id="kt-broker"] .kb-name { font-family: var(--dg-font-mono); font-size: 14px; font-weight: 500; fill: var(--dg-text); }
+  .dg[data-dg-id="kt-broker"] .kb-rule { fill: none; stroke: var(--dg-border-strong); stroke-width: 1; }
+  .dg[data-dg-id="kt-broker"] .kb-region { fill: none; stroke: var(--dg-border-strong); stroke-width: 1.2; stroke-dasharray: 4 5; }
+  .dg[data-dg-id="kt-broker"] .kb-bad { stroke: var(--dg-danger); stroke-width: 2; }
+  .dg[data-dg-id="kt-broker"] .kb-bracket { fill: none; stroke: var(--dg-line-strong); stroke-width: 1.5; }
+  .dg[data-dg-id="kt-broker"] .kb-bracket--key { stroke: var(--dg-accent); }
+  .dg[data-dg-id="kt-broker"] .kb-mid { text-anchor: middle; }
+  .dg[data-dg-id="kt-broker"] .kb-ph { fill: var(--dg-surface); stroke: var(--dg-text-muted); stroke-width: 1.2; stroke-dasharray: 2 2; }
+  .dg[data-dg-id="kt-broker"] .kb-refused { fill: var(--dg-danger); }
+  .dg[data-dg-id="kt-broker"] .kb-d1 { animation-delay: 1.2s; }
+  .dg[data-dg-id="kt-broker"] .kb-d2 { animation-delay: .8s; }
+  .dg[data-dg-id="kt-broker"] .kb-d3 { animation-delay: 1.6s; }
+  @media (prefers-reduced-motion: reduce) {
+    .dg[data-dg-id="kt-broker"] .kb-key { offset-distance: 82%; }
+    .dg[data-dg-id="kt-broker"] .kb-left { offset-distance: 80%; }
+  }
+
+  /* kit fix: later-step dimmables and arrowheads must not ghost in early */
+  .dg[data-dg-id="kt-broker"][data-dg-ready] .dg-reveal:not(.is-on),
+  .dg[data-dg-id="kt-broker"][data-dg-ready] .dg-scale:not(.is-on) { opacity: 0; }
+  .dg[data-dg-id="kt-broker"] .dg-dimmable.is-dim.is-on { opacity: .3; }
+
+  /* one narration line per step; the guide sentence when settled or without JS */
+  .dg[data-dg-id="kt-broker"] .kb-cap { display: grid; min-height: 3em; }
+  .dg[data-dg-id="kt-broker"] .kb-cap > span { grid-area: 1 / 1; opacity: 0;
+    transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+  .dg[data-dg-id="kt-broker"] .kb-cap code { font-family: var(--dg-font-mono); font-size: 12px; }
+  .dg[data-dg-id="kt-broker"][data-dg-state="step-1"] .kb-c1,
+  .dg[data-dg-id="kt-broker"][data-dg-state="step-2"] .kb-c2,
+  .dg[data-dg-id="kt-broker"][data-dg-state="step-3"] .kb-c3,
+  .dg[data-dg-id="kt-broker"][data-dg-state="step-4"] .kb-c4,
+  .dg[data-dg-id="kt-broker"][data-dg-state="step-5"] .kb-c5,
+  .dg[data-dg-id="kt-broker"]:not([data-dg-state^="step-"]) .kb-c0 { opacity: 1; }
+</style>
+
+<svg class="dg-canvas" viewBox="0 0 1200 675" xmlns="http://www.w3.org/2000/svg"
+     preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">
+
+  <defs>
+    <marker id="dgArrow-kt-broker" viewBox="0 0 8 8" refX="6.5" refY="4"
+            markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1,1 L6.5,4 L1,7" fill="none" stroke="context-stroke" stroke-width="1.4"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <pattern id="dgDots-kt-broker" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="var(--dg-grid)"/>
+    </pattern>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="675" fill="url(#dgDots-kt-broker)"/>
+
+  <text class="dg-t-eyebrow" x="40" y="44">The broker</text>
+  <text class="kb-h1" x="40" y="76">Keys never enter the VM</text>
+
+  <!-- host region (drawn first, behind everything) -->
+  <g class="dg-reveal" data-dg-step="2">
+    <rect class="kb-region" x="362" y="120" width="538" height="434" rx="14"/>
+    <text class="dg-t-eyebrow" x="380" y="146">Host · Mac or Linux</text>
+  </g>
+
+  <!-- ================= connectors and tokens (under the nodes) ================= -->
+
+  <!-- step 2: request VM -> koala-net -> koala-broker, carrying the placeholder -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="2" data-dg-focus="2">
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="2" d="M352,258 H392" marker-end="url(#dgArrow-kt-broker)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="2" style="--dg-delay:200ms" d="M536,258 H656" marker-end="url(#dgArrow-kt-broker)"/>
+    <rect class="dg-packet kb-ph kb-left" x="-9" y="-6" width="18" height="12" rx="4" style="offset-path:path('M352,258 H660')"/>
+    <rect class="dg-packet kb-ph kb-left kb-d1" x="-9" y="-6" width="18" height="12" rx="4" style="offset-path:path('M352,258 H660')"/>
+    <rect class="dg-chip" x="540" y="222" width="112" height="24" rx="6"/>
+    <text class="dg-t-mono" x="556" y="238">placeholder</text>
+    <rect class="dg-chip" x="540" y="300" width="112" height="24" rx="6"/>
+    <text class="dg-t-sub" x="550" y="316">private channel</text>
+  </g>
+
+  <!-- step 4: key store -> broker -> service, response back to the agent -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="4" data-dg-focus="4">
+    <path class="dg-link dg-link--active" d="M850,440 V398" marker-end="url(#dgArrow-kt-broker)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" d="M880,258 H996" marker-end="url(#dgArrow-kt-broker)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:250ms" d="M1000,286 H884" marker-end="url(#dgArrow-kt-broker)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:350ms" d="M660,286 H540" marker-end="url(#dgArrow-kt-broker)"/>
+    <path class="dg-link dg-link--active dg-draw" data-dg-step="4" style="--dg-delay:450ms" d="M396,286 H356" marker-end="url(#dgArrow-kt-broker)"/>
+    <g class="dg-packet kb-key" style="offset-path:path('M850,440 V258 H998')">
+      <rect x="-18" y="-10" width="36" height="20" rx="10" fill="var(--dg-accent)"/>
+      <use href="#dgi-key-round" x="-7" y="-7" width="14" height="14" style="color:#fff"/>
+    </g>
+    <circle class="dg-packet" r="4" style="offset-path:path('M1000,286 H352')"/>
+    <circle class="dg-packet kb-d2" r="4" style="offset-path:path('M1000,286 H352')"/>
+    <circle class="dg-packet kb-d3" r="4" style="offset-path:path('M1000,286 H352')"/>
+    <rect class="dg-chip" x="886" y="222" width="108" height="24" rx="6"/>
+    <text class="dg-t-sub dg-t-accent" x="895" y="238">real key added</text>
+  </g>
+
+  <!-- step 5: another path or model is refused -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="5" data-dg-focus="5">
+    <circle class="dg-packet kb-refused" r="4.5" style="offset-path:path('M352,258 H660')"/>
+    <path class="dg-link kb-bad" d="M880,372 H930 M936,360 V384"/>
+    <rect class="dg-chip dg-chip--bad" x="946" y="359" width="104" height="26" rx="6"/>
+    <text class="dg-t-mono dg-t-bad" x="958" y="376">403 refused</text>
+    <text class="dg-t-sub" x="946" y="406">another path or model:</text>
+    <text class="dg-t-sub" x="946" y="424">never reaches the service</text>
+  </g>
+
+  <!-- ============================ nodes ============================ -->
+
+  <!-- the VM -->
+  <g class="dg-node dg-scale dg-dimmable" data-dg-step="1" data-dg-focus="1">
+    <rect class="dg-panel" x="40" y="120" width="312" height="232" rx="12"/>
+    <path class="dg-inset" d="M52,120.5 H340"/>
+    <text class="dg-t-eyebrow" x="56" y="147">VM</text>
+    <rect class="dg-chip" x="252" y="132" width="86" height="22" rx="6"/>
+    <text class="dg-t-sub" x="262" y="147">internet off</text>
+    <text class="dg-t-label" x="56" y="182">AI agent</text>
+    <text class="dg-t-sub" x="56" y="206">Its API key is a placeholder</text>
+    <rect class="dg-chip" x="56" y="216" width="208" height="24" rx="6"/>
+    <text class="dg-t-mono" x="65" y="232">OPENAI_API_KEY=placeholder</text>
+    <text class="dg-t-sub" x="56" y="272">It calls</text>
+    <text class="dg-t-mono" x="56" y="292">http://openai.broker.koala.internal/v1</text>
+    <text class="dg-t-sub" x="56" y="316">Plain HTTP: the traffic stays</text>
+    <text class="dg-t-sub" x="56" y="334">on the host</text>
+  </g>
+
+  <!-- koala-net -->
+  <g class="dg-node dg-scale dg-dimmable" data-dg-step="2" data-dg-focus="2">
+    <rect class="dg-panel" x="396" y="206" width="140" height="132" rx="10"/>
+    <path class="dg-inset" d="M406,206.5 H526"/>
+    <text class="kb-name" x="412" y="250">koala-net</text>
+    <text class="dg-t-sub" x="412" y="274">the VM's</text>
+    <text class="dg-t-sub" x="412" y="292">network helper</text>
+  </g>
+
+  <!-- koala-broker (never dims: it acts in every step) -->
+  <g class="dg-node dg-scale" data-dg-step="2" style="--dg-delay:150ms">
+    <rect class="dg-panel dg-panel--raised" x="660" y="150" width="220" height="244" rx="12"
+          stroke="var(--dg-accent-edge)"/>
+    <path class="dg-inset" d="M672,150.5 H868"/>
+    <text class="kb-name" x="678" y="182">koala-broker</text>
+    <text class="dg-t-sub" x="678" y="202">no listening port</text>
+    <path class="kb-rule" d="M678,218 H862"/>
+  </g>
+
+  <!-- step 3: the policy inside the broker -->
+  <g class="dg-reveal dg-dimmable" data-dg-step="3" data-dg-focus="3">
+    <text class="dg-t-eyebrow" x="678" y="242">Policy</text>
+    <text class="dg-t-sub" x="678" y="266">Allowed requests</text>
+    <text class="dg-t-label" x="678" y="286">chat completions</text>
+    <text class="dg-t-label" x="678" y="305">model list</text>
+    <text class="dg-t-sub" x="678" y="331">Allowed models</text>
+    <text class="dg-t-mono" x="678" y="350">gpt-4.1-mini</text>
+    <text class="dg-t-label" x="678" y="376">Limits apply</text>
+  </g>
+
+  <!-- key store -->
+  <g class="dg-node dg-scale dg-dimmable" data-dg-step="4" data-dg-focus="4">
+    <rect class="dg-panel" x="660" y="440" width="220" height="96" rx="10"/>
+    <path class="dg-inset" d="M670,440.5 H870"/>
+    <use href="#dgi-key-round" x="678" y="456" width="18" height="18" style="color:var(--dg-accent-bright)"/>
+    <text class="dg-t-eyebrow" x="704" y="470">Key store</text>
+    <text class="dg-t-sub" x="678" y="498">login Keychain (Mac)</text>
+    <text class="dg-t-sub" x="678" y="518">encrypted files (Linux)</text>
+  </g>
+
+  <!-- upstream service -->
+  <g class="dg-node dg-scale dg-dimmable" data-dg-step="4" data-dg-focus="4" style="--dg-delay:200ms">
+    <rect class="dg-panel" x="1000" y="206" width="160" height="132" rx="10"
+          stroke="var(--dg-accent-edge)"/>
+    <path class="dg-inset" d="M1010,206.5 H1150"/>
+    <text class="dg-t-eyebrow" x="1016" y="236">Upstream service</text>
+    <text class="kb-name" x="1016" y="264">api.openai.com</text>
+    <use href="#dgi-lock" x="1016" y="282" width="15" height="15" style="color:var(--dg-accent-bright)"/>
+    <text class="dg-t-sub" x="1037" y="294">over TLS</text>
+  </g>
+
+  <!-- step 6: what each leg carries -->
+  <g class="dg-reveal" data-dg-step="6">
+    <path class="kb-bracket" d="M40,568 V578 H766 V568"/>
+    <text class="dg-t-sub kb-mid" x="403" y="600">placeholder only</text>
+    <path class="kb-bracket kb-bracket--key" d="M774,568 V578 H1160 V568"/>
+    <text class="dg-t-sub dg-t-accent kb-mid" x="967" y="600">real key, over TLS</text>
+  </g>
+
+</svg>
+
+<p class="dg-caption kb-cap">
+  <span class="kb-c1">The AI agent runs in its own VM with the internet off. Inside, <code>OPENAI_API_KEY</code> is only a placeholder, and the agent calls <code>http://openai.broker.koala.internal/v1</code>.</span>
+  <span class="kb-c2">The request leaves the VM to <code>koala-net</code>, which passes it to <code>koala-broker</code> over the VM's private channel. The broker has no listening port.</span>
+  <span class="kb-c3">The broker checks the policy: the allowed requests, the allowed models and the limits.</span>
+  <span class="kb-c4">Allowed: the broker adds the real key from the key store on the way out only, and sends the request over TLS. The response comes back; the key never travels toward the VM.</span>
+  <span class="kb-c5">Not allowed (another path or model): refused with 403. It never reaches the service.</span>
+  <span class="kb-c0"><b>A compromised agent can use only the access you granted, within your limits; it can't steal the key.</b></span>
+</p>
+
+<ol class="dg-sr">
+  <li>An AI agent runs in its own VM with the internet off. Inside the VM, OPENAI_API_KEY is only a placeholder, and the agent calls http://openai.broker.koala.internal/v1; plain HTTP is fine because the traffic stays on the host.</li>
+  <li>The request leaves the VM to koala-net, the VM's network helper on the host, which passes it to koala-broker over the VM's private channel. The broker has no listening port.</li>
+  <li>The broker checks the policy: the allowed requests, such as chat completions and the model list; the allowed models, such as gpt-4.1-mini; and limits.</li>
+  <li>An allowed request gets the real key from the key store (the login Keychain on a Mac, encrypted files on Linux) on the way out only, and goes to api.openai.com over TLS. The response comes back to the agent. The key never travels toward the VM.</li>
+  <li>A request for another path or model is refused with 403 and never reaches the service.</li>
+  <li>A compromised agent can use only the access you granted, within your limits; it can't steal the key.</li>
+</ol>
+
+<script data-dg-core>/* dg:core-js */</script>
+</div>
+<!-- ============ EMBEDDABLE FRAGMENT END ============ -->
+
+</body>
+</html>

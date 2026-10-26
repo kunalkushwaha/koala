@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -172,7 +172,7 @@ public enum ConfigurationParser {
         _ = try enumString(image["kind"], pointer: pointer + "/kind", allowed: ["oci", "catalog"])
         _ = try boundedString(image["reference"], pointer: pointer + "/reference", minimum: 1, maximum: 256)
         let platform = try string(image["platform"], pointer: pointer + "/platform", code: "INVALID_SPEC")
-        guard platform == "linux/arm64" else { throw issue(pointer + "/platform", "Only linux/arm64 is supported.") }
+        guard platform == HostPlatform.guest else { throw issue(pointer + "/platform", "Only \(HostPlatform.guest) is supported.") }
         if let digest = image["digest"] { _ = try digestString(digest, pointer: pointer + "/digest") }
     }
 

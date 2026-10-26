@@ -1,13 +1,29 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
 public struct ExtractorClient: Sendable {
     public let executable: URL
     public let workingDirectory: URL
+    /// L04B2: on Linux the extractor starts confined (ExtractorConfinement).
+    /// Tests that stand a script in for the extractor turn it off; the real
+    /// extractor refuses to run unconfined either way.
+    let confined: Bool
+    /// L04B2: a syscall list replacing the learned one (learning only).
+    let syscalls: [String]?
+    /// L08F3: the extractor's `sha256:` identity; when set, the file is
+    /// checked against it before each start (ExecutableIdentity).
+    let identifier: String?
 
-    public init(executable: URL, workingDirectory: URL) {
+    public init(executable: URL, workingDirectory: URL, identifier: String? = nil) {
+        self.init(executable: executable, workingDirectory: workingDirectory, confined: true, syscalls: nil,
+                  identifier: identifier)
+    }
+
+    @_spi(Testing) public init(executable: URL, workingDirectory: URL, confined: Bool, syscalls: [String]? = nil,
+                               identifier: String? = nil) {
         self.executable = executable; self.workingDirectory = workingDirectory
+        self.confined = confined; self.syscalls = syscalls; self.identifier = identifier
     }
 
     public func run(
@@ -15,6 +31,14 @@ public struct ExtractorClient: Sendable {
         inspectOnly: Bool = false
     ) async throws -> ExtractionReport {
         let executable = executable, workingDirectory = workingDirectory
+        let confined = confined, syscalls = syscalls
+        if let identifier {
+            do { try ExecutableIdentity.verify(path: executable.path, identifier: identifier) } catch {
+                let reason = "koala-image-extractor does not match its installed identity (\(error))"
+                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                throw ImageError.extractorFailed(reason)
+            }
+        }
         let worker = Task.detached(priority: .utility) {
             try FileManager.default.createDirectory(
                 at: workingDirectory, withIntermediateDirectories: true,
@@ -34,7 +58,9 @@ public struct ExtractorClient: Sendable {
                 executable: executable,
                 arguments: [inspectOnly ? "inspect" : "run", String(planFile), String(resultFile)],
                 descriptors: descriptors + [planFile, resultFile],
-                stdout: null, stderr: null, timeoutSeconds: plan.limits.timeoutSeconds)
+                stdout: null, stderr: null, timeoutSeconds: plan.limits.timeoutSeconds,
+                confined: confined, syscalls: syscalls,
+                output: plan.outputDescriptor >= 0 ? descriptorPath(plan.outputDescriptor) : nil)
             guard lseek(resultFile, 0, SEEK_SET) >= 0 else {
                 throw ImageError.filesystem("rewind extraction result")
             }
@@ -79,8 +105,10 @@ public struct ExtractorClient: Sendable {
 
     private static func spawn(
         executable: URL, arguments: [String],
-        descriptors: [Int32], stdout: Int32, stderr: Int32, timeoutSeconds: Int
+        descriptors: [Int32], stdout: Int32, stderr: Int32, timeoutSeconds: Int,
+        confined: Bool = true, syscalls: [String]? = nil, output: String? = nil
     ) throws -> Int32 {
+#if canImport(Darwin)
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
         guard posix_spawn_file_actions_init(&actions) == 0 else {
@@ -103,6 +131,7 @@ public struct ExtractorClient: Sendable {
               posix_spawn_file_actions_adddup2(&actions, stderr, 2) == 0 else {
             throw ImageError.filesystem("map extractor diagnostics")
         }
+#endif
         var argv = ([executable.path] + arguments).map { strdup($0) }
         argv.append(nil)
         defer { for value in argv where value != nil { free(value) } }
@@ -115,8 +144,32 @@ public struct ExtractorClient: Sendable {
         environment.append(nil)
         defer { for value in environment where value != nil { free(value) } }
         var pid: pid_t = 0
+#if canImport(Darwin)
         let spawned = posix_spawn(
             &pid, executable.path, &actions, &attributes, &argv, &environment)
+#else
+        // L01B2: the same descriptor policy as POSIX_SPAWN_CLOEXEC_DEFAULT
+        // plus addinherit_np: only the listed descriptors and 1, 2.
+        let inherited = Array(Set(descriptors))
+        let spawned: Int32
+        if confined {
+            // L04B2: started confined, or not at all.
+            let map = [(source: stdout, target: Int32(1)), (source: stderr, target: Int32(2))]
+                + inherited.map { (source: $0, target: $0) }
+            var profile = syscalls.map { ExtractorConfinement.profile(executable: executable.path, output: output, syscalls: $0) }
+                ?? ExtractorConfinement.profile(executable: executable.path, output: output)
+            // L09F3: its own namespaces and a private /proc where the host allows them.
+            profile.namespaces = Namespaces.available ? .privateProc : .none
+            spawned = spawnConfined(executable.path, argv, environment, map: map, confinement: profile, pid: &pid)
+            if spawned == ENOSYS {
+                throw ImageError.filesystem("spawn extractor: this kernel cannot confine it (Landlock ABI 6, kernel 6.12+, is required)")
+            }
+        } else {
+            spawned = spawnInheritingOnly(
+                executable.path, argv, environment, inherit: inherited,
+                stdout: stdout, stderr: stderr, pid: &pid)
+        }
+#endif
         guard spawned == 0 else { throw ImageError.filesystem("spawn extractor") }
         FaultPoints.hit("image.extracting")
         var status: Int32 = 0

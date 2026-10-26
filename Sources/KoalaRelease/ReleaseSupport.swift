@@ -1,7 +1,12 @@
-import CryptoKit
-import Darwin
+import Crypto
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import KoalaCore
+import KoalaSystem
 
 /// The signed index of a release folder (R01B).
 public struct ReleaseIndex: Codable, Equatable {
@@ -148,7 +153,7 @@ enum ReleaseFiles {
         try data.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
-                let written = Darwin.write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
+                let written = systemWrite(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
                 guard written > 0 else { throw ReleaseError.invalid("write \(url.path): errno \(errno)") }
                 offset += written
             }
@@ -156,9 +161,15 @@ enum ReleaseFiles {
         guard fsync(descriptor) == 0 else { throw ReleaseError.invalid("fsync \(url.path)") }
     }
 
-    /// An APFS clone (no data copy) with owner-only mode.
+    /// An APFS clone (no data copy) with owner-only mode. L05A: on Linux a
+    /// clone where the file system can (XFS, btrfs), else a sparse copy (ext4).
     static func clone(_ source: URL, to destination: URL) throws {
-        guard clonefile(source.path, destination.path, 0) == 0, chmod(destination.path, 0o600) == 0 else {
+        #if canImport(Darwin)
+        let cloned = clonefile(source.path, destination.path, 0)
+        #else
+        let cloned = cloneOrSparseCopy(source.path, destination.path).result
+        #endif
+        guard cloned == 0, chmod(destination.path, 0o600) == 0 else {
             throw ReleaseError.invalid("cannot clone \(source.path): errno \(errno)")
         }
     }
@@ -186,3 +197,9 @@ enum ReleaseFiles {
         return files.sorted { $0.path < $1.path }
     }
 }
+
+#if canImport(Darwin)
+private let systemWrite = Darwin.write
+#else
+private let systemWrite = Glibc.write
+#endif

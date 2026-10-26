@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 public enum WorkerError: Error, Equatable, Sendable, CustomStringConvertible {
@@ -71,9 +71,11 @@ public struct WorkerBootstrap: Codable, Equatable, Sendable {
         self.specGeneration = specGeneration
         self.protocolVersion = .init(major: 1, minor: 2)
         self.requiredFeatures = requiredFeatures; self.runtimeDigest = runtimeDigest
-        self.deviceProfileMajor = 1
+        // L07B: this host's contract (VZ and Seatbelt on macOS; Cloud
+        // Hypervisor and Landlock with seccomp on Linux).
+        self.deviceProfileMajor = Int(HostPlatform.deviceProfileMajor)
         self.sandbox = .init(
-            mechanism: "seatbelt-per-run", profileSHA256: sandboxProfileSHA256)
+            mechanism: HostPlatform.workerMechanism, profileSHA256: sandboxProfileSHA256)
         self.descriptors = descriptors
     }
 }
@@ -84,11 +86,17 @@ public struct WorkerFileIdentity: Codable, Equatable, Sendable {
     public let device: UInt64
     public let inode: UInt64
     public let sizeBytes: Int64
+    /// L07A: the inode change time where the host reuses inode numbers at
+    /// once (Linux; nil on Darwin, so its plans are unchanged), as
+    /// `RuntimeFileIdentity` has it (L01A). Every identity the resolver puts
+    /// in a plan carries it on Linux; the preflight compares it when present.
+    public let changeNanoseconds: Int64?
 
-    public init(device: UInt64, inode: UInt64, sizeBytes: Int64) {
+    public init(device: UInt64, inode: UInt64, sizeBytes: Int64, changeNanoseconds: Int64? = nil) {
         self.device = device
         self.inode = inode
         self.sizeBytes = sizeBytes
+        self.changeNanoseconds = changeNanoseconds
     }
 
     public static func capture(path: String) throws -> WorkerFileIdentity {
@@ -99,7 +107,7 @@ public struct WorkerFileIdentity: Codable, Equatable, Sendable {
         }
         return WorkerFileIdentity(
             device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-            sizeBytes: Int64(value.st_size))
+            sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value))
     }
 }
 
@@ -160,6 +168,9 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
     public let cpuCount: Int
     public let memoryMiB: Int
     public let bootTimeoutSeconds: Int
+    /// L07D: Cloud Hypervisor and virtiofsd, on Linux (nil on macOS: VZ is
+    /// part of the system). The manager adds them after resolving the plan.
+    public private(set) var hypervisorTools: WorkerHypervisorTools?
 
     public init(
         profile: WorkerProfile, runtimeDigest: String, kernelPath: String,
@@ -178,9 +189,9 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         bootTimeoutSeconds: Int = 30,
         guestProtocolMinimum: WorkerProtocolVersion = .init(),
         guestProtocolMaximum: WorkerProtocolVersion = .init(),
-        deviceProfileMajor: Int = 1,
-        adapterCommit: String = "bc994b88df46207fad7775b0eabc51947e315881",
-        runtimeProfile: WorkerProfile? = nil, platform: String = "linux/arm64"
+        deviceProfileMajor: Int = Int(HostPlatform.deviceProfileMajor),
+        adapterCommit: String = GuestAdapter.commit,
+        runtimeProfile: WorkerProfile? = nil, platform: String = HostPlatform.guest
     ) {
         self.schemaVersion = !shareDirectories.isEmpty ? 4 : volumeFilesystems.isEmpty ? 2 : 3
         self.profile = profile; self.runtimeDigest = runtimeDigest
@@ -201,6 +212,74 @@ public struct WorkerLaunchPlan: Codable, Equatable, Sendable {
         self.shareDirectories = shareDirectories.isEmpty ? nil : shareDirectories
         self.cpuCount = cpuCount; self.memoryMiB = memoryMiB
         self.bootTimeoutSeconds = bootTimeoutSeconds
+    }
+
+    /// This plan with the hypervisor's tools (L07D).
+    public func withHypervisorTools(_ tools: WorkerHypervisorTools) -> WorkerLaunchPlan {
+        var plan = self
+        plan.hypervisorTools = tools
+        return plan
+    }
+}
+
+/// L07D: the pinned hypervisor programs a Linux worker starts, each with the
+/// identity the manager captured; the worker checks both before boot.
+public struct WorkerHypervisorTools: Codable, Equatable, Sendable {
+    public let cloudHypervisorPath: String
+    public let cloudHypervisorIdentity: WorkerFileIdentity
+    public let virtiofsdPath: String
+    public let virtiofsdIdentity: WorkerFileIdentity
+    /// L07E2: koala-confine, which starts each of them under its own per-VM
+    /// profile and supervises its Unix connects.
+    public let confinePath: String
+    public let confineIdentity: WorkerFileIdentity
+    /// L07E2, testing only: the hypervisors' profiles allow every syscall
+    /// (but io_uring), so that a learning run sees what they make.
+    public let learning: Bool
+    /// L07F2: `koala-net`, run as the VM's vhost-user network device
+    /// (`--vhost-user`); only for a run with a network.
+    public let networkDevicePath: String?
+    public let networkDeviceIdentity: WorkerFileIdentity?
+
+    public init(cloudHypervisorPath: String, cloudHypervisorIdentity: WorkerFileIdentity,
+                virtiofsdPath: String, virtiofsdIdentity: WorkerFileIdentity,
+                confinePath: String, confineIdentity: WorkerFileIdentity, learning: Bool = false,
+                networkDevicePath: String? = nil, networkDeviceIdentity: WorkerFileIdentity? = nil) {
+        self.cloudHypervisorPath = cloudHypervisorPath; self.cloudHypervisorIdentity = cloudHypervisorIdentity
+        self.virtiofsdPath = virtiofsdPath; self.virtiofsdIdentity = virtiofsdIdentity
+        self.confinePath = confinePath; self.confineIdentity = confineIdentity; self.learning = learning
+        self.networkDevicePath = networkDevicePath; self.networkDeviceIdentity = networkDeviceIdentity
+    }
+
+    /// The programs at these paths, which must be executable regular files
+    /// writable only by their owner (the user, or root for a package).
+    public static func capture(cloudHypervisor: URL, virtiofsd: URL, confine: URL,
+                               learning: Bool = false, networkDevice: URL? = nil) throws -> WorkerHypervisorTools {
+        WorkerHypervisorTools(
+            cloudHypervisorPath: cloudHypervisor.path, cloudHypervisorIdentity: try program(cloudHypervisor.path),
+            virtiofsdPath: virtiofsd.path, virtiofsdIdentity: try program(virtiofsd.path),
+            confinePath: confine.path, confineIdentity: try program(confine.path), learning: learning,
+            networkDevicePath: networkDevice?.path, networkDeviceIdentity: try networkDevice.map { try program($0.path) })
+    }
+
+    /// Checks that each program is still the one captured.
+    public func verify() throws {
+        guard try Self.program(cloudHypervisorPath) == cloudHypervisorIdentity,
+              try Self.program(virtiofsdPath) == virtiofsdIdentity,
+              try Self.program(confinePath) == confineIdentity,
+              try networkDevicePath.map({ try Self.program($0) }) == networkDeviceIdentity else {
+            throw WorkerError.invalidPlan("hypervisor tools changed")
+        }
+    }
+
+    static func program(_ path: String) throws -> WorkerFileIdentity {
+        var value = stat()
+        guard path.hasPrefix("/"), lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
+              value.st_mode & 0o111 != 0, value.st_mode & 0o022 == 0,
+              value.st_uid == geteuid() || value.st_uid == 0 else {
+            throw WorkerError.invalidPlan("hypervisor tool \(path)")
+        }
+        return try WorkerFileIdentity.capture(path: path)
     }
 }
 

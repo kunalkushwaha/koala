@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""L08B, L08D1, L08D4: `security list-keychains`, `find-generic-password` / `delete-generic-password -s
+SERVICE -a ACCOUNT`, as the macOS suites call them for Koala's own Keychain
+items, against the encrypted owner-only files the Linux manager keeps them in
+(OwnerOnlySecretFiles: ROOT/NAMESPACE/FILENAME). Exit 0 if the item is there
+(and, for delete, now removed), 44 if not: the Keychain's "not found"."""
+import glob, json, os, sys
+
+# SERVICE: (the config section whose root holds it, the namespace). L08D1:
+# the broker's credentials are in their own files (brokerCredentials).
+SERVICES = {"dev.koala.registry.v1": ("secrets", "registry.v1"),
+            "dev.koala.guest-secret.v1": ("secrets", "guest-secret.v1"),
+            "dev.koala.broker-credential.v1": ("brokerCredentials", "broker-credential.v1")}
+
+def file_name(name):
+    out = ""
+    for byte in name.encode():
+        if 48 <= byte <= 57 or 65 <= byte <= 90 or 97 <= byte <= 122 or byte in (95, 45):
+            out += chr(byte)
+        elif byte == 46:
+            out += "~"
+        else:
+            out += "%%%02X" % byte
+    return out
+
+args = sys.argv[1:]
+# L08D4: Linux has no keychain search list (a suite's file keychain is a file
+# it names); one fixed line, so before, during and after compare equal.
+if args == ["list-keychains"]:
+    print('    "(no keychain search list on Linux)"')
+    sys.exit(0)
+if not args or args[0] not in ("find-generic-password", "delete-generic-password"):
+    sys.exit(f"security shim: unsupported: {' '.join(args)}")
+options = dict(zip(args[1::2], args[2::2]))
+service = SERVICES.get(options.get("-s", ""))
+if service is None or "-a" not in options:
+    sys.exit(44)
+section, namespace = service
+configs = glob.glob(os.path.expanduser("~/.config/**/manager.json"), recursive=True) + \
+    glob.glob(os.path.expanduser("~/.local/**/manager.json"), recursive=True)
+root = json.load(open(configs[0]))[section]["root"]
+path = os.path.join(root, namespace, file_name(options["-a"]))
+if not os.path.exists(path):
+    sys.exit(44)
+if args[0] == "delete-generic-password":
+    os.unlink(path)
+sys.exit(0)

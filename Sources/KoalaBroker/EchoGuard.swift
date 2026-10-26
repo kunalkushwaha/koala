@@ -1,6 +1,5 @@
-import Darwin
 import Foundation
-import Security
+import KoalaSystem
 
 /// A credential in memory, with the forms the echo guard looks for. The bytes
 /// are wiped when replaced or released.
@@ -26,6 +25,30 @@ public final class BrokerCredential: @unchecked Sendable {
         // B01C1: inside larger base64 (a file from GitHub's contents API), the
         // key may start at any byte offset: its base64 at each alignment.
         for encoded in Self.base64Cores(bytes) where !forms.contains(encoded) { forms.append(encoded) }
+        // L10G: hex and percent-escapes in the other case, and JSON's `\/`
+        // for every form with a slash (a JSON encoder may escape it).
+        let upper = Array("0123456789ABCDEF".utf8)
+        var extra: [[UInt8]] = [bytes.flatMap { [upper[Int($0 >> 4)], upper[Int($0 & 15)]] }]
+        for form in forms where form.contains(0x25) { extra.append(Self.lowercasingEscapes(form)) }
+        for form in forms + extra where form.contains(0x2f) {
+            extra.append(form.flatMap { $0 == 0x2f ? [0x5c, 0x2f] : [$0] })
+        }
+        for encoded in extra where !forms.contains(encoded) { forms.append(encoded) }
+    }
+
+    /// `form` with the two hex digits after each `%` in lower case.
+    static func lowercasingEscapes(_ form: [UInt8]) -> [UInt8] {
+        var result = form
+        var index = 0
+        while index < result.count {
+            if result[index] == 0x25, index + 2 < result.count {
+                for offset in 1...2 where (0x41...0x46).contains(result[index + offset]) { result[index + offset] += 0x20 }
+                index += 3
+            } else {
+                index += 1
+            }
+        }
+        return result
     }
 
     /// The characters of base64(PAD + key + MORE) that the key alone fixes,
@@ -45,82 +68,7 @@ public final class BrokerCredential: @unchecked Sendable {
         return cores
     }
 
-    /// Reads `dev.koala.broker-credential.v1` / NAME from the login keychain,
-    /// or from an already unlocked file keychain (tests).
-    public static func load(name: String, keychain: String?) throws -> BrokerCredential {
-        var query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: credentialService,
-            kSecAttrAccount: name, kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne,
-        ]
-        if let keychain {
-            var reference: SecKeychain?
-            let status = SecKeychainOpen(keychain, &reference)
-            guard status == errSecSuccess, let reference else { throw PolicyError("credential \(name): keychain \(status)") }
-            query[kSecMatchSearchList] = [reference]
-        }
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else {
-            throw PolicyError("credential \(name): not available (\(status))")
-        }
-        return try BrokerCredential([UInt8](data))
-    }
-
     public static let credentialService = "dev.koala.broker-credential.v1"
-
-    /// B01A2b: credentials are written by the broker itself. On the login
-    /// keychain, an item's partition list names the code that created it, so
-    /// an item made by any other program would need the keychain password
-    /// (a prompt) before the broker could read it.
-    public static func store(name: String, value: [UInt8], keychain: String?) throws {
-        var copy = value
-        defer { wipe(&copy) }
-        _ = try BrokerCredential(value)  // the same rule as reading: printable ASCII, 8-4096 bytes
-        var match: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: credentialService, kSecAttrAccount: name,
-        ]
-        if let keychain { match[kSecMatchSearchList] = [try open(keychain)] }
-        let update = SecItemUpdate(match as CFDictionary, [kSecValueData: Data(copy)] as CFDictionary)
-        if update == errSecSuccess { return }
-        guard update == errSecItemNotFound else { throw PolicyError("credential \(name): keychain update \(update)") }
-        var add: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: credentialService, kSecAttrAccount: name,
-            kSecValueData: Data(copy), kSecAttrLabel: "Koala broker credential \(name)",
-        ]
-        if let keychain { add[kSecUseKeychain] = try open(keychain) }
-        let status = SecItemAdd(add as CFDictionary, nil)
-        guard status == errSecSuccess else { throw PolicyError("credential \(name): keychain add \(status)") }
-    }
-
-    public static func delete(name: String, keychain: String?) throws -> Bool {
-        var match: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: credentialService, kSecAttrAccount: name,
-        ]
-        if let keychain { match[kSecMatchSearchList] = [try open(keychain)] }
-        let status = SecItemDelete(match as CFDictionary)
-        if status == errSecItemNotFound { return false }
-        guard status == errSecSuccess else { throw PolicyError("credential \(name): keychain delete \(status)") }
-        return true
-    }
-
-    public static func exists(name: String, keychain: String?) throws -> Bool {
-        var match: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: credentialService, kSecAttrAccount: name,
-            kSecMatchLimit: kSecMatchLimitOne, kSecReturnAttributes: true,
-        ]
-        if let keychain { match[kSecMatchSearchList] = [try open(keychain)] }
-        let status = SecItemCopyMatching(match as CFDictionary, nil)
-        if status == errSecItemNotFound { return false }
-        guard status == errSecSuccess else { throw PolicyError("credential \(name): keychain lookup \(status)") }
-        return true
-    }
-
-    private static func open(_ path: String) throws -> SecKeychain {
-        var reference: SecKeychain?
-        let status = SecKeychainOpen(path, &reference)
-        guard status == errSecSuccess, let reference else { throw PolicyError("keychain \(status)") }
-        return reference
-    }
 
     var longest: Int { forms.map(\.count).max() ?? 0 }
 
@@ -149,7 +97,7 @@ func pathKeySafe(_ byte: UInt8) -> Bool { isAlnum(byte) || [0x2d, 0x2e, 0x5f, 0x
 
 func wipe(_ bytes: inout [UInt8]) {
     bytes.withUnsafeMutableBytes { buffer in
-        if let base = buffer.baseAddress { _ = memset_s(base, buffer.count, 0, buffer.count) }
+        if let base = buffer.baseAddress { secureZero(base, buffer.count) }
     }
 }
 

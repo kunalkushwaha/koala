@@ -35,3 +35,36 @@ import Testing
         try reader.eventsAfterEnd(journal: url, runID: "run-other", workerInstanceID: "worker-ended", after: 0)
     }
 }
+
+/// L10C: opens `fifo` for writing once a reader has it open, for up to
+/// `seconds`, then closes it: a reader blocked in open() (the defect) is
+/// released, so the test ends either way.
+func releaseBlockedReader(of fifo: String, after seconds: Double) {
+    Thread.detachNewThread {
+        let deadline = Date().addingTimeInterval(seconds + 2)
+        Thread.sleep(forTimeInterval: seconds)
+        while Date() < deadline {
+            let writer = open(fifo, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+            if writer >= 0 { close(writer); return }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+}
+
+// L10C: a FIFO in the journal's place (the worker can write its run
+// directory) is refused at once; the manager's open does not block on it.
+@Test func aFIFOInTheJournalsPlaceIsRefusedWithoutBlocking() throws {
+    let root = URL(fileURLWithPath: "/tmp", isDirectory: true)
+        .appendingPathComponent("kj-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("events.jsonl")
+    try #require(mkfifo(url.path, 0o600) == 0)
+    releaseBlockedReader(of: url.path, after: 3)
+    let started = Date()
+    #expect(throws: ManagerError.self) {
+        try StrictWorkerJournalReader().eventsAfterEnd(journal: url, runID: "run", workerInstanceID: "worker", after: 0)
+    }
+    #expect(Date().timeIntervalSince(started) < 2, "the open blocked until a writer came")
+}

@@ -221,12 +221,19 @@ public actor ResourceAdmissionController {
                 capacityBytes: sample.filesystemCapacityBytes))
     }
 
+    /// L06B: what the host's memory pressure signal is called.
+    #if canImport(Darwin)
+    static let memoryPressureName = "macOS memory pressure"
+    #else
+    static let memoryPressureName = "Linux memory pressure (PSI)"
+    #endif
+
     /// W10C: which resource refused, in words the user can act on.
     static func cause(
         sample: HostResourceSample,
         levels: (memory: PressureLevel, disk: PressureLevel, overall: PressureLevel)
     ) -> String {
-        if levels.memory != .normal { return "macOS memory pressure is \(sample.memoryPressure.rawValue)" }
+        if levels.memory != .normal { return "\(memoryPressureName) is \(sample.memoryPressure.rawValue)" }
         return levels.disk == .critical
             ? "free disk space is at or below Koala's reserve"
             : "free disk space is too low for the space already promised to running VMs and preparations"

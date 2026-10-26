@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 @_spi(Testing) import KoalaCore
 @testable import KoalaRuntime
@@ -8,6 +8,11 @@ import KoalaRuntimeBundle
 import KoalaStorage
 import KoalaWorker
 import Testing
+
+/// L01C2, L06A: the resolver clones runtime files, and on Linux copies them
+/// (holes kept) where the file system cannot clone (ext4), so these tests run
+/// on every file system: the clone path on APFS, XFS and btrfs, the copy path
+/// on ext4.
 
 private struct ResolverSignatureEnvelope: Encodable {
     let schemaVersion = 1
@@ -81,7 +86,7 @@ private final class ResolverFixture: @unchecked Sendable {
             artifacts: artifacts,
             operations: ["prepare", "exec", "ping", "shutdown"],
             sandboxCompatibility: RuntimeSandboxCompatibility(
-                workerMechanism: "seatbelt-per-run", requiresProfileDigest: true),
+                workerMechanism: HostPlatform.workerMechanism, requiresProfileDigest: true),
             filesystemBuilder: "builder-v1")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -220,7 +225,7 @@ private final class ResolverFixture: @unchecked Sendable {
         let memory = profile == .lean ? 384 : 1024
         var object: [String: Any] = [
             "image": [
-                "kind": "oci", "platform": "linux/arm64", "reference": "test",
+                "kind": "oci", "platform": "\(HostPlatform.guest)", "reference": "test",
             ],
             "mode": mode.rawValue, "name": "resolver", "profile": profile.rawValue,
             "resources": ["diskMiB": 1024, "memoryMiB": memory, "vcpus": cpu],
@@ -281,7 +286,8 @@ private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload
     #expect(plan.controlFilesystemIdentity != nil && plan.controlFilesystemPath != plan.rootFilesystemPath)
 }
 
-@Test func leanServiceVMBootsItsImage() async throws {
+@Test
+func leanServiceVMBootsItsImage() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "d")
     let workload = Data("service-oci-workload".utf8)
@@ -300,7 +306,8 @@ private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload
     }
 }
 
-@Test func leanResolverBindsSignedArtifactsGenerationResourcesAndC05Disk() async throws {
+@Test
+func leanResolverBindsSignedArtifactsGenerationResourcesAndC05Disk() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "a")
     let request = try await fixture.makeRequest(profile: .lean, digest: digest)
@@ -316,7 +323,8 @@ private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload
         == plan.writableFilesystemIdentity)
 }
 
-@Test func resolverAcceptsLegacyNoVolumeSpecWithoutDurableAttachments() async throws {
+@Test
+func resolverAcceptsLegacyNoVolumeSpecWithoutDurableAttachments() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "0")
     let request = try await fixture.makeRequest(
@@ -326,7 +334,8 @@ private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload
     #expect(plan.volumeFilesystems == nil)
 }
 
-@Test func leanJobResolverBindsPinnedPreparedRootAndSeparateControlRoot() async throws {
+@Test
+func leanJobResolverBindsPinnedPreparedRootAndSeparateControlRoot() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .lean, character: "8")
     let workload = Data("immutable-oci-workload".utf8)
@@ -399,7 +408,8 @@ private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload
     }
 }
 
-@Test func fullResolverKeepsPersistentRootAndClonesVerifiedControlOverlay() async throws {
+@Test
+func fullResolverKeepsPersistentRootAndClonesVerifiedControlOverlay() async throws {
     let fixture = try ResolverFixture()
     let digest = try fixture.bundle(profile: .full, character: "b")
     let request = try await fixture.makeRequest(profile: .full, digest: digest)
@@ -420,7 +430,8 @@ private func expectLeanImageRoot(_ plan: WorkerLaunchPlan, run: String, workload
     #expect(plan.initialFilesystemPath != template.url.path)
 }
 
-@Test func resolverBindsExactLeaseBackedVolumesForLeanAndFullPlans() async throws {
+@Test
+func resolverBindsExactLeaseBackedVolumesForLeanAndFullPlans() async throws {
     for (profile, readOnly) in [(WorkerProfile.lean, false), (.full, true)] {
         let fixture = try ResolverFixture()
         let digest = try fixture.bundle(

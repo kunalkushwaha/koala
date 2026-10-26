@@ -33,7 +33,17 @@ def descriptor(media_type, body, platform=None):
     return value
 
 
-CONFIG = encoded({"architecture": "arm64", "os": "linux", "config": {}})
+# L08B: the host architecture the served images are for: arm64 (the Mac)
+# unless --architecture amd64. Read before the constants below, which are
+# built at import; the decoy entry (a manifest that does not exist) is then
+# the other architecture, so platform selection is tested on either host.
+import sys as _sys
+ARCH = "amd64" if "--architecture" in _sys.argv[:-1] and \
+    _sys.argv[_sys.argv.index("--architecture") + 1] == "amd64" else "arm64"
+OTHER_ARCH = "arm64" if ARCH == "amd64" else "amd64"
+ARCH_PLATFORM = {"os": "linux", "architecture": "arm64", "variant": "v8"} if ARCH == "arm64" \
+    else {"os": "linux", "architecture": "amd64"}
+CONFIG = encoded({"architecture": ARCH, "os": "linux", "config": {}})
 LAYER = b"koala-c03-layer\n" * 4096
 CONFIG_DESC = descriptor("application/vnd.oci.image.config.v1+json", CONFIG)
 LAYER_DESC = descriptor("application/vnd.oci.image.layer.v1.tar+gzip", LAYER)
@@ -44,13 +54,12 @@ MANIFEST = json.dumps({
     "layers": [LAYER_DESC],
 }, sort_keys=True, indent=1).encode()
 MANIFEST_DESC = descriptor(
-    "application/vnd.oci.image.manifest.v1+json", MANIFEST,
-    {"os": "linux", "architecture": "arm64", "variant": "v8"})
-AMD_DESC = {
+    "application/vnd.oci.image.manifest.v1+json", MANIFEST, dict(ARCH_PLATFORM))
+AMD_DESC = {  # the decoy: the other architecture's manifest, which does not exist
     "mediaType": "application/vnd.oci.image.manifest.v1+json",
     "digest": "sha256:" + "d" * 64,
     "size": 123,
-    "platform": {"os": "linux", "architecture": "amd64"},
+    "platform": {"os": "linux", "architecture": OTHER_ARCH},
 }
 INDEX = encoded({
     "schemaVersion": 2,
@@ -83,7 +92,7 @@ TRUNCATED_MANIFEST = encoded({
 })
 TRUNCATED_MANIFEST_DESC = descriptor(
     "application/vnd.oci.image.manifest.v1+json", TRUNCATED_MANIFEST,
-    {"os": "linux", "architecture": "arm64"})
+    {"os": "linux", "architecture": ARCH})
 TRUNCATED_INDEX = encoded({
     "schemaVersion": 2,
     "mediaType": "application/vnd.oci.image.index.v1+json",
@@ -122,6 +131,11 @@ def tar(entries):
     return output.getvalue()
 
 
+# L07G2: the platform of the images built from --busybox; arm64 unless
+# --architecture says otherwise (a Linux host's harness asks for amd64).
+PLATFORM = dict(ARCH_PLATFORM)
+
+
 def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_media=None, process=None):
     compressed = [gzip.compress(layer, compresslevel=6, mtime=0) for layer in layer_tars]
     if trailing_gzip: compressed[-1] += b"koala-trailing-data"
@@ -131,7 +145,7 @@ def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_medi
     diffids = ["sha256:" + hashlib.sha256(layer).hexdigest() for layer in layer_tars]
     if bad_diffid: diffids[-1] = "sha256:" + "0" * 64
     config = encoded({
-        "architecture": "arm64", "os": "linux", "config": process or {},
+        "architecture": PLATFORM["architecture"], "os": "linux", "config": process or {},
         "rootfs": {"type": "layers", "diff_ids": diffids},
     })
     config_desc = descriptor("application/vnd.oci.image.config.v1+json", config)
@@ -142,8 +156,7 @@ def prepared_image(layer_tars, bad_diffid=False, trailing_gzip=False, layer_medi
         "layers": layer_descs,
     }, sort_keys=True, indent=1).encode()
     manifest_desc = descriptor(
-        "application/vnd.oci.image.manifest.v1+json", manifest,
-        {"os": "linux", "architecture": "arm64", "variant": "v8"})
+        "application/vnd.oci.image.manifest.v1+json", manifest, dict(PLATFORM))
     index = encoded({
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.index.v1+json",
@@ -206,6 +219,19 @@ def register_prepared():
     for _repo, _image in PREPARED_IMAGES.items():
         PREPARED_BLOBS.update(_image["blobs"])
         PREPARED_MANIFESTS[_image["manifest_desc"]["digest"]] = _image["manifest"]
+
+
+def add_probes(directory):
+    """L08C2: `tools/probes` is `tools/busybox` with the guest probes
+    (`koala-*` in DIRECTORY) in /usr/local/bin. On the Mac, a fixture put
+    them in the lean guest's control root; a Linux host boots the signed
+    runtime's control root, so the image carries them instead."""
+    probes = sorted(p for p in Path(directory).iterdir() if p.name.startswith("koala-") and p.is_file())
+    PREPARED_IMAGES["tools/probes"] = prepared_image([BUSYBOX_LAYER, tar(
+        [{"name": "usr", "kind": "dir", "mode": 0o755},
+         {"name": "usr/local", "kind": "dir", "mode": 0o755},
+         {"name": "usr/local/bin", "kind": "dir", "mode": 0o755}]
+        + [{"name": f"usr/local/bin/{p.name}", "body": p.read_bytes(), "mode": 0o755} for p in probes])])
 
 
 # Repositories that require a registry login (W09B4 adds a real image).
@@ -528,13 +554,18 @@ def main():
     # from a file so it never appears in this process's arguments.
     parser.add_argument("--password-file")
     parser.add_argument("--fault-file")
+    parser.add_argument("--architecture", choices=("arm64", "amd64"), default="arm64")
+    parser.add_argument("--probes", help="L08C2: a directory of guest probes for tools/probes (needs --busybox)")
     args = parser.parse_args()
+    assert args.architecture == ARCH  # read from argv at import
     global PASSWORD, FAULT_FILE
     FAULT_FILE = args.fault_file
     if args.password_file:
         PASSWORD = Path(args.password_file).read_bytes().strip()
     if args.busybox:
         add_busybox(args.busybox)
+        if args.probes:
+            add_probes(args.probes)
         register_prepared()
     state = State(Path(args.audit)); state.audit.write_text("")
     registry = server(Handler, state, args.cert, args.key)

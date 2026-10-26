@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @_spi(Testing) @testable import KoalaWorker
@@ -68,6 +68,13 @@ private actor FakeBackend: VirtualMachineBackend {
         return state
     }
     func stopCount() -> Int { gracefulStopCount }
+    /// L07G3: the hypervisor process dies under the running machine.
+    var hypervisorDied = false
+    func killHypervisor() { hypervisorDied = true }
+}
+
+extension FakeBackend: MachineExitObserving {
+    func machineExited() async -> Bool { hypervisorDied }
 }
 
 private actor RevocationFlag {
@@ -148,6 +155,24 @@ private actor AbsentBackend: VirtualMachineBackend {
     let evidence = await uncertain.stop(force: true)
     #expect(!evidence.confirmed)
     #expect(await uncertain.observation().phase == .terminationUnknown)
+}
+
+/// L07G3: a machine that exits on its own (its hypervisor killed) is noticed
+/// only while ready, journalled once, and cleaned up with a forced stop.
+@Test func aMachineThatExitsOnItsOwnIsJournalledAndStoppedOnce() async throws {
+    let journalURL = try temporary("machine-exited.jsonl")
+    let backend = FakeBackend()
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: journalURL, backend: backend)
+    _ = try await worker.start()
+    #expect(await worker.checkMachineExited() == false, "a running machine is not reported")
+    await backend.killHypervisor()
+    #expect(await worker.checkMachineExited())
+    #expect(await worker.checkMachineExited() == false, "reported once: the worker is no longer ready")
+    let text = try String(contentsOf: journalURL, encoding: .utf8)
+    #expect(text.components(separatedBy: "\"kind\":\"machine-exited\"").count - 1 == 1)
+    #expect(text.range(of: "machine-exited")!.lowerBound < text.range(of: "\"kind\":\"stopping\"")!.lowerBound)
+    #expect(text.contains("\"forced\":\"true\""))
 }
 
 @Test func concurrentStopRequestsCoalesceOneTeardown() async throws {
@@ -293,6 +318,8 @@ private actor AbsentBackend: VirtualMachineBackend {
     #expect(await worker.observation().helperStatus == .stopped)
 }
 
+// L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
+#if canImport(Virtualization)
 @Test func backendRejectsDuplicateDiskRolesBeforeVZConstruction() async throws {
     let identity = WorkerFileIdentity(device: 1, inode: 1, sizeBytes: 1)
     let duplicate = WorkerLaunchPlan(
@@ -308,7 +335,9 @@ private actor AbsentBackend: VirtualMachineBackend {
             plan: duplicate, serialOutput: pipe.fileHandleForWriting, network: nil)
     }
 }
+#endif
 
+// L07A: the shared execution mapping, on both hosts.
 @Test func productionExecutionMappingIsStructuredBoundedAndSignalSafe() throws {
     let observed = "2027-01-01T00:00:01.000Z"
     let id = "11111111-1111-4111-8111-111111111111"
@@ -316,52 +345,53 @@ private actor AbsentBackend: VirtualMachineBackend {
         argv: ["/usr/bin/printf", "$(id)"],
         environment: ["Z": "last", "A": "first"], cwd: "/work",
         user: "1001:1002")
-    let lean = try ContainerizationVZBackend.executionConfiguration(
+    let lean = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .lean, spec: spec)
     #expect(lean.arguments == [
         "/usr/local/sbin/koala-exec-status", "run", id, "1001", "1002", "/work",
         "2", "2", "A=first", "Z=last", "/usr/bin/printf", "$(id)",
     ])
-    let full = try ContainerizationVZBackend.executionConfiguration(
+    let full = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .full, spec: spec)
     #expect(full.arguments.prefix(7) == [
         "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec", "client-v4", "0", id,
     ])
     #expect(full.arguments.suffix(2) == ["/usr/bin/printf", "$(id)"])
-    let isolated = try ContainerizationVZBackend.executionConfiguration(
+    let isolated = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .lean, spec: spec,
         controlFilesystemMounted: true)
     #expect(isolated.arguments.first ==
         "/run/koala-control/usr/local/sbin/koala-exec-status")
-    #expect(try ContainerizationVZBackend.parseGuestResult(
+    #expect(try WorkerBackendChecks.parseGuestResult(
         Data("v1 exit 137\n".utf8), observedAt: observed) ==
         .exited(code: 137, observedAt: observed))
-    #expect(try ContainerizationVZBackend.parseGuestResult(
+    #expect(try WorkerBackendChecks.parseGuestResult(
         Data("v1 signal 9\n".utf8), observedAt: observed) ==
         .signaled(signal: 9, observedAt: observed))
-    #expect(try ContainerizationVZBackend.parseGuestResult(
+    #expect(try WorkerBackendChecks.parseGuestResult(
         Data("v1 start_failed 2\n".utf8), observedAt: observed) ==
         .startFailed(observedAt: observed, errno: 2))
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.parseGuestResult(
+        try WorkerBackendChecks.parseGuestResult(
             Data("v1 signal 137\n".utf8), observedAt: observed)
     }
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.parseGuestResult(
+        try WorkerBackendChecks.parseGuestResult(
             Data("v1 exit 0 trailing\n".utf8), observedAt: observed)
     }
     #expect(throws: WorkerError.self) {
-        try ContainerizationVZBackend.executionConfiguration(
+        try WorkerBackendChecks.executionConfiguration(
             executionID: id, profile: .lean,
             spec: WorkerExecutionSpec(argv: ["/bin/true"], user: "root"))
     }
-    let terminal = try ContainerizationVZBackend.executionConfiguration(
+    let terminal = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .full,
         spec: WorkerExecutionSpec(argv: ["/bin/true"], terminal: true))
     #expect(terminal.terminal && terminal.stderr == nil)
     #expect(terminal.arguments[5] == "1" && terminal.arguments[6] == id)
 }
 
+// L07A: the shared launch-plan preflight, on both hosts.
 @Test func backendRejectsAliasedOrIncompleteControlFilesystemBeforeVZ() async throws {
     let root = try temporary("control-root")
     let directory = root.deletingLastPathComponent()
@@ -381,11 +411,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         controlFilesystemPath: root.path, controlFilesystemIdentity: rootIdentity,
         writableFilesystemPath: writable.path,
         writableFilesystemIdentity: try .capture(path: writable.path))
-    let pipe = Pipe()
-    await #expect(throws: WorkerError.self) {
-        try await ContainerizationVZBackend().boot(
-            plan: alias, serialOutput: pipe.fileHandleForWriting, network: nil)
-    }
+    #expect(throws: WorkerError.self) { try WorkerBackendChecks.validatePlanFiles(alias) }
 
     let incomplete = WorkerLaunchPlan(
         profile: .lean, runtimeDigest: alias.runtimeDigest,
@@ -396,12 +422,10 @@ private actor AbsentBackend: VirtualMachineBackend {
         controlFilesystemPath: root.path,
         writableFilesystemPath: writable.path,
         writableFilesystemIdentity: try .capture(path: writable.path))
-    await #expect(throws: WorkerError.self) {
-        try await ContainerizationVZBackend().boot(
-            plan: incomplete, serialOutput: pipe.fileHandleForWriting, network: nil)
-    }
+    #expect(throws: WorkerError.self) { try WorkerBackendChecks.validatePlanFiles(incomplete) }
 }
 
+// L07A: the shared launch-plan preflight, on both hosts.
 @Test func backendRejectsFileIdentityReplacementBeforeVZConstruction() async throws {
     let kernel = try temporary("identity-kernel")
     let initial = kernel.deletingLastPathComponent().appendingPathComponent("identity-init")
@@ -421,12 +445,9 @@ private actor AbsentBackend: VirtualMachineBackend {
         writableFilesystemIdentity: try .capture(path: writable.path))
     try FileManager.default.removeItem(at: writable)
     try privateFile(writable, data: Data("identity".utf8))
-    let backend = ContainerizationVZBackend()
-    let pipe = Pipe()
     do {
-        try await backend.boot(
-            plan: plan, serialOutput: pipe.fileHandleForWriting, network: nil)
-        Issue.record("identity-replaced file reached VZ construction")
+        try WorkerBackendChecks.validatePlanFiles(plan)
+        Issue.record("identity-replaced file passed the preflight")
     } catch WorkerError.invalidPlan(let reason) {
         #expect(reason == "unsafe artifact")
     } catch {
@@ -472,7 +493,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         WorkerLaunchPlan.self, from: JSONEncoder().encode(versioned)) == versioned)
     #expect(plan().schemaVersion == 2 && plan().volumeFilesystems == nil)
 
-    let pipe = Pipe()
+    // L07A: the shared preflight, on both hosts.
     for invalid in [
         try launch([volume(first, "/run/koala-control/cache")]),
         try launch([volume(first, "/data"), volume(second, "/data/cache")]),
@@ -481,25 +502,24 @@ private actor AbsentBackend: VirtualMachineBackend {
             destination: "/data", readOnly: false)]),
         try launch([volume(first, "/data"), volume(alias, "/cache")]),
     ] {
-        await #expect(throws: WorkerError.self) {
-            try await ContainerizationVZBackend().boot(
-                plan: invalid, serialOutput: pipe.fileHandleForWriting, network: nil)
-        }
+        #expect(throws: WorkerError.self) { try WorkerBackendChecks.validatePlanFiles(invalid) }
     }
 }
 
+// L07A: shared, on both hosts.
 @Test func volumeMountDestinationReachesRequestedWorkloadRoot() {
-    #expect(ContainerizationVZBackend.volumeMountDestination(
+    #expect(WorkerBackendChecks.volumeMountDestination(
         profile: .lean, destination: "/data") == "/data")
-    #expect(ContainerizationVZBackend.volumeMountDestination(
+    #expect(WorkerBackendChecks.volumeMountDestination(
         profile: .full, destination: "/data") == "/host/data")
 }
 
+// L07A: shared, on both hosts.
 @Test func secretEnvironmentReachesTheHelperEnvironmentNeverArgv() throws {
     let id = "22222222-2222-4222-8222-222222222222"
     let spec = WorkerExecutionSpec(argv: ["/bin/true"], environment: ["A": "plain"])
     for profile in [WorkerProfile.lean, .full] {
-        let configuration = try ContainerizationVZBackend.executionConfiguration(
+        let configuration = try WorkerBackendChecks.executionConfiguration(
             executionID: id, profile: profile, spec: spec,
             secretEnvironment: [("API_KEY", "value-in-memory"), ("TOKEN", "second")])
         #expect(!configuration.arguments.joined(separator: " ").contains("value-in-memory"))
@@ -507,7 +527,7 @@ private actor AbsentBackend: VirtualMachineBackend {
         #expect(configuration.environmentVariables.contains("API_KEY=value-in-memory"))
         #expect(configuration.environmentVariables.contains("KOALA_SECRET_VARIABLES=API_KEY,TOKEN"))
     }
-    let plain = try ContainerizationVZBackend.executionConfiguration(
+    let plain = try WorkerBackendChecks.executionConfiguration(
         executionID: id, profile: .lean, spec: spec)
     #expect(!plain.environmentVariables.contains { $0.hasPrefix("KOALA_SECRET_VARIABLES=") })
 }
@@ -516,6 +536,7 @@ private actor AbsentBackend: VirtualMachineBackend {
 // run that answered the manager's 500 ms status polls for about an hour
 // refused every later request, including stop. Nonces now carry their issue
 // time and are remembered only within the replay window.
+
 private final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var value = Date(timeIntervalSince1970: 1_800_000_000)
@@ -575,7 +596,7 @@ private final class TestClock: @unchecked Sendable {
             proof: proof ?? client.proof(operation: operation, nonce: nonce)))
     }
     var datagram: [Int32] = [0, 0], stream: [Int32] = [0, 0]
-    #expect(socketpair(AF_UNIX, SOCK_DGRAM, 0, &datagram) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, &stream) == 0)
+    #expect(socketpair(AF_UNIX, LibC.datagramSocket, 0, &datagram) == 0 && socketpair(AF_UNIX, LibC.streamSocket, 0, &stream) == 0)
     defer { (datagram + stream).forEach { close($0) } }
     // Any other operation with a descriptor is refused.
     await #expect(throws: WorkerError.authenticationFailed) {
@@ -602,3 +623,42 @@ private final class TestClock: @unchecked Sendable {
     }
     _ = await worker.stop(force: true)
 }
+
+// MARK: L01C1: the control socket's owner check, and Linux's missing backend
+
+/// Only a peer with the expected UID is accepted (getpeereid on Darwin,
+/// SO_PEERCRED on Linux).
+@Test func controlSocketAcceptsOnlyTheOwnersUID() async throws {
+    // A short directory: macOS's $TMPDIR is longer than a socket path
+    // allows (104 bytes), as other socket tests here avoid (L01D).
+    let directory = URL(fileURLWithPath: "/tmp/kwo-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("owner.sock")
+    let listener = try WorkerControlServer.makeOwnerOnlyListener(at: path)
+    defer { LibC.close(listener) }
+    let owner = try WorkerControlServer.connect(to: path)
+    let accepted = try await WorkerControlServer.acceptOwner(listener: listener, expectedUID: geteuid())
+    LibC.close(accepted); LibC.close(owner)
+    let stranger = try WorkerControlServer.connect(to: path)
+    defer { LibC.close(stranger) }
+    await #expect(throws: WorkerError.authenticationFailed) {
+        _ = try await WorkerControlServer.acceptOwner(listener: listener, expectedUID: geteuid() &+ 1)
+    }
+}
+
+#if !canImport(Virtualization)
+/// On Linux there is no VM backend until L07: every operation refuses with
+/// one line, and a worker built with the default backend cannot boot.
+@Test func linuxDefaultBackendRefusesEveryOperation() async throws {
+    let backend = defaultVirtualMachineBackend()
+    #expect(backend is UnavailableVirtualMachineBackend)
+    let refusal = WorkerError.backend("no virtual machine backend on this host yet")
+    let null = FileHandle.nullDevice
+    await #expect(throws: refusal) { try await backend.boot(plan: plan(), serialOutput: null, network: nil) }
+    await #expect(throws: refusal) { try await backend.verifyReadiness(profile: .lean, timeoutSeconds: 1) }
+    await #expect(throws: refusal) { try await backend.gracefulStop(profile: .lean, timeoutSeconds: 1) }
+    await #expect(throws: refusal) { try await backend.forceStop() }
+    await #expect(throws: refusal) { _ = try await backend.observedState() }
+}
+#endif

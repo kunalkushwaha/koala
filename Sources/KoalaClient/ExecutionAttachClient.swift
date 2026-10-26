@@ -1,6 +1,6 @@
+import Crypto
 import Foundation
 import NIOCore
-import NIOHTTP1
 import NIOPosix
 import NIOWebSocket
 
@@ -124,37 +124,32 @@ extension KoalaClient {
     func openWebSocket<Handler: ChannelHandler & Sendable>(path: String, handler: Handler)
         async throws -> Channel {
         try Self.verifySocket(configuration.socket)
+        guard !path.contains(where: { $0 == " " || $0 == "\r" || $0 == "\n" }) else {
+            throw AttachError.protocolViolation("the attach path is not a request target")
+        }
         let upgraded = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: Void.self)
-        let refusal = RefusalCollector(promise: upgraded)
         var keyBytes = [UInt8](repeating: 0, count: 16)
         for index in keyBytes.indices { keyBytes[index] = UInt8.random(in: 0...255) }
-        let upgrader = NIOWebSocketClientUpgrader(
-            requestKey: Data(keyBytes).base64EncodedString(), maxFrameSize: 1 << 20,
-            automaticErrorHandling: false
-        ) { channel, _ in
-            channel.pipeline.addHandler(handler).map { upgraded.succeed(()) }
-        }
-        let configuration = NIOHTTPClientUpgradeConfiguration(upgraders: [upgrader]) { channel in
-            _ = channel.pipeline.removeHandler(refusal)
-        }
+        let key = Data(keyBytes).base64EncodedString()
+        let handshake = WebSocketHandshake(key: key, promise: upgraded, handler: handler)
         let channel: Channel
         do {
             channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                 .connectTimeout(self.configuration.connectTimeout)
-                .channelInitializer { channel in
-                    channel.pipeline.addHTTPClientHandlers(withClientUpgrade: configuration).flatMap {
-                        channel.pipeline.addHandler(refusal)
-                    }
-                }
+                .channelInitializer { channel in channel.pipeline.addHandler(handshake) }
                 .connect(unixDomainSocketPath: self.configuration.socket.path).get()
         } catch {
-            throw AttachError.transport("cannot connect to the manager: \(error)")
+            // L08A: the upgrade promise is completed on every path (as
+            // KoalaClient.send's, L07G5): a stale socket left it pending,
+            // and NIO traps on a leaked promise in debug builds.
+            let failure = AttachError.transport("cannot connect to the manager: \(error)")
+            handshake.abandon(failure)
+            throw failure
         }
-        var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path)
-        head.headers.add(name: "Host", value: "koala")
-        channel.write(HTTPClientRequestPart.head(head), promise: nil)
+        let request = "GET \(path) HTTP/1.1\r\nHost: koala\r\nConnection: upgrade\r\n" +
+            "Upgrade: websocket\r\nSec-WebSocket-Key: \(key)\r\nSec-WebSocket-Version: 13\r\n\r\n"
         do {
-            try await channel.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
+            try await channel.writeAndFlush(channel.allocator.buffer(string: request)).get()
             try await upgraded.futureResult.get()
         } catch {
             try? await channel.close().get()
@@ -164,48 +159,134 @@ extension KoalaClient {
     }
 }
 
-/// Captures a non-101 response to the upgrade request as a refusal.
-private final class RefusalCollector: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
-    typealias InboundIn = HTTPClientResponsePart
+/// L08B: the client side of the WebSocket upgrade, on raw bytes. NIO's HTTP
+/// client upgrade (2.103.0) dropped whatever followed the 101 in the same
+/// read: the server's first frame was lost when the manager's "attached"
+/// arrived with its 101, and `koala cp` waited for it forever. Here the bytes
+/// after the response head go straight to the WebSocket decoder.
+/// A non-101 answer is collected (its `Content-Length` body, or to EOF) as a
+/// refusal. The promise is completed exactly once.
+final class WebSocketHandshake: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+    /// A response head or refusal body larger than this is a protocol error.
+    static let maximumBytes = 64 << 10
+    private let expectedAccept: String
     private let promise: EventLoopPromise<Void>
-    private var status = 0
-    private var body = Data()
+    private let handler: any ChannelHandler & Sendable
+    private let lock = NSLock()
     private var completed = false
+    private var received = Data()
+    /// A refusal's status and body length, once its head has arrived.
+    private var refusal: (status: Int, bodyStart: Int, length: Int?)?
 
-    init(promise: EventLoopPromise<Void>) { self.promise = promise }
-
-    private func fail(_ error: AttachError) {
-        guard !completed else { return }
-        completed = true
-        promise.fail(error)
+    init(key: String, promise: EventLoopPromise<Void>, handler: any ChannelHandler & Sendable) {
+        expectedAccept = Data(Insecure.SHA1.hash(
+            data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        self.promise = promise; self.handler = handler
     }
+
+    /// Completes the promise unless it already was; true for the first call.
+    private func complete(_ error: AttachError?) -> Bool {
+        let first = lock.withLock { () -> Bool in defer { completed = true }; return !completed }
+        guard first else { return false }
+        if let error { promise.fail(error) } else { promise.succeed(()) }
+        return true
+    }
+
+    /// The connection never came up (L08A): fails the promise unless done.
+    func abandon(_ error: AttachError) { _ = complete(error) }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        switch unwrapInboundIn(data) {
-        case .head(let head): status = Int(head.status.code)
-        case .body(var buffer):
-            if body.count < 64 << 10 { body.append(contentsOf: buffer.readBytes(length: buffer.readableBytes) ?? []) }
-        case .end:
-            let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-            let error = object?["error"] as? [String: Any] ?? object ?? [:]
-            fail(.refused(
-                status: status, code: error["code"] as? String ?? "UNKNOWN",
-                message: error["message"] as? String ?? "the attach request was refused"))
-            context.close(promise: nil)
+        var buffer = unwrapInboundIn(data)
+        received.append(contentsOf: buffer.readBytes(length: buffer.readableBytes) ?? [])
+        if refusal != nil { return finishRefusalIfComplete(context: context) }
+        guard let end = received.range(of: Data("\r\n\r\n".utf8)) else {
+            if received.count > Self.maximumBytes { fail(context, "oversized upgrade response") }
+            return
         }
+        let head = String(decoding: received[..<end.lowerBound], as: UTF8.self)
+        var lines = head.components(separatedBy: "\r\n")
+        let statusLine = lines.removeFirst().split(separator: " ", maxSplits: 2)
+        guard statusLine.count >= 2, statusLine[0].hasPrefix("HTTP/1."), let status = Int(statusLine[1]) else {
+            return fail(context, "malformed upgrade response")
+        }
+        var headers: [String: String] = [:]
+        for line in lines {
+            guard let colon = line.firstIndex(of: ":") else { return fail(context, "malformed upgrade response") }
+            headers[line[..<colon].lowercased()] = line[line.index(after: colon)...]
+                .trimmingCharacters(in: .whitespaces)
+        }
+        guard status == 101 else {
+            let length = headers["content-length"].flatMap(Int.init)
+            refusal = (status, end.upperBound - received.startIndex, length)
+            return finishRefusalIfComplete(context: context)
+        }
+        guard headers["upgrade"]?.lowercased() == "websocket",
+              headers["connection"]?.lowercased().split(separator: ",")
+                .contains(where: { $0.trimmingCharacters(in: .whitespaces) == "upgrade" }) == true,
+              headers["sec-websocket-accept"] == expectedAccept else {
+            return fail(context, "the upgrade response is not a WebSocket acceptance")
+        }
+        let rest = received[end.upperBound...]
+        received = Data()
+        do {
+            let pipeline = context.pipeline.syncOperations
+            try pipeline.addHandler(WebSocketFrameEncoder(), position: .after(self))
+            let decoder = ByteToMessageHandler(WebSocketFrameDecoder(maxFrameSize: 1 << 20))
+            try pipeline.addHandler(decoder, position: .after(self))
+            try pipeline.addHandler(handler, position: .last)
+        } catch {
+            return fail(context, "cannot install the WebSocket handlers: \(error)")
+        }
+        guard complete(nil) else { return }
+        // Bytes that came with the 101 are the server's first frames.
+        if !rest.isEmpty {
+            context.fireChannelRead(wrapInboundOut(context.channel.allocator.buffer(bytes: rest)))
+            context.fireChannelReadComplete()
+        }
+        context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        fail(.transport("\(error)"))
+    private func finishRefusalIfComplete(context: ChannelHandlerContext, atEOF: Bool = false) {
+        guard let refusal else { return }
+        let body = received.dropFirst(refusal.bodyStart)
+        if let length = refusal.length, body.count < length, !atEOF {
+            if body.count > Self.maximumBytes { fail(context, "oversized refusal") }
+            return
+        }
+        if refusal.length == nil, !atEOF {
+            if body.count > Self.maximumBytes { fail(context, "oversized refusal") }
+            return
+        }
+        let object = (try? JSONSerialization.jsonObject(with: Data(body.prefix(refusal.length ?? body.count))))
+            as? [String: Any]
+        let error = object?["error"] as? [String: Any] ?? object ?? [:]
+        _ = complete(.refused(
+            status: refusal.status, code: error["code"] as? String ?? "UNKNOWN",
+            message: error["message"] as? String ?? "the attach request was refused"))
         context.close(promise: nil)
     }
 
-    func channelInactive(context: ChannelHandlerContext) {
-        fail(.transport("connection closed before the upgrade completed"))
+    private func fail(_ context: ChannelHandlerContext, _ reason: String) {
+        _ = complete(.transport(reason))
+        context.close(promise: nil)
     }
 
-    /// The upgrade succeeded: this handler is removed and must stay silent.
-    func handlerRemoved(context: ChannelHandlerContext) { completed = true }
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        fail(context, "\(error)")
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if refusal != nil { finishRefusalIfComplete(context: context, atEOF: true) }
+        _ = complete(.transport("connection closed before the upgrade completed"))
+        context.fireChannelInactive()
+    }
+
+    /// Removed with no outcome (the channel torn down): the waiter is told.
+    func handlerRemoved(context: ChannelHandlerContext) {
+        _ = complete(.transport("connection closed before the upgrade completed"))
+    }
 }
 
 /// Decodes server frames into events; anything outside the contract ends

@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 public enum RuntimeCompatibilityPolicy {
     public static func validate(
@@ -9,8 +10,8 @@ public enum RuntimeCompatibilityPolicy {
         let currentManifest = current.manifest
         let candidateManifest = candidate.manifest
 
-        guard currentManifest.platform == "linux/arm64",
-              candidateManifest.platform == "linux/arm64" else {
+        guard currentManifest.platform == HostPlatform.guest,
+              candidateManifest.platform == HostPlatform.guest else {
             throw RuntimeBundleError.incompatible(.platform)
         }
         guard currentManifest.profileFamily == capabilities.profileFamily,
@@ -19,7 +20,7 @@ public enum RuntimeCompatibilityPolicy {
         }
         guard currentManifest.schemaVersion == 1,
               candidateManifest.schemaVersion == 1,
-              currentManifest.deviceProfileMajor == 1,
+              currentManifest.deviceProfileMajor == HostPlatform.deviceProfileMajor,
               candidateManifest.deviceProfileMajor == currentManifest.deviceProfileMajor else {
             throw RuntimeBundleError.incompatible(.deviceProfile)
         }

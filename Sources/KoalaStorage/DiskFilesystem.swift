@@ -1,5 +1,5 @@
 import ContainerizationEXT4
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 import SystemPackage
@@ -7,6 +7,7 @@ import SystemPackage
 enum DiskFilesystem {
     static let minimumCapacity: Int64 = 128 * 1024 * 1024
     private static let uuidOffset: off_t = 1024 + 104
+    private static let superblockMagicOffset = 56  // within the superblock: 0xEF53, little-endian
     private static let hasJournal: UInt32 = 0x4
     private static let sparseSuper2: UInt32 = 0x200
     private static let metadataChecksum: UInt32 = 0x400
@@ -34,11 +35,26 @@ enum DiskFilesystem {
         } catch { throw mapped(error, "format ext4") }
     }
 
+    /// L10C: the UUID from the ext4 superblock, read directly: 1 KiB at
+    /// offset 1024, its magic checked. A writable disk's contents are the
+    /// guest's, so no ext4 parser runs on them here (EXT4Reader walks the
+    /// whole filesystem when it is made, and traps on some malformed fields).
     static func filesystemUUID(_ url: URL) throws -> String {
-        do {
-            let block = try EXT4.EXT4Reader(blockDevice: FilePath(url.path)).superBlock
-            return uuidString(withUnsafeBytes(of: block.uuid) { Array($0.prefix(16)) })
-        } catch { throw StorageError.unsupportedFilesystem("\(error)") }
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { throw StorageError.unsupportedFilesystem("open: errno \(errno)") }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw StorageError.unsupportedFilesystem("not a regular file")
+        }
+        var block = [UInt8](repeating: 0, count: 1024)
+        let count = block.withUnsafeMutableBytes { pread(descriptor, $0.baseAddress, 1024, 1024) }
+        guard count == 1024 else { throw StorageError.unsupportedFilesystem("short superblock") }
+        guard block[superblockMagicOffset] == 0x53, block[superblockMagicOffset + 1] == 0xef else {
+            throw StorageError.unsupportedFilesystem("not ext4")
+        }
+        let start = Int(uuidOffset) - 1024
+        return uuidString(Array(block[start..<(start + 16)]))
     }
 
     static func assignUniqueUUID(_ url: URL, value: UUID = UUID()) throws -> String {
@@ -84,7 +100,7 @@ enum DiskFilesystem {
             throw StorageError.identityMismatch("logical capacity")
         }
         return DiskFileMetrics(
-            fileIdentity: identity(fileInfo), filesystemUUID: try filesystemUUID(url),
+            fileIdentity: try identity(fileInfo, descriptor: descriptor), filesystemUUID: try filesystemUUID(url),
             logicalBytes: logical, allocatedBytes: Int64(fileInfo.st_blocks) * 512)
     }
 
@@ -110,7 +126,7 @@ enum DiskFilesystem {
         var value = stat()
         guard fstat(descriptor, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
               value.st_uid == geteuid(), Int64(value.st_size) == disk.capacityBytes,
-              identity(value) == disk.fileIdentity else {
+              (try? identity(value, descriptor: descriptor)) == disk.fileIdentity else {
             close(descriptor); throw StorageError.identityMismatch(disk.id)
         }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
@@ -159,8 +175,14 @@ enum DiskFilesystem {
         return true
     }
 
-    static func identity(_ value: stat) -> String {
-        "v1:\(value.st_dev):\(value.st_ino):\(value.st_birthtimespec.tv_sec):\(value.st_birthtimespec.tv_nsec)"
+    /// L01B1: on Linux the birth time comes from `statx`; a file system that
+    /// does not record one is refused rather than identified by device and
+    /// inode alone, because Linux reuses inode numbers at once.
+    static func identity(_ value: stat, descriptor: Int32) throws -> String {
+        guard let born = birthTime(descriptor, value) else {
+            throw StorageError.unsupportedFilesystem("file birth time")
+        }
+        return "v1:\(value.st_dev):\(value.st_ino):\(born.seconds):\(born.nanoseconds)"
     }
 
     static func mapped(_ error: Error, _ operation: String) -> StorageError {

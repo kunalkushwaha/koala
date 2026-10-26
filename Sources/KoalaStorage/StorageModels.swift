@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -111,11 +111,15 @@ public struct DiskDescriptorIdentity: Codable, Equatable, Sendable {
     public let device: UInt64
     public let inode: UInt64
     public let sizeBytes: Int64
+    /// L07A: the inode change time on Linux (nil on Darwin), carried into the
+    /// worker's launch plan with the rest of the identity.
+    public let changeNanoseconds: Int64?
 
-    public init(device: UInt64, inode: UInt64, sizeBytes: Int64) {
+    public init(device: UInt64, inode: UInt64, sizeBytes: Int64, changeNanoseconds: Int64? = nil) {
         self.device = device
         self.inode = inode
         self.sizeBytes = sizeBytes
+        self.changeNanoseconds = changeNanoseconds
     }
 }
 

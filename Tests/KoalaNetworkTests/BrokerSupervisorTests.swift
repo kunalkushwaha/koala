@@ -1,7 +1,7 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
-@testable import KoalaNetwork
+@_spi(Testing) @testable import KoalaNetwork
 
 // S04A2B3b: the broker supervisor when its broker dies. A stand-in broker
 // speaks the real control protocol (4-byte length + JSON on FD 3, a channel
@@ -70,7 +70,7 @@ private struct Rig {
                 helper: try standIn(root).path, policies: root.appendingPathComponent("policies").path,
                 audit: root.appendingPathComponent("audit.jsonl").path,
                 diagnostics: root.appendingPathComponent("broker.log").path),
-            verify: { _ in })
+            verify: { _ in }, confineSpawn: false)  // a python stand-in (L04B4)
     }
 
     func trigger(_ name: String) { FileManager.default.createFile(atPath: root.appendingPathComponent(name).path, contents: nil) }
@@ -97,9 +97,16 @@ private let grant = NetworkBrokerGrant(
 /// Waits for PID to exit without reaping it (a zombie still counts as gone).
 private func waitGone(_ pid: pid_t) async throws {
     for _ in 0..<100 {
+        #if canImport(Darwin)
         var info = proc_bsdinfo()
         let size = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
         if size <= 0 || info.pbi_status == UInt32(SZOMB) { return }
+        #else
+        // L01B4: Linux reports the state after the command name in /proc.
+        guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+              let close = stat.lastIndex(of: ")") else { return }
+        if stat[close...].dropFirst(2).first == "Z" { return }
+        #endif
         try await Task.sleep(for: .milliseconds(20))
     }
 }

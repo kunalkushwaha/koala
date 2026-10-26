@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 /// S04A: named crash points in Koala's own processes, for crash
@@ -56,12 +56,12 @@ public enum FaultPoints {
     /// restarting the process.
     public static func hit(_ point: String) {
         let environment = ProcessInfo.processInfo.environment
-        if environment["KOALA_FAULT_POINT"] == point { Darwin._exit(exitStatus) }
+        if environment["KOALA_FAULT_POINT"] == point { LibC.exit(exitStatus) }
         guard let path = environment["KOALA_FAULT_FILE"],
               let data = FileManager.default.contents(atPath: path),
               let armed = parse(data, directory: (path as NSString).deletingLastPathComponent),
               armed.point == point, claim(marker: armed.marker, point: point) else { return }
-        Darwin._exit(exitStatus)
+        LibC.exit(exitStatus)
     }
 
     /// S04A2A: the fault file for a process spawned with its own DIRECTORY

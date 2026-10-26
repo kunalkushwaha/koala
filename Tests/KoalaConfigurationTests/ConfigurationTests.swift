@@ -1,14 +1,23 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaConfiguration
 import KoalaCore
 import Testing
 
+/// L06G1: the contract fixtures are written for linux/arm64. This host reads
+/// them with its own guest platform (unchanged on an ARM64 host).
+private func hostData(contentsOf url: URL) throws -> Data {
+    let data = try Data(contentsOf: url)
+    guard HostPlatform.guest != "linux/arm64" else { return data }
+    return Data(String(decoding: data, as: UTF8.self)
+        .replacingOccurrences(of: "linux/arm64", with: HostPlatform.guest).utf8)
+}
+
 private let repositoryRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
 private func fixtureInstance(_ relative: String) throws -> Data {
-    let data = try Data(contentsOf: repositoryRoot.appendingPathComponent(relative))
+    let data = try hostData(contentsOf: repositoryRoot.appendingPathComponent(relative))
     let wrapper = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     return try JSONSerialization.data(
         withJSONObject: try #require(wrapper["instance"]),
@@ -77,7 +86,7 @@ private func error(_ body: () throws -> Void) -> ConfigurationError? {
         "docs/contracts/fixtures/configuration/valid/vm-defaults.json")) as? [String: Any])
     var catalogSpec = try #require(catalogObject["spec"] as? [String: Any])
     catalogSpec["image"] = [
-        "kind": "catalog", "reference": "catalog:ubuntu", "platform": "linux/arm64",
+        "kind": "catalog", "reference": "catalog:ubuntu", "platform": "\(HostPlatform.guest)",
     ]
     catalogObject["spec"] = catalogSpec
     let catalog = try ConfigurationParser.validate(try encode(catalogObject))
@@ -188,7 +197,7 @@ private func error(_ body: () throws -> Void) -> ConfigurationError? {
     {
       "apiVersion":"koala.dev/v1alpha1","kind":"VirtualMachine",
       "spec":{"name":"exact","mode":"environment","profile":"lean",
-      "image":{"kind":"oci","reference":"alpine:3","platform":"linux/arm64"},
+      "image":{"kind":"oci","reference":"alpine:3","platform":"\#(HostPlatform.guest)"},
       "resources":{"vcpus":1.0,"memoryMiB":256e0,"diskMiB":1024.0}}
     }
     """#.utf8)
@@ -465,4 +474,20 @@ private func publishing(_ entries: [[String: Any]]) throws -> Data {
         ["protocol": "tcp", "hostAddress": "::1", "hostPort": 9000, "guestPort": 1],
         ["protocol": "tcp", "hostPort": 0, "guestPort": 1], ["protocol": "tcp", "hostPort": 0, "guestPort": 2],
     ]))
+}
+
+/// L06G1: a spec names this host's guest platform; another is refused, with
+/// its name.
+@Test func onlyTheHostsGuestPlatformIsAccepted() throws {
+    let other = HostPlatform.guestArchitecture == "amd64" ? "linux/arm64" : "linux/amd64"
+    func spec(_ platform: String) -> Data {
+        Data(#"{"apiVersion":"koala.dev/v1alpha1","kind":"VirtualMachine","spec":{"name":"p","mode":"environment","profile":"lean","image":{"kind":"oci","reference":"alpine:3","platform":"\#(platform)"}}}"#.utf8)
+    }
+    _ = try ConfigurationParser.validate(spec(HostPlatform.guest))
+    do {
+        _ = try ConfigurationParser.validate(spec(other))
+        Issue.record("\(other) was accepted")
+    } catch let error as ConfigurationError {
+        #expect(error.pointer == "/spec/image/platform" && error.message == "Only \(HostPlatform.guest) is supported.")
+    }
 }

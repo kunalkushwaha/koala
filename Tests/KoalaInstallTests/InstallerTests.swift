@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 @testable import KoalaInstall
 import Testing
@@ -41,6 +41,7 @@ private func makePayload(_ root: URL, version: String, reference: String = "regi
                                    "runtime": ["reference": reference],
                                    "trust": ["test-key": Data(repeating: 7, count: 32).base64EncodedString()]]
     let url = prefix.appendingPathComponent(InstallPayload.manifestPath)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys).write(to: url)
     return try InstallPayload.load(prefix: prefix)
 }
@@ -94,6 +95,8 @@ private final class FakeTools: InstallTools, @unchecked Sendable {
         }
         calls.append("launchctl \(arguments[0])"); return (0, "")
     }
+
+    func systemctl(_ arguments: [String]) -> (status: Int32, output: String) { (127, "not on macOS") }
 
     func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws {
         pulls += 1; calls.append("pull \(pinnedLeafSHA256 ?? "-")")
@@ -206,6 +209,8 @@ private struct Fixture {
     }
 }
 
+// L01C3: the launchd installer flow (macOS-only; the systemd installer is L06).
+#if canImport(Darwin)
 @Test func freshInstallStagesSignsAndStarts() async throws {
     let fixture = try Fixture("fresh"); defer { try? FileManager.default.removeItem(at: fixture.root) }
     let payload = try makePayload(fixture.root, version: "1.0.0")
@@ -409,3 +414,5 @@ private struct Fixture {
     #expect(!FileManager.default.fileExists(atPath: fixture.layout.root.path))
     #expect(fixture.tools.keychainSawRoot == [true, true], "the keychain is purged before the data root")
 }
+#endif
+

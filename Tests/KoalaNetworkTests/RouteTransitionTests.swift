@@ -1,12 +1,15 @@
-import Darwin
 import Foundation
 import KoalaConfiguration
+import KoalaSystem
 import Testing
 @testable import KoalaNetwork
 
 // S01C1: host route parsing and classification, revision semantics, the
 // monitor's uncertainty ordering, and the session table's fail-closed fan-out.
 
+// L01B4: the parser, classifier and monitor read Darwin's route table and
+// route socket; the Linux observer and classifier are L06.
+#if canImport(Darwin)
 // MARK: Route table parsing
 
 private func address(_ text: String) -> UInt32 {
@@ -136,6 +139,7 @@ private actor EventLog {
     if case .snapshot(let snapshot)? = events.last { #expect(snapshot.routeRevision == 2) }
     else { Issue.record("no snapshot after uncertainty: \(events)") }
 }
+#endif
 
 // MARK: Session table fan-out
 
@@ -165,7 +169,7 @@ private actor FakeProvider: NetworkSessionProvider {
         revisions[activation.runId] = activation.routeRevision
         calls.append(.open(activation.runId))
         var pair: [Int32] = [0, 0]
-        _ = pair.withUnsafeMutableBufferPointer { socketpair(AF_UNIX, SOCK_DGRAM, 0, $0.baseAddress) }
+        _ = pair.withUnsafeMutableBufferPointer { socketpair(AF_UNIX, LibC.datagramSocket, 0, $0.baseAddress) }
         close(pair[1])
         return NetworkSessionOpenResult(handle: handle, packetEndpoint: NetworkPacketEndpoint(descriptor: pair[0]),
                                         helperPID: 1)
@@ -206,7 +210,7 @@ private actor FakeProvider: NetworkSessionProvider {
 
 private func network(_ allow: String = "[]") throws -> VMNetwork {
     try ConfigurationParser.validateVMSpec(Data("""
-    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"linux/arm64"},
+    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
      "network":{"internet":true,"allow":\(allow),"publish":[]}}
     """.utf8)).spec.network
 }

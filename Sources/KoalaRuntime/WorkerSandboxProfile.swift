@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaWorker
@@ -108,7 +108,7 @@ public struct WorkerSandboxProfile: Equatable, Sendable {
         }
         defer { close(descriptor) }
         let data = Data(text.utf8)
-        let written = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
+        let written = data.withUnsafeBytes { LibC.write(descriptor, $0.baseAddress, $0.count) }
         guard written == data.count, fsync(descriptor) == 0 else {
             throw WorkerSandboxError.invalidResource("write profile")
         }

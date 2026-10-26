@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import KoalaCore
 
 public struct SystemCapabilities: Encodable, Equatable, Sendable {
@@ -28,7 +29,7 @@ public struct SystemInformation: Encodable, Equatable, Sendable {
     public let budgets: SystemBudgets
 
     public init(
-        serverBuild: String, architecture: String = "arm64", minimumMacOS: String = "26.0",
+        serverBuild: String, architecture: String = HostPlatform.hostArchitecture, minimumMacOS: String = "26.0",
         maximumActiveConnections: Int,
         runtimeBundleVersions: [String: String] = [:],
         admission: SystemAdmissionSummary = SystemAdmissionSummary(

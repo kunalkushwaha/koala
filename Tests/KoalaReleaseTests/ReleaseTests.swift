@@ -1,12 +1,16 @@
-import CryptoKit
+import Crypto
 import Foundation
 import KoalaConfiguration
 import KoalaCore
 @_spi(Testing) import KoalaRelease
 import KoalaRuntimeBundle
+import KoalaSystem
+#if canImport(Security)
 import Security
+#endif
 import Testing
 
+#if canImport(Security)
 /// A temporary file keychain; the login keychain is never touched.
 private final class TestKeychain {
     let path: String
@@ -23,6 +27,13 @@ private final class TestKeychain {
 
     deinit { if let reference { SecKeychainDelete(reference) } }
 }
+#else
+/// L05A: a temporary key directory; the user's own is never touched.
+private final class TestKeychain {
+    let path: String
+    init(_ directory: URL) throws { path = directory.appendingPathComponent("keys").path }
+}
+#endif
 
 private func temporaryDirectory(_ tag: String) throws -> URL {
     let url = URL(fileURLWithPath: "/tmp/r01b-\(tag)-\(UUID().uuidString.prefix(8).lowercased())")
@@ -36,18 +47,25 @@ private func write(_ text: String, _ url: URL) throws {
     try Data(text.utf8).write(to: url)
 }
 
+/// L05C: the guest agent's provenance input (Linux builds vminitd from source).
+#if canImport(Darwin)
+private let vminitInput = "vminit-image"
+#else
+private let vminitInput = "vminitd-build"
+#endif
+
 /// A small R01A-shaped runtime build (contents are not bootable).
 private func runtimeBuild(in root: URL) throws -> URL {
     let build = root.appendingPathComponent("runtime-build")
     for (path, text) in [
         ("lean/vmlinux.container", "lean kernel"), ("lean/init.ext4", "init"), ("lean/base.ext4", "alpine"),
-        ("lean/writable.ext4", "writable"), ("full/vmlinux-arm64", "full kernel"),
+        ("lean/writable.ext4", "writable"), ("full/vmlinux-\(HostPlatform.hostArchitecture)", "full kernel"),
         ("full/package-lock.txt", "systemd\t255\tarm64\n"),
         ("guest-tools/busybox", "busybox"), ("guest-tools/koala-exec-status", "status"),
         ("guest-tools/koala-transfer", "transfer"),
         ("content/licenses-lean.json", "{\"lean\":true}"), ("content/licenses-full.json", "{\"full\":true}"),
         ("validator.txt", "R01A validation passed: 15 checks (test)"),
-        ("provenance.json", #"{"inputs":[{"name":"vminit-image","sha256":"\#(String(repeating: "4", count: 64))"},{"name":"ubuntu-base-image","reference":"docker.io/library/ubuntu@sha256:\#(String(repeating: "a", count: 64))","sha256":"\#(String(repeating: "a", count: 64))"}]}"#),
+        ("provenance.json", #"{"inputs":[{"name":"\#(vminitInput)","sha256":"\#(String(repeating: "4", count: 64))"},{"name":"ubuntu-base-image","reference":"docker.io/library/ubuntu@sha256:\#(String(repeating: "a", count: 64))","sha256":"\#(String(repeating: "a", count: 64))"}]}"#),
     ] { try write(text, build.appendingPathComponent(path)) }
     let rootImage = build.appendingPathComponent("full/root-8192.ext4")
     FileManager.default.createFile(atPath: rootImage.path, contents: nil)
@@ -58,7 +76,7 @@ private func runtimeBuild(in root: URL) throws -> URL {
 
 private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "r01b-test", includeFull: Bool = true)
     throws -> (release: URL, trust: [String: Data]) {
-    let store = try ReleaseKeychain(path: keychain.path)
+    let store = try ReleaseKeyStore(path: keychain.path)
     let publicKey = try store.create(keyID: keyID)
     let transcripts = root.appendingPathComponent("transcripts")
     try write("lean transcript", transcripts.appendingPathComponent("lean.jsonl"))
@@ -79,7 +97,7 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
 @Test func aGivenLeanControlKeepsTheLeanDigestAcrossBundlings() throws {
     let root = try temporaryDirectory("lean-control"); defer { try? FileManager.default.removeItem(at: root) }
     let keychain = try TestKeychain(root)
-    let store = try ReleaseKeychain(path: keychain.path)
+    let store = try ReleaseKeyStore(path: keychain.path)
     let publicKey = try store.create(keyID: "r02t-test")
     let key = try store.signingKey(keyID: "r02t-test")
     let trust = ["r02t-test": publicKey.rawRepresentation]
@@ -120,7 +138,7 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
 @Test func releaseKeyIsCreatedOnceAndOnlyInTheKeychain() throws {
     let root = try temporaryDirectory("key"); defer { try? FileManager.default.removeItem(at: root) }
     let keychain = try TestKeychain(root)
-    let store = try ReleaseKeychain(path: keychain.path)
+    let store = try ReleaseKeyStore(path: keychain.path)
     #expect(throws: ReleaseKeyError.invalidKeyID) { try store.create(keyID: "Bad/Key") }
     #expect(throws: ReleaseKeyError.notFound) { try store.signingKey(keyID: "r01b-key") }
     let publicKey = try store.create(keyID: "r01b-key")
@@ -129,10 +147,12 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     }
     let privateKey = try store.signingKey(keyID: "r01b-key")
     #expect(privateKey.publicKey.rawRepresentation == publicKey.rawRepresentation)
+    #if canImport(Security)
     for name in try FileManager.default.contentsOfDirectory(atPath: root.path) {
         let data = try Data(contentsOf: root.appendingPathComponent(name))
         #expect(data.range(of: privateKey.rawRepresentation) == nil, "\(name) holds no plain key bytes")
     }
+    #endif
 }
 
 @Test func releaseVerifiesAndDerivesRuntimeDigestsFromContent() throws {
@@ -151,7 +171,7 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     #expect(catalog.imageDigest == verified.fullRoot!.digest)
 
     // The private key appears nowhere in the release, in any encoding.
-    let key = try ReleaseKeychain(path: keychain.path).signingKey(keyID: "r01b-test").rawRepresentation
+    let key = try ReleaseKeyStore(path: keychain.path).signingKey(keyID: "r01b-test").rawRepresentation
     let encodings = [key, Data(key.base64EncodedString().utf8),
                      Data(key.map { String(format: "%02x", $0) }.joined().utf8)]
     let walker = FileManager.default.enumerator(atPath: release.path)!
@@ -253,7 +273,7 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     // W15: what `koala-runtime sign` writes, the template index check accepts.
     let root = try temporaryDirectory("w15"); defer { try? FileManager.default.removeItem(at: root) }
     let keychain = try TestKeychain(root)
-    let store = try ReleaseKeychain(path: keychain.path)
+    let store = try ReleaseKeyStore(path: keychain.path)
     let trust = ["w15-test": try store.create(keyID: "w15-test").rawRepresentation]
     let index = root.appendingPathComponent("index.json"), signature = root.appendingPathComponent("index.json.sig")
     try write(#"{"schemaVersion":1,"serial":3,"templates":[]}"#, index)
@@ -270,3 +290,37 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
         try DetachedSignature.sign(input: index, output: signature, key: try store.signingKey(keyID: "w15-test"), keyID: "w15-test")
     }
 }
+
+#if !canImport(Darwin)
+/// L05A: publish on Linux, then pull by digest: the same files byte for
+/// byte, the full root sparse again; publishing again uploads nothing.
+@Test func aReleasePublishedOnLinuxPullsBackIdentical() async throws {
+    let root = try temporaryDirectory("publish"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let (release, trust) = try buildRelease(root, keychain: keychain)
+    let registry = try MemoryRegistry(); defer { registry.server.close() }
+    let published = try await ReleaseOCI.publish(release: release, trust: trust, client: registry.client(),
+                                                  tag: "0.1.0-test", scratch: root.appendingPathComponent("scratch"))
+    #expect(published.reference.hasPrefix("\(registry.server.host)/koala/runtime@sha256:"))
+    #expect(published.uploaded > 0 && published.uploaded == registry.uploads)
+    let again = try await ReleaseOCI.publish(release: release, trust: trust, client: registry.client(),
+                                             tag: "0.1.0-test", scratch: root.appendingPathComponent("scratch2"))
+    #expect(again.uploaded == 0 && again.reference == published.reference)
+
+    let output = root.appendingPathComponent("pulled")
+    let digest = String(published.reference.split(separator: "@").last!)
+    let pulled = try await ReleaseOCI.pull(digest: digest, client: registry.client(), trust: trust, output: output)
+    #expect(pulled.downloadedFiles == pulled.verified.index.files.count && pulled.keptFiles == 0)
+    for path in pulled.verified.index.files.map(\.path) + [ReleaseIndex.fileName, ReleaseIndex.signatureName] {
+        #expect(try Data(contentsOf: output.appendingPathComponent(path))
+            == Data(contentsOf: release.appendingPathComponent(path)), "\(path)")
+    }
+    let fullRoot = pulled.verified.index.files.first { $0.sizeBytes == 256 * 1_048_576 }!
+    var status = stat()
+    #expect(lstat(output.appendingPathComponent(fullRoot.path).path, &status) == 0
+        && Int64(status.st_blocks) * 512 < fullRoot.sizeBytes / 4, "the pulled full root is sparse")
+    // A second pull keeps every file.
+    let resumed = try await ReleaseOCI.pull(digest: digest, client: registry.client(), trust: trust, output: output)
+    #expect(resumed.downloadedFiles == 0 && resumed.keptFiles == pulled.verified.index.files.count)
+}
+#endif

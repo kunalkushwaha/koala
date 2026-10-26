@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 final class ManagerLock: @unchecked Sendable {
@@ -53,7 +53,7 @@ final class ManagerLock: @unchecked Sendable {
             guard let base = bytes.baseAddress else { return true }
             var offset = 0
             while offset < bytes.count {
-                let result = Darwin.write(descriptor, base.advanced(by: offset), bytes.count - offset)
+                let result = LibC.write(descriptor, base.advanced(by: offset), bytes.count - offset)
                 if result < 0 {
                     if errno == EINTR { continue }
                     return false

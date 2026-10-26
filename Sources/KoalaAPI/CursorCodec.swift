@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 
 public struct PageCursor: Codable, Equatable, Sendable {

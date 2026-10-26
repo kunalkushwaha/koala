@@ -1,8 +1,11 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import Testing
 @testable import KoalaClient
 
+// L01B1: KoalaServiceController (launchd, code signing) exists only on macOS;
+// the systemd controller is L06.
+#if canImport(Darwin)
 private final class Calls: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [[String]] = []
@@ -99,6 +102,7 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
         try controller(status: 113).kickstart()
     }
 }
+#endif
 
 @Test func newCommandsParseStrictly() throws {
     #expect(try CLIArguments.parse(["system", "stop", "--stop-vms"]).verb == "system-stop")
@@ -117,12 +121,12 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     let flags = try CLIArguments.parse(["create", "dev", "--image", "catalog:ubuntu", "--profile", "full"])
     #expect(NSDictionary(dictionary: try FlagSpec.make(flags)) == NSDictionary(dictionary: [
         "name": "dev", "mode": "environment", "profile": "full",
-        "image": ["kind": "catalog", "reference": "ubuntu", "platform": "linux/arm64"]]))
+        "image": ["kind": "catalog", "reference": "ubuntu", "platform": "\(HostPlatform.guest)"]]))
     let oci = try CLIArguments.parse(["create", "job1", "--image", "r.example/a:1", "--mode", "job",
                                       "--cpus", "2", "--memory", "1024"])
     #expect(NSDictionary(dictionary: try FlagSpec.make(oci)) == NSDictionary(dictionary: [
         "name": "job1", "mode": "job",
-        "image": ["kind": "oci", "reference": "r.example/a:1", "platform": "linux/arm64"],
+        "image": ["kind": "oci", "reference": "r.example/a:1", "platform": "\(HostPlatform.guest)"],
         "resources": ["vcpus": 2, "memoryMiB": 1024, "diskMiB": 1024]]))
     for bad in [["create", "x"], ["create", "x", "--image", "a", "--catalog", "b"],
                 ["create", "-f", "a.json", "--image", "a"], ["create", "x", "--image", "a", "--cpus", "two"],
@@ -196,18 +200,26 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
 }
 
 @Test func theInstallationReportCarriesThePlainReasonAndKind() throws {
+    #if canImport(Darwin)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("koala-c17-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let missing = directory.appendingPathComponent("dev.koala.manager.plist")
     let controller = KoalaServiceController(plist: missing, expectedIdentifier: "dev.koala.manager",
                                             launchctl: { _ in (0, "") })
+    let expected = "no \(missing.path)"
+    #else
+    // L06F2: the systemd controller reports a missing unit the same way.
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent("koala-c17-\(UUID().uuidString)/koala-manager.service")
+    let controller = KoalaServiceController(unit: missing, systemctl: { _ in (0, "") })
+    let expected = "no \(missing.path)"
+    #endif
     let report = ServiceInstallationReport.make { try controller.verify() }
     #expect(report.count == 3 && report["verified"] as? Bool == false)
     #expect(report["kind"] as? String == "notInstalled")
-    #expect(report["reason"] as? String == "no \(missing.path)")
+    #expect(report["reason"] as? String == expected)
     #expect(InspectRenderer.systemInfo(["installation": report, "manager": NSNull()]) == [
-        "koala", "  install    unverified (no \(missing.path))", "  manager    not reachable",
+        "koala", "  install    unverified (\(expected))", "  manager    not reachable",
     ])
 
     let untrusted = ServiceInstallationReport.make { throw ServiceControlError.untrusted("the job plist is unreadable") }

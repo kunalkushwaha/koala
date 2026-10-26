@@ -1,18 +1,30 @@
 #!/usr/bin/env python3
 """R02B: the pieces of a release archive that package-release.sh assembles.
 
-  install-json PREFIX VERSION REFERENCE TRUST   write PREFIX/share/koala/install.json
-  notice ROOT CHECKOUTS GOMODCACHE OUT          third-party licences of the shipped binaries
+  install-json PREFIX VERSION REFERENCE TRUST...  write PREFIX/share/koala/install.json
+                                                trusting every TRUST file's keys (L05D)
+  notice ROOT CHECKOUTS GOMODCACHE OUT [TITLE=FILE...]
+                                                third-party licences of the shipped binaries,
+                                                then each FILE (L09C: Linux's statically
+                                                linked runtime; an empty TITLE appends FILE
+                                                as it is)
   archive STAGE TOPLEVEL OUT                    a deterministic .tar.gz of STAGE/TOPLEVEL
   render TEMPLATE OUT KEY=VALUE...              replace @KEY@ placeholders
-  self-contained PREFIX                         refuse a Mach-O that names a .bundle (R02K)
+  self-contained PREFIX [LIBRARIES]             refuse a Mach-O that names a .bundle (R02K);
+                                                with LIBRARIES (L09C), an ELF file needing a
+                                                library not listed, or with a search path
+  check-version VERSION REFERENCE               (L09C) refuse a bad version or reference
+  check-pin PINS NAME FILE                      (L09C) refuse FILE unless its sha256 is NAME's pin
+  key-lines TRUST...                            (L09C) one Markdown line per release key
 """
+import base64
 import gzip
 import hashlib
 import io
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tarfile
@@ -31,14 +43,32 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def install_json(prefix, version, reference, trust):
+def check_version(version, reference):
     if not VERSION.match(version):
         raise SystemExit(f"version {version!r}: 1-64 of A-Z a-z 0-9 . _ -, starting alphanumeric")
     if not re.match(r"^[^/@]+/[^@]+@sha256:[0-9a-f]{64}$", reference):
         raise SystemExit(f"runtime reference {reference!r} must be REGISTRY/REPOSITORY@sha256:DIGEST")
-    keys = json.load(open(trust))
-    if not keys or not all(isinstance(v, str) for v in keys.values()):
-        raise SystemExit("trust file: {keyId: base64 public key}")
+
+
+def trusted_keys(trust_files):
+    """The union of the trust files' keys; one key ID naming two keys is refused."""
+    keys = {}
+    for trust in trust_files:
+        loaded = json.load(open(trust))
+        if not isinstance(loaded, dict) or not loaded or not all(isinstance(v, str) for v in loaded.values()):
+            raise SystemExit(f"trust file {trust}: {{keyId: base64 public key}}")
+        for key_id, key in loaded.items():
+            if keys.get(key_id, key) != key:
+                raise SystemExit(f"trust files disagree about key {key_id}")
+            keys[key_id] = key
+    return keys
+
+
+def install_json(prefix, version, reference, *trust_files):
+    check_version(version, reference)
+    if not trust_files:
+        raise SystemExit("install-json needs at least one trust file")
+    keys = trusted_keys(trust_files)
     root = Path(prefix)
     files = {}
     for path in sorted(root.rglob("*")):
@@ -66,7 +96,7 @@ def go_escape(path):
     return re.sub(r"[A-Z]", lambda m: "!" + m.group(0).lower(), path)
 
 
-def notice(root, checkouts, gomodcache, out):
+def notice(root, checkouts, gomodcache, out, *extras):
     root, checkouts, gomodcache = Path(root).resolve(), Path(checkouts).resolve(), Path(gomodcache).resolve()
     entries = []
     for pin in json.load(open(root / "Package.resolved"))["pins"]:
@@ -100,13 +130,25 @@ def notice(root, checkouts, gomodcache, out):
         handle.write("Koala\nCopyright the Koala authors. Licensed under the Apache License, Version 2.0 (LICENSE).\n\n")
         handle.write("The Koala binaries include the following third-party software. Swift packages are\n"
                      "every package resolved for the build (a superset of what is linked); Go modules and\n"
-                     "the Go standard library are those linked into koala-net. The Swift runtime and\n"
-                     "Foundation are part of macOS and are not shipped.\n")
+                     "the Go standard library are those linked into koala-net. ")
+        if extras:
+            handle.write("The Swift runtime,\nFoundation and Dispatch are linked into the Swift binaries; "
+                         "their licences, and the\nother programs shipped, follow the Go entries.\n")
+        else:
+            handle.write("The Swift runtime and\nFoundation are part of macOS and are not shipped.\n")
         for name, version, location, licence in entries:
             handle.write(f"\n{'=' * 78}\n{name} {version}\n{location}\n{'=' * 78}\n\n")
             handle.write(licence.read_text(errors="replace").rstrip() + "\n")
+        for extra in extras:
+            title, _, path = extra.partition("=")
+            text = Path(path).read_text(errors="replace").rstrip() + "\n"
+            if title:
+                handle.write(f"\n{'=' * 78}\n{title}\n{'=' * 78}\n\n")
+            else:
+                handle.write("\n")
+            handle.write(text)
     os.chmod(out, 0o644)
-    print(f"{len(entries)} third-party components")
+    print(f"{len(entries)} third-party components, {len(extras)} further notices")
 
 
 def archive(stage, toplevel, out):
@@ -140,10 +182,67 @@ MACH_O = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 BUNDLE_NAME = re.compile(rb"[\x20-\x7e]*\.bundle(?![\x20-\x7e])")
 
 
-def self_contained(prefix):
+ELF = b"\x7fELF"
+NAME_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+
+
+def resource_bundles(data):
+    """SwiftPM's Linux resource bundle names, `PACKAGE_TARGET.resources`:
+    each `.resources` ending a name, read back to the name's start (a
+    linear scan; a regular expression backtracks for minutes over a large
+    binary's long symbol names)."""
+    found, position = set(), data.find(b".resources")
+    while position != -1:
+        end = position + len(b".resources")
+        if end == len(data) or data[end] not in NAME_BYTES:
+            start = position
+            while start > 0 and data[start - 1] in NAME_BYTES:
+                start -= 1
+            if b"_" in data[start:position]:
+                found.add(data[start:end])
+        position = data.find(b".resources", end)
+    return found
+
+
+def elf_dynamic(data):
+    """(needed, search paths) from a 64-bit little-endian ELF file's dynamic
+    section: DT_NEEDED, and DT_RPATH and DT_RUNPATH. A static file has none.
+    Read through the section headers; a file whose program headers have a
+    dynamic segment (what the loader reads) but whose sections do not show
+    it is refused, never passed as static."""
+    if data[4] != 2 or data[5] != 1:
+        raise SystemExit("not a 64-bit little-endian ELF file")
+    phoff, shoff = struct.unpack_from("<QQ", data, 0x20)
+    phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", data, 0x36)
+    loaded_dynamic = any(struct.unpack_from("<I", data, phoff + i * phentsize)[0] == 2 for i in range(phnum))  # PT_DYNAMIC
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    needed, paths = [], []
+    for _, kind, _, _, offset, size, link, _, _, entsize in sections:
+        if kind != 6:  # SHT_DYNAMIC
+            continue
+        strings = sections[link]
+        def string(index):
+            start = strings[4] + index
+            return data[start:data.index(b"\0", start)].decode()
+        for position in range(offset, offset + size, entsize or 16):
+            tag, value = struct.unpack_from("<qQ", data, position)
+            if tag == 0:
+                break
+            if tag == 1:
+                needed.append(string(value))
+            elif tag in (15, 29):
+                paths.append(string(value))
+    if loaded_dynamic and not any(section[1] == 6 for section in sections):
+        raise SystemExit("an ELF file with a dynamic segment but no dynamic section cannot be checked")
+    return needed, paths
+
+
+def self_contained(prefix, libraries=None):
     """R02K: a SwiftPM resource accessor names its bundle, and on another Mac
     neither the bundle nor the build path it falls back to exists (a
     fatalError). Shipped binaries must name no bundle at all."""
+    if libraries is not None:
+        return self_contained_elf(prefix, json.load(open(libraries)))
     found, scanned = [], 0
     for path in sorted(Path(prefix).rglob("*")):
         if path.is_symlink() or not path.is_file():
@@ -158,6 +257,50 @@ def self_contained(prefix):
     if found:
         raise SystemExit("binaries that load a resource bundle cannot run on another Mac:\n  " + "\n  ".join(found))
     print(f"{scanned} Mach-O files name no resource bundle")
+
+
+def self_contained_elf(prefix, allowed):
+    """L09C: the Linux R02K. Every ELF file needs only the system libraries
+    LIBRARIES lists ({soname: Ubuntu package}), has no search path but
+    SwiftPM's `$ORIGIN` (the binary's own directory, the private install
+    directory once installed; any other could be a build directory), and
+    names no SwiftPM resource bundle (`PACKAGE_TARGET.resources`, beside the
+    build's executable only)."""
+    found, scanned, packages = [], 0, set()
+    for path in sorted(Path(prefix).rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with open(path, "rb") as handle:
+            if handle.read(4) != ELF:
+                continue
+            handle.seek(0)
+            data = handle.read()
+        scanned += 1
+        relative = path.relative_to(prefix)
+        needed, paths = elf_dynamic(data)
+        for library in needed:
+            if library in allowed:
+                packages.add(allowed[library])
+            else:
+                found.append(f"{relative}: needs {library}, which the release does not list")
+        found += [f"{relative}: library search path {p}" for p in paths if p != "$ORIGIN"]
+        found += [f"{relative}: names {m.decode()}" for m in sorted(resource_bundles(data))]
+    if found:
+        raise SystemExit("binaries that cannot run on another Linux machine as built:\n  " + "\n  ".join(found))
+    print(f"{scanned} ELF files need only listed system libraries ({', '.join(sorted(packages)) or 'none'})")
+
+
+def check_pin(pins, name, path):
+    pin = json.load(open(pins))[name]
+    observed = sha256(path)
+    if observed != pin["sha256"]:
+        raise SystemExit(f"{name}: {path} has sha256 {observed}; {pins} pins {pin['sha256']} ({pin['version']})")
+    print(f"{name} {pin['version']}: sha256 {observed}, as pinned")
+
+
+def key_lines(*trust_files):
+    for key_id, key in sorted(trusted_keys(trust_files).items()):
+        print(f"  - `{key_id}`, public key sha256 `{hashlib.sha256(base64.b64decode(key)).hexdigest()}`")
 
 
 def render(template, out, pairs):
@@ -178,6 +321,9 @@ def main():
     elif command == "archive": archive(*arguments)
     elif command == "render": render(arguments[0], arguments[1], arguments[2:])
     elif command == "self-contained": self_contained(*arguments)
+    elif command == "check-version": check_version(*arguments)
+    elif command == "check-pin": check_pin(*arguments)
+    elif command == "key-lines": key_lines(*arguments)
     else: raise SystemExit(__doc__)
 
 

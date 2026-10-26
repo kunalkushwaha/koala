@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaClient
 import KoalaInstall
@@ -45,10 +45,10 @@ struct CLIManagerControl: ManagerControl {
         var command = runner.command
         command.stopVMs = stopVMs; command.json = false; command.timeoutSeconds = 300
         // The drain's progress goes to stderr: `--json` keeps stdout to its one document.
-        fflush(stdout)
+        flushStandardOutput()
         let saved = dup(STDOUT_FILENO)
         dup2(STDERR_FILENO, STDOUT_FILENO)
-        defer { fflush(stdout); dup2(saved, STDOUT_FILENO); close(saved) }
+        defer { flushStandardOutput(); dup2(saved, STDOUT_FILENO); close(saved) }
         do {
             let code = try await Runner(command: command, client: runner.client).systemStop()
             return code == 0 ? .stopped : .failed("system stop exited \(code)")
@@ -56,8 +56,12 @@ struct CLIManagerControl: ManagerControl {
     }
 
     /// `launchctl print` shows `state = not running` and a non-zero
-    /// `last exit code` for a manager that ran and exited.
+    /// `last exit code` for a manager that ran and exited. (L06F2: on Linux,
+    /// systemd reports the unit `failed`.)
     static func exited() -> Bool {
+        #if os(Linux)
+        return KoalaServiceController().exitedWithFailure()
+        #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["print", "gui/\(getuid())/\(InstallLayout.label)"]
@@ -72,6 +76,7 @@ struct CLIManagerControl: ManagerControl {
             if parts.count == 2, parts[0] == "last exit code", let code = Int(parts[1]), code != 0 { return true }
         }
         return false
+        #endif
     }
 }
 
@@ -119,7 +124,12 @@ extension Runner {
                     emit("kept (VMs, volumes, images and runtimes; `system uninstall --purge --yes` deletes them):")
                     for path in report.retained { emit("  \(TerminalText.escape(path))") }
                 }
+                #if os(Linux)
+                // L09E: Linux keeps them in the login keyring (Secret Service), or in files the purge removed.
+                if let count = report.keychainItemsDeleted { emit("deleted \(count) keyring item\(count == 1 ? "" : "s")") }
+                #else
                 if let count = report.keychainItemsDeleted { emit("deleted \(count) keychain items") }
+                #endif
                 if let note = report.note { emit(TerminalText.escape(note)) }
             }
             return 0
@@ -128,5 +138,16 @@ extension Runner {
         } catch {
             say("koala: uninstall failed: \(TerminalText.escape("\(error)"))"); return 1
         }
+    }
+}
+
+extension Runner {
+    /// L06F1: `koala system check`: the host's readiness. Exits 0 when ready.
+    func systemCheck() -> Int32 {
+        let checks = HostReadiness.checks()
+        let ready = HostReadiness.ready(checks)
+        let report: [String: Any] = ["ready": ready, "checks": checks.map(\.json)]
+        if command.json { emit(jsonText(report)) } else { InspectRenderer.readiness(report).forEach(emit) }
+        return ready ? 0 : 1
     }
 }

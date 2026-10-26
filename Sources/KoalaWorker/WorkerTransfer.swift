@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 
@@ -350,7 +350,7 @@ public final class SocketTransferLink: TransferLink, @unchecked Sendable {
             defer { closed = true }
             return !closed
         }
-        if first { _ = shutdown(descriptor, SHUT_RDWR) }
+        if first { _ = shutdown(descriptor, Int32(SHUT_RDWR)) }
     }
 
     private static func blocking<T: Sendable>(

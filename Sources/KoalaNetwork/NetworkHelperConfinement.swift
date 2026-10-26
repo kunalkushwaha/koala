@@ -1,7 +1,9 @@
-import Darwin
 import Foundation
+import KoalaSystem
+#if canImport(Darwin)
 import KoalaSandboxSupport
 import Security
+#endif
 
 /// C06A: what the network provider requires of a running `koala-net` before
 /// its session becomes active: the App Sandbox, and no authority beyond
@@ -18,10 +20,22 @@ public enum NetworkHelperConfinement {
     /// reports it sandboxed. The sandbox is set up before `main`, so this is
     /// meaningful only after the helper has spoken (its `ready` event).
     @Sendable public static func verify(pid: pid_t) throws {
+        #if canImport(Darwin)
         let signing = try signing(pid: pid)
         try check(identifier: signing.identifier, entitlements: signing.entitlements,
                   sandboxed: koala_sandbox_is_sandboxed(pid) == 1)
+        #else
+        // L04B3: started confined (NetworkHelperProfile), and koala-net checked
+        // that itself before reading guest frames; here the manager checks it
+        // too: no_new_privs and a seccomp filter beyond the manager's own.
+        guard isConfinedChild(pid: pid) else {
+            throw refused("the process has no Koala confinement (no_new_privs and its seccomp filter)")
+        }
+        #endif
     }
+
+    /// L01B4: why every helper is refused on a host without a confinement check.
+    public static let unavailableReason = "confinement checks are not available on this host yet"
 
     /// The decision, apart from reading the process.
     static func check(identifier observed: String?, entitlements: [String: Any], sandboxed: Bool) throws {
@@ -32,6 +46,7 @@ public enum NetworkHelperConfinement {
         guard sandboxed else { throw refused("the process is not sandboxed") }
     }
 
+    #if canImport(Darwin)
     static func signing(pid: pid_t) throws -> (identifier: String?, entitlements: [String: Any]) {
         var code: SecCode?
         let attributes = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
@@ -52,6 +67,7 @@ public enum NetworkHelperConfinement {
         return (values[kSecCodeInfoIdentifier as String] as? String,
                 values[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:])
     }
+    #endif
 
     private static func refused(_ reason: String) -> NetworkProviderError {
         .helperFailed("helper is not confined: \(reason)")

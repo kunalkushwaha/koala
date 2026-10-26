@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import KoalaClient
@@ -29,7 +29,19 @@ func log(_ message: String) {
 
 struct Manager {
     let configuration: DaemonConfiguration
+    /// `--config`'s path (L08F1: its directory is private, for shares).
+    let configFile: String
     let executable: URL
+
+    /// The host's resource sampler: Mach and statfs on macOS; /proc, cgroup
+    /// v2, PSI and statfs on Linux (L06B).
+    static func hostSampler() -> any HostResourceSampling {
+        #if canImport(Darwin)
+        DarwinResourceSampler()
+        #else
+        LinuxResourceSampler()
+        #endif
+    }
 
     func run() async throws -> Never {
         let c = configuration
@@ -44,11 +56,18 @@ struct Manager {
         let storage = try DiskStorageService(root: url(c.storageRoot), state: state)
 
         // Images.
+        #if canImport(Darwin)
         let credentials = CredentialUploadService(store: KeychainCredentialStore())
+        #else
+        // L06D1: the configured store; without one, logins refuse (L01C5).
+        let credentials = CredentialUploadService(store: c.secrets.map {
+            ItemRegistryCredentialStore(items: $0.items(namespace: ItemRegistryCredentialStore.namespace)) as any RegistryCredentialStore
+        } ?? UnavailableRegistryCredentialStore())
+        #endif
         let content = try ContentStore(root: url(c.artifactRoot), state: state)
         let preparation = try ImagePreparationService(
             imageRoot: url(c.artifactRoot), state: state, content: content,
-            extractorExecutable: URL(fileURLWithPath: c.imageExtractor))
+            extractorExecutable: URL(fileURLWithPath: c.imageExtractor), extractorIdentifier: c.imageExtractorIdentifier)
         let images = ImagePullService(
             http: RegistryHTTPClient(pinnedLeafSHA256: c.registryLeafSHA256), content: content, credentials: credentials,
             preparer: preparation)
@@ -86,11 +105,18 @@ struct Manager {
         // Resources, lifecycle, executions.
         let responder = LifecyclePressureResponder()
         let admission = try ResourceAdmissionController(
-            store: state, root: url(c.storageRoot), sampler: DarwinResourceSampler(),
+            store: state, root: url(c.storageRoot), sampler: Self.hostSampler(),
             responder: responder, budget: .production)
         let metadata = ContentStoreImageProcessMetadataProvider(content: content, preparer: preparation)
         let cleanup = JobCleanupCoordinator(store: state, storage: storage)
+        #if canImport(Darwin)
         let named = NamedSecretService(store: KeychainNamedSecretStore())
+        #else
+        // L06D1: the configured store; without one, secrets refuse (L01C5).
+        let named = NamedSecretService(store: c.secrets.map {
+            ItemNamedSecretStore(items: $0.items(namespace: ItemNamedSecretStore.namespace)) as any NamedSecretStoring
+        } ?? UnavailableNamedSecretStore())
+        #endif
         // S01B2A: dedicated per-run network sessions, owned by the manager.
         let networkDiagnostics = url(c.stateRoot).appendingPathComponent("network-diagnostics")
         // S01C1: sessions activate against the monitored host routes. A
@@ -98,6 +124,7 @@ struct Manager {
         // until a complete snapshot exists.
         var initialRouteFailure: String?
         let initialRoutes: HostRouteClassification
+        // L06E: the same on Linux (rtnetlink), where L01C5 held routes uncertain.
         do { initialRoutes = try HostRouteScanner.classify() } catch {
             initialRoutes = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [])
             initialRouteFailure = "initial route scan failed: \(error)"
@@ -110,8 +137,10 @@ struct Manager {
                 BrokerHostConfiguration(
                     helper: $0, policies: brokerRoot.appendingPathComponent("policies").path,
                     audit: brokerRoot.appendingPathComponent("audit.jsonl").path,
-                    diagnostics: brokerRoot.appendingPathComponent("broker.stderr.log").path)
-            })
+                    diagnostics: brokerRoot.appendingPathComponent("broker.stderr.log").path,
+                    credentialRoot: c.brokerCredentials?.root, credentialKey: c.brokerCredentials?.key,
+                    helperIdentifier: c.brokerHelperIdentifier)
+            }, helperIdentifier: c.networkHelperIdentifier)
         if c.brokerHelper != nil {
             try FileManager.default.createDirectory(
                 at: brokerRoot.appendingPathComponent("policies"), withIntermediateDirectories: true,
@@ -127,7 +156,7 @@ struct Manager {
             await network.routeEvent(event)
         }
         if c.networkHelper != nil {
-            try await routeMonitor.start()
+            try await routeMonitor.start(log: { log($0) })
             log("host routes revision 1: \(initialRoutes.prohibitedPrefixes.joined(separator: ",")); host \(initialRoutes.hostPrefixes.joined(separator: ",")); vpn [\(initialRoutes.vpnInterfaces.joined(separator: ","))]")
             if let initialRouteFailure { await network.routeEvent(.uncertain(initialRouteFailure)); await routeMonitor.rescanNow() }
         }
@@ -153,8 +182,7 @@ struct Manager {
         // Jobs and VMs share the artifact steps; resolvers per mode family.
         var status = stat()
         guard lstat(c.storageRoot, &status) == 0 else { throw DaemonError.configuration("storage root") }
-        let koalaRoots = [c.stateRoot, c.storageRoot, c.runtimeRoot, c.artifactRoot,
-                          c.scratchRoot].map(url)
+        let koalaRoots = c.privateRoots(configFile: configFile).map(url)
         func resolver(_ modes: Set<VMConfigurationMode>) throws -> CompositeArtifactResolver {
             CompositeArtifactResolver(
                 oci: c.defaultRuntimeDigests.isEmpty ? nil : try OCIProductionJobArtifactResolver(
@@ -215,7 +243,7 @@ struct Manager {
         try await vmLifecycle.recover()
         try await coordinator.start()
 
-        let routes = BrokerRoutes.make(broker: network.broker)
+        let routes: [APIRoute] = BrokerRoutes.make(broker: network.broker)
             + VMRoutes.make(service: definitions, lifecycle: vmLifecycle)
             + JobRoutes.routes(service: jobs)
             + ExecutionRoutes.make(service: executions)
@@ -291,9 +319,14 @@ struct Manager {
             }
         }
         // Memory pressure and periodic resource inspection.
+        #if canImport(Darwin)
         let monitor = DarwinMemoryPressureMonitor { signal in
             Task { await admission.noteMemoryPressure(signal) }
         }
+        #else
+        // L06B: the Linux sampler reads PSI on every sample (below, every 5 s).
+        let monitor: Void = ()
+        #endif
         let device = UInt64(status.st_dev)
         Task.detached {
             while true {
@@ -318,16 +351,13 @@ struct Manager {
 }
 
 nonisolated func installTermination(_ handler: @escaping @Sendable () -> Void) -> DispatchSourceSignal {
-    signal(SIGTERM, SIG_IGN)
-    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-    source.setEventHandler(handler: handler)
-    source.activate()
-    return source
+    installSignalSource(SIGTERM, handler: handler)
 }
 
 @main
 struct KoalaManagerDaemon {
     static func main() async {
+        ignoreSigPipe()  // L01C4: Linux has no SO_NOSIGPIPE
         let arguments = Array(CommandLine.arguments.dropFirst())
         do {
             if arguments.count == 3, arguments[0] == "worker", arguments[1] == "--run-dir" {
@@ -339,8 +369,23 @@ struct KoalaManagerDaemon {
                   let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
                 throw DaemonError.usage
             }
+            #if os(Linux)
+            // L09D: no core of the manager, which resolves secrets; every
+            // process it starts inherits RLIMIT_CORE 0 and coredump_filter 0
+            // (the worker's memory and the guest's RAM are never in a core).
+            try CoreDumps.off(.none)
+            // L09F: whether helpers can get their own namespaces and a private /proc here.
+            // L10B: through the package's koala-confine, or made here directly.
+            switch Namespaces.route {
+            case .gateway(let path): log("namespaces: available (helpers start through \(path))")
+            case .inProcess: log("namespaces: available")
+            case .unavailable(let reason):
+                log("namespaces: unavailable (\(reason)); helpers run without a private /proc"
+                    + " (the koala package's AppArmor profile allows them)")
+            }
+            #endif
             try await Manager(configuration: try DaemonConfiguration.load(arguments[1]),
-                              executable: executable).run()
+                              configFile: arguments[1], executable: executable).run()
         } catch {
             log("\(error)")
             exit(error is DaemonError ? 2 : 1)

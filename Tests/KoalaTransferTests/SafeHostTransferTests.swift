@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaCore
 import Testing
@@ -100,8 +100,12 @@ private func copy(_ area: Area, from source: String, to destination: String,
     let (sent, acked) = try await copy(area, from: source, to: area.path("copy"))
     #expect(sent != nil && sent == acked)
     #expect(describe(area.path("copy")) == describe(source))
-    // The destination resolved through /tmp to its canonical parent.
-    #expect(try SafeHostTransfer.canonicalDestination(area.path("copy")).hasPrefix("/private/tmp/"))
+    // The destination resolved through /tmp to its canonical parent (L01C2: the
+    // area's real path; macOS's /tmp is /private/tmp, Linux's is /tmp).
+    let resolved = try #require(realpath(area.root.path, nil))
+    let canonicalRoot = String(cString: resolved)
+    free(resolved)
+    #expect(try SafeHostTransfer.canonicalDestination(area.path("copy")).hasPrefix(canonicalRoot + "/"))
 }
 
 @Test func replacementPoliciesAndSymlinkedDestinations() async throws {
@@ -384,4 +388,58 @@ private func stagingTrees(_ area: Area) -> [String] {
     }
     #expect(area.transfer.sweepCommitted() == 1)
     #expect(stateFiles(area) == ["\(fresh).committed", "\(old).prepared", "notes.committed"].sorted())
+}
+
+/// L10F: frames as a guest's sender would send them, straight to the receiving helper.
+private func receive(_ area: Area, _ entries: [TransferEntry], contents: [String: Data] = [:],
+                     into destination: String) async throws {
+    let sink = try area.transfer.receive(into: destination, replacement: .failIfExists, limits: limits,
+                                         transferID: UUID().uuidString.lowercased())
+    var offset: Int64 = 0
+    for entry in entries {
+        _ = try await sink.accept(.entry(entry))
+        if let data = contents[entry.path], !data.isEmpty {
+            _ = try await sink.accept(.content(transferOffset: offset, entryOffset: 0, bytes: data))
+            offset += Int64(data.count)
+        }
+    }
+    _ = try await sink.accept(.manifest(digest: TransferManifest.digest(entries), entries: Int64(entries.count),
+                                        bytes: offset))
+}
+
+// L10F: each link's target stays inside the tree on its own, but together
+// `up -> ../../..` and `k -> up/../keep` name a file beside the destination.
+// The helper refuses a target that passes through another link of the
+// transfer, and publishes nothing.
+@Test func aLinkThroughAnotherLinkIsRefused() async throws {
+    let area = try Area(); defer { area.remove() }
+    let tree = [
+        TransferEntry(path: "a", type: .directory, mode: 0o755),
+        TransferEntry(path: "a/b", type: .directory, mode: 0o755),
+        TransferEntry(path: "a/b/c", type: .directory, mode: 0o755),
+        TransferEntry(path: "a/b/c/up", type: .symlink, mode: 0o777, target: "../../.."),
+    ]
+    let crossing = tree + [TransferEntry(path: "a/b/c/k", type: .symlink, mode: 0o777, target: "up/../outside/keep")]
+    await #expect(throws: (any Error).self) {
+        try await receive(area, crossing, into: area.path("copy"))
+    }
+    #expect(describe(area.path("copy")) == nil, "nothing is published")
+    // A link to another link (ending there) is still accepted, as is each one alone.
+    let ending = tree + [TransferEntry(path: "a/b/c/k", type: .symlink, mode: 0o777, target: "up")]
+    try await receive(area, ending, into: area.path("copy2"))
+    #expect(describe(area.path("copy2"))?["a/b/c/k"] == "link:up")
+}
+
+// L10F: what a sender asks for, group and other write are never granted.
+@Test func receivedModesAreNeverGroupOrOtherWritable() async throws {
+    let area = try Area(); defer { area.remove() }
+    let data = Data("shared".utf8)
+    let digest = "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    try await receive(area, [
+        TransferEntry(path: "d", type: .directory, mode: 0o777),
+        TransferEntry(path: "d/f", type: .regular, mode: 0o666, size: Int64(data.count), sha256: digest),
+    ], contents: ["d/f": data], into: area.path("copy"))
+    let tree = describe(area.path("copy"))
+    #expect(tree?["d"] == "dir:755")
+    #expect(tree?["d/f"]?.hasPrefix("file:644:") == true, "\(String(describing: tree))")
 }

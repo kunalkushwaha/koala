@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 // W07B3A: pure helpers of the `koala` CLI, kept testable.
 
@@ -96,9 +97,9 @@ public enum FlagSpec {
         let catalog = command.catalog
             ?? command.image.flatMap { $0.hasPrefix("catalog:") ? String($0.dropFirst(8)) : nil }
         if let catalog {
-            spec["image"] = ["kind": "catalog", "reference": catalog, "platform": "linux/arm64"]
+            spec["image"] = ["kind": "catalog", "reference": catalog, "platform": HostPlatform.guest]
         } else if let image = command.image {
-            spec["image"] = ["kind": "oci", "reference": image, "platform": "linux/arm64"]
+            spec["image"] = ["kind": "oci", "reference": image, "platform": HostPlatform.guest]
         }
         if let profile = command.profile { spec["profile"] = profile }
         if command.cpus != nil || command.memoryMiB != nil || command.diskMiB != nil {
@@ -541,7 +542,7 @@ public enum CLIUsageError: Error, Equatable {
 public enum CLIArguments {
     public static let verbs: Set<String> = [
         "create", "list", "inspect", "start", "stop", "rm", "edit",
-        "system-info", "system-start", "system-stop", "system-install", "system-uninstall", "config-validate",
+        "system-info", "system-check", "system-start", "system-stop", "system-install", "system-uninstall", "config-validate",
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
         "run", "exec", "attach", "execution-inspect", "execution-cancel",
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
@@ -735,7 +736,7 @@ public enum CLIArguments {
             try require(count == 1, "edit VM")
         case "config-validate":
             try require(count == 0 && command.file != nil, "config validate -f FILE")
-        case "list", "system-info", "system-start", "system-stop", "system-install", "system-uninstall",
+        case "list", "system-info", "system-check", "system-start", "system-stop", "system-install", "system-uninstall",
              "image-list", "image-prune":
             try require(count == 0, "\(verb.replacingOccurrences(of: "-", with: " ")) takes no argument")
         case "image-pull":

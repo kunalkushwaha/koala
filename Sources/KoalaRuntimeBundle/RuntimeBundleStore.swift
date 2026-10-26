@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 
 public struct RuntimeBundleStore: Sendable {
@@ -236,7 +236,7 @@ public struct RuntimeBundleStore: Sendable {
         var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
         while true {
             let count = buffer.withUnsafeMutableBytes {
-                Darwin.read(opened.descriptor, $0.baseAddress, $0.count)
+                LibC.read(opened.descriptor, $0.baseAddress, $0.count)
             }
             if count == 0 { break }
             guard count > 0 else {
@@ -272,7 +272,7 @@ public struct RuntimeBundleStore: Sendable {
         var buffer = [UInt8](repeating: 0, count: 1_048_576)
         while true {
             let count = buffer.withUnsafeMutableBytes {
-                Darwin.read(opened.descriptor, $0.baseAddress, $0.count)
+                LibC.read(opened.descriptor, $0.baseAddress, $0.count)
             }
             if count == 0 { break }
             guard count > 0 else {
@@ -296,7 +296,8 @@ public struct RuntimeBundleStore: Sendable {
         RuntimeFileIdentity(
             device: UInt64(status.st_dev),
             inode: UInt64(status.st_ino),
-            sizeBytes: status.st_size)
+            sizeBytes: Int64(status.st_size),
+            changeNanoseconds: replacementStamp(status))
     }
 
     private static func sha256Hex(_ data: Data) -> String {

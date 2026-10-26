@@ -1,7 +1,18 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import Testing
+
+/// L06G1: the contract fixtures are written for the Mac (linux/arm64, VZ's
+/// device profile 1, seatbelt). This host reads them with its own guest
+/// platform, device profile and worker mechanism (L05B); unchanged on a Mac.
+private func hostData(contentsOf url: URL) throws -> Data {
+    let data = try Data(contentsOf: url)
+    return Data(String(decoding: data, as: UTF8.self)
+        .replacingOccurrences(of: "linux/arm64", with: HostPlatform.guest)
+        .replacingOccurrences(of: "\"deviceProfileMajor\": 1", with: "\"deviceProfileMajor\": \(HostPlatform.deviceProfileMajor)")
+        .replacingOccurrences(of: "seatbelt-per-run", with: HostPlatform.workerMechanism).utf8)
+}
 @testable import KoalaRuntimeBundle
 
 private let repositoryRoot = URL(fileURLWithPath: #filePath)
@@ -96,7 +107,7 @@ private final class BundleFixture {
             artifacts: descriptors,
             operations: operations,
             sandboxCompatibility: RuntimeSandboxCompatibility(
-                workerMechanism: "seatbelt-per-run",
+                workerMechanism: HostPlatform.workerMechanism,
                 requiresProfileDigest: true),
             filesystemBuilder: filesystemBuilder,
             reservedHostServices: services)
@@ -186,7 +197,7 @@ private func runtimeError(_ body: () throws -> Void) -> RuntimeBundleError? {
 
 private func contractInstance(_ relative: String) throws -> Data {
     let wrapper = try #require(JSONSerialization.jsonObject(
-        with: Data(contentsOf: repositoryRoot.appendingPathComponent(relative)))
+        with: hostData(contentsOf: repositoryRoot.appendingPathComponent(relative)))
         as? [String: Any])
     return try JSONSerialization.data(
         withJSONObject: try #require(wrapper["instance"]),
@@ -324,9 +335,15 @@ private func contractInstance(_ relative: String) throws -> Data {
     let mutations: [(inout [String: Any]) throws -> Void] = [
         { $0["extra"] = true },
         { $0["schemaVersion"] = 2 },
-        { $0["platform"] = "linux/amd64" },
+        // L05B: values no host knows (another host's are incompatible; see below).
+        { $0["platform"] = "linux/riscv64" },
         { $0["profileFamily"] = "other" },
-        { $0["deviceProfileMajor"] = 2 },
+        { $0["deviceProfileMajor"] = 3 },
+        {
+            var sandbox = try #require($0["sandboxCompatibility"] as? [String: Any])
+            sandbox["workerMechanism"] = "unconfined"
+            $0["sandboxCompatibility"] = sandbox
+        },
         {
             var guest = try #require($0["koalaGuestProtocol"] as? [String: Any])
             guest["minimum"] = ["major": 2, "minor": 0]
@@ -372,6 +389,44 @@ private func contractInstance(_ relative: String) throws -> Data {
             _ = try fixture.store().verify(digest: digest)
         } == .corrupt)
     }
+}
+
+/// L05B: a sound manifest made for another host is incompatible, with the
+/// axis that differs (checked in order: platform, device profile, worker
+/// mechanism), so a host can say why it refuses another's bundle. On
+/// x86_64 Linux a Mac bundle differs in all three; on arm64 Linux from the
+/// device profile on.
+@Test func anotherHostsManifestIsIncompatibleNotCorrupt() throws {
+    let otherPlatform = HostPlatform.guest == "linux/amd64" ? "linux/arm64" : "linux/amd64"
+    let otherProfile: Int64 = HostPlatform.deviceProfileMajor == 1 ? 2 : 1
+    let otherMechanism = HostPlatform.workerMechanism == "seatbelt-per-run" ? "landlock-seccomp-per-run" : "seatbelt-per-run"
+    let cases: [((inout [String: Any]) throws -> Void, RuntimeCompatibilityFailure)] = [
+        ({ $0["platform"] = otherPlatform }, .platform),
+        ({ $0["deviceProfileMajor"] = otherProfile }, .deviceProfile),
+        ({
+            var sandbox = try #require($0["sandboxCompatibility"] as? [String: Any])
+            sandbox["workerMechanism"] = otherMechanism
+            $0["sandboxCompatibility"] = sandbox
+        }, .sandbox),
+        ({
+            $0["platform"] = otherPlatform; $0["deviceProfileMajor"] = otherProfile
+            var sandbox = try #require($0["sandboxCompatibility"] as? [String: Any])
+            sandbox["workerMechanism"] = otherMechanism
+            $0["sandboxCompatibility"] = sandbox
+        }, .platform),
+    ]
+    for (index, (mutation, reason)) in cases.enumerated() {
+        let fixture = try BundleFixture()
+        let digest = try fixture.makeBundle(character: Array("bcde")[index])
+        try fixture.rewriteManifest(digest, mutate: mutation)
+        #expect(runtimeError { _ = try fixture.store().verify(digest: digest) } == .incompatible(reason))
+    }
+    // This host's own manifest keeps its values through the parser.
+    let fixture = try BundleFixture()
+    let manifest = try fixture.store().verify(digest: try fixture.makeBundle(character: "f")).manifest
+    #expect(manifest.platform == HostPlatform.guest)
+    #expect(manifest.deviceProfileMajor == HostPlatform.deviceProfileMajor)
+    #expect(manifest.sandboxCompatibility.workerMechanism == HostPlatform.workerMechanism)
 }
 
 @Test func signatureEnvelopeIsCanonicalExactAndPayloadBound() throws {

@@ -1,12 +1,17 @@
-import CryptoKit
+import Crypto
 import Foundation
-@testable import KoalaRelease
+@_spi(Testing) @testable import KoalaRelease
+#if !canImport(Darwin)
+import KoalaTestSupport
+import NIOCore
+#endif
 import Testing
 
 // S02A2B1: release-registry responses, decompressed release files and local
 // release files are refused once they pass their limit, without reading or
 // writing the rest first.
 
+#if canImport(Darwin)
 /// A registry whose responses can stream a large body in 64 KiB pieces,
 /// without Content-Length, recording what it sent. Each test uses its own host.
 private final class ReleaseRegistryFake: URLProtocol, @unchecked Sendable {
@@ -69,6 +74,51 @@ private func client(_ host: String) -> ReleaseRegistryClient {
     ReleaseRegistryClient(registry: host, repository: "koala/runtime", credential: nil, pinnedLeafSHA256: nil,
                           protocolClasses: [ReleaseRegistryFake.self])
 }
+#else
+/// L05A: on Linux the same fake is a real HTTPS server per host (Linux
+/// Foundation cannot route the NIO client through a URLProtocol), with the
+/// same replies and records; the client pins its certificate.
+private final class ReleaseRegistryFake: @unchecked Sendable {
+    struct Request: Sendable {
+        let method: String
+        let path: String
+        var httpMethod: String? { method }
+        var url: URL? { URL(string: "https://fake\(path)") }
+    }
+    enum Reply: Sendable {
+        case data(Int, [String: String], Data)
+        case stream(Int, pieces: Int)
+    }
+    typealias Handler = @Sendable (Request) -> Reply
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var servers: [String: TestRegistryServer] = [:]
+
+    static func start() -> String {
+        let server = try! TestRegistryServer()
+        lock.withLock { servers[server.host] = server }
+        return server.host
+    }
+    static func server(_ host: String) -> TestRegistryServer { lock.withLock { servers[host]! } }
+    static func install(_ host: String, _ handler: @escaping Handler) {
+        server(host).serve { seen in
+            switch handler(Request(method: seen.method, path: seen.path)) {
+            case .data(let status, let headers, let body): .data(status, headers, body)
+            case .stream(let status, let pieces): .stream(status, pieces: pieces)
+            }
+        }
+    }
+    static func bytesSent(_ host: String) -> Int { server(host).bytesSent }
+    static func requested(_ host: String) -> [String] { server(host).requests.map(\.path) }
+}
+
+private func host() -> String { ReleaseRegistryFake.start() }
+
+private func client(_ host: String) -> ReleaseRegistryClient {
+    ReleaseRegistryClient(registry: host, repository: "koala/runtime", credential: nil,
+                          pinnedLeafSHA256: ReleaseRegistryFake.server(host).leafSHA256, additionalTrustRoots: [],
+                          connectTimeout: .seconds(5), idleTimeout: .seconds(10))
+}
+#endif
 
 private func scratch(_ tag: String) throws -> URL {
     let url = URL(fileURLWithPath: "/tmp/s02a2b1-\(tag)-\(UUID().uuidString.prefix(8).lowercased())")
@@ -283,4 +333,30 @@ private func signedIndex(files: [ReleaseIndex.File]) throws -> SignedIndex {
         do { _ = try ReleaseTrust.load(trust); return "" } catch { return "\(error)" }
     }()
     #expect(trustMessage.contains("larger than"), "\(trustMessage)")
+}
+
+// L10G: a release manifest's layer digest names a file under the pull's
+// directory, so one that is not `sha256:` and 64 lower-case hex digits is
+// refused before anything is fetched.
+@Test func aLayerDigestThatIsNotOneIsRefused() async throws {
+    let root = try scratch("digest"); defer { try? FileManager.default.removeItem(at: root) }
+    let name = host()
+    for bad in ["sha256:../../escape", "sha256:" + String(repeating: "A", count: 64), "sha512:" + String(repeating: "0", count: 64)] {
+        let layer = ReleaseOCI.Layer(mediaType: ReleaseOCI.chunkMediaType, digest: bad, size: 4,
+                                     annotations: ["org.opencontainers.image.title": ReleaseIndex.fileName,
+                                                   "dev.koala.chunk.index": "0", "dev.koala.chunk.count": "1",
+                                                   "dev.koala.file.sha256": String(repeating: "0", count: 64)])
+        let config = ReleaseOCI.Descriptor(mediaType: ReleaseOCI.emptyMediaType, digest: "sha256:" + sha(ReleaseOCI.emptyConfig),
+                                           size: Int64(ReleaseOCI.emptyConfig.count))
+        let manifest = try JSONEncoder().encode(ReleaseOCI.Manifest(config: config, layers: [layer], annotations: [:]))
+        let digest = "sha256:" + sha(manifest)
+        ReleaseRegistryFake.install(name) { request in
+            (request.url?.path ?? "").hasSuffix("/manifests/\(digest)") ? .data(200, [:], manifest) : .data(404, [:], Data())
+        }
+        let message = await messageOf {
+            _ = try await ReleaseOCI.pull(digest: digest, client: client(name), trust: [:],
+                                          output: root.appendingPathComponent("out"))
+        }
+        #expect(message.contains("unexpected layer in the release manifest"), "\(bad): \(message)")
+    }
 }

@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import KoalaWorker
@@ -12,7 +12,7 @@ import Testing
     let socket = root.appendingPathComponent("stream.sock")
     let listener = try WorkerControlServer.makeOwnerOnlyListener(at: socket)
     defer {
-        Darwin.close(listener)
+        LibC.close(listener)
         _ = unlink(socket.path)
     }
     let runID = "run-worker-stream"
@@ -67,7 +67,7 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
     let socket = root.appendingPathComponent("stream.sock")
     let listener = try WorkerControlServer.makeOwnerOnlyListener(at: socket)
-    defer { Darwin.close(listener); _ = unlink(socket.path) }
+    defer { LibC.close(listener); _ = unlink(socket.path) }
     let runID = "run-bad-ack"
     let workerID = "worker-bad-ack"
     let executionID = UUID().uuidString.lowercased()
@@ -79,9 +79,9 @@ import Testing
         authenticator: try ReconnectAuthenticator(secret: secret, runID: runID),
         hub: hub)
     let fakeWorker = Task.detached {
-        let connection = Darwin.accept(listener, nil, nil)
+        let connection = LibC.accept(listener, nil, nil)
         guard connection >= 0 else { throw POSIXError(.ECONNABORTED) }
-        defer { Darwin.close(connection) }
+        defer { LibC.close(connection) }
         let request = try WorkerControlServer.readFrame(connection)
         let (response, attachment) = try await endpoint.attach(request)
         let encoder = JSONEncoder()

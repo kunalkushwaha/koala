@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 /// W12: the human views of `inspect`, `stats`, `execution inspect`, `secret
 /// inspect`, `credential inspect`, `system info` and `policy inspect`: a
@@ -183,7 +184,39 @@ public enum InspectRenderer {
 
     public static func credential(_ reply: [String: Any]) -> [String] {
         labeled(title: text(reply["name"]) ?? "-", [("stored", [reply["exists"] as? Bool == true
-            ? "yes, in your login keychain for the broker; never shown" : "no"])])
+            ? "yes, \(credentialPlace); never shown" : "no"])])
+    }
+
+    /// Where the broker keeps its credentials on this host (L06D3a).
+    #if canImport(Darwin)
+    static let credentialPlace = "in your login keychain for the broker"
+    #else
+    static let credentialPlace = "in the broker's encrypted credential files"
+    #endif
+
+    /// L06F1: `koala system check`: the checks as a table, then each
+    /// failure's fix (one per check, wrapped under its label), then the verdict.
+    public static func readiness(_ report: [String: Any]) -> [String] {
+        let checks = report["checks"] as? [[String: Any]] ?? []
+        var out = TemplateListing.table(["CHECK", "RESULT", "DETAIL"], checks.map {
+            [text($0["name"]) ?? "-", text($0["result"]) ?? "-", text($0["detail"]) ?? "-"]
+        }, wrapLast: true)
+        let failures = checks.filter { text($0["result"]) == "fail" }
+        if !failures.isEmpty {
+            out.append("")
+            let width = failures.map { (text($0["name"]) ?? "").count }.max() ?? 0
+            for failure in failures {
+                let label = "Fix " + (text(failure["name"]) ?? "-") + ":"
+                let lead = label.padding(toLength: width + 6, withPad: " ", startingAt: 0)
+                let lines = TemplateListing.wrap(TerminalText.escape(text(failure["fix"]) ?? "-"), TemplateListing.width - lead.count)
+                out.append(TerminalText.escape(lead) + lines[0])
+                out += lines.dropFirst().map { String(repeating: " ", count: lead.count) + $0 }
+            }
+        }
+        out.append("")
+        out.append(failures.isEmpty ? "Ready."
+                   : "Not ready: \(failures.count) check\(failures.count == 1 ? "" : "s") failed.")
+        return out
     }
 
     public static func systemInfo(_ report: [String: Any]) -> [String] {
@@ -201,11 +234,11 @@ public enum InspectRenderer {
 
     static func text(_ value: Any?) -> String? {
         guard let value, !(value is NSNull) else { return nil }
-        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
+        if let number = value as? NSNumber, isBooleanNumber(number) { return number.boolValue ? "true" : "false" }
         return "\(value)"
     }
 
-    static func int(_ value: Any?) -> Int? { (value as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue } }
+    static func int(_ value: Any?) -> Int? { (value as? NSNumber).flatMap { isBooleanNumber($0) ? nil : $0.intValue } }
     static func int64(_ value: Any?) -> Int64 { (value as? NSNumber)?.int64Value ?? 0 }
 
     static func access(_ readOnly: Any?) -> String { (readOnly as? Bool) == false ? "read-write" : "read-only" }
@@ -245,7 +278,7 @@ public enum InspectRenderer {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date) + " " + (zone.abbreviation(for: date) ?? zone.identifier)
+        return formatter.string(from: date) + " " + (zoneAbbreviation(zone, at: date) ?? zone.identifier)
     }
 
     /// Shell-style quoting, so arguments with spaces stay distinguishable.

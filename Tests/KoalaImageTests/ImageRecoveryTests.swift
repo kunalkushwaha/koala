@@ -13,13 +13,16 @@ private func scratch(_ name: String) throws -> URL {
     return root
 }
 
-/// A stand-in extractor: BODY runs as `sh` with `inspect PLAN_FD RESULT_FD`,
-/// so `$3` is the result descriptor.
+/// A stand-in extractor: BODY runs as `bash` with `inspect PLAN_FD RESULT_FD`,
+/// so `$3` is the result descriptor. (L01B2: bash, not sh: Linux's sh is
+/// dash, which cannot redirect to a descriptor above 9; macOS's sh is bash.)
 private func helper(_ root: URL, _ body: String) throws -> ExtractorClient {
     let executable = root.appendingPathComponent("helper-\(UUID().uuidString.lowercased())")
-    try Data("#!/bin/sh\n\(body)\n".utf8).write(to: executable)
+    try Data("#!/bin/bash\n\(body)\n".utf8).write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-    return ExtractorClient(executable: executable, workingDirectory: root.appendingPathComponent("channels"))
+    // Bash scripts stand in for the extractor: unconfined (L04B2).
+    return ExtractorClient(executable: executable, workingDirectory: root.appendingPathComponent("channels"),
+                           confined: false)
 }
 
 private let plan = ExtractionPlan(

@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 /// W11: `koala edit VM`. The exported document goes to a private file, the
@@ -34,7 +34,7 @@ public enum SpecEditor {
         let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw CLIUsageError.invalid("cannot create \(path)") }
         defer { close(descriptor) }
-        let written = document.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
+        let written = document.withUnsafeBytes { LibC.write(descriptor, $0.baseAddress, $0.count) }
         guard written == document.count else { throw CLIUsageError.invalid("cannot write \(path)") }
         return path
     }

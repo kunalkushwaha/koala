@@ -1,11 +1,13 @@
-import Darwin
+#if os(Linux)
+import CKoalaSystem
+#endif
 import Foundation
-import IOKit
-import IOKit.pwr_mgt
+import KoalaSystem
 
 /// S01C1: watches the host's routing environment and reports complete
-/// snapshots. Any route-socket message triggers a full rescan within a 250 ms
-/// coalescing window (never an incremental patch). Notification loss, socket
+/// snapshots. Any route-socket message (`PF_ROUTE` on macOS, rtnetlink on
+/// Linux, L06E) triggers a full rescan within a 250 ms coalescing window
+/// (never an incremental patch). Notification loss, socket
 /// failure, a failed scan and system sleep/wake report `uncertain` before the
 /// next rescan. The monitor holds no helper or packet descriptor.
 public actor HostRouteMonitor {
@@ -35,10 +37,15 @@ public actor HostRouteMonitor {
     public var current: NetworkRouteSnapshot { revisions.current }
 
     /// Opens the route socket and power notifications, then processes them.
-    public func start() throws {
+    /// `log` hears why power events are missing (Linux without a system bus).
+    public func start(log: @escaping @Sendable (String) -> Void = { _ in }) throws {
         guard processor == nil else { return }
         reader = try RouteSocketReader(continuation: continuation)
+        #if canImport(Darwin)
         power = PowerNotifications(continuation: continuation)
+        #else
+        power = PowerNotifications(continuation: continuation, log: log)
+        #endif
         let stream = signals
         processor = Task { [weak self] in
             for await signal in stream { await self?.handle(signal) }
@@ -113,14 +120,24 @@ public actor HostRouteMonitor {
     }
 }
 
-/// A blocking reader of the `PF_ROUTE` socket on its own thread.
+/// A blocking reader of the route socket on its own thread: `PF_ROUTE` on
+/// macOS, a `NETLINK_ROUTE` socket on IPv4 routes, addresses and links on
+/// Linux (L06E).
 final class RouteSocketReader: @unchecked Sendable {
+    static func open() -> Int32 {
+        #if canImport(Darwin)
+        socket(PF_ROUTE, SOCK_RAW, 0)
+        #else
+        koala_route_monitor_open()
+        #endif
+    }
+
     private let lock = NSLock()
     private var fd: Int32
     private var stopped = false
 
     init(continuation: AsyncStream<HostRouteMonitor.Signal>.Continuation) throws {
-        fd = socket(PF_ROUTE, SOCK_RAW, 0)
+        fd = Self.open()
         guard fd >= 0 else { throw NetworkProviderError.system("route socket", errno) }
         let thread = Thread { [self] in run(continuation) }
         thread.name = "koala-route-socket"
@@ -158,69 +175,52 @@ final class RouteSocketReader: @unchecked Sendable {
         Thread.sleep(forTimeInterval: 1)
         lock.lock(); defer { lock.unlock() }
         close(fd)
-        fd = socket(PF_ROUTE, SOCK_RAW, 0)
+        fd = Self.open()
     }
 
     func stop() { lock.lock(); stopped = true; lock.unlock() }
 }
 
-/// System sleep/wake notifications. Sleep is acknowledged at once; the
-/// sessions' suspension is best effort before sleep and enforced on wake.
+#if os(Linux)
+/// L06E: logind's PrepareForSleep on the system bus, on its own thread: true
+/// is `.sleeping`, false `.woke`. Only the bus name org.freedesktop.login1 is
+/// heard, so another local user cannot fake a sleep. Like macOS, sleep is not
+/// delayed: suspension is best effort before sleep and enforced on wake.
+/// Without a system bus (a container) there are no power events, and the
+/// monitor says so once.
 final class PowerNotifications: @unchecked Sendable {
-    static let canSystemSleep: UInt32 = 0xE000_0270
-    static let systemWillSleep: UInt32 = 0xE000_0280
-    static let systemHasPoweredOn: UInt32 = 0xE000_0300
+    private let lock = NSLock()
+    private var stopped = false
 
-    private let continuation: AsyncStream<HostRouteMonitor.Signal>.Continuation
-    private var rootPort: io_connect_t = 0
-    private var notifier: io_object_t = 0
-    private var port: IONotificationPortRef?
-    private var runLoop: CFRunLoop?
-
-    init(continuation: AsyncStream<HostRouteMonitor.Signal>.Continuation) {
-        self.continuation = continuation
-        let ready = DispatchSemaphore(value: 0)
+    init(continuation: AsyncStream<HostRouteMonitor.Signal>.Continuation, log: @escaping @Sendable (String) -> Void = { _ in }) {
+        var reason = [CChar](repeating: 0, count: 256)
+        guard let monitor = koala_sleep_monitor_open(&reason, reason.count) else {
+            log("no sleep or wake events: \(String(decoding: reason.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))")
+            return
+        }
+        let handle = UnsafeSendable(monitor)
         let thread = Thread { [self] in
-            let callback: IOServiceInterestCallback = { refcon, _, messageType, argument in
-                guard let refcon else { return }
-                Unmanaged<PowerNotifications>.fromOpaque(refcon).takeUnretainedValue()
-                    .handle(messageType, argument)
+            while !lock.withLock({ stopped }) {
+                switch koala_sleep_monitor_next(handle.value, 500) {
+                case 1: continuation.yield(.sleeping)
+                case 0: continuation.yield(.woke)
+                case 2: continue
+                default:
+                    continuation.yield(.failed("logind connection lost"))
+                    lock.withLock { stopped = true }
+                }
             }
-            rootPort = IORegisterForSystemPower(
-                Unmanaged.passUnretained(self).toOpaque(), &port, callback, &notifier)
-            runLoop = CFRunLoopGetCurrent()
-            if rootPort != 0, let port {
-                CFRunLoopAddSource(runLoop, IONotificationPortGetRunLoopSource(port).takeUnretainedValue(),
-                                   .defaultMode)
-            }
-            ready.signal()
-            if rootPort != 0 { CFRunLoopRun() }
+            koala_sleep_monitor_close(handle.value)
         }
         thread.name = "koala-power"
         thread.start()
-        ready.wait()
     }
 
-    private func handle(_ message: UInt32, _ argument: UnsafeMutableRawPointer?) {
-        switch message {
-        case Self.canSystemSleep:
-            IOAllowPowerChange(rootPort, Int(bitPattern: argument))
-        case Self.systemWillSleep:
-            continuation.yield(.sleeping)
-            IOAllowPowerChange(rootPort, Int(bitPattern: argument))
-        case Self.systemHasPoweredOn:
-            continuation.yield(.woke)
-        default:
-            break
-        }
-    }
-
-    func stop() {
-        guard rootPort != 0 else { return }
-        IODeregisterForSystemPower(&notifier)
-        IOServiceClose(rootPort)
-        if let port { IONotificationPortDestroy(port) }
-        if let runLoop { CFRunLoopStop(runLoop) }
-        rootPort = 0
-    }
+    func stop() { lock.withLock { stopped = true } }
 }
+
+private struct UnsafeSendable: @unchecked Sendable {
+    let value: UnsafeMutableRawPointer
+    init(_ value: UnsafeMutableRawPointer) { self.value = value }
+}
+#endif

@@ -1,5 +1,5 @@
-import Darwin
 import Foundation
+import KoalaSystem
 
 func now() -> Double { Date().timeIntervalSince1970 }
 
@@ -19,14 +19,14 @@ public func sendWithDescriptor(_ socket: Int32, _ bytes: [UInt8], descriptor: In
         if let descriptor {
             memset(control, 0, space)
             message.msg_control = control
-            message.msg_controllen = socklen_t(space)
+            message.msg_controllen = .init(space)
             let header = control.assumingMemoryBound(to: cmsghdr.self)
-            header.pointee.cmsg_len = socklen_t(cmsgLength(MemoryLayout<Int32>.size))
+            header.pointee.cmsg_len = .init(cmsgLength(MemoryLayout<Int32>.size))
             header.pointee.cmsg_level = SOL_SOCKET
-            header.pointee.cmsg_type = SCM_RIGHTS
+            header.pointee.cmsg_type = Int32(SCM_RIGHTS)
             control.advanced(by: Int(cmsgLength(0))).storeBytes(of: descriptor, as: Int32.self)
         }
-        return withUnsafePointer(to: &message) { sendmsg(socket, $0, 0) } == buffer.count
+        return withUnsafePointer(to: &message) { sendmsg(socket, $0, sendNoSignalFlags) } == buffer.count
     }
 }
 
@@ -48,7 +48,7 @@ public func receiveWithDescriptor(_ socket: Int32, capacity: Int) -> (bytes: [UI
         message.msg_iov = withUnsafeMutablePointer(to: &vector) { $0 }
         message.msg_iovlen = 1
         message.msg_control = control
-        message.msg_controllen = socklen_t(space)
+        message.msg_controllen = .init(space)
         let received = recvmsg(socket, &message, 0)
         controlLength = received >= 0 ? Int(message.msg_controllen) : 0
         flags = message.msg_flags
@@ -68,7 +68,7 @@ public func receiveWithDescriptor(_ socket: Int32, capacity: Int) -> (bytes: [UI
         }
         offset += Int(cmsgSpace(length - Int(cmsgLength(0))))
     }
-    let truncated = flags & MSG_TRUNC != 0 || flags & MSG_CTRUNC != 0
+    let truncated = flags & Int32(MSG_TRUNC) != 0 || flags & Int32(MSG_CTRUNC) != 0
     if count <= 0 || truncated {
         descriptors.forEach { close($0) }
         return count > 0 ? ([], nil) : nil
@@ -78,18 +78,24 @@ public func receiveWithDescriptor(_ socket: Int32, capacity: Int) -> (bytes: [UI
     return (Array(buffer[0..<count]), descriptors.first)
 }
 
-private func cmsgAlign(_ length: Int) -> Int { (length + 3) & ~3 }
+/// L01B3: `CMSG_ALIGN`, 4 on Darwin and `sizeof(size_t)` on Linux.
+private func cmsgAlign(_ length: Int) -> Int {
+    (length + controlMessageAlignment - 1) & ~(controlMessageAlignment - 1)
+}
 func cmsgLength(_ length: Int) -> Int { cmsgAlign(MemoryLayout<cmsghdr>.size) + length }
 func cmsgSpace(_ length: Int) -> Int { cmsgAlign(MemoryLayout<cmsghdr>.size) + cmsgAlign(length) }
 
 // MARK: - Stream I/O
 
 func setTimeouts(_ fd: Int32, seconds: Double) {
-    var value = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - Double(Int(seconds))) * 1_000_000))
+    var value = timeval(tv_sec: .init(Int(seconds)), tv_usec: .init((seconds - Double(Int(seconds))) * 1_000_000))
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
+    #if canImport(Darwin)
     var one: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    #endif  // L01B3: Linux has no SO_NOSIGPIPE; its sends pass MSG_NOSIGNAL
+
 }
 
 func waitReadable(_ fd: Int32, until deadline: Double) -> Bool {
@@ -106,7 +112,7 @@ func waitReadable(_ fd: Int32, until deadline: Double) -> Bool {
 public func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
     var offset = 0
     while offset < bytes.count {
-        let written = bytes[offset...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        let written = bytes[offset...].withUnsafeBytes { writeNoSignal(fd, $0.baseAddress, $0.count) }
         if written <= 0 { return false }
         offset += written
     }
@@ -196,7 +202,8 @@ func findHeaderEnd(_ bytes: [UInt8]) -> Int? {
 let reasons: [Int: String] = [
     200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 408: "Request Timeout",
     411: "Length Required", 413: "Content Too Large", 415: "Unsupported Media Type", 429: "Too Many Requests",
-    431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
+    431: "Request Header Fields Too Large", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable",
+    504: "Gateway Timeout",
 ]
 
 /// A complete error response with a fixed JSON body.

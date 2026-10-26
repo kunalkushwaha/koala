@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import KoalaWorker
@@ -58,7 +58,7 @@ public struct UnixWorkerStreamClient: WorkerStreamConnecting, Sendable {
                         continuation.resume(returning: UnixWorkerStreamSession(
                             descriptor: descriptor, response: response))
                     } catch {
-                        Darwin.close(descriptor)
+                        LibC.close(descriptor)
                         throw error
                     }
                 } catch {
@@ -85,7 +85,7 @@ final class UnixWorkerStreamSession: LocalWebSocketSession, @unchecked Sendable 
     }
 
     deinit {
-        if descriptor >= 0 { Darwin.close(descriptor) }
+        if descriptor >= 0 { LibC.close(descriptor) }
     }
 
     func attached() async throws -> LocalWebSocketOutbound {
@@ -119,7 +119,7 @@ final class UnixWorkerStreamSession: LocalWebSocketSession, @unchecked Sendable 
         _ = try? await command(.detach)
         queue.sync {
             if descriptor >= 0 {
-                Darwin.close(descriptor)
+                LibC.close(descriptor)
                 descriptor = -1
             }
         }

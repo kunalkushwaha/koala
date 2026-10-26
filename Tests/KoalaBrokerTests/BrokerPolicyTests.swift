@@ -81,6 +81,24 @@ private func refusal(_ body: () throws -> Void) -> String? {
     #expect(refusal { _ = try policy.match(method: "GET", target: "/v1/models?x=1", headers: []) } == "query_not_allowed")
 }
 
+// L10D: a malformed percent escape in a query value is refused; Foundation's
+// percentEncodedQuery setter, which builds the upstream URL, would trap on it
+// and end the broker every VM shares.
+@Test func malformedPercentEscapesInAQueryAreRefused() throws {
+    let policy = try BrokerPolicy.parse(policyJSON())
+    for value in ["%", "%4", "%zz", "a%", "%4g", "%%41", "2%2"] {
+        #expect(refusal { _ = try policy.match(method: "GET", target: "/repos/acme/app/pulls?page=\(value)", headers: []) }
+            == "bad_query", "\(value)")
+    }
+    for value in ["%41", "%2b%2C", "a+b", "a,b", "2", "%e2%82%ac"] {
+        let matched = try policy.match(method: "GET", target: "/repos/acme/app/pulls?page=\(value)", headers: [])
+        // What the broker then builds: the setter accepts every value match allowed.
+        var components = URLComponents(string: "https://api.github.com")!
+        components.percentEncodedQuery = matched.query.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+        #expect(components.url != nil && components.percentEncodedQuery == "page=\(value)", "\(value)")
+    }
+}
+
 @Test func onlyAllowlistedHeadersAreForwardedAndReservedOnesNever() throws {
     let policy = try BrokerPolicy.parse(policyJSON())
     let matched = try policy.match(method: "POST", target: "/v1/chat/completions", headers: [
@@ -141,4 +159,26 @@ private func refusal(_ body: () throws -> Void) -> String? {
     var out = clean.feed(Array("data: ok\n\n".utf8))!
     out += clean.finish()!
     #expect(out == Array("data: ok\n\n".utf8))
+}
+
+// L10G: the echo guard also finds a key written with upper-case hex, with
+// lower-case percent-escapes, or with JSON's escaped slash.
+@Test func theEchoGuardFindsMoreEncodingsOfTheKey() throws {
+    let key = Array("sk-abc/def+ghi=jkl".utf8)
+    let credential = try BrokerCredential(key)
+    let upperHex = key.map { String(format: "%02X", $0) }.joined()
+    #expect(credential.appears(in: Array("{\"x\":\"\(upperHex)\"}".utf8)))
+    #expect(credential.appears(in: Array("sk-abc%2fdef%2bghi%3djkl".utf8)))
+    #expect(credential.appears(in: Array("{\"k\":\"sk-abc\\/def+ghi=jkl\"}".utf8)))
+    #expect(!credential.appears(in: Array("sk-abc def+ghi=jkl".utf8)))
+}
+
+// L10G: compression and ranges are never asked for upstream (the guard scans
+// one whole, unencoded body), even where a policy lists those headers.
+@Test func acceptEncodingAndRangeAreNeverForwarded() throws {
+    let policy = try BrokerPolicy.parse(policyJSON { $0["requestHeaders"] = ["accept", "accept-encoding", "range"] })
+    let matched = try policy.match(method: "POST", target: "/v1/chat/completions", headers: [
+        ("Accept", "application/json"), ("Accept-Encoding", "gzip"), ("Range", "bytes=0-10"), ("If-Range", "x"),
+    ])
+    #expect(matched.headers.map(\.0) == ["accept"])
 }

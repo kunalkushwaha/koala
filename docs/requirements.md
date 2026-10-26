@@ -12,7 +12,7 @@ Firecracker is the reference for low overhead, fast startup, isolation, and VM d
 
 | Area | Initial release | Later |
 | --- | --- | --- |
-| Platform | macOS 26 or newer on Apple silicon; ARM64 Linux workloads | x86 workload compatibility |
+| Platform | macOS 26 or newer on Apple silicon; ARM64 Linux workloads. Linux hosts (KVM, x86_64 first) in phase L per [ADR 0006](decisions/0006-linux-host.md) | Cross-architecture emulation |
 | Images | Pull public and private OCI images; provide a ready-to-use Linux image | Build images from Dockerfiles |
 | Guest profiles | Lean workloads plus a full Linux profile with systemd and Docker Engine | Additional profiles as separately scoped |
 | Networking | Internet toggle, explicit host/LAN grants and publishing; policy edits require stop/restart | Live user-policy replacement and peer-VM grants |
@@ -29,7 +29,7 @@ Later features are not v0.1 release dependencies. Their timing and detailed sema
 
 | ID | Requirement | Scope |
 | --- | --- | --- |
-| R01 | Run on macOS using Apple's Virtualization framework. | Foundation |
+| R01 | Run on macOS using Apple's Virtualization framework, and on Linux using KVM through Cloud Hypervisor ([ADR 0006](decisions/0006-linux-host.md), 2026-10-20). | Foundation; Linux in phase L |
 | R02 | Serve developers as a general-purpose microVM management tool. | Foundation |
 | R03 | Accommodate agent sandboxes, finite CI workloads, and persistent services. | Initial release |
 | R04 | Provide a CLI as the initial user interface. | Initial release |
@@ -46,7 +46,7 @@ Later features are not v0.1 release dependencies. Their timing and detailed sema
 | R15 | Support both OCI images and ready-to-use Linux images as starting points for workloads. | Initial release; registry support covered by R32; distribution and compatibility details pending |
 | R16 | Enable outbound internet access by default. | Initial release; subject to the network boundaries in R28 through R30 |
 | R17 | Require explicit grants for access to host files, credentials, GPU services, and inbound ports. | Initial access policy; applies to GPU services when available |
-| R18 | Target Apple silicon Macs running Linux guests. Intel Mac support is outside the initial scope. | Initial release |
+| R18 | Target Apple silicon Macs running Linux guests. Intel Mac support is outside the initial scope. Also target Linux hosts on x86_64 (first) and ARM64, each running guests of its own architecture (ADR 0006). | Initial release; Linux in phase L |
 | R19 | Implement the CLI, manager and VM runtime in Swift; allow a Go networking backend subject to feasibility benchmarks and security tests. SDK languages and any Linux guest-agent language remain open. | Accepted implementation constraint; Go exception approved 2026-10-02 |
 | R20 | Support disposable jobs with automatic cleanup. | Initial release; failure and retention policies pending |
 | R21 | Support named persistent VMs that retain their disks across stops and starts, and can run services in the background. | Initial release |
@@ -54,12 +54,12 @@ Later features are not v0.1 release dependencies. Their timing and detailed sema
 | R23 | Support persistent volumes for workload data. | Initial release; volume lifecycle details pending |
 | R24 | Copy files into and out of VMs. | Initial release |
 | R25 | Support explicitly granted host-directory mounts with read-only or writable access. | Initial release |
-| R26 | Support native ARM64 Linux workloads initially; defer x86 compatibility. | Initial release boundary |
+| R26 | Workloads are native to the host: ARM64 on Apple silicon and ARM64 Linux, x86_64 on x86_64 Linux. Cross-architecture emulation stays out of scope (ADR 0006). | Initial release boundary; Linux in phase L |
 | R27 | Treat guest code as potentially malicious and protect the host and other VMs, while trusting the developer who controls Koala. | Initial threat model |
 | R28 | Allow internet access to be disabled per VM. | Initial release |
 | R29 | Require explicit permission for guest access to host network services and LAN devices. Block peer-VM destinations in v0.1; future peer access requires explicit grants. | Initial security boundary; peer-VM grants deferred |
 | R30 | Bind published ports to localhost by default; require explicit configuration for broader exposure. | Initial release |
-| R31 | Require macOS 26 or newer. | Initial release |
+| R31 | On macOS, require macOS 26 or newer. On Linux, require Ubuntu 24.04 LTS or newer with kernel 6.12 or newer (ADR 0006, D3, changed 2026-10-21). | Initial release; Linux in phase L |
 | R32 | Pull OCI images from public and private registries and provide a ready-to-use Linux image. | Initial release |
 | R33 | Provide per-VM CPU, memory, and disk limits. | Initial release; limit semantics and defaults pending |
 | R34 | Provide basic VM lifecycle commands, logs, resource-usage reporting, and JSON output. | Initial release; exact command and output contracts pending |

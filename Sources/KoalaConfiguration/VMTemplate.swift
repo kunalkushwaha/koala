@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import KoalaCore
 
 /// W14: an agent VM template. One JSON document describes a VM spec, the
@@ -114,8 +115,8 @@ public struct VMTemplate: Sendable {
             guard entries.count <= 16 else { throw invalid("/parameters", "At most 16 parameters.") }
             for key in entries.keys.sorted() {
                 let p = "/parameters/" + key
-                guard matches(key, "^[a-z][a-z0-9-]{0,31}$"), key != "vm" else {
-                    throw invalid(p, "A parameter name is [a-z][a-z0-9-]{0,31}, and not vm.")
+                guard matches(key, "^[a-z][a-z0-9-]{0,31}$"), !Self.builtIns.contains(key) else {
+                    throw invalid(p, "A parameter name is [a-z][a-z0-9-]{0,31}, and not vm or platform.")
                 }
                 let entry = try object(entries[key], p, required: ["description"], optional: ["type", "default"])
                 let kind: Parameter.Kind
@@ -142,7 +143,7 @@ public struct VMTemplate: Sendable {
                                             kind: kind, defaultValue: value))
             }
         }
-        let declared = Set(parameters.map(\.name) + ["vm"])
+        let declared = Set(parameters.map(\.name)).union(Self.builtIns)
         for key in ["policies", "volumes", "vm", "setup", "notes"] {
             if let node = root[key] { try checkReferences(node, "/" + key, declared: declared) }
         }
@@ -162,6 +163,10 @@ public struct VMTemplate: Sendable {
 
     // MARK: Rendering
 
+    /// Values every template may refer to without declaring them: the VM's
+    /// name and (L06G1) the host's guest platform.
+    static let builtIns: Set<String> = ["vm", "platform"]
+
     /// `settings` are `--set NAME=VALUE` pairs, in order; `source` is
     /// `built-in` or `file`.
     public func render(vm: String, settings: [(String, String)], overrides: Overrides = .init(),
@@ -178,7 +183,9 @@ public struct VMTemplate: Sendable {
             }
             given[key] = value
         }
-        var values: [String: JSONNode] = ["vm": .string(vm)]
+        // L06G1: {{platform}} is this host's guest platform, so one template
+        // serves an ARM64 or an x86_64 host.
+        var values: [String: JSONNode] = ["vm": .string(vm), "platform": .string(HostPlatform.guest)]
         var missing: [String] = []
         for parameter in parameters {
             if let text = given[parameter.name] {

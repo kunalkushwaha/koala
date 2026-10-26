@@ -1,5 +1,5 @@
-import Darwin
-import CryptoKit
+import KoalaSystem
+import Crypto
 import Foundation
 import KoalaAPI
 import KoalaCore
@@ -34,7 +34,7 @@ private func catalogVM(
     digest: String, relativePath: String
 ) async throws {
     let spec = Data("""
-    {"image":{"digest":"sha256:\(String(repeating: "3", count: 64))","kind":"catalog","platform":"linux/arm64","reference":"ubuntu"},"labels":{},"mode":"job","name":"catalog-job","network":{"allow":[],"internet":true,"publish":[]},"process":{},"profile":"full","resources":{"diskMiB":128,"memoryMiB":1024,"vcpus":2},"runtime":{"bundleDigest":"sha256:\(String(repeating: "2", count: 64))"},"secrets":[],"shares":[],"volumes":[]}
+    {"image":{"digest":"sha256:\(String(repeating: "3", count: 64))","kind":"catalog","platform":"\(HostPlatform.guest)","reference":"ubuntu"},"labels":{},"mode":"job","name":"catalog-job","network":{"allow":[],"internet":true,"publish":[]},"process":{},"profile":"full","resources":{"diskMiB":128,"memoryMiB":1024,"vcpus":2},"runtime":{"bundleDigest":"sha256:\(String(repeating: "2", count: 64))"},"secrets":[],"shares":[],"volumes":[]}
     """.utf8)
     _ = try await store.createVM(VMCreation(
         id: id, name: "catalog-\(id.prefix(8))", mode: .job, cleanupPolicy: .remove,
@@ -120,7 +120,7 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
     #expect(flock(aliasFD, LOCK_EX | LOCK_NB) != 0)
     close(aliasFD)
     let symlink = base.appendingPathComponent("alias-link.ext4")
-    #expect(Darwin.symlink(disk.path, symlink.path) == 0)
+    #expect(LibC.symlink(disk.path, symlink.path) == 0)
     #expect(open(symlink.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC) < 0)
     _ = lease
 
@@ -179,13 +179,13 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
     let output = open(destination.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
     #expect(output >= 0)
     let marker = [UInt8]("koala".utf8)
-    #expect(marker.withUnsafeBytes { pwrite(output, $0.baseAddress, $0.count, capacity - 16) }
+    #expect(marker.withUnsafeBytes { pwrite(output, $0.baseAddress, $0.count, off_t(capacity - 16)) }
         == marker.count)
     close(output)
     let input = open(binding.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
     var observed = [UInt8](repeating: 0, count: marker.count)
     #expect(observed.withUnsafeMutableBytes {
-        pread(input, $0.baseAddress, $0.count, capacity - 16)
+        pread(input, $0.baseAddress, $0.count, off_t(capacity - 16))
     } == marker.count)
     close(input)
     #expect(observed != marker)

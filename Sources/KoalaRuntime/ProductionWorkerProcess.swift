@@ -1,7 +1,9 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
+#if canImport(Darwin)
 import KoalaSandboxSupport
+#endif
 import KoalaWorker
 import KoalaCore
 
@@ -10,7 +12,24 @@ public enum ProductionWorkerProcess {
     /// bootstrap names: the process must be sandboxed and the profile file
     /// must hash to the bootstrap digest.
     static func verifySandbox(bootstrap: WorkerBootstrap, layout: RuntimeLayout) throws {
-        guard bootstrap.sandbox.mechanism == "seatbelt-per-run",
+        #if !canImport(Darwin)
+        // L07C: the per-run Landlock and seccomp profile the manager applied:
+        // the host's mechanism, the profile the bootstrap names, and the
+        // confinement itself (the runtime root is a directory it must be
+        // refused).
+        guard bootstrap.sandbox.mechanism == HostPlatform.workerMechanism else {
+            throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed: mechanism")
+        }
+        let profile = try RuntimeFiles.read(layout.sandboxProfile, limit: 1 << 20)
+        let digest = SHA256.hash(data: profile).map { String(format: "%02x", $0) }.joined()
+        guard digest == bootstrap.sandbox.profileSHA256 else {
+            throw RuntimeProcessError.invalidConfiguration("sandbox profile digest")
+        }
+        do { try verifyConfined(probe: layout.root.path) } catch {
+            throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed: \(error)")
+        }
+        #else
+        guard bootstrap.sandbox.mechanism == HostPlatform.workerMechanism,
               koala_sandbox_is_sandboxed(getpid()) == 1 else {
             throw RuntimeProcessError.invalidConfiguration("worker is not sandboxed")
         }
@@ -19,6 +38,7 @@ public enum ProductionWorkerProcess {
         guard digest == bootstrap.sandbox.profileSHA256 else {
             throw RuntimeProcessError.invalidConfiguration("sandbox profile digest")
         }
+        #endif
     }
 
     public static func run(runDirectory: URL) async throws {
@@ -55,9 +75,20 @@ public enum ProductionWorkerProcess {
         }
         try verifySandbox(bootstrap: bootstrap, layout: layout)
         FaultPoints.hit("worker.lease-held")  // S04A2A: before the VM exists
+        #if os(Linux)
+        // L07D: Cloud Hypervisor, with the pinned tools the plan names.
+        guard let tools = plan.hypervisorTools else {
+            throw RuntimeProcessError.invalidConfiguration("the plan names no hypervisor")
+        }
+        let backend = ContainerizationBackend(
+            machine: try CHWorkerMachine(tools: tools, runDirectory: layout.directory,
+                                         hypervisorDirectory: layout.hypervisorDirectory))
+        #else
+        let backend = defaultVirtualMachineBackend()
+        #endif
         let worker = try ProductionVZWorker(
             bootstrap: bootstrap, plan: plan, journalURL: layout.journal,
-            inheritedJournalDescriptor: 6, inheritedSerialDescriptor: 5)
+            inheritedJournalDescriptor: 6, inheritedSerialDescriptor: 5, backend: backend)
         let authenticator = try ReconnectAuthenticator(
             secret: secret, runID: bootstrap.runId)
         let endpoint = WorkerControlEndpoint(worker: worker, authenticator: authenticator)
@@ -79,6 +110,7 @@ public enum ProductionWorkerProcess {
             inheritedListener: 10, endpoint: streamEndpoint, hub: worker.streamHub,
             transfers: transferEndpoint)
         let completion = WorkerProcessCompletion()
+        #if canImport(Darwin)
         let activity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep,
             reason: "Koala VM \(bootstrap.vmId)")
@@ -86,13 +118,12 @@ public enum ProductionWorkerProcess {
             ProcessInfo.processInfo.endActivity(activity)
             _ = flock(8, LOCK_UN)
         }
-        signal(SIGTERM, SIG_IGN)
-        signal(SIGINT, SIG_IGN)
-        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-        term.setEventHandler { Task { await completion.resolve(.signal) } }
-        interrupt.setEventHandler { Task { await completion.resolve(.signal) } }
-        term.activate(); interrupt.activate()
+        #else
+        // L01C2: the Linux power assertion (a logind inhibitor) is L06.
+        defer { _ = flock(8, LOCK_UN) }
+        #endif
+        let term = installSignalSource(SIGTERM) { Task { await completion.resolve(.signal) } }
+        let interrupt = installSignalSource(SIGINT) { Task { await completion.resolve(.signal) } }
         defer { term.cancel(); interrupt.cancel() }
 
         Task {
@@ -156,7 +187,7 @@ public enum ProductionWorkerProcess {
             var socketType: Int32 = 0
             var length = socklen_t(MemoryLayout.size(ofValue: socketType))
             guard getsockopt(12, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
-                  socketType == SOCK_DGRAM else {
+                  socketType == LibC.datagramSocket else {
                 await worker.failBeforeBoot(code: "NETWORK_PACKET_INVALID")
                 await awaitObservedFailure(completion)
                 throw RuntimeProcessError.invalidConfiguration("network packet descriptor")
@@ -169,11 +200,24 @@ public enum ProductionWorkerProcess {
             await awaitObservedFailure(completion)
             throw error
         }
+        #if os(Linux)
+        // L07G3: Cloud Hypervisor is its own process; if it dies, nothing
+        // else tells the worker (VZ's machine reports its own stop).
+        let watchdog = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if await worker.checkMachineExited() { await completion.resolve(.machineExited); return }
+            }
+        }
+        defer { watchdog.cancel() }
+        #endif
         switch await completion.wait() {
         case .signal, .controlFailure:
             _ = await worker.stop(force: false)
         case .stopped, .bootFailure:
             break
+        case .machineExited:
+            throw RuntimeProcessError.process("the virtual machine exited on its own")
         }
     }
 
@@ -189,7 +233,7 @@ public enum ProductionWorkerProcess {
         timeout.cancel()
     }
 
-    private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure }
+    private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure, machineExited }
 
     private actor WorkerProcessCompletion {
         private var value: Completion?
@@ -222,7 +266,7 @@ public enum ProductionWorkerProcess {
             var socketType: Int32 = 0
             var length = socklen_t(MemoryLayout.size(ofValue: socketType))
             guard getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &socketType, &length) == 0,
-                  socketType == SOCK_STREAM else {
+                  socketType == LibC.streamSocket else {
                 throw RuntimeProcessError.invalidConfiguration(
                     "worker listener descriptor \(descriptor)")
             }
@@ -242,7 +286,7 @@ public enum ProductionWorkerProcess {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: min(4096, limit + 1))
         while true {
-            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            let count = LibC.read(descriptor, &buffer, buffer.count)
             if count < 0 {
                 if errno == EINTR { continue }
                 throw RuntimeProcessError.process("read inherited descriptor")

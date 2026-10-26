@@ -1,0 +1,8 @@
+#!/bin/bash
+# L08D2: BSD script(1) as the macOS suites call it, `script -q FILE CMD...`,
+# through util-linux's `script -q -c CMD FILE` (the command quoted as given).
+[ "${1:-}" = -q ] && [ $# -ge 3 ] || { echo "script shim: only -q FILE CMD..." >&2; exit 64; }
+file="$2"; shift 2
+# script runs the command with $SHELL, and %q's quoting is bash's (a newline
+# becomes $'\n', which sh does not read).
+SHELL=/bin/bash exec /usr/bin/script -q -e -c "$(printf '%q ' "$@")" "$file"

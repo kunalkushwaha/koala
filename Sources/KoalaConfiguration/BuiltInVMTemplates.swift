@@ -61,7 +61,7 @@ enum BuiltInVMTemplates {
     "image": {
       "kind": "oci",
       "reference": "{{image}}",
-      "platform": "linux/arm64"
+      "platform": "{{platform}}"
     },
     "resources": {
       "vcpus": 2,

@@ -1,5 +1,9 @@
-import Darwin
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import KoalaCore
 import KoalaRuntimeBundle
 
@@ -37,6 +41,11 @@ public enum ReleaseTrust {
 /// the release-level checks: signed index, exact file set, content-derived
 /// runtime digests and catalog-to-runtime consistency.
 public enum ReleaseVerifier {
+    /// What differs in a bundle made for another host (L05B).
+    static let otherHost: [RuntimeCompatibilityFailure: String] = [
+        .platform: "platform", .deviceProfile: "device profile", .sandbox: "worker confinement",
+    ]
+
     public static func verify(_ release: URL, trust: [String: Data]) throws -> VerifiedRelease {
         let root = release.standardizedFileURL
         let indexData = try ReleaseFiles.read(root.appendingPathComponent(ReleaseIndex.fileName),
@@ -69,7 +78,11 @@ public enum ReleaseVerifier {
         for (name, runtime, family) in runtimes {
             let bundle: VerifiedRuntimeBundle
             do { bundle = try bundles.verify(digest: runtime.digest) }
-            catch let error as RuntimeBundleError { throw ReleaseError.verification("\(name) bundle: \(error.code)") }
+            catch RuntimeBundleError.incompatible(let reason) where Self.otherHost[reason] != nil {
+                // L05B: a sound bundle made for another host.
+                throw ReleaseError.verification(
+                    "the \(name) bundle is for another host: its \(Self.otherHost[reason]!) (\(reason.rawValue))")
+            } catch let error as RuntimeBundleError { throw ReleaseError.verification("\(name) bundle: \(error.code)") }
             guard bundle.manifest.profileFamily == family, bundle.manifest.filesystemBuilder == runtime.family,
                   try ReleaseBuilder.runtimeDigest(of: bundle.manifest) == runtime.digest else {
                 throw ReleaseError.verification("\(name) runtime digest is not its content digest, or its family differs")

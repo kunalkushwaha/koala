@@ -5,3 +5,5 @@
 .vscode/
 Experiments/F08/Guest/debs/
 .build-asan/
+.build-linux/
+Experiments/L02/.work/

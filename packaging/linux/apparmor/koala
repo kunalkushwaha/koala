@@ -1,0 +1,24 @@
+# L09F: Koala's AppArmor profile. It confines nothing (flags=(unconfined)); it
+# only lets the package's koala-confine create user namespaces, which Ubuntu
+# 24.04 refuses to unconfined programs
+# (kernel.apparmor_restrict_unprivileged_userns = 1). Koala's manager starts
+# each confined helper through it, in its own user, PID and mount namespace,
+# with a private /proc. The same model as Ubuntu's own profiles for browsers
+# and editors (/etc/apparmor.d/chrome, /etc/apparmor.d/code).
+#
+# L10B: only the root-owned copy under /usr/lib/koala is named. (0.1.0-preview.12
+# and .13 also named koala-manager and koala-confine under each user's
+# ~/.local/share/koala/versions/, a path any local user can write, which lifted
+# the restriction for any program copied there.) koala-confine runs its program
+# without capabilities and under a seccomp filter that refuses nested
+# namespaces (L10A), so it gives that program nothing beyond the namespaces.
+# Installed by the koala .deb as /etc/apparmor.d/koala.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile koala-confine /usr/lib/koala/libexec/koala/koala-confine flags=(unconfined) {
+  userns,
+
+  include if exists <local/koala-confine>
+}

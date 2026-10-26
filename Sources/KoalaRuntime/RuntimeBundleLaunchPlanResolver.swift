@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaManager
@@ -87,7 +87,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         guard bundle.manifest.runtimeDigest == request.spec.runtimeDigest,
               bundle.manifest.profileFamily == policy.capabilities.profileFamily,
               bundle.manifest.upstreamAdapter.commit
-                == "bc994b88df46207fad7775b0eabc51947e315881" else {
+                == GuestAdapter.commit else {
             throw RuntimeProcessError.invalidConfiguration("runtime selection identity")
         }
         try RuntimeCompatibilityPolicy.validate(
@@ -296,15 +296,14 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         guard fstat(descriptor, &after) == 0,
               before.st_dev == after.st_dev, before.st_ino == after.st_ino,
               before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              modificationTime(before) == modificationTime(after),
               "sha256:" + hash.finalize().map({ String(format: "%02x", $0) }).joined()
                 == artifact.digest else {
             throw RuntimeProcessError.invalidConfiguration("prepared image changed")
         }
         return (url.path, WorkerFileIdentity(
             device: UInt64(before.st_dev), inode: UInt64(before.st_ino),
-            sizeBytes: Int64(before.st_size)), artifact.digest)
+            sizeBytes: Int64(before.st_size), changeNanoseconds: replacementStamp(before)), artifact.digest)
     }
 
     private static func resources(
@@ -336,12 +335,13 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     private static func identity(_ artifact: VerifiedRuntimeArtifact) -> WorkerFileIdentity {
         WorkerFileIdentity(
             device: artifact.identity.device, inode: artifact.identity.inode,
-            sizeBytes: artifact.identity.sizeBytes)
+            sizeBytes: artifact.identity.sizeBytes, changeNanoseconds: artifact.identity.changeNanoseconds)
     }
 
     private static func identity(_ value: DiskDescriptorIdentity) -> WorkerFileIdentity {
         WorkerFileIdentity(
-            device: value.device, inode: value.inode, sizeBytes: value.sizeBytes)
+            device: value.device, inode: value.inode, sizeBytes: value.sizeBytes,
+            changeNanoseconds: value.changeNanoseconds)
     }
 
     /// Containerization attaches the container rootfs to VZ writable and
@@ -362,7 +362,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     ) throws -> (path: String, identity: WorkerFileIdentity) {
         try ensureScratchDirectory(directory)
         let destination = directory.appendingPathComponent("runtime-root.ext4")
-        guard clonefile(artifact.url.path, destination.path, 0) == 0,
+        guard cloneOrSparseCopy(artifact.url.path, destination.path).result == 0,  // L06A
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)
@@ -376,7 +376,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
         }
         return (destination.standardizedFileURL.path, WorkerFileIdentity(
             device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-            sizeBytes: Int64(value.st_size)))
+            sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value)))
     }
 
     private static func ensureScratchDirectory(_ directory: URL) throws {
@@ -394,7 +394,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
     ) throws -> URL {
         try ensureScratchDirectory(directory)
         let destination = directory.appendingPathComponent("control-writable.ext4")
-        guard clonefile(template.url.path, destination.path, 0) == 0,
+        guard cloneOrSparseCopy(template.url.path, destination.path).result == 0,  // L06A
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)
@@ -411,7 +411,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             throw RuntimeProcessError.unsafeRuntimePath("workload scratch directory")
         }
         let destination = directory.appendingPathComponent("workload-root.ext4")
-        guard clonefile(source, destination.path, 0) == 0,
+        guard cloneOrSparseCopy(source, destination.path).result == 0,  // L06A
               chmod(destination.path, 0o600) == 0 else {
             let saved = errno
             _ = unlink(destination.path)
@@ -429,7 +429,7 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             }
             return (destination.standardizedFileURL.path, WorkerFileIdentity(
                 device: UInt64(value.st_dev), inode: UInt64(value.st_ino),
-                sizeBytes: Int64(value.st_size)))
+                sizeBytes: Int64(value.st_size), changeNanoseconds: replacementStamp(value)))
         } catch {
             _ = unlink(destination.path)
             _ = rmdir(directory.path)

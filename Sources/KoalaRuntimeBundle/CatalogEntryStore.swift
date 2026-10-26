@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -81,7 +81,7 @@ public struct CatalogEntryStore: Sendable {
         var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
         while true {
             let count = buffer.withUnsafeMutableBytes {
-                Darwin.read(opened.descriptor, $0.baseAddress, $0.count)
+                LibC.read(opened.descriptor, $0.baseAddress, $0.count)
             }
             if count == 0 { break }
             guard count > 0 else {
@@ -98,7 +98,8 @@ public struct CatalogEntryStore: Sendable {
         }
         return (data, RuntimeFileIdentity(
             device: UInt64(opened.status.st_dev), inode: UInt64(opened.status.st_ino),
-            sizeBytes: Int64(opened.status.st_size)))
+            sizeBytes: Int64(opened.status.st_size),
+            changeNanoseconds: replacementStamp(opened.status)))
     }
 
     private static func validDigest(_ value: String) -> Bool {
@@ -140,7 +141,7 @@ enum CatalogManifestParser {
               integer(root["schemaVersion"]) == 1,
               let catalogID = string(root["catalogId"]), validName(catalogID),
               let catalogVersion = integer(root["catalogVersion"]), catalogVersion >= 1,
-              string(root["platform"]) == "linux/arm64",
+              string(root["platform"]) == HostPlatform.guest,
               let profileValue = string(root["profile"]),
               let profile = RuntimeProfileFamily(rawValue: profileValue),
               let imageDigest = string(root["imageDigest"]), validDigest(imageDigest),

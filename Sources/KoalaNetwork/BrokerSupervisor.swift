@@ -1,8 +1,13 @@
-import Darwin
 import Foundation
 import KoalaBroker
 import KoalaCore
+import KoalaSystem
+#if !canImport(Darwin)
+import KoalaHTTPClient
+#endif
+#if canImport(Darwin)
 import KoalaSandboxSupport
+#endif
 
 // B01A2b: the manager's side of koala-broker. One App-Sandboxed broker per
 // manager, started on first use. The manager keeps the broker end of every
@@ -23,8 +28,20 @@ public struct BrokerHostConfiguration: Sendable, Equatable {
     /// broker restart.
     public var disabled: String { (policies as NSString).deletingLastPathComponent + "/disabled.json" }
 
-    public init(helper: String, policies: String, audit: String, diagnostics: String) {
+    /// L06D3a (Linux): the broker's own credential store, its root and its
+    /// key file, each in a directory nothing else uses. Absent: the broker's
+    /// credential calls refuse.
+    public let credentialRoot: String?
+    public let credentialKey: String?
+    /// L08F3 (Linux): the broker's `sha256:` identity; when set, the file is
+    /// checked against it before each start (ExecutableIdentity).
+    public let helperIdentifier: String?
+
+    public init(helper: String, policies: String, audit: String, diagnostics: String,
+                credentialRoot: String? = nil, credentialKey: String? = nil, helperIdentifier: String? = nil) {
         self.helper = helper; self.policies = policies; self.audit = audit; self.diagnostics = diagnostics
+        self.credentialRoot = credentialRoot; self.credentialKey = credentialKey
+        self.helperIdentifier = helperIdentifier
     }
 }
 
@@ -62,9 +79,17 @@ public enum BrokerConfinement {
     ]
 
     @Sendable public static func verify(pid: pid_t) throws {
+        #if canImport(Darwin)
         let signing = try NetworkHelperConfinement.signing(pid: pid)
         try check(identifier: signing.identifier, entitlements: signing.entitlements,
                   sandboxed: koala_sandbox_is_sandboxed(pid) == 1)
+        #else
+        // L04B4: started confined (BrokerProfile), and the broker checked that
+        // itself before serving; the supervisor checks it too.
+        guard isConfinedChild(pid: pid) else {
+            throw refused("the process has no Koala confinement (no_new_privs and its seccomp filter)")
+        }
+        #endif
     }
 
     static func check(identifier observed: String?, entitlements: [String: Any], sandboxed: Bool) throws {
@@ -93,8 +118,20 @@ public actor BrokerSupervisor {
     }
 
     public nonisolated let configuration: BrokerHostConfiguration
+    /// The broker channel's socket type, as koala-net expects it
+    /// (`contract.BrokerChannelSocketType`): a Linux datagram pair never
+    /// reports the peer's close to a blocked read (L01A amendment 3).
+    static let channelSocketType: Int32 = {
+        #if canImport(Darwin)
+        LibC.datagramSocket
+        #else
+        LibC.sequencedPacketSocket
+        #endif
+    }()
     private let verify: @Sendable (pid_t) throws -> Void
     private var pid: pid_t = 0
+    private let confineSpawn: Bool
+    private let spawnSyscalls: [String]?
     private var control: Int32 = -1
     private var runs: [String: Live] = [:]
     /// Live runs the restarted broker refused (for example, their policy was
@@ -102,16 +139,33 @@ public actor BrokerSupervisor {
     private var unattached: Set<String> = []
     private var failures = 0
     private var nextStart = Date.distantPast
+    /// L06D3c (Linux): the upstream TCP ports the running broker's sandbox
+    /// allows, from the policies it was started with.
+    private var allowedPorts: Set<UInt16> = []
     public private(set) var restarts = 0
 
     public init(configuration: BrokerHostConfiguration,
                 verify: @escaping @Sendable (pid_t) throws -> Void = BrokerConfinement.verify) {
         self.configuration = configuration
         self.verify = verify
+        self.confineSpawn = true
+        self.spawnSyscalls = nil
+    }
+
+    /// L04B4: on Linux the broker starts confined; test stand-ins (scripts)
+    /// start without it, and learning runs pass every syscall.
+    @_spi(Testing) public init(configuration: BrokerHostConfiguration,
+                               verify: @escaping @Sendable (pid_t) throws -> Void,
+                               confineSpawn: Bool, spawnSyscalls: [String]? = nil) {
+        self.configuration = configuration
+        self.verify = verify
+        self.confineSpawn = confineSpawn
+        self.spawnSyscalls = spawnSyscalls
     }
 
     public var running: Bool { pid > 0 }
     public var pidForTesting: pid_t { pid }
+    public var allowedPortsForTesting: [UInt16] { allowedPorts.sorted() }
 
     // MARK: Runs
 
@@ -131,13 +185,15 @@ public actor BrokerSupervisor {
         try ensureRunning()
         deliverFault()
         var pair: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0 else {
+        guard socketpair(AF_UNIX, Self.channelSocketType, 0, &pair) == 0 else {
             throw BrokerHostError.unavailable("channel socketpair (\(errno))")
         }
         for descriptor in pair {
             _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+            #if canImport(Darwin)
             var one: Int32 = 1
             setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #endif
         }
         let grantObjects: [[String: Any]] = grants.map { grant in
             var object: [String: Any] = ["name": grant.name, "policy": grant.policy]
@@ -225,6 +281,20 @@ public actor BrokerSupervisor {
     @discardableResult
     public func pushPolicies() throws -> [String] {
         guard pid > 0 else { return [] }
+        #if !canImport(Darwin)
+        // L06D3c (user decision, 2026-10-21): the sandbox allows only the
+        // ports the policies name, fixed when the broker starts. A policy
+        // that names a new port needs a broker with the wider list: its
+        // in-flight requests end with 503 policy_changed, then it restarts
+        // and every live run is attached again. Fewer ports need no restart.
+        if confineSpawn, !Set(Self.neededPorts(directory: configuration.policies)).isSubset(of: allowedPorts) {
+            _ = try? request(["op": "cancel-all"])
+            stop()
+            try start()
+            restarts += 1
+            _ = reattach(runs.keys.sorted())
+        }
+        #endif
         let reply = try request(["op": "policies", "items": try policyItems()])
         _ = reattach(unattached.sorted())  // a policy that came back serves its runs again
         return reply["errors"] as? [String] ?? []
@@ -281,7 +351,7 @@ public actor BrokerSupervisor {
         if pid > 0 {
             var status: Int32 = 0
             for _ in 0..<40 where waitpid(pid, &status, WNOHANG) == 0 { usleep(50_000) }
-            if waitpid(pid, &status, WNOHANG) == 0 { _ = Darwin.kill(pid, SIGKILL); _ = waitpid(pid, &status, 0) }
+            if waitpid(pid, &status, WNOHANG) == 0 { _ = kill(pid, SIGKILL); _ = waitpid(pid, &status, 0) }
             pid = 0
         }
     }
@@ -328,7 +398,7 @@ public actor BrokerSupervisor {
         if pid > 0, !reaped {
             var status: Int32 = 0
             if waitpid(pid, &status, WNOHANG) == 0 {
-                _ = Darwin.kill(pid, SIGKILL)
+                _ = kill(pid, SIGKILL)
                 while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
             }
         }
@@ -339,6 +409,13 @@ public actor BrokerSupervisor {
 
     private func start() throws {
         let helper = configuration.helper
+        if let identifier = configuration.helperIdentifier {
+            do { try ExecutableIdentity.verify(path: helper, identifier: identifier) } catch {
+                let reason = "koala-broker does not match its installed identity (\(error))"
+                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                throw BrokerHostError.unavailable(reason)
+            }
+        }
         var info = stat()
         guard lstat(helper, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
               info.st_mode & 0o111 != 0 else {
@@ -348,10 +425,12 @@ public actor BrokerSupervisor {
             atPath: (configuration.audit as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         var pair: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw BrokerHostError.unavailable("control socketpair") }
+        guard socketpair(AF_UNIX, LibC.streamSocket, 0, &pair) == 0 else { throw BrokerHostError.unavailable("control socketpair") }
         pair.forEach { _ = fcntl($0, F_SETFD, FD_CLOEXEC) }
+        #if canImport(Darwin)
         var noPipe: Int32 = 1
         setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
+        #endif  // L01B4: Linux sends pass MSG_NOSIGNAL (writeNoSignal)
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -366,24 +445,65 @@ public actor BrokerSupervisor {
             close(pair[0])
             throw BrokerHostError.unavailable("open broker files (\(errno))")
         }
+        let map: [(source: Int32, target: Int32)] = [(null, 0), (null, 1), (stderr, 2), (pair[1], 3), (audit, 4)]
+        #if canImport(Darwin)
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
         posix_spawn_file_actions_init(&actions)
         posix_spawnattr_init(&attributes)
         defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
-        for (source, target) in [(null, Int32(0)), (null, 1), (stderr, 2), (pair[1], 3), (audit, 4)] {
+        for (source, target) in map {
             posix_spawn_file_actions_adddup2(&actions, source, target)
         }
-        let arguments = [helper, "--audit-fd", "4"]
+        #endif
+        var arguments = [helper, "--audit-fd", "4"]
+        #if !canImport(Darwin)
+        // L06D3a: the broker's credential directories exist before it starts;
+        // its sandbox grants them, not their parents.
+        if let root = configuration.credentialRoot, let key = configuration.credentialKey {
+            for directory in [root, (key as NSString).deletingLastPathComponent] {
+                try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
+            arguments += ["--credentials", root, "--credential-key", key]
+        }
+        #endif
         var argv = arguments.map { strdup($0) as UnsafeMutablePointer<CChar>? }; argv.append(nil)
         defer { argv.compactMap { $0 }.forEach { free($0) } }
         // The sandbox container lives under HOME; nothing else is passed.
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        var envp: [UnsafeMutablePointer<CChar>?] = [strdup("HOME=" + home), nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = [strdup("HOME=" + home)]
+        #if !canImport(Darwin)
+        // L06G2: the manager's HTTPS proxy, for the relay (macOS's broker takes
+        // the system's proxy settings through URLSession).
+        for (name, value) in Self.proxyEnvironment() { envp.append(strdup(name + "=" + value)) }
+        #endif
+        envp.append(nil)
         defer { envp.compactMap { $0 }.forEach { free($0) } }
         var child: pid_t = 0
+        #if canImport(Darwin)
         let result = posix_spawn(&child, helper, &actions, &attributes, &argv, &envp)
+        #else
+        // L01B4: the same descriptor map, with every other descriptor closed;
+        // L04B4: confined, or not started at all.
+        let result: Int32
+        if confineSpawn {
+            let credentials = configuration.credentialRoot.flatMap { root in
+                configuration.credentialKey.map { (root: root, keyDirectory: ($0 as NSString).deletingLastPathComponent) }
+            }
+            let ports = Self.neededPorts(directory: configuration.policies)
+            allowedPorts = Set(ports)
+            var profile = spawnSyscalls.map {
+                BrokerProfile.profile(helper: helper, credentials: credentials, tcpPorts: ports, syscalls: $0)
+            } ?? BrokerProfile.profile(helper: helper, credentials: credentials, tcpPorts: ports)
+            // L09F3: its own namespaces and a private /proc where the host allows them (its network stays).
+            profile.namespaces = Namespaces.available ? .privateProc : .none
+            result = spawnConfined(helper, argv, envp, map: map, confinement: profile, pid: &child)
+        } else {
+            result = spawnMapped(helper, argv, envp, map: map, pid: &child)
+        }
+        #endif
         guard result == 0 else {
             close(pair[0])
             throw BrokerHostError.unavailable("posix_spawn koala-broker (\(result))")
@@ -403,6 +523,36 @@ public actor BrokerSupervisor {
             throw (error as? BrokerHostError) ?? BrokerHostError.unavailable("\(error)")
         }
         failures = 0
+    }
+
+    /// L06G2: the proxy variables the broker inherits (and only those).
+    static func proxyEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> [(String, String)] {
+        ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"].compactMap { name in environment[name].map { (name, $0) } }
+    }
+
+    /// The ports the broker's sandbox allows: its policies' upstreams and,
+    /// when an HTTPS proxy is set (L06G2), the proxy's.
+    static func neededPorts(directory: String,
+                            environment: [String: String] = ProcessInfo.processInfo.environment) -> [UInt16] {
+        var ports = Set(upstreamPorts(directory: directory))
+        #if !canImport(Darwin)
+        if let proxy = try? HTTPProxy.from(environment), let port = UInt16(exactly: proxy.port) { ports.insert(port) }
+        #endif
+        return ports.sorted()
+    }
+
+    /// L06D3c: the TCP ports the valid policies' upstreams use: an origin's
+    /// port, else 443 for https and 80 for http (loopback only).
+    static func upstreamPorts(directory: String) -> [UInt16] {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+            .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+        var ports: Set<UInt16> = []
+        for name in names.prefix(64) {
+            guard let policy = try? BrokerPolicy.load(directory: directory, name: name),
+                  let port = UInt16(exactly: policy.origin.port ?? (policy.origin.scheme == "https" ? 443 : 80)) else { continue }
+            ports.insert(port)
+        }
+        return ports.sorted()
     }
 
     /// Every valid policy file in the manager's directory, as sent to the

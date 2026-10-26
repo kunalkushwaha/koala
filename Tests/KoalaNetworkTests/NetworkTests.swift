@@ -57,7 +57,13 @@ private func activation(run: String = "run-1") -> NetworkActivation {
                                        hostPort: 0, guestPort: 8080)])
     let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
     #expect(Set(encoded.keys) == Set(expected.keys))
-    #expect(NSDictionary(dictionary: encoded).isEqual(to: expected), "\(encoded)")
+    // L01B4: compared as canonical JSON. Linux Foundation's NSDictionary
+    // equality does not compare nested Swift arrays and dictionaries by value;
+    // canonical JSON compares every value, and also tells false from 0.
+    func canonical(_ value: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
+    }
+    #expect(try canonical(encoded) == canonical(expected))
 }
 
 // S01B1: the provider accepts only a ready report naming exactly the
@@ -105,8 +111,10 @@ private func activation(run: String = "run-1") -> NetworkActivation {
         + #""detail":{"reason":"start-failed","error":"listen tcp 127.0.0.1:9: bind: address already in use"}}"#
     try Data("#!/bin/sh\nread line <&4\nprintf '%s\\n' '\(event)' >&4\n".utf8).write(to: helper)
     #expect(chmod(helper.path, 0o700) == 0)
+    // A shell script stands in for koala-net: started unconfined (L04B3).
     let provider = try DedicatedNetworkSessionProvider(
-        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"))
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"),
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
     let opened = try await provider.openSession(activation())
     do {
         _ = try await provider.activate(opened.handle)
@@ -147,7 +155,8 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     try Data(script.utf8).write(to: helper)
     #expect(chmod(helper.path, 0o700) == 0)
     let provider = try DedicatedNetworkSessionProvider(
-        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"), confinement: { _ in })
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"), confinement: { _ in },
+        confineSpawn: false)
     let opened = try await provider.openSession(activation())
     _ = try await provider.activate(opened.handle)
     let suspended = try await provider.suspendEgress(opened.handle, reason: "route-change")
@@ -174,9 +183,11 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     try Data("#!/bin/sh\nread line <&4\nprintf '%s\\n' '\(ready)' >&4\nread line <&4\n".utf8).write(to: helper)
     #expect(chmod(helper.path, 0o700) == 0)
 
-    // The default check: refused, and the session is failed.
+    // The default check: refused, and the session is failed. (The script
+    // starts unconfined, L04B3; the check is the production one.)
     let provider = try DedicatedNetworkSessionProvider(
-        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"))
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"),
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
     let opened = try await provider.openSession(activation())
     do {
         _ = try await provider.activate(opened.handle)
@@ -193,7 +204,7 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     let checked = PIDs()
     let accepting = try DedicatedNetworkSessionProvider(
         helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics-2"),
-        confinement: { checked.append($0) })
+        confinement: { checked.append($0) }, confineSpawn: false)
     let second = try await accepting.openSession(activation())
     #expect(checked.values.isEmpty, "not checked before ready")
     _ = try? await accepting.activate(second.handle)

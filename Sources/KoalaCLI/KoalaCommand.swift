@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaClient
 import KoalaConfiguration
@@ -59,6 +59,7 @@ struct Runner {
             case "rm": return try await remove()
             case "edit": return try await edit()
             case "system-info": return await systemInfo()
+            case "system-check": return systemCheck()
             case "system-start": return try await systemStart()
             case "system-stop": return try await systemStop()
             case "system-install": return await systemInstall()
@@ -303,8 +304,8 @@ struct Runner {
         var spec: [String: Any] = [
             "name": "run-\(UUID().uuidString.prefix(8).lowercased())", "mode": "job",
             "image": image.hasPrefix("catalog:")
-                ? ["kind": "catalog", "reference": String(image.dropFirst(8)), "platform": "linux/arm64"]
-                : ["kind": "oci", "reference": image, "platform": "linux/arm64"],
+                ? ["kind": "catalog", "reference": String(image.dropFirst(8)), "platform": HostPlatform.guest]
+                : ["kind": "oci", "reference": image, "platform": HostPlatform.guest],
             "resources": ["vcpus": command.cpus ?? 1, "memoryMiB": command.memoryMiB ?? 512,
                           "diskMiB": command.diskMiB ?? 1024],
         ]
@@ -825,6 +826,14 @@ struct Runner {
 @main
 struct KoalaCommand {
     static func main() async {
+        ignoreSigPipe()  // L01C4: Linux has no SO_NOSIGPIPE
+        #if os(Linux)
+        // L09D: no core of a secret typed or piped in (credential set,
+        // secret set, registry login).
+        do { try CoreDumps.off(.none) } catch {
+            say("koala: \(error); nothing was changed."); exit(1)
+        }
+        #endif
         let source = installInterruptHandler()
         if Array(CommandLine.arguments.dropFirst()) == ["--version"] {
             emit("koala \(installedVersion())"); exit(0)
@@ -870,10 +879,5 @@ struct KoalaCommand {
 /// SIGINT only marks the interrupt; the handler runs on a global queue and
 /// must not be main-actor isolated.
 nonisolated func installInterruptHandler() -> DispatchSourceSignal {
-    signal(SIGINT, SIG_IGN)
-    let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-    let handler: @Sendable () -> Void = { interrupt.raise() }
-    source.setEventHandler(handler: handler)
-    source.activate()
-    return source
+    installSignalSource(SIGINT) { interrupt.raise() }
 }

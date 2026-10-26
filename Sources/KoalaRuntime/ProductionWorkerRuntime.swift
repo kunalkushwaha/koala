@@ -1,9 +1,11 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaManager
 import KoalaWorker
+#if canImport(Security)
 import Security
+#endif
 
 public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     private let configuration: ProductionWorkerRuntimeConfiguration
@@ -14,8 +16,8 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     public init(
         configuration: ProductionWorkerRuntimeConfiguration,
         resolver: any WorkerLaunchPlanResolving,
-        verifier: any WorkerExecutableVerifying = SecurityWorkerExecutableVerifier(),
-        identityReader: any WorkerProcessIdentityReading = DarwinWorkerProcessIdentityReader()
+        verifier: any WorkerExecutableVerifying = defaultWorkerExecutableVerifier(),
+        identityReader: any WorkerProcessIdentityReading = defaultWorkerProcessIdentityReader()
     ) throws {
         guard configuration.runtimeRoot.path.hasPrefix("/"),
               configuration.executable.path.hasPrefix("/"),
@@ -30,6 +32,10 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
     }
 
     public func releaseRunScratch(runID: String) async {
+        // L07G1: termination is confirmed, so nothing of the run may remain.
+        if let layout = try? RuntimeLayout(root: configuration.runtimeRoot, runID: runID) {
+            _ = try? Self.reapRunProcesses(layout)
+        }
         await resolver.removeScratch(runID: runID)
     }
 
@@ -52,8 +58,29 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 executable: configuration.executable,
                 identifier: configuration.codeIdentifier)
             layout = try RuntimeLayout(root: configuration.runtimeRoot, runID: request.run.id)
+            #if os(Linux)
+            // L07D: Cloud Hypervisor and virtiofsd, pinned beside the worker.
+            plan = try await resolver.resolve(request).withHypervisorTools(.capture(
+                cloudHypervisor: configuration.cloudHypervisor, virtiofsd: configuration.virtiofsd,
+                confine: configuration.koalaConfine, learning: configuration.workerSyscalls != nil,
+                // L07F2: koala-net, the device, for a run with a network.
+                networkDevice: request.network == nil ? nil : configuration.koalaNet))
+            guard layout.longestHypervisorSocketPath <= 107 else {
+                throw RuntimeProcessError.unsafeRuntimePath(
+                    "Cloud Hypervisor sockets under \(layout.hypervisorDirectory.path) would exceed 108 bytes")
+            }
+            #else
             plan = try await resolver.resolve(request)
+            #endif
             try RuntimeFiles.prepareNewRun(layout)
+            #if os(Linux)
+            let hypervisorParent = layout.hypervisorDirectory.deletingLastPathComponent()
+            guard mkdir(hypervisorParent.path, 0o700) == 0 || errno == EEXIST,
+                  mkdir(layout.hypervisorDirectory.path, 0o700) == 0 else {
+                _ = rmdir(layout.directory.path)
+                throw RuntimeProcessError.unsafeRuntimePath("create hypervisor directory errno \(errno)")
+            }
+            #endif
         } catch {
             throw WorkerLaunchFailure.definitelyNotStarted(Self.stableReason(error))
         }
@@ -92,7 +119,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 sources.append(ends[0]); secretWrite = ends[1]
                 guard fcntl(ends[0], F_SETFD, FD_CLOEXEC) == 0,
                       fcntl(ends[1], F_SETFD, FD_CLOEXEC) == 0,
-                      fcntl(ends[1], F_SETNOSIGPIPE, 1) == 0 else {
+                      Self.setPipeNoSigPipe(ends[1]) else {
                     throw RuntimeProcessError.process("configure secret pipe")
                 }
                 secretRead = ends[0]
@@ -102,10 +129,18 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             if request.network != nil {
                 descriptors["network-packet"] = Int(Self.networkPacketDescriptor)
             }
-            // The per-run profile names only this run's resources and grants.
+            // The per-run profile names only this run's resources and grants:
+            // Seatbelt on macOS, Landlock and seccomp on Linux (L07C).
+            #if os(Linux)
+            let profile = try WorkerConfinementProfile.make(
+                executable: configuration.executable, plan: plan,
+                runDirectory: layout.directory, shares: request.shareGrants,
+                hypervisorDirectory: layout.hypervisorDirectory, syscalls: configuration.workerSyscalls)
+            #else
             let profile = try WorkerSandboxProfile.make(
                 executable: configuration.executable, plan: plan,
                 runDirectory: layout.directory, shares: request.shareGrants)
+            #endif
             let profileDigest = try profile.write(to: layout.sandboxProfile)
             guard mkdir(layout.temporaryDirectory.path, 0o700) == 0 else {
                 throw RuntimeProcessError.process("create worker temporary directory")
@@ -120,10 +155,15 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             var planData = try encoder.encode(plan); planData.append(0x0a)
             var bootstrapData = try encoder.encode(bootstrap); bootstrapData.append(0x0a)
             var secret = Data(count: 32)
+            #if canImport(Security)
             let randomStatus = secret.withUnsafeMutableBytes {
                 SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
             }
-            guard randomStatus == errSecSuccess else {
+            let random = randomStatus == errSecSuccess
+            #else
+            let random = secret.withUnsafeMutableBytes { secureRandom($0) }
+            #endif
+            guard random else {
                 throw RuntimeProcessError.process("secure random unavailable")
             }
             try RuntimeFiles.writeNew(planData, to: layout.plan)
@@ -183,6 +223,33 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             faultEnvironment.append("KOALA_FAULT_FILE=" + FaultPoints.handOver(
                 prefix: "worker.", to: layout.directory.path))
 #endif
+            #if os(Linux)
+            // L07C: the profile is applied in the child before it execs the
+            // worker, and the manager then checks that it holds.
+            // L07E3: koala-confine applies the profile, then stays as the
+            // worker's parent and supervises its Unix connects. The PID kept
+            // is koala-confine's: signals reach the worker through it, and the
+            // worker dies with it; it outlives a manager restart (C09).
+            guard let tools = plan.hypervisorTools else {
+                throw RuntimeProcessError.invalidConfiguration("the plan names no hypervisor")
+            }
+            try tools.verify()
+            // L10B: where the package's koala-confine is the namespaces' route,
+            // it starts the worker (the profile asks for namespaces exactly
+            // then); the VM's own processes still start through the run's copy.
+            let confine = Namespaces.gateway ?? tools.confinePath
+            let pid = try Self.spawnSupervisedWorker(
+                confine: URL(fileURLWithPath: confine), profile: layout.sandboxProfile,
+                executable: configuration.executable,
+                arguments: ["worker", "--run-dir", layout.directory.path],
+                descriptors: mapping, temporaryDirectory: layout.temporaryDirectory,
+                extraEnvironment: faultEnvironment)
+            spawned = true
+            guard Self.supervisedWorkerIsConfined(supervisor: pid, executable: configuration.executable) else {
+                kill(pid, SIGKILL)
+                throw RuntimeProcessError.process("the worker is not confined")
+            }
+            #else
             // sandbox-exec applies the profile, then execs the worker in place,
             // so the PID, descriptors and ownership are the worker's own.
             let pid = try Self.spawn(
@@ -194,6 +261,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 descriptors: mapping, temporaryDirectory: layout.temporaryDirectory,
                 extraEnvironment: faultEnvironment)
             spawned = true
+            #endif
             if secretWrite >= 0 {
                 // The worker holds the read end now; the parent's copies are
                 // closed by `sources` when launch returns.
@@ -237,13 +305,13 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             // directory stays uncertain: something outside Koala removed it.
             if recovery.run.ownerPID == nil, recovery.run.ownerStartIdentity == nil,
                RuntimeFiles.runNeverLaunched(layout) {
-                return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
                     source: "run-directory-absent", runID: recovery.run.id))
             }
             try RuntimeFiles.ensureExistingRun(layout)
             guard try RuntimeFiles.regularFileExists(layout.process) else {
                 if try Self.leaseState(layout.lease) == .available {
-                    return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                    return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
                         source: "spawn-record-absent-lease-available",
                         runID: recovery.run.id))
                 }
@@ -283,13 +351,34 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                     streamSocket: layout.streamSocket))
             }
             if lease == .available {
-                return .confirmedAbsent(evidence: RuntimeFiles.canonicalEvidence(
+                return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
                     source: "process-and-lease-absent", runID: record.runID))
             }
             return .uncertain("recorded process absent but runtime lease remains held")
         } catch {
             return .uncertain(Self.stableReason(error))
         }
+    }
+
+    /// L07G1: a worker is confirmed absent only once nothing of its run is
+    /// left: on Linux its hypervisor, `virtiofsd` and network device outlive
+    /// a killed worker (on macOS VZ's process ends with it), so they are
+    /// reaped first. A run process that cannot be reaped leaves it uncertain.
+    static func confirmedAbsent(_ layout: RuntimeLayout, evidence: Data) -> WorkerLookupResult {
+        do {
+            try reapRunProcesses(layout)
+        } catch {
+            return .uncertain("run processes remain: \(stableReason(error))")
+        }
+        return .confirmedAbsent(evidence: evidence)
+    }
+
+    /// Kills every process of this user that names the run's hypervisor
+    /// directory (Cloud Hypervisor's API socket, virtiofsd's socket).
+    static func reapRunProcesses(_ layout: RuntimeLayout) throws {
+        #if os(Linux)
+        _ = try reapProcesses(naming: layout.hypervisorDirectory.path + "/")
+        #endif
     }
 
     public func inspect(runID: String) throws -> RuntimeProcessRecord {
@@ -314,10 +403,25 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
 
     static let sandboxExec = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
 
-    private static func spawn(
+    /// Darwin: `F_SETNOSIGPIPE` on the secret pipe's write end. Linux has no
+    /// per-pipe form; every Koala executable ignores `SIGPIPE` there (L01C4).
+    private static func setPipeNoSigPipe(_ descriptor: Int32) -> Bool {
+        #if canImport(Darwin)
+        fcntl(descriptor, F_SETNOSIGPIPE, 1) == 0
+        #else
+        true
+        #endif
+    }
+
+    static func spawn(
         executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
         temporaryDirectory: URL, extraEnvironment: [String] = []
     ) throws -> Int32 {
+        #if !canImport(Darwin)
+        // L01C2: no worker confinement on Linux yet (L04): nothing is spawned,
+        // and the run is definitely not started, as after a failed spawn.
+        throw RuntimeProcessError.process(workerConfinementUnavailable)
+        #else
         var actions: posix_spawn_file_actions_t? = nil
         var attributes: posix_spawnattr_t? = nil
         guard posix_spawn_file_actions_init(&actions) == 0,
@@ -353,7 +457,67 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             throw RuntimeProcessError.process("posix_spawn status \(status)")
         }
         return pid
+        #endif
     }
+
+    #if os(Linux)
+    /// L07E3: koala-confine with the worker's descriptors mapped and every
+    /// other descriptor closed, the same environment `spawn` gives on macOS,
+    /// and the worker as its program. koala-confine refuses (exit 70) without
+    /// running the worker if any confinement step fails. The plain `spawn`
+    /// stays refused on Linux, so nothing starts a worker unconfined.
+    static func spawnSupervisedWorker(
+        confine: URL, profile: URL, executable: URL, arguments: [String], descriptors: [(Int32, Int32)],
+        temporaryDirectory: URL, extraEnvironment: [String]
+    ) throws -> Int32 {
+        let values = [confine.path, "--profile", profile.path, "--", executable.path] + arguments
+        let environment = [
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "TMPDIR=\(temporaryDirectory.path)/",
+        ] + extraEnvironment
+        var argv = values.map { strdup($0) }; argv.append(nil)
+        var envp = environment.map { strdup($0) }; envp.append(nil)
+        defer { (argv + envp).forEach { free($0) } }
+        var pid: pid_t = 0
+        let status = spawnMapped(confine.path, argv, envp,
+                                 map: descriptors.map { (source: $0.0, target: $0.1) }, pid: &pid)
+        guard status == 0 else {
+            throw RuntimeProcessError.process("confined spawn failed: \(String(cString: strerror(status)))")
+        }
+        return pid
+    }
+
+    /// Whether the supervisor's child runs `executable` (so it is past the
+    /// exec, and koala-confine installed the filter before it) with
+    /// no_new_privs and Koala's filter on top of this process's, within five
+    /// seconds. A child still running koala-confine, such as its own probe
+    /// of an ancestor's listener, never counts. L09F2: in its own namespaces
+    /// the worker is the supervisor's grandchild (an inner koala-confine
+    /// supervises it there), so grandchildren count too.
+    static func supervisedWorkerIsConfined(supervisor: Int32, executable: URL) -> Bool {
+        guard let own = confinementStatus(pid: 0) else { return false }
+        let expected = executable.resolvingSymlinksInPath().path
+        func children(of pid: Int32) -> [Int32] {
+            let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task")) ?? []
+            return tasks.flatMap { task in
+                ((try? String(contentsOfFile: "/proc/\(pid)/task/\(task)/children", encoding: .utf8)) ?? "")
+                    .split(separator: " ").compactMap { Int32($0) }
+            }
+        }
+        for _ in 0..<500 {
+            let direct = children(of: supervisor)
+            for worker in direct + direct.flatMap(children(of:)) {
+                guard (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(worker)/exe")) == expected,
+                      let status = confinementStatus(pid: worker),
+                      status.noNewPrivs, status.seccompFilters > own.seccompFilters else { continue }
+                return true
+            }
+            if kill(supervisor, 0) != 0 { return false }
+            usleep(10_000)
+        }
+        return false
+    }
+    #endif
 
     private static func withCStringArray<T>(
         _ values: [String], _ body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) throws -> T
@@ -388,6 +552,7 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
             _ = unlink(url.path)
         }
         _ = rmdir(layout.directory.path)
+        _ = rmdir(layout.hypervisorDirectory.path)
     }
 }
 
@@ -430,7 +595,7 @@ enum GuestSecretWriter {
         init(_ bytes: [UInt8]) { self.bytes = bytes }
         var count: Int { bytes.count }
         func write(_ descriptor: Int32, from offset: Int) -> Int {
-            bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
+            bytes.withUnsafeBytes { LibC.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
         }
         func clear() { GuestSecretBundleCodec.zero(&bytes) }
     }

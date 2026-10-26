@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaConfiguration
 import KoalaCore
@@ -58,7 +58,7 @@ private final class CatalogResolverFixture {
     func intent(resources: String = "") async throws -> JobIntentSnapshot {
         let id = UUID().uuidString.lowercased()
         let accepted = try ConfigurationParser.validateVMSpec(Data("""
-        {"name":"catalog-job","mode":"job","image":{"kind":"catalog","reference":"ubuntu","platform":"linux/arm64"}\(resources),"process":{"entrypoint":["/bin/true"]}}
+        {"name":"catalog-job","mode":"job","image":{"kind":"catalog","reference":"ubuntu","platform":"\(HostPlatform.guest)"}\(resources),"process":{"entrypoint":["/bin/true"]}}
         """.utf8))
         let identity = JobIdentity(
             operationID: id, vmID: UUID().uuidString.lowercased(),
@@ -126,7 +126,7 @@ private final class CatalogResolverFixture {
         }
         let manifest: [String: Any] = [
             "schemaVersion": 1, "runtimeDigest": runtimeDigest,
-            "platform": "linux/arm64", "profileFamily": "full",
+            "platform": "\(HostPlatform.guest)", "profileFamily": "full",
             "koalaGuestProtocol": [
                 "minimum": ["major": 1, "minor": 0],
                 "maximum": ["major": 1, "minor": 0],
@@ -139,10 +139,10 @@ private final class CatalogResolverFixture {
                 "artifactDigest": "sha256:" + String(repeating: "3", count: 64),
                 "evidenceSHA256": String(repeating: "4", count: 64),
             ],
-            "deviceProfileMajor": 1, "artifacts": artifacts,
+            "deviceProfileMajor": HostPlatform.deviceProfileMajor, "artifacts": artifacts,
             "operations": ["prepare", "exec", "ping", "shutdown"],
             "sandboxCompatibility": [
-                "workerMechanism": "seatbelt-per-run", "requiresProfileDigest": true,
+                "workerMechanism": HostPlatform.workerMechanism, "requiresProfileDigest": true,
             ],
             "filesystemBuilder": "full-v1",
         ]
@@ -162,7 +162,7 @@ private final class CatalogResolverFixture {
 
         let catalog: [String: Any] = [
             "schemaVersion": 1, "catalogId": "ubuntu-full", "catalogVersion": 1,
-            "platform": "linux/arm64", "profile": "full",
+            "platform": "\(HostPlatform.guest)", "profile": "full",
             "imageDigest": imageDigest, "runtimeFamily": "full-v1",
             "resources": [
                 "vcpus": 2, "memoryMiB": 1024, "diskMiB": 256,

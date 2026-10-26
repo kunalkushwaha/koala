@@ -332,6 +332,32 @@ gates are unchanged.
 | [W13](W13.md) | Stopping a lean VM signals its workload first (SIGTERM, up to 10 s, then the stop), as `design.md` specifies; found by D07a (Complete 2026-10-14) | — |
 | [W10](W10.md) | Agent-ready VMs (M3): the D06 gaps. [W10A](W10A.md) named image users and HOME (Complete 2026-10-13); [W10D](W10D.md) the primary monitor no longer refuses stop/exec (Complete 2026-10-13); [W10C](W10C.md) memory-pressure admission reads the live level (Complete 2026-10-13); [W10B](W10B.md) failed starts say why (Complete 2026-10-13); [W10E](W10E.md) serial output of short runs captured (Complete 2026-10-13); the Hermes guide update done in [B01A3](B01A3.md); [C09F1](C09F1.md) a manager crash no longer takes a running VM's network down (Complete 2026-10-13); [C09F2](C09F2.md) S02B4's orphan not reproduced; regression added (Complete 2026-10-13). **M3 is complete** (target 2026-10-23); W10 Complete 2026-10-13. Follow-up: network refusals (`GRANT_REQUIRED`, `NETWORK_UNAVAILABLE`) should carry W10B's `result.reason` | [D06](D06.md) |
 
+## 6 — Linux host (ADR 0006)
+
+**Accepted 2026-10-20** (D1–D7 as proposed). [ADR 0006](../decisions/0006-linux-host.md)
+would make Koala run on Linux (KVM through Cloud Hypervisor) with the same CLI,
+API, VM spec and security claims; the [Linux host design](../linux-host.md)
+holds the mechanism. It amends R01, R18, R26 and R31 on `dev/linux`. Per D1,
+L01 ran first; D1 was changed on 2026-10-21 (user), so L02 onward run now, on `dev/linux`, alongside v0.1; v0.1's scope and
+gates do not change.
+
+All phase L work happens on the branch `dev/linux` (user, 2026-10-20), through
+pull requests into it, and merges into `main` only after L08 passes with the
+macOS suites unchanged.
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| [L01](L01.md) | Linux build and portability layer (no behavior change on macOS) | None |
+| [L02](L02.md) | Feasibility: Cloud Hypervisor boot of the lean and full runtime | ADR 0006 accepted, KVM host |
+| [L03](L03.md) | Feasibility: rootless guest networking through `koala-net` | [L02](L02.md) |
+| [L04](L04.md) | Feasibility: per-run confinement (Landlock, seccomp, cgroup) | [L02](L02.md) |
+| [L05](L05.md) | Signed runtime bundles for Linux hosts | [L02](L02.md), [L04](L04.md) |
+| [L06](L06.md) | Linux platform adapters (install, secrets, storage, resources, observers) | [L01](L01.md) |
+| [L07](L07.md) | Production Cloud Hypervisor worker | [L03](L03.md), [L04](L04.md), [L05](L05.md), [L06](L06.md) |
+| [L08](L08.md) | Linux parity gate: existing suites unchanged on Linux (complete 2026-10-26, on the user's decision; S01C3 blocked on the user) | [L07](L07.md) |
+| [L09](L09.md) | Linux distribution | [L08](L08.md) |
+| [L10](L10.md) | Fixes from the 2026-10-25 security review: [L10A](L10A.md) Unix connects and nested namespaces, [L10B](L10B.md) the AppArmor profile names only the package's `koala-confine`, [L10C](L10C.md)–[L10G](L10G.md) the medium and low findings, [L10H](L10H.md) 0.1.0-preview.14 | [L09](L09.md) |
+
 ## Requirement traceability
 
 The rows below identify owning work, not proof of completion. Each task must link actual evidence before closing. R05, R10, R11 and R13 are future capabilities: their v0.1 work is limited to reviewed extension contracts. R36/R38 enforce deferrals. R39 applies to every task.

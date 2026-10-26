@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +20,11 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("KOALA_NET_TEST_HELPER") == "1" {
+		// L04B3: the test binary stands in for koala-net unconfined; only the
+		// confinement test keeps the real check.
+		if os.Getenv("KOALA_NET_TEST_KEEP_CONFINEMENT") != "1" {
+			verifyConfinement = func(string) error { return nil }
+		}
 		if err := run(os.Args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "koala-net: %v\n", err)
 			os.Exit(1)
@@ -65,7 +71,7 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func startHelper(t *testing.T, publish string) *helperProcess {
+func startHelper(t *testing.T, publish string, environment ...string) *helperProcess {
 	t.Helper()
 	packet, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
 	if err != nil {
@@ -77,7 +83,7 @@ func startHelper(t *testing.T, publish string) *helperProcess {
 	}
 	child := []*os.File{os.NewFile(uintptr(packet[1]), "packet"), os.NewFile(uintptr(lifecycle[1]), "lifecycle")}
 	cmd := exec.Command(os.Args[0], "--production")
-	cmd.Env = append(os.Environ(), "KOALA_NET_TEST_HELPER=1")
+	cmd.Env = append(append(os.Environ(), "KOALA_NET_TEST_HELPER=1"), environment...)
 	cmd.ExtraFiles = child
 	stderr := &lockedBuffer{}
 	cmd.Stderr = stderr
@@ -118,7 +124,11 @@ func (h *helperProcess) ready(t *testing.T) []map[string]any {
 
 func lsofOwns(t *testing.T, pid, port int) bool {
 	t.Helper()
-	output, _ := exec.Command("/usr/sbin/lsof", "-nP", "-a", "-p", fmt.Sprint(pid),
+	path, err := exec.LookPath("lsof") // /usr/sbin on macOS, /usr/bin on Linux
+	if err != nil {
+		t.Fatalf("lsof: %v", err)
+	}
+	output, _ := exec.Command(path, "-nP", "-a", "-p", fmt.Sprint(pid),
 		fmt.Sprintf("-i:%d", port)).CombinedOutput()
 	return strings.Contains(string(output), fmt.Sprintf(":%d", port))
 }
@@ -192,4 +202,17 @@ func TestHelperCollisionFailsBeforeReady(t *testing.T) {
 		t.Fatalf("rolled-back UDP listener leaked: %v", err)
 	}
 	_ = conn.Close()
+}
+
+// L04B3: unconfined, the helper refuses before it reads any guest frame, and
+// says why in its start-failure event.
+func TestAnUnconfinedHelperRefusesBeforeReadingGuestInput(t *testing.T) {
+	helper := startHelper(t, "[]", "KOALA_NET_TEST_KEEP_CONFINEMENT=1")
+	line, err := helper.events.ReadString('\n')
+	if runtime.GOOS != "linux" {
+		t.Skip("koala-net checks its own confinement on Linux only (macOS: the App Sandbox)")
+	}
+	if err != nil || !strings.Contains(line, `"reason":"start-failed"`) || !strings.Contains(line, "koala-net is not confined") {
+		t.Fatalf("event %q (%v), stderr %q", line, err, helper.stderr.String())
+	}
 }

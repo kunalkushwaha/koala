@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -134,7 +134,7 @@ public struct SafeHostTransfer: Sendable {
             let path = stateDirectory.appendingPathComponent(name).path
             var info = stat()
             guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > age,
+                  now.timeIntervalSince1970 - Double(modificationSeconds(info)) > age,
                   unlink(path) == 0 else { continue }
             removed += 1
         }

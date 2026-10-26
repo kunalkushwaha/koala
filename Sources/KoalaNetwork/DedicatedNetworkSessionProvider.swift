@@ -1,7 +1,7 @@
-import Darwin
 import Foundation
 import KoalaConfiguration
 import KoalaCore
+import KoalaSystem
 
 private final class LiveNetworkSession: @unchecked Sendable {
     let handle: NetworkSessionHandle
@@ -49,27 +49,40 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private let diagnosticsRoot: URL
     private let limits: NetworkProviderLimits
     private let confinement: @Sendable (pid_t) throws -> Void
+    /// L04B3: on Linux the helper starts confined; script stand-ins in tests
+    /// start without it.
+    private let confineSpawn: Bool
+    /// L04B3: a syscall list replacing the learned one (learning only).
+    private let spawnSyscalls: [String]?
     private var sessions: [NetworkSessionHandle: LiveNetworkSession] = [:]
     private var retiredRunIDs: Set<String> = []
     private var reservedFlows = 0
     private var reservedPendingDials = 0
     private var reservedSocketBytes = 0
     private var reservedDescriptors = 0
+    /// L08F3: koala-net's `sha256:` identity; when set, the file is checked
+    /// against it before each start (ExecutableIdentity).
+    private let helperIdentifier: String?
 
     /// C06A: every helper must be App Sandboxed (`NetworkHelperConfinement`).
     public init(
-        helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init()
+        helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
+        helperIdentifier: String? = nil
     ) throws {
         try self.init(helper: helper, diagnosticsRoot: diagnosticsRoot, limits: limits,
-                      confinement: NetworkHelperConfinement.verify)
+                      confinement: NetworkHelperConfinement.verify, helperIdentifier: helperIdentifier)
     }
 
     /// Tests only: another confinement check, so protocol tests can use
     /// script helpers.
     @_spi(Testing) public init(
         helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
-        confinement: @escaping @Sendable (pid_t) throws -> Void
+        confinement: @escaping @Sendable (pid_t) throws -> Void,
+        confineSpawn: Bool = true, spawnSyscalls: [String]? = nil, helperIdentifier: String? = nil
     ) throws {
+        self.helperIdentifier = helperIdentifier
+        self.confineSpawn = confineSpawn
+        self.spawnSyscalls = spawnSyscalls
         self.helper = helper.standardizedFileURL
         self.diagnosticsRoot = diagnosticsRoot.standardizedFileURL
         self.limits = limits
@@ -89,7 +102,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         for record in sessions.values {
             try? record.packetEndpoint.fileHandle.close()
             if record.lifecycleFD >= 0 { close(record.lifecycleFD) }
-            _ = Darwin.kill(record.pid, SIGKILL)
+            _ = kill(record.pid, SIGKILL)
             var status: Int32 = 0
             _ = waitpid(record.pid, &status, WNOHANG)
         }
@@ -260,16 +273,16 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             try? send(LifecycleControl(
                 type: "close", routeRevision: nil, policyDigest: nil,
                 prohibitedPrefixes: nil), to: record)
-            shutdown(record.lifecycleFD, SHUT_WR)
+            shutdown(record.lifecycleFD, Int32(SHUT_WR))
         }
         let pid = record.pid
         var exited = await Task.detached { Self.wait(pid, milliseconds: 2_000) }.value
         if !exited {
-            _ = Darwin.kill(pid, SIGTERM)
+            _ = kill(pid, SIGTERM)
             exited = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
         }
         if !exited {
-            _ = Darwin.kill(pid, SIGKILL)
+            _ = kill(pid, SIGKILL)
             _ = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
         }
         record.reaped = true
@@ -281,7 +294,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 
     @_spi(Testing) public func killHelper(_ handle: NetworkSessionHandle) throws {
         let record = try live(handle)
-        guard Darwin.kill(record.pid, SIGKILL) == 0 else {
+        guard kill(record.pid, SIGKILL) == 0 else {
             throw NetworkProviderError.system("kill helper", errno)
         }
     }
@@ -394,7 +407,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         if record.lifecycleFD >= 0 {
             close(record.lifecycleFD); record.lifecycleFD = -1
         }
-        if !record.reaped { _ = Darwin.kill(record.pid, SIGTERM) }
+        if !record.reaped { _ = kill(record.pid, SIGTERM) }
         release(record)
     }
 
@@ -426,21 +439,30 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private struct Spawned { let pid: pid_t; let packetFD: Int32; let lifecycleFD: Int32 }
 
     private func spawn(handle: NetworkSessionHandle, brokerChannel: Int32? = nil) throws -> Spawned {
+        if let helperIdentifier {
+            do { try ExecutableIdentity.verify(path: helper.path, identifier: helperIdentifier) } catch {
+                let reason = "koala-net does not match its installed identity (\(error))"
+                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                throw NetworkProviderError.helperFailed(reason)
+            }
+        }
         var packet: [Int32] = [-1, -1], lifecycle: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &packet) == 0 else {
+        guard socketpair(AF_UNIX, LibC.datagramSocket, 0, &packet) == 0 else {
             throw NetworkProviderError.system("packet socketpair", errno)
         }
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &lifecycle) == 0 else {
+        guard socketpair(AF_UNIX, LibC.streamSocket, 0, &lifecycle) == 0 else {
             packet.forEach { close($0) }; throw NetworkProviderError.system("lifecycle socketpair", errno)
         }
         do {
             for descriptor in packet + lifecycle {
                 try Self.closeOnExec(descriptor)
+                #if canImport(Darwin)
                 var noPipe: Int32 = 1
                 guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noPipe,
                                  socklen_t(MemoryLayout.size(ofValue: noPipe))) == 0 else {
                     throw NetworkProviderError.system("SO_NOSIGPIPE", errno)
                 }
+                #endif  // L01B4: Linux writes pass MSG_NOSIGNAL (writeNoSignal)
             }
             for descriptor in packet {
                 var send = limits.packetSendBytes, receive = limits.packetReceiveBytes
@@ -460,6 +482,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             let lifecycleChild = try Self.spawnDuplicate(lifecycle[1])
             let brokerChild = try brokerChannel.map { try Self.spawnDuplicate($0) }
             defer { close(packetChild); close(lifecycleChild); if let brokerChild { close(brokerChild) } }
+            var map: [(source: Int32, target: Int32)] = [
+                (null, 0), (null, 1), (stderr, 2), (packetChild, 3), (lifecycleChild, 4)]
+            if let brokerChild { map.append((brokerChild, 5)) }  // B01A2b: the koala-broker channel
+            #if canImport(Darwin)
             var actions: posix_spawn_file_actions_t? = nil
             var attributes: posix_spawnattr_t? = nil
             guard posix_spawn_file_actions_init(&actions) == 0,
@@ -470,13 +496,12 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else {
                 throw NetworkProviderError.system("spawn close-on-exec", errno)
             }
-            var map: [(Int32, Int32)] = [(null, 0), (null, 1), (stderr, 2), (packetChild, 3), (lifecycleChild, 4)]
-            if let brokerChild { map.append((brokerChild, 5)) }  // B01A2b: the koala-broker channel
             for (source, target) in map {
                 guard posix_spawn_file_actions_adddup2(&actions, source, target) == 0 else {
                     throw NetworkProviderError.system("spawn descriptor map", errno)
                 }
             }
+            #endif
             let arguments = [helper.path, "--production", "--packet-fd", "3", "--lifecycle-fd", "4"]
             var argv = arguments.map { strdup($0) as UnsafeMutablePointer<CChar>? }; argv.append(nil)
             defer { argv.compactMap { $0 }.forEach { free($0) } }
@@ -492,10 +517,26 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             if let armed { environment.append(strdup("KOALA_FAULT_POINT=" + armed.point)) }
             environment.append(nil)
             defer { environment.compactMap { $0 }.forEach { free($0) } }
+#if canImport(Darwin)
             let result = posix_spawn(&pid, helper.path, &actions, &attributes, &argv, &environment)
+#else
+            let result = Self.spawnHelper(helper.path, argv, environment, map: map, pid: &pid,
+                                          confined: confineSpawn, syscalls: spawnSyscalls)
+#endif
             if result == 0, let armed { _ = FaultPoints.claim(marker: armed.marker, point: armed.point, pid: pid) }
 #else
+#if canImport(Darwin)
             let result = posix_spawn(&pid, helper.path, &actions, &attributes, &argv, environ)
+#else
+            // L01B4: the same descriptor map, with every other descriptor
+            // closed; the manager's environment, as posix_spawn passes it.
+            var inherited: [UnsafeMutablePointer<CChar>?] = []
+            var entry = environ
+            while let value = entry.pointee { inherited.append(value); entry += 1 }
+            inherited.append(nil)
+            let result = Self.spawnHelper(helper.path, argv, inherited, map: map, pid: &pid,
+                                          confined: confineSpawn, syscalls: spawnSyscalls)
+#endif
 #endif
             guard result == 0 else { throw NetworkProviderError.system("posix_spawn helper", result) }
             close(packet[1]); packet[1] = -1
@@ -506,6 +547,22 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             throw error
         }
     }
+
+    #if !canImport(Darwin)
+    /// L04B3: the helper starts confined (NetworkHelperProfile), or not at all.
+    private static func spawnHelper(
+        _ path: String, _ argv: [UnsafeMutablePointer<CChar>?], _ envp: [UnsafeMutablePointer<CChar>?],
+        map: [(source: Int32, target: Int32)], pid: inout pid_t, confined: Bool, syscalls: [String]?
+    ) -> Int32 {
+        guard confined else { return spawnMapped(path, argv, envp, map: map, pid: &pid) }
+        var profile = syscalls.map { NetworkHelperProfile.profile(helper: path, syscalls: $0) }
+            ?? NetworkHelperProfile.profile(helper: path)
+        // L09F3: its own namespaces and a private /proc where the host allows
+        // them; the session's network is the host's, which it serves.
+        profile.namespaces = Namespaces.available ? .privateProc : .none
+        return spawnConfined(path, argv, envp, map: map, confinement: profile, pid: &pid)
+    }
+    #endif
 
     private static var encoder: JSONEncoder {
         let value = JSONEncoder(); value.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -521,7 +578,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             if result == 0 { return .timeout }
             if result < 0 { if errno == EINTR { continue }; return .eof }
             var byte: UInt8 = 0
-            let count = Darwin.read(descriptor, &byte, 1)
+            let count = LibC.read(descriptor, &byte, 1)
             if count == 0 { return .eof }
             if count < 0 { if errno == EINTR { continue }; return .eof }
             if byte == 0x0a { return .line(output) }
@@ -537,7 +594,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         try data.withUnsafeBytes { bytes in
             var offset = 0
             while offset < bytes.count {
-                let count = Darwin.write(
+                let count = writeNoSignal(
                     descriptor, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
                 if count < 0 { if errno == EINTR { continue }; throw NetworkProviderError.system("write lifecycle", errno) }
                 offset += count
@@ -695,7 +752,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 
     static func positiveInteger(_ raw: Any?) -> UInt64? {
         guard let number = raw as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !isBooleanNumber(number),
               let value = UInt64(number.stringValue), value > 0 else { return nil }
         return value
     }

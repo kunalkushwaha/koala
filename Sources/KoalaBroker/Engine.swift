@@ -1,7 +1,15 @@
-import CryptoKit
-import Darwin
+import Crypto
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import KoalaSystem
+#if !canImport(Darwin)
+import KoalaHTTPClient
+#endif
+#if canImport(Security)
 import Security
+#endif
 
 // MARK: - Audit
 
@@ -125,15 +133,16 @@ final class Connection: @unchecked Sendable {
     let fd: Int32
     let policy: String
     private let lock = NSLock()
-    private var task: URLSessionTask?
+    /// Cancels the upstream transfer in flight (L06D3b: either transport's).
+    private var cancelTransfer: (() -> Void)?
     private(set) var cancelReason: (Int, String)?
 
     init(fd: Int32, policy: String) { self.fd = fd; self.policy = policy }
 
-    func attach(_ task: URLSessionTask) -> Bool {
+    func attach(_ cancel: @escaping () -> Void) -> Bool {
         lock.withLock {
             if cancelReason != nil { return false }
-            self.task = task
+            cancelTransfer = cancel
             return true
         }
     }
@@ -146,23 +155,23 @@ final class Connection: @unchecked Sendable {
     /// shutdown happens under the lock, so it can never reach a descriptor
     /// number that `close()` has already released for reuse.
     func cancel(_ status: Int, _ code: String) {
-        let pending = lock.withLock { () -> URLSessionTask? in
+        let pending = lock.withLock { () -> (() -> Void)? in
             if cancelReason == nil { cancelReason = (status, code) }
-            if task == nil && !closed { shutdown(fd, SHUT_RD) }
-            return task
+            if cancelTransfer == nil && !closed { shutdown(fd, Int32(SHUT_RD)) }
+            return cancelTransfer
         }
-        pending?.cancel()
+        pending?()
     }
 
     /// Cuts the guest connection mid-response (both directions).
-    func cutOff() { lock.withLock { if !closed { shutdown(fd, SHUT_RDWR) } } }
+    func cutOff() { lock.withLock { if !closed { shutdown(fd, Int32(SHUT_RDWR)) } } }
 
     /// Closes the guest descriptor exactly once.
     func close() {
         lock.withLock {
             guard !closed else { return }
             closed = true
-            Darwin.close(fd)
+            LibC.close(fd)
         }
     }
 }
@@ -327,6 +336,13 @@ public final class BrokerEngine: @unchecked Sendable {
             }
         case "status":
             return ["ok": true, "runs": lock.withLock { runs.values.map(status) }]
+        case "cancel-all":
+            // L06D3c: before a planned restart (new upstream ports on Linux),
+            // every in-flight request ends with 503 policy_changed, as an edit
+            // ends its own policy's requests, instead of being cut.
+            let cancelled = cancelAll(status: 503, code: "policy_changed")
+            audit.record(["event": "cancel-all", "cancelled": cancelled])
+            return ["ok": true, "cancelled": cancelled]
 #if KOALA_FAULT_POINTS
         case "KOALA_FAULT_POINT":  // named so the release gate finds it
             guard let point = message["point"] as? String else { return ["ok": false, "code": "bad_message"] }
@@ -392,12 +408,23 @@ public final class BrokerEngine: @unchecked Sendable {
             return Array(attached.live.values)
         }
         live.forEach { $0.cancel(503, "revoked") }
-        shutdown(attached.channel, SHUT_RDWR)
+        shutdown(attached.channel, Int32(SHUT_RDWR))
         let started = now()
         while now() - started < 2, attached.lock.withLock({ !attached.live.isEmpty }) { usleep(20_000) }
         audit.record(["event": "detach", "vm": attached.vm, "run": attached.run, "reason": reason, "cancelled": live.count,
                       "remaining": attached.lock.withLock { attached.live.count }, "drainMs": Int((now() - started) * 1000)])
         return live.count
+    }
+
+    func cancelAll(status: Int, code: String) -> Int {
+        let all = lock.withLock { Array(runs.values) }
+        var cancelled = 0
+        for attached in all {
+            let live = attached.lock.withLock { Array(attached.live.values) }
+            live.forEach { $0.cancel(status, code) }
+            cancelled += live.count
+        }
+        return cancelled
     }
 
     func cancel(policy: String, status: Int, code: String) -> Int {
@@ -560,10 +587,17 @@ public func brokerLog(_ line: String) {
 
 // MARK: - Upstream relay
 
-/// One upstream request through its own ephemeral URLSession. Delegate
-/// callbacks run on a private serial queue and write straight to the guest.
+/// One upstream request: on macOS through its own ephemeral URLSession, on
+/// Linux through an `HTTPExchange` (L06D3b). Both feed the same handlers
+/// (`onHead`, `onData`, `onComplete`), which write straight to the guest.
 final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct Result { let status: Int; let outcome: String; let bytes: Int; let upstreamMs: Int? }
+
+    /// An upstream response's status and headers, from either transport.
+    struct Head { let status: Int; let headers: [(String, String)] }
+
+    /// Why an upstream transfer ended early, from either transport.
+    enum Ending { case timedOut, cancelled, tls, failed }
 
     private let connection: Connection
     private let policy: BrokerPolicy
@@ -576,7 +610,7 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var headersSent = false
     private var eventStream = false
     private var buffered: [UInt8]?
-    private var upstreamResponse: HTTPURLResponse?
+    private var upstreamHead: Head?
     private var upstreamStatus = 0
     private var outcome = "ok"
     private var finalStatus = 0
@@ -593,41 +627,76 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         guardian = EchoGuard(credential)
     }
 
-    func run() -> Result {
-        guard var components = URLComponents(string: policy.origin.text) else {
-            return Result(status: 502, outcome: "upstream_error", bytes: write(errorResponse(502, "upstream_error")), upstreamMs: nil)
-        }
+    /// The upstream request, before either transport sends it.
+    private struct Prepared {
+        let url: URL
+        /// Set in order; a later value for the same name replaces an earlier one.
+        let headers: [(String, String)]
+        let body: [UInt8]?
+    }
+
+    private func prepare() -> Prepared? {
+        guard var components = URLComponents(string: policy.origin.text) else { return nil }
         // B01B2: a path policy's key goes in the path; never the guest's placeholder.
-        guard let path = matched.upstreamPath(key: credential?.raw) else {
-            return Result(status: 503, outcome: "credential_unavailable",
-                          bytes: write(errorResponse(503, "credential_unavailable")), upstreamMs: nil)
-        }
+        guard let path = matched.upstreamPath(key: credential?.raw) else { return nil }
         components.percentEncodedPath = path
         var items = matched.query.map { "\($0.0)=\($0.1)" }
         if case .query(let name) = policy.scheme, let credential {
             items.append("\(name)=" + String(decoding: percentEncoded(credential.raw, keeping: isAlnum), as: UTF8.self))
         }
         if !items.isEmpty { components.percentEncodedQuery = items.joined(separator: "&") }
-        guard let url = components.url else {
-            return Result(status: 502, outcome: "upstream_error", bytes: write(errorResponse(502, "upstream_error")), upstreamMs: nil)
-        }
-        var upstream = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-                                  timeoutInterval: TimeInterval(limits.idleSeconds))
-        upstream.httpMethod = request.method
-        upstream.httpShouldHandleCookies = false
-        for (name, value) in matched.headers { upstream.setValue(value, forHTTPHeaderField: name) }
+        guard let url = components.url else { return nil }
+        var headers = matched.headers.map { ($0.0, $0.1) }
         if let credential {
             let secret = String(decoding: credential.raw, as: UTF8.self)
             switch policy.scheme {
-            case .bearer: upstream.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
-            case .header(let name): upstream.setValue(secret, forHTTPHeaderField: name)
-            case .basic: upstream.setValue("Basic " + Data(credential.raw).base64EncodedString(), forHTTPHeaderField: "Authorization")
-            case .authorization(let type): upstream.setValue(type + " " + secret, forHTTPHeaderField: "Authorization")
-            case .githubApp: upstream.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
+            case .bearer: headers.append(("Authorization", "Bearer " + secret))
+            case .header(let name): headers.append((name, secret))
+            case .basic: headers.append(("Authorization", "Basic " + Data(credential.raw).base64EncodedString()))
+            case .authorization(let type): headers.append(("Authorization", type + " " + secret))
+            case .githubApp: headers.append(("Authorization", "Bearer " + secret))
             case .none, .query, .path: break
             }
         }
-        if !request.body.isEmpty || ["POST", "PUT", "PATCH"].contains(request.method) { upstream.httpBody = Data(request.body) }
+        let body = !request.body.isEmpty || ["POST", "PUT", "PATCH"].contains(request.method) ? request.body : nil
+        return Prepared(url: url, headers: headers, body: body)
+    }
+
+    func run() -> Result {
+        guard let prepared = prepare() else {
+            // B01B2: a path policy without its key is a missing credential
+            // (after the origin itself, as before L06D3b).
+            if URLComponents(string: policy.origin.text) != nil, matched.upstreamPath(key: credential?.raw) == nil {
+                return Result(status: 503, outcome: "credential_unavailable",
+                              bytes: write(errorResponse(503, "credential_unavailable")), upstreamMs: nil)
+            }
+            return Result(status: 502, outcome: "upstream_error", bytes: write(errorResponse(502, "upstream_error")), upstreamMs: nil)
+        }
+        #if canImport(Darwin)
+        return runURLSession(prepared)
+        #else
+        return runExchange(prepared)
+        #endif
+    }
+
+    private var result: Result {
+        Result(status: finalStatus, outcome: outcome, bytes: sent,
+               upstreamMs: Int(((firstByteAt ?? now()) - startedAt) * 1000))
+    }
+
+    private func revoked() -> Result {
+        let reason = connection.reason ?? (503, "revoked")
+        return Result(status: reason.0, outcome: reason.1, bytes: write(errorResponse(reason.0, reason.1)), upstreamMs: nil)
+    }
+
+#if canImport(Darwin)
+    private func runURLSession(_ prepared: Prepared) -> Result {
+        var upstream = URLRequest(url: prepared.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+                                  timeoutInterval: TimeInterval(limits.idleSeconds))
+        upstream.httpMethod = request.method
+        upstream.httpShouldHandleCookies = false
+        for (name, value) in prepared.headers { upstream.setValue(value, forHTTPHeaderField: name) }
+        if let body = prepared.body { upstream.httpBody = Data(body) }
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -641,10 +710,9 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
         let task = session.dataTask(with: upstream)
-        guard connection.attach(task) else {
+        guard connection.attach({ task.cancel() }) else {
             session.invalidateAndCancel()
-            let reason = connection.reason ?? (503, "revoked")
-            return Result(status: reason.0, outcome: reason.1, bytes: write(errorResponse(reason.0, reason.1)), upstreamMs: nil)
+            return revoked()
         }
         startedAt = now()
         task.resume()
@@ -657,9 +725,56 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         // Every delegate callback has run once the queue drains; the fields are
         // read here only after that.
         queue.waitUntilAllOperationsAreFinished()
-        return Result(status: finalStatus, outcome: outcome, bytes: sent,
-                      upstreamMs: Int(((firstByteAt ?? now()) - startedAt) * 1000))
+        return result
     }
+#else
+    /// L06D3b: the same transfer on Linux, on this thread: the exchange holds
+    /// the server's reads while the guest is slow, so a guest that stops
+    /// reading blocks only its own request (until the idle limit).
+    private func runExchange(_ prepared: Prepared) -> Result {
+        var headers: [(String, String)] = []
+        for (name, value) in prepared.headers {  // URLRequest's setValue: the last value of a name wins
+            headers.removeAll { $0.0.lowercased() == name.lowercased() }
+            headers.append((name, value))
+        }
+        let trust: HTTPClientTrust? = policy.origin.scheme == "https"
+            ? policy.pinSHA256.map { .pinned(sha256: $0) } ?? .system(additionalRoots: [])
+            : nil
+        let exchange = HTTPExchange()
+        guard connection.attach({ exchange.cancel() }) else { return revoked() }
+        startedAt = now()
+        let idle = Double(limits.idleSeconds), total = Double(limits.timeoutSeconds)
+        defer { exchange.close() }
+        do {
+            try exchange.start(method: request.method, url: prepared.url, headers: headers, body: prepared.body ?? [],
+                               trust: trust, allowPlainHTTP: policy.origin.scheme == "http",
+                               connectTimeout: .seconds(Int64(min(limits.idleSeconds, 30))))
+            while true {
+                let remaining = startedAt + total - now()
+                guard remaining > 0 else { onComplete(.timedOut); break }
+                switch try exchange.next(timeout: min(idle, remaining)) {
+                case .head(let status, let fields):
+                    if !onHead(Head(status: status, headers: fields)) { return result }
+                case .body(let bytes):
+                    if !onData(bytes) { return result }
+                case .end:
+                    onComplete(nil)
+                    return result
+                }
+            }
+        } catch let failure as HTTPExchange.Failure {
+            switch failure {
+            case .timeout: onComplete(.timedOut)
+            case .cancelled: onComplete(.cancelled)
+            case .tls: onComplete(.tls)
+            case .connect, .truncated, .malformed, .refusedURL: onComplete(.failed)
+            }
+        } catch {
+            onComplete(.failed)
+        }
+        return result
+    }
+#endif
 
     private func write(_ bytes: [UInt8]) -> Int {
         guard !bytes.isEmpty else { return 0 }
@@ -682,13 +797,113 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         }
     }
 
-    // MARK: URLSession delegate
+    /// Non-streaming responses up to this size are scanned whole before any
+    /// byte is sent, so an echo becomes a clean 502. Larger ones stream
+    /// through the echo guard.
+    static let bufferLimit = 1024 * 1024
+
+    // MARK: Handlers (both transports)
+
+    /// The response's head. False: stop the transfer.
+    private func onHead(_ head: Head) -> Bool {
+        firstByteAt = now()
+        upstreamStatus = head.status
+        upstreamHead = head
+        if (300...399).contains(head.status) { fail(502, "upstream_redirect"); return false }
+        let contentType = (head.headers.first { $0.0.lowercased() == "content-type" }?.1 ?? "").lowercased()
+        eventStream = contentType.hasPrefix("text/event-stream")
+        if eventStream && head.status < 400 { startStreaming(head) } else { buffered = [] }
+        return true
+    }
+
+    /// The status line and allowlisted upstream headers, with the given framing.
+    private func head(_ head: Head, framing: String) -> [UInt8] {
+        var text = "HTTP/1.1 \(head.status) \(reasons[head.status] ?? "Upstream")\r\n"
+        for (key, value) in head.headers {
+            let name = key.lowercased()
+            guard policy.responseHeaders.contains(name),
+                  value.utf8.allSatisfy({ (0x20...0x7e).contains($0) || $0 == 0x09 }) else { continue }
+            text += "\(name): \(value)\r\n"
+        }
+        return Array((text + framing + "Connection: close\r\n\r\n").utf8)
+    }
+
+    /// Sends a chunked head; false if an allowlisted header echoes the credential.
+    @discardableResult
+    private func startStreaming(_ upstream: Head) -> Bool {
+        let bytes = head(upstream, framing: "Transfer-Encoding: chunked\r\n")
+        if let credential, credential.appears(in: bytes) { fail(502, "credential_reflected"); return false }
+        finalStatus = upstream.status
+        headersSent = true
+        _ = write(bytes)
+        return true
+    }
+
+    /// False: stop the transfer.
+    private func stream(_ bytes: [UInt8]) -> Bool {
+        guard let ready = guardian.feed(bytes) else { fail(502, "credential_reflected"); return false }
+        if !ready.isEmpty, write(chunk(ready)) == 0 { outcome = "guest_closed"; return false }
+        return true
+    }
+
+    /// A piece of the body. False: stop the transfer.
+    private func onData(_ data: [UInt8]) -> Bool {
+        guard outcome == "ok" else { return false }
+        received += data.count
+        if received > limits.responseMiB * 1024 * 1024 { fail(502, "response_too_large"); return false }
+        if buffered != nil {
+            buffered! += data
+            guard buffered!.count > Self.bufferLimit else { return true }
+            // Too large to hold: errors are refused, success switches to streaming.
+            guard upstreamStatus < 400, let upstream = upstreamHead, startStreaming(upstream) else {
+                if outcome == "ok" { fail(502, "response_too_large") }
+                return false
+            }
+            let held = buffered!
+            buffered = nil
+            return stream(held)
+        }
+        guard headersSent else { return true }
+        return stream(data)
+    }
+
+    /// The end of the transfer: `ending` nil when the response ended normally.
+    private func onComplete(_ ending: Ending?) {
+        if let reason = connection.reason, outcome == "ok" { fail(reason.0, reason.1); return }
+        guard outcome == "ok" else { return }
+        switch ending {
+        case .timedOut?:
+            fail(504, now() - startedAt >= Double(limits.timeoutSeconds) - 0.5 ? "upstream_timeout" : "upstream_idle")
+            return
+        case .cancelled?: fail(503, "revoked"); return
+        case .tls?: fail(502, "upstream_tls"); return
+        case .failed?: fail(502, "upstream_error"); return
+        case nil: break
+        }
+        if let body = buffered, let upstream = upstreamHead {
+            let bytes = head(upstream, framing: "Content-Length: \(body.count)\r\n")
+            if let credential, credential.appears(in: bytes) || credential.appears(in: body) {
+                fail(502, "credential_reflected"); return
+            }
+            finalStatus = upstreamStatus
+            headersSent = true
+            if upstreamStatus >= 400 { outcome = "upstream_\(upstreamStatus)" }
+            _ = write(bytes + body)
+            return
+        }
+        guard headersSent else { if finalStatus == 0 { fail(502, "upstream_error") }; return }
+        if let tail = guardian.finish(), !tail.isEmpty { _ = write(chunk(tail)) }
+        _ = write(lastChunk)
+    }
+
+    // MARK: URLSession delegate (macOS)
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)  // never followed; the 3xx is reported below
     }
 
+#if canImport(Security)
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -703,105 +918,37 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         completionHandler(digest == pin ? .useCredential : .cancelAuthenticationChallenge,
                           digest == pin ? URLCredential(trust: trust) : nil)
     }
-
-    /// Non-streaming responses up to this size are scanned whole before any
-    /// byte is sent, so an echo becomes a clean 502. Larger ones stream
-    /// through the echo guard.
-    static let bufferLimit = 1024 * 1024
+#endif
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        firstByteAt = now()
-        guard let http = response as? HTTPURLResponse else { fail(502, "upstream_error"); return completionHandler(.cancel) }
-        upstreamStatus = http.statusCode
-        upstreamResponse = http
-        if (300...399).contains(http.statusCode) { fail(502, "upstream_redirect"); return completionHandler(.cancel) }
-        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        eventStream = contentType.hasPrefix("text/event-stream")
-        if eventStream && http.statusCode < 400 { startStreaming(http) } else { buffered = [] }
-        completionHandler(.allow)
-    }
-
-    /// The status line and allowlisted upstream headers, with the given framing.
-    private func head(_ http: HTTPURLResponse, framing: String) -> [UInt8] {
-        var text = "HTTP/1.1 \(http.statusCode) \(reasons[http.statusCode] ?? "Upstream")\r\n"
-        for (key, value) in http.allHeaderFields {
-            guard let name = (key as? String)?.lowercased(), policy.responseHeaders.contains(name),
-                  let value = value as? String, value.utf8.allSatisfy({ (0x20...0x7e).contains($0) || $0 == 0x09 })
-            else { continue }
-            text += "\(name): \(value)\r\n"
+        guard let http = response as? HTTPURLResponse else {
+            firstByteAt = now()
+            fail(502, "upstream_error"); return completionHandler(.cancel)
         }
-        return Array((text + framing + "Connection: close\r\n\r\n").utf8)
-    }
-
-    /// Sends a chunked head; false if an allowlisted header echoes the credential.
-    @discardableResult
-    private func startStreaming(_ http: HTTPURLResponse) -> Bool {
-        let bytes = head(http, framing: "Transfer-Encoding: chunked\r\n")
-        if let credential, credential.appears(in: bytes) { fail(502, "credential_reflected"); return false }
-        finalStatus = http.statusCode
-        headersSent = true
-        _ = write(bytes)
-        return true
-    }
-
-    private func stream(_ bytes: [UInt8], _ task: URLSessionTask) {
-        guard let ready = guardian.feed(bytes) else { fail(502, "credential_reflected"); task.cancel(); return }
-        if !ready.isEmpty, write(chunk(ready)) == 0 { outcome = "guest_closed"; task.cancel() }
+        let fields = http.allHeaderFields.compactMap { key, value -> (String, String)? in
+            guard let key = key as? String, let value = value as? String else { return nil }
+            return (key, value)
+        }
+        completionHandler(onHead(Head(status: http.statusCode, headers: fields)) ? .allow : .cancel)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard outcome == "ok" else { return }
-        received += data.count
-        if received > limits.responseMiB * 1024 * 1024 { fail(502, "response_too_large"); dataTask.cancel(); return }
-        if buffered != nil {
-            buffered! += data
-            guard buffered!.count > Self.bufferLimit else { return }
-            // Too large to hold: errors are refused, success switches to streaming.
-            guard upstreamStatus < 400, let http = upstreamResponse, startStreaming(http) else {
-                if outcome == "ok" { fail(502, "response_too_large") }
-                dataTask.cancel(); return
-            }
-            let held = buffered!
-            buffered = nil
-            stream(held, dataTask)
-            return
-        }
-        guard headersSent else { return }
-        stream([UInt8](data), dataTask)
+        if !onData([UInt8](data)) { dataTask.cancel() }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         defer { finished = true; done.signal() }
-        if let reason = connection.reason, outcome == "ok" { fail(reason.0, reason.1); return }
-        guard outcome == "ok" else { return }
-        if let error = error as? URLError {
-            switch error.code {
-            case .timedOut:
-                fail(504, now() - startedAt >= Double(limits.timeoutSeconds) - 0.5 ? "upstream_timeout" : "upstream_idle")
-            case .cancelled: fail(503, "revoked")
-            case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
-                 .serverCertificateHasUnknownRoot, .secureConnectionFailed, .clientCertificateRejected:
-                fail(502, "upstream_tls")
-            default: fail(502, "upstream_error")
-            }
-            return
+        guard let error else { onComplete(nil); return }
+        guard let urlError = error as? URLError else { onComplete(.failed); return }
+        switch urlError.code {
+        case .timedOut: onComplete(.timedOut)
+        case .cancelled: onComplete(.cancelled)
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+             .serverCertificateHasUnknownRoot, .secureConnectionFailed, .clientCertificateRejected:
+            onComplete(.tls)
+        default: onComplete(.failed)
         }
-        if error != nil { fail(502, "upstream_error"); return }
-        if let body = buffered, let http = upstreamResponse {
-            let bytes = head(http, framing: "Content-Length: \(body.count)\r\n")
-            if let credential, credential.appears(in: bytes) || credential.appears(in: body) {
-                fail(502, "credential_reflected"); return
-            }
-            finalStatus = upstreamStatus
-            headersSent = true
-            if upstreamStatus >= 400 { outcome = "upstream_\(upstreamStatus)" }
-            _ = write(bytes + body)
-            return
-        }
-        guard headersSent else { if finalStatus == 0 { fail(502, "upstream_error") }; return }
-        if let tail = guardian.finish(), !tail.isEmpty { _ = write(chunk(tail)) }
-        _ = write(lastChunk)
     }
 }
 
@@ -818,7 +965,7 @@ enum BrokerFault {
     static func hit(_ point: String) {
         guard lock.withLock({ armed }) == point else { return }
         FileHandle.standardError.write(Data("koala-broker: fault point \(point)\n".utf8))
-        Darwin._exit(86)
+        LibC.exit(86)
     }
 #else
     @inline(__always) static func hit(_ point: String) {}

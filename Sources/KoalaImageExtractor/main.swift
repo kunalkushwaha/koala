@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaImage
@@ -49,6 +49,7 @@ private struct Envelope: Codable {
 
 @main struct Main {
     static func main() async {
+        ignoreSigPipe()  // L01C4: Linux has no SO_NOSIGPIPE
         exitWhenOrphaned()
         do {
             guard CommandLine.arguments.count == 4,
@@ -59,6 +60,18 @@ private struct Envelope: Codable {
                 throw ImageError.extractionRejected(
                     "usage: koala-image-extractor inspect|run PLAN_FD RESULT_FD")
             }
+#if os(Linux)
+            // L04B2: confined, or nothing is read: the plan and the layers
+            // are untrusted input. "/" is never in the extractor's profile.
+            do { try verifyConfined(probe: "/") } catch {
+                throw ImageError.extractionRejected("koala-image-extractor is not confined: \(error)")
+            }
+            // L09D: no core of the layers it reads (or the manager's
+            // RLIMIT_CORE and coredump_filter, inherited).
+            do { try CoreDumps.off(.none, inherited: true) } catch {
+                throw ImageError.extractionRejected("koala-image-extractor: \(error)")
+            }
+#endif
             let plan = try JSONDecoder().decode(
                 ExtractionPlan.self, from: readAll(planDescriptor, maximum: 1024 * 1024))
             let inspecting = CommandLine.arguments[1] == "inspect"

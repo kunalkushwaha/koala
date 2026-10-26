@@ -69,13 +69,13 @@ public enum CLIHelp {
         Group(name: "image", summary: "Manage images", subcommands: ["pull", "list", "prune"]),
         Group(name: "registry", summary: "Log in to registries", subcommands: ["login", "logout"]),
         Group(name: "secret", summary: "Manage secrets for VMs", subcommands: ["set", "inspect", "rm"]),
-        Group(name: "credential", summary: "Manage keys the broker uses on this Mac", subcommands: ["set", "inspect", "rm"]),
+        Group(name: "credential", summary: "Manage keys the broker uses on \(thisHost)", subcommands: ["set", "inspect", "rm"]),
         Group(name: "policy", summary: "Manage what VMs may ask the broker to do",
               subcommands: ["templates", "create", "upgrade", "add", "validate", "list", "inspect", "rm", "disable",
                             "enable", "status"]),
         Group(name: "execution", summary: "Inspect or cancel commands", subcommands: ["inspect", "cancel"]),
         Group(name: "system", summary: "Install and run Koala",
-              subcommands: ["install", "uninstall", "info", "start", "stop"]),
+              subcommands: ["install", "uninstall", "check", "info", "start", "stop"]),
         Group(name: "config", summary: "Check VM definition files", subcommands: ["validate"]),
         Group(name: "runtime", summary: "Manage VM runtimes", subcommands: ["update"]),
     ]
@@ -123,10 +123,10 @@ public enum CLIHelp {
                 Option("--profile P", "The runtime profile: lean or full"),
                 Option("--mode M", "job, service or environment (default environment)"),
             ] + resources + [
-                Option("--publish SPEC", "Publish a guest port on your Mac: "
+                Option("--publish SPEC", "Publish a guest port on \(yourHost): "
                        + "[ADDR:]HOST:GUEST[/tcp|/udp]. Repeatable."),
                 Option("--volume SPEC", "Attach a volume: NAME:/path[:ro]. Repeatable."),
-                Option("--mount SPEC", "Share a Mac directory, read-only unless :rw: "
+                Option("--mount SPEC", "Share a \(hostWord) directory, read-only unless :rw: "
                        + "/host:/guest[:rw]. Repeatable."),
                 Option("--env KEY=VALUE", "Set a variable for the VM's process. Repeatable."),
                 Option("--user U", "Run the process as this guest user"),
@@ -135,7 +135,7 @@ public enum CLIHelp {
                 Option("--no-internet", "No internet access; grants still apply"),
                 Option("--broker GRANT=POLICY", "Reach a broker policy at GRANT.broker.koala.internal. "
                        + "Repeatable."),
-                Option("--host-service SPEC", "Reach a service on your Mac: ADDR:PORT[,PORT][/udp]. "
+                Option("--host-service SPEC", "Reach a service on \(yourHost): ADDR:PORT[,PORT][/udp]. "
                        + "Repeatable."),
                 Option("--secret-env NAME=VAR", "Give a secret as a variable. Repeatable."),
                 Option("--secret-file NAME=/PATH", "Give a secret as a file. Repeatable."),
@@ -184,7 +184,7 @@ public enum CLIHelp {
             ],
             examples: ["koala logs web --follow", "koala logs dev --serial"]),
         Command(
-            name: "cp", summary: "Copy files between your Mac and a VM",
+            name: "cp", summary: "Copy files between \(yourHost) and a VM",
             usage: ["cp [OPTIONS] SRC DST"],
             about: "One side is VM:/absolute/path. DST names the new file or directory, and must "
                 + "not exist unless --replace is given.",
@@ -254,7 +254,7 @@ public enum CLIHelp {
                 + "one you have. A downloaded template is used when its version is higher than the built-in "
                 + "one. Nothing changes if any check fails. Needs a released koala (Homebrew or a release "
                 + "archive).",
-            options: [Option("--source URL", "Fetch from here: https://…, http:// on this Mac, or file:///… "
+            options: [Option("--source URL", "Fetch from here: https://…, http:// on \(thisHost), or file:///… "
                              + "(default: the homebrew-koala repository)"), json],
             examples: ["koala template update"]),
         Command(name: "volume list", summary: "List volumes", usage: ["volume list"], about: nil,
@@ -296,7 +296,7 @@ public enum CLIHelp {
         Command(
             name: "credential set", summary: "Store a key for the broker (it never enters a VM)",
             usage: ["credential set NAME [--value-stdin]"],
-            about: "The broker adds it to requests on this Mac; a VM gets a broker grant, never the key. "
+            about: "The broker adds it to requests on \(thisHost); a VM gets a broker grant, never the key. "
                 + "The value is read from a prompt, or from stdin with --value-stdin.",
             options: [Option("--value-stdin", "Read the value from stdin, byte for byte"), json],
             examples: ["koala credential set openai-main",
@@ -402,6 +402,9 @@ public enum CLIHelp {
             examples: ["koala system uninstall", "koala system uninstall --purge --yes"]),
         Command(name: "system info", summary: "Show the manager's status", usage: ["system info"], about: nil,
                 options: [json], examples: ["koala system info"]),
+        Command(name: "system check", summary: "Check that this host can run Koala", usage: ["system check"],
+                about: "Each failed check says how to fix it. Koala never runs a privileged step itself.",
+                options: [json], examples: ["koala system check"]),
         Command(name: "system start", summary: "Start the manager", usage: ["system start"], about: nil,
                 options: [managerTimeout], examples: ["koala system start"]),
         Command(name: "system stop", summary: "Stop the manager", usage: ["system stop [--stop-vms]"], about: nil,
@@ -473,7 +476,7 @@ public enum CLIHelp {
 
     public static func overview() -> String {
         var lines = ["Usage:  koala [OPTIONS] COMMAND", "",
-                     "Run Linux VMs for development and CI on your Mac.", ""]
+                     "Run Linux VMs for development and CI on \(yourHost).", ""]
         let column = sections.flatMap(\.names).map { label($0).count }.max()! + 4
         for section in sections {
             lines.append("\(section.title):")
@@ -581,6 +584,14 @@ public enum CLIHelp {
 
     /// Options as an aligned two-column table. A long flag puts its text on
     /// the next line.
+    /// L06F1, L09B: the host in help text: "your Mac", "this Mac" and "Mac"
+    /// on macOS; "this computer" for both phrases and "host" on Linux (L01C4).
+    #if canImport(Darwin)
+    static let hostWord = "Mac", yourHost = "your Mac", thisHost = "this Mac"
+    #else
+    static let hostWord = "host", yourHost = "this computer", thisHost = "this computer"
+    #endif
+
     static func table(_ options: [Option]) -> [String] {
         let flags = options.map { $0.flag.hasPrefix("--") ? "    " + $0.flag : $0.flag }
         let column = min(flags.map(\.count).max()! + 4, 30)

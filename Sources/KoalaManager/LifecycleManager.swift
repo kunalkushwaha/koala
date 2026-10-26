@@ -132,10 +132,13 @@ public actor LifecycleManager {
             throw CancellationError()
         } catch let failure as WorkerLaunchFailure {
             switch failure {
-            case .definitelyNotStarted:
+            case .definitelyNotStarted(let reason):
+                // L07G2: the reason is kept and logged; without it a refused
+                // launch (a missing tool, a profile error) cannot be told apart.
+                FileHandle.standardError.write(Data("[koala-manager] run \(run.id): worker not started: \(reason)\n".utf8))
                 return try await confirm(
                     run: run, operationID: request.run.operationID,
-                    evidence: Self.evidence(source: "launch"),
+                    evidence: Self.evidence(source: "launch", detail: reason),
                     disposition: .failed, failureCode: "WORKER_NOT_STARTED")
             case .outcomeUnknown(let reason):
                 return try await makeUnknown(
@@ -298,7 +301,14 @@ public actor LifecycleManager {
         switch await runtime.locate(item) {
         case .found(let handle):
             try validate(handle: handle, run: item.run, requireProcessMatch: true)
-            let response = try await control.status(handle)
+            // L09F2: a worker that just died can leave its owner alive for a
+            // moment (its supervisor waits for the namespace to empty), so the
+            // socket refuses. That is an unavailable guest, as for an absent
+            // worker, not an unknown error.
+            let response: WorkerControlResponse
+            do { response = try await control.status(handle) }
+            catch let error as ManagerError { throw error }
+            catch { throw ManagerError.control("worker control is unavailable: \(error)") }
             try await ingest(handle: handle, response: response)
             guard response.phase == .ready || response.phase == .degraded else {
                 throw ManagerError.control("guest channel is unavailable")

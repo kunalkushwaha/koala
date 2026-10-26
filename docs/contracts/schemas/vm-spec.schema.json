@@ -17,7 +17,11 @@
               ]
             },
             "platform": {
-              "const": "linux/arm64"
+              "description": "The guest platform, native to the host (ADR 0006, R26 as amended): a host accepts only its own.",
+              "enum": [
+                "linux/arm64",
+                "linux/amd64"
+              ]
             },
             "reference": {
               "maxLength": 256,

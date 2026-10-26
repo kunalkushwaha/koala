@@ -1,5 +1,5 @@
-import CryptoKit
-import Darwin
+import Crypto
+import KoalaSystem
 import Foundation
 import KoalaConfiguration
 import KoalaCore
@@ -78,10 +78,14 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
             image = try await images.pullForProductionJob(
                 reference: spec.image.reference,
                 operationID: intent.identity.operationID)
+        } catch ImageError.unsupportedCapability {
+            // L01C5: say what the host lacks (registry access on Linux until
+            // L06), not that preparation failed. macOS never throws this.
+            throw ProductionJobComponentError.definite("UNSUPPORTED_CAPABILITY")
         } catch {
             throw ProductionJobComponentError.definite("IMAGE_PREPARATION_FAILED")
         }
-        guard image.platform == "linux/arm64",
+        guard image.platform == HostPlatform.guest,
               spec.image.digest == nil || spec.image.digest == image.manifestDigest,
               let prepared = image.prepared else {
             throw ProductionJobComponentError.definite("IMAGE_INCOMPATIBLE")
@@ -95,7 +99,7 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
         do {
             let bundle = try bundles.verify(digest: runtimeDigest)
             guard bundle.manifest.runtimeDigest == runtimeDigest,
-                  bundle.manifest.platform == "linux/arm64",
+                  bundle.manifest.platform == HostPlatform.guest,
                   bundle.manifest.profileFamily == .lean,
                   try await state.artifact(digest: runtimeDigest).kind == "runtime-bundle" else {
                 throw ProductionJobComponentError.definite("RUNTIME_INCOMPATIBLE")
@@ -260,7 +264,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
             throw ProductionJobComponentError.definite("CATALOG_CORRUPT")
         }
         let manifest = catalog.manifest
-        guard manifest.profile == .full, manifest.platform == "linux/arm64",
+        guard manifest.profile == .full, manifest.platform == HostPlatform.guest,
               spec.image.digest == nil || spec.image.digest == manifest.imageDigest else {
             throw ProductionJobComponentError.definite("IMAGE_INCOMPATIBLE")
         }
@@ -286,7 +290,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
             throw ProductionJobComponentError.definite("RUNTIME_CORRUPT")
         }
         guard bundle.manifest.runtimeDigest == runtimeDigest,
-              bundle.manifest.platform == "linux/arm64",
+              bundle.manifest.platform == HostPlatform.guest,
               bundle.manifest.profileFamily == .full,
               bundle.manifest.filesystemBuilder == manifest.runtimeFamily else {
             throw ProductionJobComponentError.definite("RUNTIME_INCOMPATIBLE")
@@ -365,7 +369,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
                 digest: rootDigest, url: root.url,
                 identity: DiskDescriptorIdentity(
                     device: root.identity.device, inode: root.identity.inode,
-                    sizeBytes: root.identity.sizeBytes)),
+                    sizeBytes: root.identity.sizeBytes, changeNanoseconds: root.identity.changeNanoseconds)),
             volumes: volumes)
     }
 }

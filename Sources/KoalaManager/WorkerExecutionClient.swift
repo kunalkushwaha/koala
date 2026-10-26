@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaAPI
 import KoalaWorker
@@ -73,7 +73,7 @@ public struct UnixWorkerExecutionClient: WorkerExecutionCommunicating, Sendable 
                 do {
                     let descriptor = try WorkerControlServer.connect(
                         to: socket, receiveTimeoutSeconds: receiveTimeoutSeconds)
-                    defer { Darwin.close(descriptor) }
+                    defer { LibC.close(descriptor) }
                     continuation.resume(
                         returning: try WorkerControlServer.exchange(payload, on: descriptor))
                 } catch { continuation.resume(throwing: error) }

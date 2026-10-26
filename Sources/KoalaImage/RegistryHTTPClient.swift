@@ -1,8 +1,13 @@
-import CryptoKit
+import Crypto
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import KoalaCore
 import KoalaAPI
+#if canImport(Security)
 import Security
+#endif
 
 public struct RegistryResponse: Sendable {
     public let data: Data
@@ -62,7 +67,9 @@ public struct RegistryChallenge: Equatable, Sendable {
     }
 }
 
-public final class RegistryHTTPClient: @unchecked Sendable {
+/// The registry rules both platforms share (L01B2: moved unchanged out of the
+/// URLSession client so the Linux client states the same ones).
+extension RegistryHTTPClient {
     /// Token responses are a few hundred bytes to a few KiB.
     public static let maximumTokenBytes = 64 * 1_024
     public static let manifestAccept = [
@@ -70,6 +77,29 @@ public final class RegistryHTTPClient: @unchecked Sendable {
         OCIMediaType.manifest, OCIMediaType.dockerManifest,
     ].joined(separator: ", ")
 
+    public static func redirectPreservesAuthorization(from: URL, to: URL) -> Bool {
+        guard !(from.scheme?.lowercased() == "https" && to.scheme?.lowercased() != "https") else {
+            return false
+        }
+        return RegistryOrigin.same(from, to)
+    }
+}
+
+enum RegistryOrigin {
+    static func same(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
+            && lhs.host?.lowercased() == rhs.host?.lowercased()
+            && effectivePort(lhs) == effectivePort(rhs)
+    }
+
+    private static func effectivePort(_ url: URL) -> Int? {
+        url.port ?? (url.scheme?.lowercased() == "https" ? 443 :
+                     url.scheme?.lowercased() == "http" ? 80 : nil)
+    }
+}
+
+#if canImport(Darwin)
+public final class RegistryHTTPClient: @unchecked Sendable {
     private let delegate: RegistrySessionDelegate
     private let session: URLSession
     private let bearerTokens = BearerTokenCache()
@@ -88,13 +118,6 @@ public final class RegistryHTTPClient: @unchecked Sendable {
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: configuration, delegate: delegate,
                                   delegateQueue: nil)
-    }
-
-    public static func redirectPreservesAuthorization(from: URL, to: URL) -> Bool {
-        guard !(from.scheme?.lowercased() == "https" && to.scheme?.lowercased() != "https") else {
-            return false
-        }
-        return RegistrySessionDelegate.sameOrigin(from, to)
     }
 
     public func fetchManifest(
@@ -302,16 +325,7 @@ private final class RegistrySessionDelegate: NSObject, URLSessionTaskDelegate, @
         urlSession(session, didReceive: challenge, completionHandler: completionHandler)
     }
 
-    static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
-        lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
-            && lhs.host?.lowercased() == rhs.host?.lowercased()
-            && effectivePort(lhs) == effectivePort(rhs)
-    }
-
-    private static func effectivePort(_ url: URL) -> Int? {
-        url.port ?? (url.scheme?.lowercased() == "https" ? 443 :
-                     url.scheme?.lowercased() == "http" ? 80 : nil)
-    }
+    static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool { RegistryOrigin.same(lhs, rhs) }
 }
 
 private actor BearerTokenCache {
@@ -320,3 +334,4 @@ private actor BearerTokenCache {
     func insert(_ value: String, for key: String) { values[key] = value }
     func remove(_ key: String) { values[key] = nil }
 }
+#endif

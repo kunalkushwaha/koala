@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 
 enum RuntimeFiles {
@@ -75,7 +75,7 @@ enum RuntimeFiles {
             throw RuntimeProcessError.unsafeRuntimePath("invalid \(url.lastPathComponent) size")
         }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-        let data = try handle.readToEnd() ?? Data()
+        let data = try handle.read(upToCount: limit + 1) ?? Data()  // L10C: bounded
         guard data.count <= limit else {
             throw RuntimeProcessError.unsafeRuntimePath("growing \(url.lastPathComponent)")
         }
@@ -87,7 +87,10 @@ enum RuntimeFiles {
     }
 
     static func openPrivate(_ url: URL, flags: Int32) throws -> Int32 {
-        let descriptor = open(url.path, flags | O_CLOEXEC | O_NOFOLLOW)
+        // L10C: O_NONBLOCK, so a FIFO in the file's place is refused by the
+        // check below instead of blocking the open; it changes nothing for
+        // the regular file the check requires.
+        let descriptor = open(url.path, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard descriptor >= 0 else {
             throw RuntimeProcessError.unsafeRuntimePath("open \(url.lastPathComponent) errno \(errno)")
         }
@@ -169,7 +172,7 @@ enum RuntimeFiles {
             guard let base = bytes.baseAddress else { return }
             var offset = 0
             while offset < bytes.count {
-                let count = Darwin.write(
+                let count = LibC.write(
                     descriptor, base.advanced(by: offset), bytes.count - offset)
                 if count < 0 {
                     if errno == EINTR { continue }

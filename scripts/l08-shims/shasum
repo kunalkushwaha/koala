@@ -1,0 +1,4 @@
+#!/bin/bash
+# L08A: shasum -a 256 [FILE...] as sha256sum.
+args=(); while [ $# -gt 0 ]; do case "$1" in -a) shift;; *) args+=("$1");; esac; shift; done
+exec sha256sum "${args[@]}"

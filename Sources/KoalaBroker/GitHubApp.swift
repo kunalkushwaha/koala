@@ -1,6 +1,19 @@
-import CryptoKit
+import Crypto
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if !canImport(Darwin)
+import KoalaHTTPClient
+#endif
+#if canImport(Security)
 import Security
+/// The key a GitHub App's JWT is signed with (L01B3: swift-crypto RSA on Linux).
+public typealias GitHubAppSigningKey = SecKey
+#else
+import _CryptoExtras
+public typealias GitHubAppSigningKey = _RSA.Signing.PrivateKey
+#endif
 
 // B01C1: the `github-app` scheme. The broker holds a GitHub App's private
 // key, signs a short JWT with it, mints one-hour installation tokens limited
@@ -34,20 +47,28 @@ public enum GitHubAppKey {
     }
 
     /// The key from its stored form.
-    public static func privateKey(stored: [UInt8]) throws -> SecKey {
+    public static func privateKey(stored: [UInt8]) throws -> GitHubAppSigningKey {
         guard let body = Data(base64Encoded: Data(stored)) else { throw PolicyError("key: not a stored GitHub App key") }
         var der = [UInt8](body)
         defer { wipe(&der) }
         return try privateKey(der: der)
     }
 
-    static func privateKey(der: [UInt8]) throws -> SecKey {
+    static func privateKey(der: [UInt8]) throws -> GitHubAppSigningKey {
+        #if canImport(Security)
         let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPrivate]
         guard let key = SecKeyCreateWithData(Data(der) as CFData, attributes as CFDictionary, nil),
               SecKeyGetBlockSize(key) * 8 >= 2048 else {
             throw PolicyError("key: not an RSA private key of at least 2048 bits")
         }
         return key
+        #else
+        // L01B3: refuses keys under 2048 bits itself.
+        guard let key = try? _RSA.Signing.PrivateKey(derRepresentation: der), key.keySizeInBits >= 2048 else {
+            throw PolicyError("key: not an RSA private key of at least 2048 bits")
+        }
+        return key
+        #endif
     }
 
     /// PrivateKeyInfo (RFC 5208) → its RSAPrivateKey, for rsaEncryption only.
@@ -91,15 +112,21 @@ struct DERReader {
 /// The JWT a GitHub App signs to mint installation tokens: RS256, issued a
 /// minute in the past (clock drift), expiring after ten minutes at most.
 public enum GitHubAppJWT {
-    public static func make(appId: String, key: SecKey, now: Double) throws -> String {
+    public static func make(appId: String, key: GitHubAppSigningKey, now: Double) throws -> String {
         let issuedAt = Int(now) - 60
         // A numeric App ID is a JSON number; a client ID is a string.
         let numeric = appId.utf8.allSatisfy { (0x30...0x39).contains($0) } && !appId.hasPrefix("0")
         let issuer = numeric ? appId : "\"\(appId)\""
         let input = base64url(Data(#"{"alg":"RS256","typ":"JWT"}"#.utf8)) + "."
             + base64url(Data("{\"iat\":\(issuedAt),\"exp\":\(issuedAt + 600),\"iss\":\(issuer)}".utf8))
+        #if canImport(Security)
         guard let signature = SecKeyCreateSignature(key, .rsaSignatureMessagePKCS1v15SHA256, Data(input.utf8) as CFData, nil)
             as Data? else { throw PolicyError("key: cannot sign") }
+        #else
+        // L01B3: RS256 is RSASSA-PKCS1-v1_5 over SHA-256.
+        guard let signature = try? key.signature(for: Data(input.utf8), padding: .insecurePKCS1v1_5).rawRepresentation
+        else { throw PolicyError("key: cannot sign") }
+        #endif
         return input + "." + base64url(signature)
     }
 
@@ -207,6 +234,35 @@ final class PinnedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     init(pin: [UInt8]?, limit: Int) { self.pin = pin; self.limit = limit }
 
     func run(_ request: URLRequest) -> (status: Int, body: [UInt8]) {
+        #if !canImport(Darwin)
+        // L06D3b: on Linux, an HTTPExchange on this thread: the pin (or the
+        // system trust store) checked in the handshake, the body bounded,
+        // redirects never followed. Any failure is (0, []), as on macOS.
+        guard let url = request.url, url.scheme == "https" else { return (0, []) }
+        let exchange = HTTPExchange()
+        defer { exchange.close() }
+        let deadline = now() + request.timeoutInterval
+        do {
+            try exchange.start(method: request.httpMethod ?? "GET", url: url,
+                               headers: (request.allHTTPHeaderFields ?? [:]).sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
+                               body: request.httpBody.map { [UInt8]($0) } ?? [],
+                               trust: pin.map { .pinned(sha256: $0) } ?? .system(additionalRoots: []),
+                               allowPlainHTTP: false, connectTimeout: .seconds(Int64(max(1, min(request.timeoutInterval, 30)))))
+            while true {
+                let remaining = deadline - now()
+                guard remaining > 0 else { return (0, []) }
+                switch try exchange.next(timeout: remaining) {
+                case .head(let code, _): status = code
+                case .body(let bytes):
+                    body += bytes
+                    if body.count > limit { return (0, []) }
+                case .end: return (status, body)
+                }
+            }
+        } catch {
+            return (0, [])
+        }
+        #else
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
@@ -221,6 +277,7 @@ final class PinnedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         session.finishTasksAndInvalidate()
         queue.waitUntilAllOperationsAreFinished()
         return failed ? (0, []) : (status, body)
+        #endif
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -228,6 +285,7 @@ final class PinnedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         completionHandler(nil)
     }
 
+#if canImport(Security)
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -241,6 +299,7 @@ final class PinnedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
+#endif
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {

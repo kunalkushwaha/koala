@@ -20,20 +20,15 @@ public struct SystemInstallTools: InstallTools {
         return (status, String(decoding: output + error, as: UTF8.self))
     }
 
+    /// L06F2: systemd is Linux's; never called on macOS.
+    public func systemctl(_ arguments: [String]) -> (status: Int32, output: String) { (127, "systemctl is not on macOS") }
+
     public func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws {
-        guard let at = reference.firstIndex(of: "@"), let slash = reference[..<at].firstIndex(of: "/") else {
-            throw InstallError.payload("runtime reference \(reference)")
-        }
-        let client = ReleaseRegistryClient(registry: String(reference[..<slash]),
-                                           repository: String(reference[reference.index(after: slash)..<at]),
-                                           pinnedLeafSHA256: pinnedLeafSHA256)
-        _ = try await ReleaseOCI.pull(digest: String(reference[reference.index(after: at)...]), client: client,
-                                      trust: trust, output: output)
+        try await RuntimeTools.pull(reference: reference, trust: trust, pinnedLeafSHA256: pinnedLeafSHA256, output: output)
     }
 
     public func importRuntime(release: URL, trust: [String: Data], artifactRoot: URL, stateRoot: URL) async throws -> [String: Any] {
-        try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifactRoot,
-                                                stateRoot: stateRoot).configuration
+        try await RuntimeTools.importRelease(release, trust: trust, artifactRoot: artifactRoot, stateRoot: stateRoot)
     }
 
     /// Registry logins (C04/W06D) and guest secrets (W06D) in the login keychain.

@@ -1,6 +1,16 @@
 import Foundation
+import KoalaSystem
 import KoalaConfiguration
 import Testing
+
+/// L06G1: the contract fixtures are written for linux/arm64. This host reads
+/// them with its own guest platform (unchanged on an ARM64 host).
+private func hostData(contentsOf url: URL) throws -> Data {
+    let data = try Data(contentsOf: url)
+    guard HostPlatform.guest != "linux/arm64" else { return data }
+    return Data(String(decoding: data, as: UTF8.self)
+        .replacingOccurrences(of: "linux/arm64", with: HostPlatform.guest).utf8)
+}
 
 // B01A2a: the `broker` network grant kind.
 
@@ -8,7 +18,7 @@ private let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
 private func spec(allow: [[String: Any]]) throws -> Data {
-    let data = try Data(contentsOf: root.appendingPathComponent("docs/contracts/fixtures/configuration/valid/vm.json"))
+    let data = try hostData(contentsOf: root.appendingPathComponent("docs/contracts/fixtures/configuration/valid/vm.json"))
     let wrapper = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     let document = try #require(wrapper["instance"] as? [String: Any])
     var vmSpec = try #require(document["spec"] as? [String: Any])
@@ -60,7 +70,7 @@ private func pointer(_ allow: [[String: Any]]) -> String? {
 
 // The schema fixture and the Swift parser agree on the broker grant shape.
 @Test func brokerFixtureParsesInSwift() throws {
-    let data = try Data(contentsOf: root.appendingPathComponent("docs/contracts/fixtures/configuration/valid/vm-broker.json"))
+    let data = try hostData(contentsOf: root.appendingPathComponent("docs/contracts/fixtures/configuration/valid/vm-broker.json"))
     let wrapper = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     let instance = try JSONSerialization.data(withJSONObject: try #require(wrapper["instance"]), options: [.sortedKeys])
     let parsed = try ConfigurationParser.validate(instance)

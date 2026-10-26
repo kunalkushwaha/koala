@@ -1,5 +1,6 @@
 import Foundation
-import CryptoKit
+import KoalaSystem
+import Crypto
 import KoalaConfiguration
 import KoalaCore
 @testable import KoalaExecution
@@ -138,7 +139,7 @@ private func process(_ json: String) throws -> VMProcess {
         compressedBytes: Int64(configData.count + manifestData.count + layerData.count)))
     let spec = try ConfigurationParser.validateVMSpec(Data("""
     {"name":"oci-test","mode":"environment","profile":"lean",
-    "image":{"kind":"oci","reference":"alpine:latest","platform":"linux/arm64"}}
+    "image":{"kind":"oci","reference":"alpine:latest","platform":"\(HostPlatform.guest)"}}
     """.utf8)).spec
     let metadata = try await ContentStoreImageProcessMetadataProvider(content: content)
         .metadata(for: spec)

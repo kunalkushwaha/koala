@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 @preconcurrency import NIOCore
 @preconcurrency import NIOHTTP1
@@ -125,14 +125,12 @@ public final class LocalAPIServer: @unchecked Sendable {
         do {
             let uid = try channel.pipeline.syncOperations
                 .withUnsafeTransportIfAvailable(of: CInt.self) { descriptor -> uid_t in
-                    var uid: uid_t = 0
-                    var gid: gid_t = 0
-                    guard getpeereid(descriptor, &uid, &gid) == 0 else {
+                    guard let peer = peerCredentials(descriptor) else {
                         throw POSIXError(.EPERM)
                     }
-                    return uid
+                    return peer.uid
                 }
-            guard let uid else { throw POSIXError(.ENOTSUP) }
+            guard let uid else { throw POSIXError(POSIXErrorCode(rawValue: ENOTSUP)!) }
             guard uid == expectedUID else {
                 return configureHTTP(channel, peerUID: uid, fixedResponse: .failure(
                     status: 403, code: "UNAUTHORIZED_PEER",
@@ -263,13 +261,13 @@ public final class LocalAPIServer: @unchecked Sendable {
               information.st_uid == geteuid() else {
             throw failure("The configured socket path is not an owned socket.")
         }
-        let probe = socket(AF_UNIX, SOCK_STREAM, 0)
+        let probe = socket(AF_UNIX, LibC.streamSocket, 0)
         guard probe >= 0 else { throw posix("probe unix socket") }
         defer { close(probe) }
         var address = try unixAddress(path: socketURL.path)
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(
+                LibC.connect(
                     probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
@@ -311,7 +309,7 @@ public final class LocalAPIServer: @unchecked Sendable {
         }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        setSocketAddressLength(&address)
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
             pointer.withMemoryRebound(to: UInt8.self, capacity: capacity) { target in
                 for (offset, byte) in bytes.enumerated() { target[offset] = byte }

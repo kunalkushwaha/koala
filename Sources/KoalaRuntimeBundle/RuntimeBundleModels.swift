@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 public enum RuntimeProfileFamily: String, Codable, CaseIterable, Sendable {
     case lean
@@ -99,11 +100,11 @@ public struct RuntimeManifest: Codable, Equatable, Sendable {
     public init(
         schemaVersion: Int64 = 1,
         runtimeDigest: String,
-        platform: String = "linux/arm64",
+        platform: String = HostPlatform.guest,
         profileFamily: RuntimeProfileFamily,
         koalaGuestProtocol: RuntimeGuestProtocol,
         upstreamAdapter: RuntimeUpstreamAdapter,
-        deviceProfileMajor: Int64 = 1,
+        deviceProfileMajor: Int64 = HostPlatform.deviceProfileMajor,
         artifacts: [RuntimeArtifactDescriptor],
         operations: [String],
         sandboxCompatibility: RuntimeSandboxCompatibility,
@@ -129,11 +130,15 @@ public struct RuntimeFileIdentity: Codable, Equatable, Sendable {
     public let device: UInt64
     public let inode: UInt64
     public let sizeBytes: Int64
+    /// The inode change time where the host reuses inode numbers at once
+    /// (Linux); nil on Darwin, whose identities are unchanged (L01A).
+    public let changeNanoseconds: Int64?
 
-    public init(device: UInt64, inode: UInt64, sizeBytes: Int64) {
+    public init(device: UInt64, inode: UInt64, sizeBytes: Int64, changeNanoseconds: Int64? = nil) {
         self.device = device
         self.inode = inode
         self.sizeBytes = sizeBytes
+        self.changeNanoseconds = changeNanoseconds
     }
 }
 

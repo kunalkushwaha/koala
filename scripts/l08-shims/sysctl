@@ -1,0 +1,26 @@
+#!/bin/bash
+# L08B: `sysctl -n kern.memorystatus_vm_pressure_level`, as the macOS suites
+# wait on it (1 normal, 2 warning, 4 critical), from Linux's PSI memory
+# pressure (some avg10: below 10 normal, below 50 warning). Any other key is
+# the real sysctl's, but for hw.ncpu and hw.memsize (below).
+if [ "$1" = -n ] && [ "$2" = kern.memorystatus_vm_pressure_level ]; then
+  avg=$(sed -n 's/^some avg10=\([0-9.]*\).*/\1/p' /proc/pressure/memory)
+  awk -v a="$avg" 'BEGIN { print (a < 10 ? 1 : (a < 50 ? 2 : 4)) }'
+  exit 0
+fi
+# L08G: hw.ncpu and hw.memsize (S02A3's toolchain record), as macOS prints
+# them with -n: the online CPUs, and the memory in bytes (MemTotal).
+if [ "$1" = -n ] && [ $# -ge 2 ]; then
+  macos=1
+  for key in "${@:2}"; do case "$key" in hw.ncpu|hw.memsize) ;; *) macos="" ;; esac; done
+  if [ -n "$macos" ]; then
+    for key in "${@:2}"; do
+      case "$key" in
+        hw.ncpu) nproc ;;
+        hw.memsize) awk '/^MemTotal:/ { printf "%d\n", $2 * 1024 }' /proc/meminfo ;;
+      esac
+    done
+    exit 0
+  fi
+fi
+exec /usr/sbin/sysctl "$@"

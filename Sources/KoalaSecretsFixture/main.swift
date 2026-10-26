@@ -2,7 +2,38 @@ import Foundation
 import KoalaAPI
 import KoalaCore
 @_spi(Testing) import KoalaSecrets
+#if canImport(Security)
 import Security
+#endif
+
+#if !canImport(Security)
+// L08A/L08B: on Linux only `check`, against the encrypted owner-only files
+// the manager stores named secrets in: `check ROOT KEY NAME`, where the macOS
+// form names a keychain and its password (W09A3's body passes the store's
+// directory and key file in those places). Exits 0 and prints the metadata if
+// the stored value is exactly stdin.
+@main struct Main {
+    static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        guard arguments.count == 4, arguments[0] == "check" else {
+            FileHandle.standardError.write(Data("koala-secrets-fixture: usage: check ROOT KEY NAME\n".utf8))
+            exit(2)
+        }
+        do {
+            let expected = FileHandle.standardInput.readDataToEndOfFile()
+            let value = try ItemNamedSecretStore(root: arguments[1], key: arguments[2]).load(name: arguments[3])
+            guard value.value == expected else {
+                FileHandle.standardError.write(Data("koala-secrets-fixture: the stored value differs\n".utf8))
+                exit(1)
+            }
+            FileHandle.standardOutput.write(try JSONEncoder().encode(value.metadata))
+        } catch {
+            FileHandle.standardError.write(Data("koala-secrets-fixture: \(error)\n".utf8))
+            exit(1)
+        }
+    }
+}
+#else
 
 private enum FixtureError: Error { case usage, keychain(OSStatus), mismatch }
 private final class KeychainBox: @unchecked Sendable {
@@ -108,3 +139,4 @@ private func openKeychain(path: String, password: String, create: Bool) throws -
         }
     }
 }
+#endif

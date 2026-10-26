@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaCore
 
@@ -365,7 +365,7 @@ public actor LogSpool {
         let segment = try await index.reserveLogSegment(streamID: streamID, fileName: name,
                                                         at: timestamp())
         crash(rotating ? .afterRotationReserve : .afterSegmentReserve)
-        let descriptor = Darwin.open(path(name), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let descriptor = LibC.open(path(name), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw LogSpoolError.io("create segment", errno) }
         close(descriptor)
         syncDirectory()
@@ -380,7 +380,7 @@ public actor LogSpool {
                         sourceCursor: Int64?) async throws -> LogStreamRecord {
         let current = try await index.logSegments(streamID: stream.id)
             .first { $0.index == segment.index } ?? segment
-        let descriptor = Darwin.open(path(segment.fileName), O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = LibC.open(path(segment.fileName), O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
             _ = try await index.recordLogGap(streamID: stream.id, reason: .dropped,
                                              byteCount: payload, at: timestamp(),
@@ -396,7 +396,7 @@ public actor LogSpool {
             if written != bytes.count { failure = written < 0 ? errno : EIO }
         }
         crash(.afterRecordWrite)
-        if failure == nil, fcntl(descriptor, F_FULLFSYNC) != 0, fsync(descriptor) != 0 {
+        if failure == nil, fullSync(descriptor) != 0 {
             failure = errno
         }
         if failure != nil {
@@ -640,7 +640,7 @@ public actor LogSpool {
     }
 
     private func readFile(_ name: String, limit: Int) -> Data? {
-        let descriptor = Darwin.open(path(name), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = LibC.open(path(name), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         var data = Data(count: limit)
@@ -663,12 +663,12 @@ public actor LogSpool {
     }
 
     private func syncDirectory() {
-        let descriptor = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let descriptor = LibC.open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         if descriptor >= 0 { _ = fsync(descriptor); close(descriptor) }
     }
 
     private func crash(_ point: LogFaultPoint) {
-        if testing.faultPoint == point { Darwin._exit(86) }
+        if testing.faultPoint == point { LibC.exit(86) }
     }
 
     private func timestamp(_ offset: TimeInterval = 0) -> String {

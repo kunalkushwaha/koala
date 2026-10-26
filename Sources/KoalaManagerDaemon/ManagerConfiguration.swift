@@ -1,5 +1,7 @@
 import Foundation
+import KoalaCore
 import KoalaLogs
+import KoalaSecrets
 
 /// `koala-manager --config PATH` (C11). Strict JSON; every path absolute.
 /// Installation (R02) writes this file; runtime trust keys come from the
@@ -34,12 +36,26 @@ struct DaemonConfiguration: Decodable {
     /// The signed `KoalaBroker.app/Contents/MacOS/koala-broker` (B01A2b).
     /// Absent: a spec with broker grants is refused with NETWORK_UNAVAILABLE.
     let brokerHelper: String?
+    /// L08F3 (Linux): each helper's `sha256:` identity, which the installer
+    /// takes from the verified payload; when present, the helper is checked
+    /// against it at each spawn, as the worker is (`workerCodeIdentifier`).
+    let imageExtractorIdentifier: String?
+    let networkHelperIdentifier: String?
+    let brokerHelperIdentifier: String?
+    /// L06D1: the Linux secret store. Absent on Linux: secrets and registry
+    /// logins refuse. Refused on macOS (the Keychain).
+    let secrets: SecretStoreSettings?
+    /// L06D3a: the broker's own credential files (Linux). Absent: broker
+    /// credential calls refuse. Refused on macOS.
+    let brokerCredentials: BrokerCredentialSettings?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
-        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper
+        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper, secrets
+        case brokerCredentials
+        case imageExtractorIdentifier, networkHelperIdentifier, brokerHelperIdentifier
     }
 
     static func load(_ path: String) throws -> DaemonConfiguration {
@@ -56,6 +72,14 @@ struct DaemonConfiguration: Decodable {
             let allowed = Set(LogSettings.CodingKeys.allCases.map(\.rawValue))
             if let unknown = Set(logs.keys).subtracting(allowed).sorted().first {
                 throw DaemonError.configuration("unknown field logs.\(unknown)")
+            }
+        }
+        for (field, allowed) in [("secrets", Set(SecretStoreSettings.CodingKeys.allCases.map(\.rawValue))),
+                                 ("brokerCredentials", Set(BrokerCredentialSettings.CodingKeys.allCases.map(\.rawValue)))] {
+            guard let nested = object[field] else { continue }
+            guard let nested = nested as? [String: Any] else { throw DaemonError.configuration(field) }
+            if let unknown = Set(nested.keys).subtracting(allowed).sorted().first {
+                throw DaemonError.configuration("unknown field \(field).\(unknown)")
             }
         }
         let value: DaemonConfiguration
@@ -75,11 +99,22 @@ struct DaemonConfiguration: Decodable {
         where !path.hasPrefix("/") {
             throw DaemonError.configuration("path is not absolute: \(path)")
         }
+        for identifier in [value.imageExtractorIdentifier, value.networkHelperIdentifier,
+                           value.brokerHelperIdentifier].compactMap({ $0 })
+        where ExecutableIdentity.digest(identifier) == nil {
+            throw DaemonError.configuration("a helper identifier is not sha256:<64 hex>: \(identifier)")
+        }
         guard !value.workerCodeIdentifier.isEmpty, !value.runtimeTrustKeys.isEmpty,
               (value.maximumActiveConnections ?? 32) > 0 else {
             throw DaemonError.configuration("worker identity, trust keys and connection budget")
         }
         _ = try value.logPolicy()
+        do {
+            try value.secrets?.validate()
+            try value.brokerCredentials?.validate(secrets: value.secrets)
+        } catch let error as SecretStoreSettingsError {
+            throw DaemonError.configuration(error.description)
+        }
         return value
     }
 
@@ -132,5 +167,23 @@ enum DaemonError: Error, CustomStringConvertible {
         case .configuration(let value): "invalid configuration: \(value)"
         case .usage: "usage: koala-manager --config PATH | koala-manager worker --run-dir PATH"
         }
+    }
+}
+
+extension DaemonConfiguration {
+    /// The trees no share may overlap (W05B1's Koala roots): state, storage,
+    /// runtime, artifacts and scratch; and (L08F1) on Linux the secret stores,
+    /// their key directories and the directory of this configuration, which
+    /// macOS keeps in the Keychain and its own containers.
+    func privateRoots(configFile: String) -> [String] {
+        var roots = [stateRoot, storageRoot, runtimeRoot, artifactRoot, scratchRoot]
+        #if !canImport(Darwin)
+        if let secrets, secrets.store == .files {
+            roots += [secrets.root, secrets.key.map { ($0 as NSString).deletingLastPathComponent }].compactMap { $0 }
+        }
+        if let brokerCredentials { roots += [brokerCredentials.root, brokerCredentials.keyDirectory] }
+        roots.append((configFile as NSString).deletingLastPathComponent)
+        #endif
+        return roots
     }
 }

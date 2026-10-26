@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import Testing
 @testable import KoalaClient
 
@@ -17,7 +18,7 @@ private func failedHermes() -> [String: Any] { [
                              "policy": "hermes-openai", "port": 80, "limits": [:]]]] as [String: Any],
     "spec": [
         "name": "hermes", "mode": "service", "profile": "lean", "labels": [:],
-        "image": ["kind": "oci", "platform": "linux/arm64", "reference": "docker.io/nousresearch/hermes-agent:latest",
+        "image": ["kind": "oci", "platform": "\(HostPlatform.guest)", "reference": "docker.io/nousresearch/hermes-agent:latest",
                   "digest": "sha256:1697e5df232a46c52650a612e9637bb3b0fffc70650af9c33eb593c45f70688f"],
         "network": ["internet": false, "allow": [["kind": "broker", "name": "openai", "policy": "hermes-openai"]],
                     "publish": [["guestPort": 8642, "hostAddress": "127.0.0.1", "hostPort": 8642, "protocol": "tcp",
@@ -39,7 +40,7 @@ private func failedHermes() -> [String: Any] { [
         "  state      Failed: GRANT_REQUIRED at 2026-10-13 08:26:15 GMT",
         "  mode       service, lean profile",
         "  image      docker.io/nousresearch/hermes-agent:latest",
-        "             arm64 digest sha256:1697e5df232a…",
+        "             \(HostPlatform.guestArchitecture) digest sha256:1697e5df232a…",
         "  resources  2 vCPUs, 2 GiB memory, 6 GiB disk",
         "  command    the image's entrypoint, with: gateway run",
         "  user       the image's",
@@ -161,9 +162,16 @@ private func failedHermes() -> [String: Any] { [
     #expect(InspectRenderer.secret(["name": "build-token", "version": 2, "byteCount": 51, "updatedAt": "2026-10-06T01:02:03Z"], zone: utc) == [
         "build-token", "  value      51 bytes, never shown", "  version    2", "  updated    2026-10-06 01:02:03 GMT",
     ])
+    // L06D3a: where the broker keeps credentials, per host.
+    #if canImport(Darwin)
     #expect(InspectRenderer.credential(["name": "openai-main", "exists": true]) == [
         "openai-main", "  stored     yes, in your login keychain for the broker; never shown",
     ])
+    #else
+    #expect(InspectRenderer.credential(["name": "openai-main", "exists": true]) == [
+        "openai-main", "  stored     yes, in the broker's encrypted credential files; never shown",
+    ])
+    #endif
     #expect(InspectRenderer.systemInfo(["installation": ["verified": true, "executable": "/x/koala-manager"],
                                         "manager": ["serverBuild": "0.1.0"]]) == [
         "koala", "  install    verified, /x/koala-manager", "  manager    running, build 0.1.0",

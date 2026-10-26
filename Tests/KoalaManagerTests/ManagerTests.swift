@@ -1,5 +1,5 @@
-import Darwin
-import CryptoKit
+import KoalaSystem
+import Crypto
 import Foundation
 import SQLite3
 import KoalaCore
@@ -713,7 +713,7 @@ private func readExactly(_ count: Int, descriptor: Int32) throws -> Data {
     var data = Data(count: count); var offset = 0
     try data.withUnsafeMutableBytes { raw in
         while offset < count {
-            let received = Darwin.read(
+            let received = LibC.read(
                 descriptor, raw.baseAddress!.advanced(by: offset), count - offset)
             guard received > 0 else { throw ManagerError.control("test server read") }
             offset += received
@@ -737,7 +737,7 @@ private func writeFrame(_ data: Data, descriptor: Int32) throws {
     try frame.withUnsafeBytes { raw in
         var offset = 0
         while offset < raw.count {
-            let written = Darwin.write(
+            let written = LibC.write(
                 descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
             guard written > 0 else { throw ManagerError.control("test server write") }
             offset += written
@@ -750,7 +750,7 @@ private func serveControlResponse(
     phase: WorkerControlPhase = .ready, delaySeconds: UInt32 = 0
 ) async throws {
     try await Task.detached {
-        let connection = Darwin.accept(listener, nil, nil)
+        let connection = LibC.accept(listener, nil, nil)
         guard connection >= 0 else { throw ManagerError.control("test accept") }
         defer { close(connection) }
         let request = try JSONDecoder().decode(
@@ -1272,6 +1272,21 @@ private actor Gate {
     await gate.release()
     #expect(try await holding.value == 1)
     #expect(try await stopping.value.observedState == .stopped, "the stop proceeded after the reader")
+}
+
+// L09F2: a worker that just died, its owner still found, refuses its control
+// socket with the real client's error; readers get a ManagerError (which the
+// execution service answers keyed retries from), not an unknown error.
+@Test func aRefusedControlSocketIsAnUnavailableWorker() async throws {
+    let value = try await context("refused")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("refused"), expectedFilesystemDevice: 7))
+    await value.control.setStatusError(WorkerError.backend("connect control client: errno 111"))
+    await #expect(throws: ManagerError.self) {
+        _ = try await value.manager.withReadyWorker(vmID: "refused", runID: "run-refused") { _, _, _ in 1 }
+    }
+    await value.control.setStatusError(nil)
+    #expect(try await value.manager.withReadyWorker(vmID: "refused", runID: "run-refused") { _, _, _ in 2 } == 2)
 }
 
 // W08C: an idle VM whose worker died is noticed without any request.

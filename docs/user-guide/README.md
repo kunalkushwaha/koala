@@ -91,6 +91,8 @@ Crash and endurance qualification, planned for release, is not finished yet
 11. [Limits and behaviour](limits.md): logout, sleep, restarts, memory and
     disk, and what is not available yet.
 12. [Troubleshooting](troubleshooting.md): error codes and what to do.
+13. [Koala on Linux (preview)](linux.md): requirements, the Debian
+    package, logging out, upgrading and removing on Linux.
 
 ### Examples
 

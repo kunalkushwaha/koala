@@ -1,4 +1,4 @@
-import Darwin
+import KoalaSystem
 import Foundation
 import KoalaBroker
 import KoalaClient
@@ -93,6 +93,10 @@ private struct TemplateSource {
             do { return try TemplateMirror.readFile(url.path, maximumBytes: maximumBytes) }
             catch { throw UpdateFailure(message: "\(relative): \(message(error))") }
         }
+        #if !canImport(Darwin)
+        // L01C4: no URLSession networking on Linux until L06 (as L01B2).
+        throw UpdateFailure(message: "\(relative): fetching templates over the network is not supported on this host yet")
+        #else
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
         let larger = UpdateFailure(message: "\(relative): larger than \(maximumBytes) bytes")
@@ -115,8 +119,10 @@ private struct TemplateSource {
         } catch {
             throw UpdateFailure(message: "\(relative): \(error.localizedDescription)")
         }
+        #endif
     }
 
+    #if canImport(Darwin)
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? { nil }
@@ -133,6 +139,7 @@ private struct TemplateSource {
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }()
+    #endif
 }
 
 extension Runner {

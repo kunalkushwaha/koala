@@ -2,19 +2,27 @@ import Foundation
 import KoalaRelease
 
 /// koala-runtime: the maintainer's release tool (R01B). Not installed for users.
+/// L05A: on Linux the signing key is an owner-only file (ReleaseKeyFiles), in
+/// the default key directory or another one.
+#if canImport(Security)
+let keyFlag = "--keychain", keyOption = "[--keychain PATH]"
+#else
+let keyFlag = "--key-directory", keyOption = "[--key-directory DIR]"
+#endif
+
 let usage = """
 usage:
-  koala-runtime key create --key-id ID [--keychain PATH]
-  koala-runtime key public --key-id ID [--keychain PATH]
+  koala-runtime key create --key-id ID \(keyOption)
+  koala-runtime key public --key-id ID \(keyOption)
   koala-runtime bundle --runtime-build DIR --version V --key-id ID --output DIR
-                       [--profiles lean|lean,full] [--lean-control FILE] [--keychain PATH] [--repo DIR]
+                       [--profiles lean|lean,full] [--lean-control FILE] \(keyOption) [--repo DIR]
   koala-runtime verify --release DIR --trust FILE
   koala-runtime import --release DIR --trust FILE --artifact-root DIR --state-root DIR
   koala-runtime publish --release DIR --trust FILE --repository REGISTRY/REPO --tag TAG
                         [--username USER --password-stdin] [--pin-leaf-sha256 HEX]
   koala-runtime pull --reference REGISTRY/REPO@sha256:DIGEST --trust FILE --output DIR
                      [--pin-leaf-sha256 HEX]
-  koala-runtime sign --key-id ID --input FILE --output FILE [--keychain PATH]
+  koala-runtime sign --key-id ID --input FILE --output FILE \(keyOption)
 """
 
 func options(_ arguments: ArraySlice<String>, allowed: Set<String>) throws -> [String: String] {
@@ -52,25 +60,25 @@ func run() async throws {
     let arguments = Array(CommandLine.arguments.dropFirst())
     switch (arguments.first, arguments.dropFirst().first) {
     case ("key", "create"):
-        let values = try options(arguments.dropFirst(2), allowed: ["--key-id", "--keychain"])
+        let values = try options(arguments.dropFirst(2), allowed: ["--key-id", keyFlag])
         let keyID = try required(values, "--key-id")
-        let publicKey = try ReleaseKeychain(path: values["--keychain"]).create(keyID: keyID)
+        let publicKey = try ReleaseKeyStore(path: values[keyFlag]).create(keyID: keyID)
         try printJSON([keyID: publicKey.rawRepresentation.base64EncodedString()])
     case ("key", "public"):
-        let values = try options(arguments.dropFirst(2), allowed: ["--key-id", "--keychain"])
+        let values = try options(arguments.dropFirst(2), allowed: ["--key-id", keyFlag])
         let keyID = try required(values, "--key-id")
-        let key = try ReleaseKeychain(path: values["--keychain"]).signingKey(keyID: keyID)
+        let key = try ReleaseKeyStore(path: values[keyFlag]).signingKey(keyID: keyID)
         try printJSON([keyID: key.publicKey.rawRepresentation.base64EncodedString()])
     case ("bundle", _):
         let values = try options(arguments.dropFirst(), allowed: [
-            "--runtime-build", "--version", "--key-id", "--output", "--keychain", "--repo", "--profiles",
+            "--runtime-build", "--version", "--key-id", "--output", keyFlag, "--repo", "--profiles",
             "--lean-control"])
         let profiles = values["--profiles"] ?? "lean,full"
         guard ["lean", "lean,full"].contains(profiles) else { throw ReleaseError.invalid("--profiles is lean or lean,full") }
         let keyID = try required(values, "--key-id")
         let repo = URL(fileURLWithPath: values["--repo"] ?? FileManager.default.currentDirectoryPath)
         let transcripts = repo.appendingPathComponent("docs/contracts/fixtures/guest")
-        let key = try ReleaseKeychain(path: values["--keychain"]).signingKey(keyID: keyID)
+        let key = try ReleaseKeyStore(path: values[keyFlag]).signingKey(keyID: keyID)
         let index = try ReleaseBuilder.build(ReleaseInputs(
             runtimeBuild: URL(fileURLWithPath: try required(values, "--runtime-build")),
             version: try required(values, "--version"), keyID: keyID,
@@ -142,12 +150,12 @@ func run() async throws {
                        "lean": pulled.verified.leanDigest, "version": pulled.verified.index.version])
     case ("sign", _):
         // W15: the template index's signature, in the release envelope.
-        let values = try options(arguments.dropFirst(), allowed: ["--key-id", "--input", "--output", "--keychain"])
+        let values = try options(arguments.dropFirst(), allowed: ["--key-id", "--input", "--output", keyFlag])
         let keyID = try required(values, "--key-id")
         let output = try required(values, "--output")
         let digest = try DetachedSignature.sign(
             input: URL(fileURLWithPath: try required(values, "--input")), output: URL(fileURLWithPath: output),
-            key: try ReleaseKeychain(path: values["--keychain"]).signingKey(keyID: keyID), keyID: keyID)
+            key: try ReleaseKeyStore(path: values[keyFlag]).signingKey(keyID: keyID), keyID: keyID)
         try printJSON(["keyId": keyID, "payloadSHA256": digest, "signature": output])
     default:
         throw ReleaseError.invalid(usage)

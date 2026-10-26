@@ -1,8 +1,13 @@
 import ContainerizationEXT4
-import CryptoKit
-import Darwin
+import Crypto
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import KoalaRuntimeBundle
+import KoalaSystem
 import SystemPackage
 
 public enum ReleaseError: Error, Equatable, CustomStringConvertible {
@@ -22,7 +27,13 @@ public enum ReleaseConstants {
     public static let catalogID = "ubuntu-24.04"
     public static let fullFamily = "ubuntu-24.04-full-v1"
     public static let leanBuilder = "koala-lean-v1"
-    public static let adapterCommit = "bc994b88df46207fad7775b0eabc51947e315881"
+    public static let adapterCommit = GuestAdapter.commit
+    /// The provenance input naming the guest agent the adapter fields record.
+    #if canImport(Darwin)
+    static let vminitInput = "vminit-image"
+    #else
+    static let vminitInput = "vminitd-build"
+    #endif
     /// W09B3's measured catalog defaults.
     public static let catalogResources = CatalogResources(vcpus: 2, memoryMiB: 1024, diskMiB: 8192)
     public static let zeroDigest = "sha256:" + String(repeating: "0", count: 64)
@@ -58,7 +69,7 @@ public struct ReleaseInputs {
 /// from an R01A runtime build.
 public enum ReleaseBuilder {
     public static func build(_ inputs: ReleaseInputs, key: Curve25519.Signing.PrivateKey) throws -> ReleaseIndex {
-        guard ReleaseKeychain.validKeyID(inputs.keyID) else { throw ReleaseError.invalid("key ID") }
+        guard ReleaseKeyID.isValid(inputs.keyID) else { throw ReleaseError.invalid("key ID") }
         guard (1...64).contains(inputs.version.utf8.count),
               inputs.version.utf8.allSatisfy({ $0 > 32 && $0 < 127 && $0 != 47 }) else {
             throw ReleaseError.invalid("version must be 1-64 printable characters without '/'")
@@ -75,7 +86,9 @@ public enum ReleaseBuilder {
                 guard let name = item["name"] as? String else { throw ReleaseError.invalid("provenance input") }
                 return (name, item)
             })
-        guard let vminit = inputsByName["vminit-image"]?["sha256"] as? String,
+        // L05C: the Mac uses Apple's vminit image; Linux builds vminitd from
+        // the same containerization source (the image is arm64 only).
+        guard let vminit = inputsByName[ReleaseConstants.vminitInput]?["sha256"] as? String,
               let ubuntu = inputsByName["ubuntu-base-image"]?["reference"] as? String else {
             throw ReleaseError.invalid("provenance lacks the vminit or Ubuntu base pins")
         }
@@ -116,7 +129,7 @@ public enum ReleaseBuilder {
                 in: output, family: .full, builder: ReleaseConstants.fullFamily,
                 transcript: inputs.fullTranscript, vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
                 sources: [
-                    ("kernel", build.appendingPathComponent("full/vmlinux-arm64")),
+                    ("kernel", build.appendingPathComponent("full/vmlinux-\(HostPlatform.hostArchitecture)")),
                     ("root-filesystem", build.appendingPathComponent("full/root-8192.ext4")),
                     ("package-lock", build.appendingPathComponent("full/package-lock.txt")),
                     ("control-base-filesystem", build.appendingPathComponent("lean/base.ext4")),
@@ -190,7 +203,7 @@ public enum ReleaseBuilder {
                 artifactDigest: "sha256:\(vminit)", evidenceSHA256: evidence),
             artifacts: descriptors, operations: ["prepare", "exec", "ping", "shutdown"],
             sandboxCompatibility: RuntimeSandboxCompatibility(
-                workerMechanism: "seatbelt-per-run", requiresProfileDigest: true),
+                workerMechanism: HostPlatform.workerMechanism, requiresProfileDigest: true),
             filesystemBuilder: builder)
         let manifest = draft.withRuntimeDigest(try runtimeDigest(of: draft))
         let data = try ReleaseJSON.encode(manifest)

@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 public struct CatalogResources: Codable, Equatable, Sendable {
     public let vcpus: Int64
@@ -41,7 +42,7 @@ public struct CatalogManifest: Codable, Equatable, Sendable {
     public init(
         schemaVersion: Int64 = 1,
         catalogId: String, catalogVersion: Int64,
-        platform: String = "linux/arm64", profile: RuntimeProfileFamily,
+        platform: String = HostPlatform.guest, profile: RuntimeProfileFamily,
         imageDigest: String, runtimeFamily: String,
         resources: CatalogResources, provenance: CatalogProvenance,
         signedPayloadDigest: String? = nil

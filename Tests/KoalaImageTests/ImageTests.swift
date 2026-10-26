@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 import Testing
 import KoalaAPI
@@ -152,6 +152,8 @@ private func validateTar(
     #expect(throws: CredentialStoreError.notFound) { try memory.load(id: first.registryId) }
 }
 
+// L01B2: the Keychain exists only on macOS (Linux secret store: L06).
+#if canImport(Darwin)
 @Test func keychainStoresSecretWithNonsecretMetadata() throws {
     let root = try temporaryRoot("keychain")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -166,6 +168,8 @@ private func validateTar(
     #expect(try store.delete(id: expected.id))
     #expect(throws: CredentialStoreError.notFound) { try store.load(id: expected.id) }
 }
+
+#endif
 
 @Test func contentPublicationCoalescesAndRejectsCorruption() async throws {
     let root = try temporaryRoot("content")
@@ -286,13 +290,47 @@ private func validateTar(
     }
 }
 
+// L10E: the budget counts each layer's whole decompressed stream, which is
+// what its scratch file holds, not only its files' bytes: data after a tar's
+// end (here 64 KiB of zeros per layer, 3 bytes of files) is charged too.
+@Test func theExpansionBudgetCountsWholeStreams() async throws {
+    let root = try temporaryRoot("streams")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var descriptors: [Int32] = []
+    defer { descriptors.forEach { close($0) } }
+    func layer(_ index: Int) throws -> ExtractionLayer {
+        let archive = tarFixture([TarFixtureEntry("file-\(index)", body: Data("abc".utf8))]) + Data(count: 64 * 1024)
+        let digest = "sha256:" + SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+        let url = root.appendingPathComponent("layer-\(index).tar")
+        try archive.write(to: url)
+        let input = open(url.path, O_RDONLY | O_CLOEXEC)
+        let scratch = open(root.appendingPathComponent("scratch-\(index)").path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        try #require(input >= 0 && scratch >= 0)
+        descriptors += [input, scratch]
+        return ExtractionLayer(
+            descriptor: OCIDescriptor(mediaType: "application/vnd.oci.image.layer.v1.tar", digest: digest,
+                                      size: Int64(archive.count)),
+            diffID: digest, inputDescriptor: input, scratchDescriptor: scratch)
+    }
+    let first = try layer(0), second = try layer(1)
+    let limits = ExtractionLimits(maximumExpandedBytes: 100 * 1024)
+    // One layer's stream (about 74 KiB) fits.
+    let one = try await LayerExtractor.inspect(ExtractionPlan(layers: [first], outputBytes: 128 * 1024 * 1024, limits: limits))
+    #expect(one.expandedBytes == 3)
+    // Two do not, although their files total 6 bytes.
+    await #expect(throws: ImageError.expansionLimit) {
+        try await LayerExtractor.inspect(ExtractionPlan(layers: [first, second], outputBytes: 128 * 1024 * 1024, limits: limits))
+    }
+}
+
 @Test func extractorClientEnforcesManagerDeadlineAndCancellation() async throws {
     let root = try temporaryRoot("extractor-timeout")
     defer { try? FileManager.default.removeItem(at: root) }
     let executable = root.appendingPathComponent("blocking-helper")
     try Data("#!/bin/sh\nexec /bin/sleep 5\n".utf8).write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-    let client = ExtractorClient(executable: executable, workingDirectory: root)
+    // A shell script stands in for the extractor: unconfined (L04B2).
+    let client = ExtractorClient(executable: executable, workingDirectory: root, confined: false)
     let immediate = ExtractionPlan(
         layers: [], outputBytes: 128 * 1024 * 1024,
         limits: ExtractionLimits(timeoutSeconds: 0))
@@ -364,4 +402,16 @@ private let basePasswd = "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000::/home/
     #expect(try userFiles([[TarFixtureEntry("etc/passwd", body: Data([0xff, 0xfe, 0x0a]))]])?.passwd == nil)
     // A leading "./" is the same path.
     #expect(try userFiles([[TarFixtureEntry("./etc/passwd", body: Data(basePasswd.utf8))]])?.passwd == basePasswd)
+}
+
+/// L01C5: a host with no credential store refuses as UNSUPPORTED_CAPABILITY.
+@Test func unavailableCredentialStoreRefusesAsUnsupported() {
+    let store = UnavailableRegistryCredentialStore()
+    let refusal = ImageError.unsupportedCapability("registry credential store")
+    #expect(throws: refusal) { _ = try store.load(id: "login") }
+    #expect(throws: refusal) { _ = try store.delete(id: "login") }
+    #expect(throws: refusal) {
+        try store.store(RegistryCredential(id: "login", registry: "r.test", username: "u", secret: Data("s".utf8)))
+    }
+    #expect(ImageControlRoutes.errorCode(refusal) == "UNSUPPORTED_CAPABILITY")
 }

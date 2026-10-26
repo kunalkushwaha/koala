@@ -1,0 +1,314 @@
+// L06D3b: the broker's upstream relay and GitHub App minting on Linux,
+// against real local servers (HTTPS with a pinned self-signed certificate,
+// or loopback HTTP): what reaches the upstream, what reaches the guest, and
+// every refusal outcome the macOS relay has.
+#if !canImport(Darwin)
+import Foundation
+@testable import KoalaBroker
+import KoalaSystem
+import KoalaTestSupport
+import Testing
+import _CryptoExtras
+
+private let secret = "relay-secret-l06d3b-0123456789"
+
+private func relayPolicy(origin: String, pin: String? = nil, auth: [String: Any] = ["scheme": "bearer", "credential": "c"],
+                         idle: Int = 10, timeout: Int = 60, responseMiB: Int = 8) throws -> BrokerPolicy {
+    var upstream: [String: Any] = ["origin": origin]
+    if let pin { upstream["tlsPinSHA256"] = pin }
+    return try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
+        "version": 1, "name": "p", "upstream": upstream, "auth": auth,
+        "rules": [["method": "GET", "path": "/v1/models"], ["method": "POST", "path": "/v1/chat"]],
+        "requestHeaders": ["accept", "content-type"], "responseHeaders": ["content-type", "x-request-id"],
+        "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
+        "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": responseMiB, "timeoutSeconds": timeout,
+                  "idleSeconds": idle],
+    ] as [String: Any]))
+}
+
+private struct Relayed {
+    let result: UpstreamRelay.Result
+    let guest: String
+}
+
+/// Runs one relay for `method target` and returns its result and what the
+/// guest received. `during` runs on another thread while the relay works.
+private func relay(_ policy: BrokerPolicy, method: String = "GET", target: String = "/v1/models",
+                   headers: [(String, String)] = [("accept", "application/json")], body: [UInt8] = [],
+                   credential: String? = secret, during: (@Sendable (Connection) -> Void)? = nil) throws -> Relayed {
+    var pair: [Int32] = [-1, -1]
+    #expect(socketpair(AF_UNIX, LibC.streamSocket, 0, &pair) == 0)
+    let (brokerSide, guestSide) = (pair[0], pair[1])
+    let matched = try policy.match(method: method, target: target, headers: headers)
+    let request = GuestRequest(method: method, target: target, headers: headers, body: body)
+    let connection = Connection(fd: brokerSide, policy: "p")
+    let relay = UpstreamRelay(connection: connection, policy: policy,
+                              credential: try credential.map { try BrokerCredential(Array($0.utf8)) },
+                              limits: policy.perVM, matched: matched, request: request)
+    // The guest reads concurrently, as a real guest would.
+    let received = Received()
+    let reader = Thread {
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let count = LibC.read(guestSide, &buffer, buffer.count)
+            if count <= 0 { break }
+            received.append(buffer[0..<count])
+        }
+        received.finish()
+    }
+    reader.start()
+    if let during { Thread { during(connection) }.start() }
+    let result = relay.run()
+    connection.close()
+    received.wait()
+    LibC.close(guestSide)
+    return Relayed(result: result, guest: received.text)
+}
+
+private final class Received: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var bytes: [UInt8] = []
+    private var done = false
+    func append(_ more: ArraySlice<UInt8>) { lock.withLock { bytes += more } }
+    func finish() { lock.lock(); done = true; lock.broadcast(); lock.unlock() }
+    func wait() { lock.lock(); while !done { _ = lock.wait(until: Date().addingTimeInterval(30)) }; lock.unlock() }
+    var text: String { lock.withLock { String(decoding: bytes, as: UTF8.self) } }
+}
+
+/// The body of a chunked HTTP response, or nil if it is not well formed.
+private func dechunked(_ response: String) -> String? {
+    guard let split = response.range(of: "\r\n\r\n") else { return nil }
+    var rest = Substring(response[split.upperBound...])
+    var body = ""
+    while let line = rest.range(of: "\r\n") {
+        guard let size = Int(rest[..<line.lowerBound], radix: 16) else { return nil }
+        rest = rest[line.upperBound...]
+        if size == 0 { return body }
+        guard rest.utf8.count >= size + 2 else { return nil }
+        let end = rest.utf8.index(rest.startIndex, offsetBy: size)
+        body += rest[..<end]
+        rest = rest[rest.utf8.index(end, offsetBy: 2)...]  // "\r\n" is one Character, two bytes
+    }
+    return nil
+}
+
+private func server(plain: Bool = false, _ handler: @escaping TestHTTPServer.Handler) throws -> TestHTTPServer {
+    let server = try TestHTTPServer(plain: plain)
+    server.serve(handler)
+    return server
+}
+
+// MARK: Success
+
+@Test func theCredentialReachesThePinnedUpstreamAndTheResponseRelays() throws {
+    let upstream = try server { _ in
+        .data(200, ["Content-Type": "application/json", "X-Request-Id": "r-1", "Set-Cookie": "session=s"],
+              Data("{\"data\":[]}".utf8))
+    }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256)
+    let relayed = try relay(policy)
+    #expect(relayed.result.status == 200 && relayed.result.outcome == "ok", "\(relayed.result)")
+    let seen = try #require(upstream.requests.first)
+    #expect(seen.method == "GET" && seen.path == "/v1/models")
+    #expect(seen.authorization == "Bearer " + secret)
+    #expect(seen.headers["accept"] == "application/json")
+    #expect(relayed.guest.hasPrefix("HTTP/1.1 200 "))
+    #expect(relayed.guest.contains("content-type: application/json\r\n") && relayed.guest.contains("x-request-id: r-1\r\n"))
+    #expect(!relayed.guest.lowercased().contains("set-cookie"), "not allowlisted")
+    #expect(relayed.guest.hasSuffix("\r\n\r\n{\"data\":[]}"))
+    #expect(!relayed.guest.contains(secret))
+}
+
+@Test func aPostBodyIsForwarded() throws {
+    let upstream = try server { request in .data(200, ["Content-Type": "application/json"], request.body) }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256)
+    let body = Array("{\"prompt\":\"hi\"}".utf8)
+    let relayed = try relay(policy, method: "POST", target: "/v1/chat",
+                            headers: [("content-type", "application/json")], body: body)
+    #expect(relayed.result.status == 200, "\(relayed.result)")
+    #expect(upstream.requests.first?.body == Data(body))
+    #expect(upstream.requests.first?.headers["content-type"] == "application/json")
+    #expect(relayed.guest.hasSuffix("{\"prompt\":\"hi\"}"))
+}
+
+@Test func aLoopbackHTTPUpstreamWorks() throws {
+    let upstream = try server(plain: true) { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)", auth: ["scheme": "none"])
+    let relayed = try relay(policy, credential: nil)
+    #expect(relayed.result.status == 200 && relayed.guest.hasSuffix("{}"), "\(relayed.result)")
+}
+
+@Test func anEventStreamIsRelayedAsItArrives() throws {
+    let events = (1...5).map { Data("data: {\"n\":\($0)}\n\n".utf8) }
+    let upstream = try server { _ in .chunks(200, ["Content-Type": "text/event-stream"], events, delayMs: 20) }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256)
+    let relayed = try relay(policy)
+    #expect(relayed.result.status == 200 && relayed.result.outcome == "ok", "\(relayed.result)")
+    #expect(relayed.guest.contains("Transfer-Encoding: chunked\r\n"))
+    #expect(relayed.guest.hasSuffix("0\r\n\r\n"))
+    // The echo guard holds back a tail that could start the credential, so
+    // events may span chunks: compare the decoded body.
+    let body = try #require(dechunked(relayed.guest))
+    #expect(body == events.map { String(decoding: $0, as: UTF8.self) }.joined())
+}
+
+// MARK: Refusals
+
+@Test func aWrongPinOrAnUntrustedUpstreamIsUpstreamTLS() throws {
+    let upstream = try server { _ in .data(200, [:], Data("{}".utf8)) }
+    defer { upstream.close() }
+    for pin in [String(repeating: "0", count: 64), nil] {  // wrong pin; no pin, self-signed
+        let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: pin)
+        let relayed = try relay(policy)
+        #expect(relayed.result.status == 502 && relayed.result.outcome == "upstream_tls", "\(relayed.result)")
+        #expect(relayed.guest.contains(#""code":"upstream_tls""#))
+    }
+    #expect(upstream.requests.isEmpty, "no request after a failed handshake")
+}
+
+@Test func aRedirectIsNotFollowed() throws {
+    let upstream = try server { _ in .data(302, ["Location": "https://elsewhere.example/"], Data()) }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256)
+    let relayed = try relay(policy)
+    #expect(relayed.result.status == 502 && relayed.result.outcome == "upstream_redirect", "\(relayed.result)")
+    #expect(upstream.requests.count == 1)
+}
+
+@Test func aReflectedCredentialIsRefused() throws {
+    let upstream = try server { request in
+        .data(200, ["Content-Type": "application/json"], Data("{\"echo\":\"\(request.authorization ?? "")\"}".utf8))
+    }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256)
+    let relayed = try relay(policy)
+    #expect(relayed.result.status == 502 && relayed.result.outcome == "credential_reflected", "\(relayed.result)")
+    #expect(!relayed.guest.contains(secret))
+
+    // Mid-stream, in an event stream: the stream ends with an error event.
+    let streaming = try server { _ in
+        .chunks(200, ["Content-Type": "text/event-stream"],
+                [Data("data: {\"n\":1}\n\n".utf8), Data("data: {\"leak\":\"\(secret)\"}\n\n".utf8)], delayMs: 20)
+    }
+    defer { streaming.close() }
+    let streamed = try relay(try relayPolicy(origin: "https://localhost:\(streaming.port)", pin: streaming.leafSHA256))
+    #expect(streamed.result.outcome == "credential_reflected", "\(streamed.result)")
+    #expect(streamed.guest.contains("event: error") && streamed.guest.contains("credential_reflected"))
+    #expect(!streamed.guest.contains(secret))
+}
+
+@Test func aResponseOverTheLimitIsRefusedEarly() throws {
+    let upstream = try server { _ in .stream(200, pieces: 1024) }  // 64 MiB
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256, responseMiB: 1)
+    let relayed = try relay(policy)
+    #expect(relayed.result.status == 502 && relayed.result.outcome == "response_too_large", "\(relayed.result)")
+    #expect(upstream.bytesSent < 8 << 20, "sent \(upstream.bytesSent)")
+}
+
+@Test func aSilentUpstreamIsIdleAndASlowOneTimesOut() throws {
+    let upstream = try server { _ in .stall }
+    defer { upstream.close() }
+    let started = Date()
+    let idle = try relay(try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256, idle: 1))
+    #expect(idle.result.status == 504 && idle.result.outcome == "upstream_idle", "\(idle.result)")
+    #expect(Date().timeIntervalSince(started) < 5)
+
+    // Bytes keep coming (so never idle), but the whole request takes too long.
+    let slow = try server { _ in
+        .chunks(200, ["Content-Type": "text/event-stream"], (1...40).map { Data("data: \($0)\n\n".utf8) }, delayMs: 100)
+    }
+    defer { slow.close() }
+    let timedOut = try relay(try relayPolicy(origin: "https://localhost:\(slow.port)", pin: slow.leafSHA256,
+                                             idle: 1, timeout: 1))
+    #expect(timedOut.result.outcome == "upstream_timeout", "\(timedOut.result)")
+}
+
+@Test func aCancelMidStreamEndsTheRequestWithItsReason() throws {
+    let upstream = try server { _ in
+        .chunks(200, ["Content-Type": "text/event-stream"], (1...50).map { Data("data: \($0)\n\n".utf8) }, delayMs: 100)
+    }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256)
+    let started = Date()
+    let relayed = try relay(policy) { connection in
+        Thread.sleep(forTimeInterval: 0.5)
+        connection.cancel(503, "policy_changed")
+    }
+    #expect(relayed.result.outcome == "policy_changed", "\(relayed.result)")
+    #expect(relayed.guest.contains("event: error") && relayed.guest.contains("policy_changed"))
+    #expect(Date().timeIntervalSince(started) < 4, "ended at the cancel, not after 5 s of events")
+}
+
+@Test func nothingListeningIsUpstreamError() throws {
+    let upstream = try server { _ in .stall }
+    let port = upstream.port
+    upstream.close()
+    let relayed = try relay(try relayPolicy(origin: "https://localhost:\(port)", pin: String(repeating: "a", count: 64)))
+    #expect(relayed.result.status == 502 && relayed.result.outcome == "upstream_error", "\(relayed.result)")
+}
+
+// MARK: GitHub App minting
+
+private func appPolicy(_ upstream: TestHTTPServer, pin: String) throws -> (BrokerPolicy, BrokerPolicy.GitHubApp) {
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: pin,
+                                 auth: ["scheme": "github-app", "credential": "gh", "appId": "123456", "installationId": 789])
+    guard case .githubApp(let app) = policy.scheme else { throw PolicyError("not a github-app policy") }
+    return (policy, app)
+}
+
+private func appKey() throws -> BrokerCredential {
+    let key = try _RSA.Signing.PrivateKey(keySize: .bits2048)
+    return try BrokerCredential(try GitHubAppKey.normalize(Array(Data(key.derRepresentation).base64EncodedString().utf8)))
+}
+
+@Test func aGitHubAppTokenIsMintedFromThePinnedOrigin() throws {
+    let now = Date().timeIntervalSince1970
+    let expires = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: now + 3600))
+    let upstream = try server { _ in
+        .data(201, ["Content-Type": "application/json"], Data("{\"token\":\"ghs_l06d3bMintedToken\",\"expires_at\":\"\(expires)\"}".utf8))
+    }
+    defer { upstream.close() }
+    let (policy, app) = try appPolicy(upstream, pin: upstream.leafSHA256)
+    let token = try GitHubAppMinter.mint(policy: policy, app: app, key: try appKey(), now: now)
+    #expect(String(decoding: token.credential.raw, as: UTF8.self) == "ghs_l06d3bMintedToken")
+    let seen = try #require(upstream.requests.first)
+    #expect(seen.method == "POST" && seen.path == "/app/installations/789/access_tokens")
+    #expect(seen.authorization?.hasPrefix("Bearer ey") == true, "a JWT")
+    #expect(seen.headers["x-github-api-version"] == "2022-11-28" && seen.headers["user-agent"] == "koala-broker")
+}
+
+@Test func mintingFailsClosed() throws {
+    let refusing = try server { _ in .data(401, [:], Data("{\"message\":\"Bad credentials\"}".utf8)) }
+    defer { refusing.close() }
+    let (refused, app) = try appPolicy(refusing, pin: refusing.leafSHA256)
+    #expect(throws: MintFailure(status: 401, reason: "refused")) {
+        _ = try GitHubAppMinter.mint(policy: refused, app: app, key: try appKey(), now: Date().timeIntervalSince1970)
+    }
+    let (wrongPin, _) = try appPolicy(refusing, pin: String(repeating: "0", count: 64))
+    #expect(throws: MintFailure(status: 0, reason: "upstream_error")) {
+        _ = try GitHubAppMinter.mint(policy: wrongPin, app: app, key: try appKey(), now: Date().timeIntervalSince1970)
+    }
+    #expect(refusing.requests.count == 1, "the wrong pin sent nothing")
+}
+#endif
+
+#if !canImport(Darwin)
+/// L06G2: the relay goes through the environment's HTTPS proxy, the pin still
+/// checked end to end.
+@Test func theRelayGoesThroughTheProxy() throws {
+    let upstream = try TestHTTPServer(); defer { upstream.close() }
+    upstream.serve { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+    let proxy = try TestConnectProxy(); defer { proxy.close() }
+    setenv("HTTPS_PROXY", proxy.url, 1)
+    defer { unsetenv("HTTPS_PROXY") }
+    let relayed = try relay(try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: upstream.leafSHA256))
+    #expect(relayed.result.status == 200, "\(relayed.result)")
+    #expect(proxy.tunnels == [.init(target: "localhost:\(upstream.port)", authorization: nil)])
+    #expect(upstream.requests.first?.authorization == "Bearer " + secret)
+}
+#endif

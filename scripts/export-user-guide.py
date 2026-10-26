@@ -81,7 +81,8 @@ def main():
     pages["README.md"] = (f"{first}\n\nThis guide matches Koala {args.version}. The latest release is on the "
                           "[releases page](https://github.com/kunalkushwaha/homebrew-koala/releases).\n" + rest)
     image_dir = args.source / "images"
-    images = {p.name for p in image_dir.glob("*.svg")} if image_dir.is_dir() else set()
+    images = ({p.name for p in image_dir.iterdir() if p.suffix in (".svg", ".png")}
+              if image_dir.is_dir() else set())
     problems = check(pages, images)
     if problems:
         sys.exit("export-user-guide: " + "; ".join(problems))

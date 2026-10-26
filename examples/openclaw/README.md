@@ -2,15 +2,16 @@
 
 A Koala example. It runs [OpenClaw](https://openclaw.ai)'s gateway in a VM:
 - with no internet access;
-- with your model provider's API key on your Mac, reached through Koala's
+- with your model provider's API key on your computer, reached through Koala's
   broker;
 - with OpenClaw's state on a volume;
 - with its Control UI on `127.0.0.1`.
 
-> **Not tested on Koala.** It is written from OpenClaw's documentation of
-> its image. Expect to adjust it.
+> **Tested on Linux** (2026-10-26, Koala 0.1.0-preview.14, OpenClaw
+> 2026.10.7); not yet on a Mac.
 
-The full walk-through, with what may need changing, is the user guide's
+The full walk-through, with what to check if something doesn't work, is the
+user guide's
 [Example: run OpenClaw](../../docs/user-guide/example-openclaw.md).
 
 ## Run it
@@ -18,7 +19,7 @@ The full walk-through, with what may need changing, is the user guide's
 ```sh
 ./openclaw.sh up                  # asks for your API key once; prints the gateway token: keep it
 open http://127.0.0.1:18789       # sign in with the gateway token
-./openclaw.sh approve             # the devices waiting for approval
+./openclaw.sh approve             # only if OpenClaw asks: the devices waiting
 ./openclaw.sh approve ID          # approve your browser
 ./openclaw.sh logs                # the gateway's output
 ./openclaw.sh down                # remove the VM (down --forget also removes its state)
@@ -29,8 +30,8 @@ open http://127.0.0.1:18789       # sign in with the gateway token
 - `up --port N` picks another port for the Control UI.
 
 You need Koala 0.1.0-preview.6 or later, and an OpenAI-compatible API key.
-Keep this folder outside Desktop, Documents and Downloads: macOS protects
-those folders, and the VM reads this one.
+On a Mac, keep this folder outside Desktop, Documents and Downloads: macOS
+protects those folders, and the VM reads this one.
 
 ## Files
 

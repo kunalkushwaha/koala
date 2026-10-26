@@ -33,8 +33,10 @@ win; the D03 record lists the known differences.
 
 ## Before you start
 
-- **Host:** Apple silicon, macOS 26 or newer. `scripts/check-integration.sh`
-  refuses anything else.
+- **Host:** Apple silicon, macOS 26 or newer, for the macOS build.
+  `scripts/check-integration.sh` refuses anything else. Linux builds and VM
+  tests run in the pinned build image on an x86-64 KVM host: see
+  [Linux host](#linux-host).
 - **Pinned toolchains** ([config/toolchains.json](../config/toolchains.json)):
   Swift 6.3.3 (Xcode 26.6), Go 1.26.2, Python 3.9 or newer.
   `Package.swift` uses tools version 6.2.
@@ -582,6 +584,38 @@ securityfs: its `postinst` reloads every profile it ships into the host's
 kernel. As root in a privileged container, namespaces need no profile, so the
 namespace unit tests (`NamespaceConfinementTests`, `NamespaceGatewayTests`
 with `koala-confine` installed at the package path) run there too.
+
+### Releasing (both platforms)
+
+Since 0.1.0-preview.15 a release holds both platforms, built from one commit
+on `main` ([R02U](tasks/R02U.md)):
+
+1. **The release inputs** on `main`: `packaging/changes/V.md`, with a
+   section for each platform's changes since its previous release. Its
+   merge commit is the release commit.
+2. **The Mac half,** on a Mac:
+   - `scripts/package-release.sh --version V --runtime-reference … --trust
+     packaging/trust/koala-release-1.json --release-repo
+     kunalkushwaha/homebrew-koala --tap kunalkushwaha/koala --output DIR`;
+   - then the checks: the packaging gate, the fresh-Mac simulation
+     (`test-r02k.sh`), the upgrade from the published previous release
+     (`test-r02j.sh`), `clean-account-check.sh` and the installed-release
+     checks (R02O, R02P, R02R, R02T).
+
+   Those checks end with `system uninstall --root … --purge`, which also
+   deletes the shared `~/.koala/run` of every installation for the user
+   (R02U's F1). Keep a copy of that folder's contents, with no VM running,
+   and put it back afterwards.
+3. **The Linux half,** on the Linux host, from the same commit: steps 2 and
+   3 of "Releasing for Linux" below, and `test-l09l.sh` for an upgrade from
+   the published previous `.deb`.
+4. **One draft** on `homebrew-koala`, with the six files. Then
+   `scripts/release-notes-common.sh` renders the notes for both platforms
+   from the two halves' files; it refuses a `.sha256` that disagrees with
+   its file. Set the notes on the draft.
+5. **Publish** on the maintainer's go-ahead: a prerelease, not latest. Then
+   update the formula, the guide (`scripts/export-user-guide.py`), the
+   examples and the site's badge in `homebrew-koala`.
 
 ### Releasing for Linux
 

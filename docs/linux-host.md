@@ -6,7 +6,7 @@ Status: **Accepted** with [ADR 0006](decisions/0006-linux-host.md) on
 design; this first section says what was built and where it differs. Evidence
 is in the task records, not here.
 
-## As built (2026-10-25)
+## As built (2026-10-25; on `main` since 2026-10-26, shipped in 0.1.0-preview.15)
 
 ![Koala on a Linux host: the CLI, the manager as a systemd user service, the
 helpers, and each VM's processes in their own namespaces](diagrams/linux-architecture.svg)
@@ -21,7 +21,9 @@ helpers, and each VM's processes in their own namespaces](diagrams/linux-archite
   `ghcr.io/kunalkushwaha/koala-runtime`, tag `0.1.0-linux-amd64.3`
   ([L05D2](tasks/L05D2.md)).
 - **The Mac's acceptance suites pass on Linux** ([L08](tasks/L08.md)), with the
-  recorded differences in [L08F](tasks/L08F.md).
+  recorded differences in [L08F](tasks/L08F.md). The gate was closed on the
+  user's decision on 2026-10-26, with the developer-attended session (S01C3)
+  and S02A2's installed-package checks not run.
 
 ### What differs from the design below
 
@@ -614,8 +616,9 @@ logic holds, nothing about VMs.
 runner or machine that is. A Linux CI job that only builds or runs unit tests
 is labelled as such and never counts as VM evidence.
 
-**Parity gate.** L08 runs the existing suites on Linux unchanged, and records
-any difference as a finding, not as a skipped test:
+**Parity gate.** L08 ran the existing suites on Linux unchanged, and recorded
+any difference as a finding, not as a skipped test. It was closed on
+2026-10-26 by the user's decision ([L08](tasks/L08.md)). Its scope was:
 
 - the W09 CLI journeys;
 - the S01 and S02 network and malicious-guest suites;

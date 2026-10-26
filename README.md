@@ -178,6 +178,39 @@ The sandboxes are the host's own:
   its own namespaces, with a private `/proc` and, for the VM's processes, no
   network. See [how Koala confines a VM on Linux](docs/diagrams/linux-confinement.svg).
 
+## How Koala is tested
+
+Koala is tested by attacking it, on real VMs, on both platforms:
+
+- **Root inside the VM, attacking the boundary** ([S02B](docs/tasks/S02B.md), [L08C4](docs/tasks/L08C4.md)). The hostile-guest suites
+  run as root in a VM, with a healthy control VM beside it. They attack the
+  guest channels (lengths, credits, order), the network (spoofing,
+  fragments, floods under resource limits), storage and credentials, on
+  lean and full VMs. On Linux, an escape probe runs under each production
+  sandbox (the VM's process, the hypervisor, the shared-folder server, the
+  network helper): every attempt is refused, while the same probe
+  unconfined succeeds.
+- **Fuzzing every parser that reads guest data** ([S02A3](docs/tasks/S02A3.md)). Each of more than 40 fuzz
+  targets (Swift, Go and C) runs for at least 100,000 generated inputs and
+  5 minutes, the Swift and C targets under AddressSanitizer and the C
+  targets under UBSan too.
+- **Crashing every process at chosen points** ([S04A](docs/tasks/S04A.md), [L08E](docs/tasks/L08E.md)). About 1,400 crash checks on
+  each platform kill the manager, each VM's process and every helper (the
+  image extractor, file transfer, the network helper and the broker) at
+  chosen moments, on lean and full VMs. Each case checks that no VM is
+  duplicated or lost, no process is left behind, the state store is
+  intact, and the VM starts again.
+- **Hunting for leaked keys** ([B01](docs/tasks/B01.md), [S03](docs/tasks/S03.md)). The broker's suites put a canary key on the
+  host, then search the VM's disk, its volumes and the image for it. It
+  must appear only on the upstream request.
+- **The same suites on both platforms** ([L08](docs/tasks/L08.md)). The Mac's acceptance suites run
+  unchanged on Linux with KVM: the CLI journeys, networking, the hostile
+  guest, the broker and the crash campaign.
+- **Every release, as a user gets it** ([R02U](docs/tasks/R02U.md)). A simulated fresh Mac that cannot
+  see the build tree; an upgrade from the previous published release with
+  a VM running, on a Mac and from the previous `.deb` on Linux; and a clean
+  install and removal on each platform, on Linux on a clean Ubuntu machine.
+
 ## Documentation
 
 The [user guide](docs/user-guide/README.md) is written for the Mac, and its
@@ -213,9 +246,10 @@ launcher on Linux. To build it, run the tests or change the design, start
 with [CONTRIBUTING.md](CONTRIBUTING.md) and the
 [developer guide](docs/developer-guide.md), which has a Linux section.
 
-Linux work happens on the `dev/linux` branch, one pull request per task, and
-merges into `main` after the Linux parity gate passes. macOS fixes reach it
-through regular merges from `main`.
+Linux work happens on the `dev/linux` branch, one pull request per task.
+It merged into `main` on 2026-10-26 (#204), after the Linux parity gate, for
+the first release of both platforms. macOS fixes reach it through regular
+merges from `main`.
 
 ## License
 

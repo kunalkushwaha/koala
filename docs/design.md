@@ -2,11 +2,11 @@
 
 ## Status and assumptions
 
-**Status:** design incorporating the approved review decisions, updated to match the implementation. **Date:** 2026-10-02; implementation status updated 2026-10-06. The [requirements baseline](requirements.md) remains authoritative. v0.1 includes lean and full systemd/Docker guest profiles and an approved Go networking backend; live policy replacement and peer-VM grants are deferred. Phase 1 fixed the defaults and chose one dedicated network helper per VM ([F07](tasks/F07.md)). The manager, worker, network helper and CLI are implemented and proven on real VMs through phase 3 ([backlog](tasks/README.md)); boot and lifecycle are measured in [W09B3](tasks/W09B3.md). Security proofs (S02–S04) and release packaging (R01–R04) are still open.
+**Status:** design incorporating the approved review decisions, updated to match the implementation. **Date:** 2026-10-02; implementation status updated 2026-10-26. The [requirements baseline](requirements.md) remains authoritative. v0.1 includes lean and full systemd/Docker guest profiles and an approved Go networking backend; live policy replacement and peer-VM grants are deferred. Phase 1 fixed the defaults and chose one dedicated network helper per VM ([F07](tasks/F07.md)). The manager, worker, network helper and CLI are implemented and proven on real VMs through phase 3 ([backlog](tasks/README.md)); boot and lifecycle are measured in [W09B3](tasks/W09B3.md). The hostile-guest and secret-free proofs are complete ([S02](tasks/S02.md), [S03](tasks/S03.md)); crash testing has run its checkpoints ([S04A](tasks/S04A.md)), while S04's endurance, pressure and density work is open. Previews ship for macOS and Linux ([R02U](tasks/R02U.md)); the v0.1 release work (R03, R04) is still open.
 
 The threat model trusts the controlling developer and macOS, while treating guest root, guest kernels, OCI content, and guest messages as untrusted. Per-user services operate within a logged-in macOS session; continued execution across logout is outside v0.1. VM memory limits refer to guest physical RAM, CPU limits to vCPU count, and managed-disk limits to logical capacity. Host helper overhead and explicitly granted host resources are measured/accounted separately. Later snapshot/GPU capabilities have separate compatibility and security constraints.
 
-Koala is a local developer runtime for macOS 26 or newer on Apple silicon. Each environment receives its own ARM64 Linux VM. A Swift CLI talks to a per-user manager, which owns durable state and supervises one Swift VM worker per running environment. A worker uses Apple's Virtualization framework directly. OCI images and curated Linux environments share the same image and storage pipeline.
+Koala is a local developer runtime for macOS 26 or newer on Apple silicon. Each environment receives its own ARM64 Linux VM. A Swift CLI talks to a per-user manager, which owns durable state and supervises one Swift VM worker per running environment. A worker uses Apple's Virtualization framework directly. OCI images and curated Linux environments share the same image and storage pipeline. Since [ADR 0006](decisions/0006-linux-host.md), Koala also runs on x86-64 Linux hosts, where each environment is an x86-64 Linux VM on KVM and a worker uses Cloud Hypervisor ([Linux hosts](#linux-hosts)); this document describes the macOS host, and [linux-host.md](linux-host.md) what differs.
 
 The main design decision is to keep lifecycle management, VM execution, and guest network processing in separate processes. This supports background workloads and limits the effect of a worker crash. It also places access controls outside the guest, where a compromised guest cannot simply disable them. Process separation alone is not a substitute for a host sandbox or a guarantee against VM escapes.
 
@@ -612,8 +612,8 @@ The first GPU integration may use an existing local inference service or a dedic
 
 ### Linux hosts
 
-Accepted in [ADR 0006](decisions/0006-linux-host.md) on 2026-10-20, on the
-`dev/linux` branch. Linux hosts run the same common layer, with KVM through Cloud Hypervisor
+Accepted in [ADR 0006](decisions/0006-linux-host.md) on 2026-10-20, built in
+phase L, and on `main` since 2026-10-26 (#204). Linux hosts run the same common layer, with KVM through Cloud Hypervisor
 behind `VirtualMachineBackend`, `koala-net` as the network boundary, and
 Landlock plus seccomp as the per-run confinement. The mechanism is in the
 [Linux host design](linux-host.md). This document's v0.1 scope and gates do

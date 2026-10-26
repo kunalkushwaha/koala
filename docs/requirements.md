@@ -1,6 +1,6 @@
 # Koala requirements
 
-This document records the agreed v0.1 product scope for a general-purpose developer microVM management tool on macOS using Apple's Virtualization framework. The feature scope, platform, implementation language, and security boundaries are agreed. Detailed behavior and numeric performance thresholds remain explicit follow-ups; they are not implied by approval of the feature scope. The [architecture proposal](design.md) and [API contract](api.md) resolve these details as proposed design decisions, without treating them as additional user-approved requirements. There is no runtime implementation yet.
+This document records the agreed v0.1 product scope for a general-purpose developer microVM management tool on macOS using Apple's Virtualization framework, and, since [ADR 0006](decisions/0006-linux-host.md), on Linux using KVM (R01, R18, R26 and R31 are amended). The feature scope, platform, implementation language, and security boundaries are agreed. Detailed behavior and numeric performance thresholds remain explicit follow-ups; they are not implied by approval of the feature scope. The [architecture proposal](design.md) and [API contract](api.md) resolve these details as proposed design decisions, without treating them as additional user-approved requirements. The implementation and its evidence are tracked in the [backlog](tasks/README.md).
 
 ## Product purpose
 
@@ -178,7 +178,7 @@ No numeric performance targets are agreed yet. Benchmark hardware, guest image, 
 - GPU delegation to a host service is accepted for later delivery; direct guest GPU access is not required. GPU workload scope remains open.
 - Initial guests are Linux only, with OCI images and ready-to-use Linux images supported as starting points. User-supplied kernel and root filesystem support is outside the agreed initial image scope.
 - The full Linux profile supports a tested Docker Engine inside the guest. Koala-native Docker API compatibility, Docker Compose integration and a Koala Dockerfile build API remain outside v0.1; running Docker builds inside the guest is supported.
-- Initial hosts are Apple silicon Macs with native ARM64 Linux workloads. Intel Mac support is outside the initial scope; x86 compatibility is deferred.
+- Initial hosts are Apple silicon Macs with native ARM64 Linux workloads. Intel Mac support is outside the initial scope; x86 compatibility is deferred. ADR 0006 adds x86-64 Linux hosts, with native x86-64 Linux workloads.
 - The controlling developer is trusted; protection from a malicious Koala administrator or a compromised host is outside the agreed initial threat model.
 - Swift is selected for the CLI, manager and VM runtime, with an approved Go networking-backend exception. Dedicated versus shared network-helper placement is selected after phase-1 measurements; SDK languages remain open.
 - Both lean and full Linux profiles are in v0.1. The full profile supplies systemd and tested Docker support; an arbitrary OCI Ubuntu image does not imply those capabilities.

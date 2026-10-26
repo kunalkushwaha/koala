@@ -32,4 +32,6 @@ is in [linux-host.md](linux-host.md).
 | Not yet | The developer-attended network session on a bare host, a desktop login on a real machine |
 
 Linux work merges into `main` only after the parity gate (L08) passes on a
-real KVM host.
+real KVM host. L08 was closed on 2026-10-26 by the user's decision ("Linux is
+stable now"), with the developer-attended session (S01C3) still open, for the
+common release 0.1.0-preview.15.

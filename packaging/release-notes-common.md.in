@@ -1,0 +1,157 @@
+# Koala @VERSION@ (preview)
+
+**This is a preview release, for macOS and Linux.** Koala runs Linux VMs for
+development and CI, each with its own kernel: on Apple silicon Macs with
+Apple's Virtualization framework, and on Linux with KVM and Cloud Hypervisor.
+Its security work is not complete:
+
+- Done:
+  - testing against a VM whose root user is hostile (S02);
+  - the secret-free host broker: API keys stay on your computer, and a VM
+    gets only the requests a policy allows (S03);
+  - crash testing: the manager, each VM's process and every helper were
+    crashed at chosen points, and recover (S04A1, S04A2);
+  - on macOS, `koala-net` and `koala-broker` run in the App Sandbox; on
+    Linux, every helper runs confined with Landlock and seccomp, and, where
+    Koala's AppArmor profile is loaded, in its own namespaces;
+  - the Mac's acceptance suites, run on a Linux host with KVM.
+- Not done: endurance, storage and memory pressure, and the density checks
+  (S04, R03); on Linux, the developer-attended network session on a bare
+  host (VPN, Wi-Fi, sleep) and a desktop login on a real machine.
+
+Use it with workloads and on machines you trust.
+@CHANGES@
+## macOS
+
+### What's included
+
+- The `koala` CLI, the per-user manager, the network helper, the image
+  extractor and the credential broker, for Apple silicon Macs with macOS 26
+  or later.
+- The **lean** and **full** runtimes. `koala system install` downloads
+  them once for each new runtime (about 330 MB), from
+  `@MAC_RUNTIME_REFERENCE@`
+  and verifies them against the release key below. The full runtime is the
+  catalog entry `ubuntu-24.04`: Ubuntu 24.04 with systemd and Docker Engine
+  inside the VM.
+
+### Install
+
+With Homebrew:
+
+```sh
+brew install @TAP@/koala
+koala system install
+```
+
+From the archive:
+
+```sh
+tar -xzf koala-@VERSION@-darwin-arm64.tar.gz
+koala-@VERSION@/bin/koala system install
+```
+
+An archive downloaded with a web browser carries the quarantine attribute,
+which stops macOS from running Koala's binaries: they are ad-hoc signed, not
+signed with an Apple Developer ID or notarized. Homebrew is the recommended
+path. If you use the archive, check its checksum first, then remove the
+attribute from the extracted folder:
+
+```sh
+shasum -a 256 koala-@VERSION@-darwin-arm64.tar.gz   # must print @MAC_SHA256@
+xattr -dr com.apple.quarantine koala-@VERSION@
+```
+
+Koala never removes the attribute itself. Keep the extracted folder: the
+`koala` command runs from it.
+
+### Verify
+
+- Archive sha256: `@MAC_SHA256@`
+- Runtime release key: `@KEY_ID@`, public key sha256 `@KEY_FINGERPRINT@`
+
+### Uninstall
+
+```sh
+koala system uninstall                # keeps VMs, volumes, images and runtimes
+koala system uninstall --purge --yes  # deletes them, and Koala's keychain items
+brew uninstall koala                  # with Homebrew, afterwards
+```
+
+## Linux
+
+### What's included
+
+- The `koala` CLI, the per-user manager (a systemd user service), the
+  network helper, the image extractor, the credential broker and
+  `koala-confine`, built for x86_64 Linux with the Swift runtime linked in.
+- `cloud-hypervisor` @CH_VERSION@ and `virtiofsd` @VIRTIOFSD_VERSION@,
+  pinned by SHA-256.
+- The **lean** and **full** runtimes for Linux. `koala system install`
+  downloads them once for each new runtime from
+  `@LINUX_RUNTIME_REFERENCE@`
+  and verifies them against a release key below.
+
+### Requirements
+
+- Ubuntu 24.04 on x86_64, with kernel 6.12 or later (Landlock ABI 6). On
+  Ubuntu 24.04, `sudo apt install linux-generic-hwe-24.04` and restart.
+- Access to `/dev/kvm`: `sudo usermod -aG kvm "$USER"`, then log in again.
+- A systemd user session (a desktop or SSH login). VMs stop when you log out
+  unless lingering is on: `sudo loginctl enable-linger "$USER"`.
+- With the archive, these libraries (most systems have them already; the
+  `.deb` installs them itself):
+
+  ```sh
+  sudo apt install @PACKAGES@
+  ```
+
+`koala system install` checks the kernel, Landlock, KVM access, cgroups and
+the user session first, and changes nothing if one is missing.
+
+### Install
+
+With the Debian package:
+
+```sh
+sha256sum @DEB@   # must print @DEB_SHA256@
+sudo apt install ./@DEB@
+koala system install
+```
+
+Each user who runs Koala runs `koala system install`; after an upgrade of
+the package, again. To remove it: `koala system uninstall` (each user),
+then `sudo apt remove koala`.
+
+From the archive:
+
+```sh
+sha256sum koala-@VERSION@-linux-amd64.tar.gz   # must print @LINUX_SHA256@
+tar -xzf koala-@VERSION@-linux-amd64.tar.gz
+koala-@VERSION@/bin/koala system install
+```
+
+Keep the extracted folder: the `koala` command runs from it. The manager
+and helpers are checked against the archive's `install.json` and copied to
+`~/.local/share/koala`, where the systemd user service runs them.
+
+### Verify
+
+- Archive sha256: `@LINUX_SHA256@`
+- Package sha256: `@DEB_SHA256@`
+- Runtime release keys (`install.json` trusts both):
+@KEYS@
+
+### Uninstall
+
+```sh
+koala system uninstall                # keeps VMs, volumes, images and runtimes
+koala system uninstall --purge --yes  # deletes them, and Koala's stored secrets
+```
+
+## Licence
+
+Koala is licensed under the Apache License, Version 2.0. Each archive's
+`NOTICE` lists the third-party software in it: on Linux, among them the
+Swift runtime, Foundation and ICU linked into Koala's binaries, and
+`cloud-hypervisor`, `virtiofsd` and the Rust crates they link.

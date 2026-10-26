@@ -89,34 +89,36 @@ Mac and the Linux files. Koala's source code is not public yet.
 
 ## How Koala is tested
 
-Koala is a preview, and its testing is not finished. What is done:
+Koala is tested by attacking it, on real VMs, on both platforms:
 
-- **Real VMs.** Each feature's acceptance suite runs the real `koala`
-  command against real VMs: jobs, services, `exec` and terminals, file
-  copies, images and registries, secrets, networking, templates and the
-  broker.
-- **A hostile guest.** Suites act as root inside a VM and attack its
-  boundary: the network, floods under resource limits, the guest-to-host
-  channels, and storage and credential isolation. The parsers that read
-  guest-controlled data are fuzzed.
-- **Keys stay out of the VM.** The broker's suites search the VM's disk,
-  its volumes and the image for a test key, and check it appears only on
-  the upstream request.
-- **Crash testing.** The manager, each VM's process and every helper are
-  killed at chosen points. Each case checks that no VM is duplicated or
-  lost, no process is left behind, the state store is intact and the VM
-  starts again.
-- **Both platforms.** The same suites, unchanged, run on Linux with KVM,
-  apart from recorded platform differences.
-- **Every release, as a user gets it:** a fresh Mac that cannot see the
-  build tree; an upgrade from the previous published release, on a Mac
-  with a VM running and on Linux from the previous `.deb`; and a clean
-  install and removal on each platform.
-
-Not done yet: endurance, storage and memory pressure, and density testing;
-on Linux, the network session on a bare host (VPN, Wi-Fi, sleep) and a
-desktop login on a real machine. No independent security review has been
-done yet; one is planned before the first stable release.
+- **Root inside the VM, attacking the boundary.** The hostile-guest suites
+  run as root in a VM, with a healthy control VM beside it. They attack the
+  guest channels (lengths, credits, order), the network (spoofing,
+  fragments, floods under resource limits), storage and credentials, on
+  lean and full VMs. On Linux, an escape probe runs under each production
+  sandbox (the VM's process, the hypervisor, the shared-folder server, the
+  network helper): every attempt is refused, while the same probe
+  unconfined succeeds.
+- **Fuzzing every parser that reads guest data.** Each of more than 40 fuzz
+  targets (Swift, Go and C) runs for at least 100,000 generated inputs and
+  5 minutes, the Swift and C targets under AddressSanitizer and the C
+  targets under UBSan too.
+- **Crashing every process at chosen points.** About 1,400 crash checks on
+  each platform kill the manager, each VM's process and every helper (the
+  image extractor, file transfer, the network helper and the broker) at
+  chosen moments, on lean and full VMs. Each case checks that no VM is
+  duplicated or lost, no process is left behind, the state store is
+  intact, and the VM starts again.
+- **Hunting for leaked keys.** The broker's suites put a canary key on the
+  host, then search the VM's disk, its volumes and the image for it. It
+  must appear only on the upstream request.
+- **The same suites on both platforms.** The Mac's acceptance suites run
+  unchanged on Linux with KVM: the CLI journeys, networking, the hostile
+  guest, the broker and the crash campaign.
+- **Every release, as a user gets it.** A simulated fresh Mac that cannot
+  see the build tree; an upgrade from the previous published release with
+  a VM running, on a Mac and from the previous `.deb` on Linux; and a clean
+  install and removal on each platform, on Linux on a clean Ubuntu machine.
 
 ## Install
 

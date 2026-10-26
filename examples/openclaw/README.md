@@ -7,8 +7,8 @@ A Koala example. It runs [OpenClaw](https://openclaw.ai)'s gateway in a VM:
 - with OpenClaw's state on a volume;
 - with its Control UI on `127.0.0.1`.
 
-> **Tested on Linux** (2026-10-26, Koala 0.1.0-preview.14, OpenClaw
-> 2026.10.7); not yet on a Mac.
+> **Tested on Linux and macOS** (2026-10-26: Koala 0.1.0-preview.14 on
+> Linux, 0.1.0-preview.15 on an Apple silicon Mac; OpenClaw 2026.10.7).
 
 The full walk-through, with what to check if something doesn't work, is the
 user guide's

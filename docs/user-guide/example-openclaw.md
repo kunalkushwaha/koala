@@ -2,11 +2,12 @@
 
 [User guide](README.md) > Example: run OpenClaw
 
-> **Tested on Linux** (2026-10-26): Koala 0.1.0-preview.14, OpenClaw
-> 2026.10.7 (`ghcr.io/openclaw/openclaw:latest`), with a local
-> OpenAI-compatible model in place of OpenAI's. Everything on this page ran
-> as written, except that the browser didn't need approving. Not yet run on
-> a Mac. A newer OpenClaw may change its onboarding or its Control UI: see
+> **Tested on Linux and macOS** (2026-10-26): Koala 0.1.0-preview.14 on
+> Linux and 0.1.0-preview.15 on an Apple silicon Mac, OpenClaw 2026.10.7
+> (`ghcr.io/openclaw/openclaw:latest`), with a local OpenAI-compatible model
+> in place of OpenAI's. Everything on this page ran as written on both, and
+> the browser didn't need approving on either. A newer OpenClaw may change
+> its onboarding or its Control UI: see
 > [If something doesn't work](#if-something-doesnt-work).
 
 [OpenClaw](https://openclaw.ai) is a personal AI assistant. Its gateway

@@ -1,8 +1,9 @@
 # Koala user guide
 
-This guide is for macOS developers who use the `koala` command line. It
-explains how to run jobs, services, development environments and AI agents
-in Koala VMs.<!-- source-only --> For how Koala is built, see the [design](../design.md) instead.<!-- /source-only -->
+This guide is for developers who use the `koala` command line, on a Mac or
+on a Linux machine. It explains how to run jobs, services, development
+environments and AI agents in Koala VMs. The commands are the same on both;
+the pages show a Mac, and [Koala on Linux](linux.md) covers what differs.<!-- source-only --> For how Koala is built, see the [design](../design.md) instead.<!-- /source-only -->
 
 Koala is in preview: `0.1.0-preview.15` is published, and v0.1 is in
 development. This guide describes only what works today, and marks anything
@@ -11,7 +12,7 @@ that is planned but not built yet.
 ## What Koala is
 
 Koala runs each of your Linux workloads in its own lightweight virtual
-machine on your Mac:
+machine, on your Mac or on a Linux machine:
 
 - **One VM per environment.** Each job, service or development environment
   gets its own ARM64 Linux VM, with its own kernel, disk and network stack.
@@ -62,10 +63,16 @@ Crash and endurance qualification, planned for release, is not finished yet
 
 ## Requirements
 
+On a Mac:
+
 - A Mac with Apple silicon.
 - macOS 26 or newer.
 - Images for `linux/arm64`. Intel (x86-64) images are not supported, and
   there is no Rosetta translation.
+
+On Linux (preview): Ubuntu 24.04 on x86-64 with kernel 6.12 or newer, access
+to `/dev/kvm`, and images for `linux/amd64`. See
+[Koala on Linux](linux.md#requirements).
 
 ## Contents
 

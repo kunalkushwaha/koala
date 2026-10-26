@@ -178,6 +178,38 @@ The sandboxes are the host's own:
   its own namespaces, with a private `/proc` and, for the VM's processes, no
   network. See [how Koala confines a VM on Linux](docs/diagrams/linux-confinement.svg).
 
+## How Koala is tested
+
+Koala is a preview, and its testing is not finished. What is done:
+
+- **Real VMs.** Each feature's acceptance suite runs the real `koala`
+  command against real VMs: jobs, services, `exec` and terminals, file
+  copies, images and registries, secrets, networking, templates and the
+  broker. Each task's record holds its evidence ([backlog](docs/tasks/README.md)).
+- **A hostile guest** ([S02](docs/tasks/S02.md)). Suites act as root inside
+  a VM and attack its boundary: the network, floods under resource limits,
+  the guest-to-host channels, and storage and credential isolation. The
+  parsers that read guest-controlled data are fuzzed.
+- **Keys stay out of the VM** ([S03](docs/tasks/S03.md),
+  [B01](docs/tasks/B01.md)). The broker's suites search the VM's disk, its
+  volumes and the image for a test key, and check it appears only on the
+  upstream request.
+- **Crash testing** ([S04A](docs/tasks/S04A.md)). The manager, each VM's
+  process and every helper are killed at chosen points. Each case checks
+  that no VM is duplicated or lost, no process is left behind, the state
+  store is intact and the VM starts again.
+- **Both platforms** ([L08](docs/tasks/L08.md)). The same suites, unchanged,
+  run on Linux with KVM, apart from recorded platform differences.
+- **Every release, as a user gets it** ([R02U](docs/tasks/R02U.md)): a fresh
+  Mac that cannot see the build tree; an upgrade from the previous published
+  release, on a Mac with a VM running and on Linux from the previous `.deb`;
+  and a clean install and removal on each platform.
+
+Not done yet: endurance, storage and memory pressure, and density testing;
+on Linux, the network session on a bare host (VPN, Wi-Fi, sleep) and a
+desktop login on a real machine. No independent security review has been
+done yet; one is planned before the first stable release.
+
 ## Documentation
 
 The [user guide](docs/user-guide/README.md) is written for the Mac, and its
@@ -213,9 +245,10 @@ launcher on Linux. To build it, run the tests or change the design, start
 with [CONTRIBUTING.md](CONTRIBUTING.md) and the
 [developer guide](docs/developer-guide.md), which has a Linux section.
 
-Linux work happens on the `dev/linux` branch, one pull request per task, and
-merges into `main` after the Linux parity gate passes. macOS fixes reach it
-through regular merges from `main`.
+Linux work happens on the `dev/linux` branch, one pull request per task.
+It merged into `main` on 2026-10-26 (#204), after the Linux parity gate, for
+the first release of both platforms. macOS fixes reach it through regular
+merges from `main`.
 
 ## License
 

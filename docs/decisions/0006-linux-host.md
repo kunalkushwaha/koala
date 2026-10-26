@@ -3,8 +3,9 @@
 ## Status
 
 **Accepted** by the user on 2026-10-20 (user, 2026-10-20: "Okay start", in reply to the proposals), with decisions D1–D7 as
-proposed in the table at the end. The requirement changes below apply on the
-`dev/linux` branch and reach `main` only when `dev/linux` merges (see Branch).
+proposed in the table at the end. The requirement changes below applied on
+the `dev/linux` branch, and have applied on `main` since it merged there on
+2026-10-26 (#204; see Branch).
 Per D1 as accepted, L01 could start at once and L02 onward would wait for
 v0.1's remaining tasks (S04, R03, R04). **D1 changed (user, 2026-10-21):**
 "Yes let's change D1 and move to L02", after L01 finished on Linux. Phase L
@@ -27,7 +28,9 @@ Linux work lives on the long-lived branch `dev/linux`, not on `main`. Each
 phase L task is a branch and pull request into `dev/linux`. `main` is merged
 into `dev/linux` regularly so macOS fixes reach it. `dev/linux` merges into
 `main` only once it passes: the L08 parity gate on Linux, with the macOS
-suites unchanged.
+suites unchanged. **Merged 2026-10-26** (#204), after L08 was closed on the
+user's decision ([L08](../tasks/L08.md)), for the first release of both
+platforms, 0.1.0-preview.15 ([R02U](../tasks/R02U.md)).
 
 ## Context
 

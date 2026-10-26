@@ -85,4 +85,6 @@ production binaries, the test suites and the real-VM harnesses, see
 
 Releases are ad-hoc signed, which is also the v0.1 release signing: binaries
 ship through GitHub releases and a Homebrew tap, without Developer ID signing
-or notarization ([R02](docs/tasks/R02.md)).
+or notarization ([R02](docs/tasks/R02.md)). Since 0.1.0-preview.15 one release
+holds both platforms: the Mac archive, and the Linux archive and Debian
+package ([R02U](docs/tasks/R02U.md)).

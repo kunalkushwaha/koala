@@ -6,7 +6,7 @@
 
 The threat model trusts the controlling developer and macOS, while treating guest root, guest kernels, OCI content, and guest messages as untrusted. Per-user services operate within a logged-in macOS session; continued execution across logout is outside v0.1. VM memory limits refer to guest physical RAM, CPU limits to vCPU count, and managed-disk limits to logical capacity. Host helper overhead and explicitly granted host resources are measured/accounted separately. Later snapshot/GPU capabilities have separate compatibility and security constraints.
 
-Koala is a local developer runtime for macOS 26 or newer on Apple silicon. Each environment receives its own ARM64 Linux VM. A Swift CLI talks to a per-user manager, which owns durable state and supervises one Swift VM worker per running environment. A worker uses Apple's Virtualization framework directly. OCI images and curated Linux environments share the same image and storage pipeline.
+Koala is a local developer runtime for macOS 26 or newer on Apple silicon. Each environment receives its own ARM64 Linux VM. A Swift CLI talks to a per-user manager, which owns durable state and supervises one Swift VM worker per running environment. A worker uses Apple's Virtualization framework directly. OCI images and curated Linux environments share the same image and storage pipeline. Since [ADR 0006](decisions/0006-linux-host.md), Koala also runs on x86-64 Linux hosts, where each environment is an x86-64 Linux VM on KVM and a worker uses Cloud Hypervisor ([Linux hosts](#linux-hosts)); this document describes the macOS host, and [linux-host.md](linux-host.md) what differs.
 
 The main design decision is to keep lifecycle management, VM execution, and guest network processing in separate processes. This supports background workloads and limits the effect of a worker crash. It also places access controls outside the guest, where a compromised guest cannot simply disable them. Process separation alone is not a substitute for a host sandbox or a guarantee against VM escapes.
 
@@ -612,8 +612,8 @@ The first GPU integration may use an existing local inference service or a dedic
 
 ### Linux hosts
 
-Accepted in [ADR 0006](decisions/0006-linux-host.md) on 2026-10-20, on the
-`dev/linux` branch. Linux hosts run the same common layer, with KVM through Cloud Hypervisor
+Accepted in [ADR 0006](decisions/0006-linux-host.md) on 2026-10-20, built in
+phase L, and on `main` since 2026-10-26 (#204). Linux hosts run the same common layer, with KVM through Cloud Hypervisor
 behind `VirtualMachineBackend`, `koala-net` as the network boundary, and
 Landlock plus seccomp as the per-run confinement. The mechanism is in the
 [Linux host design](linux-host.md). This document's v0.1 scope and gates do

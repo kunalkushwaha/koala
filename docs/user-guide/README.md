@@ -15,23 +15,25 @@ Koala runs each of your Linux workloads in its own lightweight virtual
 machine, on your Mac or on a Linux machine:
 
 - **One VM per environment.** Each job, service or development environment
-  gets its own ARM64 Linux VM, with its own kernel, disk and network stack.
+  gets its own Linux VM (ARM64 on a Mac, x86-64 on Linux), with its own
+  kernel, disk and network stack.
   VMs do not share a network with each other.
 - **A CLI and a background manager.** You type `koala` commands. A per-user
-  manager (a launchd agent) keeps track of VMs and keeps them running after
-  your terminal closes. No `sudo` is needed for everyday use.
+  manager (a launchd agent on a Mac, a systemd user service on Linux) keeps
+  track of VMs and keeps them running after your terminal closes. No `sudo` is needed for everyday use.
 - **Two guest profiles.** *Lean* VMs run one OCI image (a Docker-style
   image) with a minimal init. *Full* VMs run a Linux distribution with
   systemd and Docker Engine.
-- **Agents with their keys on your Mac.** An AI agent's API keys can stay
-  in your login keychain: the [broker](broker.md) adds a key only to the
+- **Agents with their keys outside the VM.** An AI agent's API keys can
+  stay on your computer (in the login keychain on a Mac, in the broker's
+  own encrypted files on Linux): the [broker](broker.md) adds a key only to the
   requests a policy allows, so the key never enters the VM. A
   [VM template](templates.md) sets an agent up in one command, as in
   `koala create hermes --template hermes`.
 
 ![How Koala fits together: the koala CLI talks to a per-user manager, which runs one VM per workload, each behind its own network helper](images/overview.svg)
 
-Each VM has its own kernel and disk, and a network helper on the Mac that
+Each VM has its own kernel and disk, and a network helper on the host that
 checks every connection it makes.
 
 ## What Koala promises, and what it does not

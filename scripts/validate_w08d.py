@@ -57,6 +57,10 @@ def retention_of(rows, kind, vm_name):
 
 
 DAY = 86_400
+KNOWN_REASONS = ["host-address", "prohibited-prefix", "protected-prefix", "non-global-unicast",
+                 "internet-disabled", "broker-port", "unsupported-protocol", "unsupported-ipv6",
+                 "route-uncertain", "stale-route-revision", "malformed-address", "active-flow-limit",
+                 "pending-dial-limit", "broker-unavailable", "guest-unreachable", "listener-error"]
 
 # --- W08D1 ---------------------------------------------------------------
 for name, message in [("bad-zero", "audit.retentionDays (1 to 365 days)"),
@@ -95,6 +99,107 @@ check("W08D1 AC2 a row written under the default expires after 30 days",
       default is not None and abs(default - 30 * DAY) < 2, str(default))
 check("W08D1 AC1 a row written under audit 90 expires after 90 days",
       ninety is not None and abs(ninety - 90 * DAY) < 2, str(ninety))
+
+# --- W08D2 -----------------------------------------------------------------
+rows3 = audit_rows("state-d3.sqlite3")
+d2 = [row for row in rows3 if row["vm_name"] == "d2"]
+created = [row for row in d2 if row["kind"] == "vm.created"]
+updates = [row for row in d2 if row["kind"] == "spec.updated"]
+check("W08D2 AC1 vm.created carries a grants digest",
+      len(created) == 1 and (created[0]["grant_digest"] or "").startswith("sha256:"), str(created))
+check("W08D2 AC2 two spec.updated rows, exactly once each across the restart", len(updates) == 2, str(updates))
+if len(updates) == 2 and created:
+    port, resources = updates
+    check("W08D2 AC2 the port update: grants-changed, generation 2, a new digest",
+          port["transition"] == "grants-changed" and port["count"] == 2
+          and port["grant_digest"] != created[0]["grant_digest"], str(port))
+    check("W08D2 AC2 the resources update: grants-unchanged, generation 3, the same digest",
+          resources["transition"] == "grants-unchanged" and resources["count"] == 3
+          and resources["grant_digest"] == port["grant_digest"], str(resources))
+failed = [row for row in d2 if row["kind"] == "operation.failed" and row["transition"] == "vm.spec"]
+check("W08D2 AC3 the update while running is operation.failed, not spec.updated",
+      len(failed) == 1 and len(updates) == 2, str(failed))
+events_text = text("cli/events-d2.out").splitlines()
+spec_lines = [line for line in events_text if " spec.updated " in line]
+check("W08D2 AC4 koala events shows spec.updated with grants=sha256:…",
+      len(spec_lines) == 2 and all("grants=sha256:" in line and "transition=grants-" in line for line in spec_lines),
+      str(spec_lines))
+json_events = [json.loads(line) for line in text("cli/events-d2-json.out").splitlines() if line.startswith("{")]
+created_json = [e for e in json_events if e.get("kind") == "vm.created"]
+check("W08D2 AC4 --json vm.created keeps its fields and adds grantDigest",
+      bool(created_json) and {"sequence", "recordedAt", "kind", "vmId", "operationId"} <= set(created_json[0])
+      and created_json[0].get("grantDigest", "").startswith("sha256:"), str(created_json[:1]))
+
+# --- W08D3 -----------------------------------------------------------------
+probe = text("cli/probe-d3.out").split()
+attempts = len(probe) // 2
+refused = sum(1 for status in probe[1::2] if status != "0")
+check("W08D3 every guest attempt failed", attempts >= 20 and refused == attempts, f"{refused}/{attempts}")
+denied = [row for row in d2 if row["kind"] == "flow.denied"]
+reasons = {row["transition"].split(".", 2)[2] for row in denied if row["transition"]}
+ports = {row["transition"].split(".", 2)[1] for row in denied if row["transition"]}
+check("W08D3 AC1 flow.denied rows for the VM, with its run", bool(denied)
+      and all(row["vm_id"] and row["run_id"] for row in denied), str(denied[:2]))
+tcp = [row["transition"].split(".", 2) for row in denied if row["transition"].startswith("tcp.")]
+tcp_ports = {port for _, port, _ in tcp}
+tcp_reasons = {reason for _, _, reason in tcp}
+lan = text("host-lan.txt").strip()
+check("W08D3 AC1 tcp rows for the ports tried (22, 80, and 9 on the host's LAN address)",
+      {"22", "80"} <= tcp_ports and (lan == "none" or "9" in tcp_ports), f"tcp ports {tcp_ports}")
+check("W08D3 AC1 the tcp rows' reasons are destination classes",
+      tcp_reasons <= {"host-address", "prohibited-prefix", "protected-prefix", "non-global-unicast",
+                      "internet-disabled"} and len(tcp_reasons) >= 2, f"tcp reasons {tcp_reasons}")
+check("W08D3 every row's reason is a known class or unclassified",
+      reasons <= set(KNOWN_REASONS) | {"unclassified"}, str(reasons))
+total = sum(row["count"] or 0 for row in denied)
+check("W08D3 AC2 the counts cover every attempt", total >= attempts, f"{total} < {attempts}")
+check("W08D3 AC2 rows stay bounded: at most 4 per reason for a run under 2 minutes",
+      len(denied) <= len(reasons) * 4, f"{len(denied)} rows, {len(reasons)} reasons")
+running = [json.loads(line) for line in text("cli/events-d3-running.out").splitlines() if line.startswith("{")]
+running_total = sum(e.get("count", 0) for e in running if e.get("kind") == "flow.denied")
+check("W08D3 AC3 stopping the VM writes the pending counts", total > running_total, f"{running_total} -> {total}")
+# The probe's own command line (the executions table) names the addresses;
+# the claim is about audit rows.
+audit_text = "\n".join(json.dumps(row) for row in rows3)
+addresses = [t.split(":")[0] for t in text("d3-targets.txt").split()]
+check("W08D3 AC5 no probed address in any audit row", bool(rows3) and not any(a in audit_text for a in addresses),
+      str([a for a in addresses if a in audit_text]))
+denied_lines = [line for line in events_text if " flow.denied " in line]
+check("W08D3 AC6 koala events labels the refusal denied=",
+      bool(denied_lines) and all(" denied=" in line and " count=" in line and "transition=" not in line
+                                 for line in denied_lines),
+      str(denied_lines[:2]))
+
+# --- W08D4 -----------------------------------------------------------------
+messages = []
+for line in text("unified-log.ndjson").splitlines():
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if entry.get("subsystem") == "dev.koala" and entry.get("category") == "audit":
+        messages.append(entry.get("eventMessage", ""))
+check("W08D4 AC1 the unified log has this run's audit lines, readable (no <private>)",
+      bool(messages) and not any("<private>" in m for m in messages), f"{len(messages)} lines")
+mirrored = []
+for message in messages:
+    try:
+        mirrored.append(json.loads(message))
+    except ValueError:
+        pass
+final = audit_rows("state-final.sqlite3")
+by_id = {row["id"]: row for row in final}
+ids = [m["id"] for m in mirrored if "id" in m]
+ours = [i for i in ids if i in by_id]
+first = min((by_id[i]["sequence"] for i in ours), default=None)
+expected = [row["id"] for row in final if first is not None and row["sequence"] >= first]
+check("W08D4 AC1 every row from the first mirrored one is in the unified log",
+      first is not None and set(expected) <= set(ours), f"missing {len(set(expected) - set(ours))} of {len(expected)}")
+check("W08D4 AC2 across manager restarts, no row is written twice", len(ours) == len(set(ours)),
+      f"{len(ours) - len(set(ours))} repeated")
+check("W08D4 AC1 lines match their rows (kind, sequence)",
+      all(by_id[m["id"]]["kind"] == m.get("kind") and by_id[m["id"]]["sequence"] == m.get("sequence")
+          for m in mirrored if m.get("id") in by_id))
 
 # --- general ---------------------------------------------------------------
 strays = [line for line in text("strays-after.txt").splitlines() if "koala-w08d-" in line]

@@ -68,7 +68,10 @@ adds producer source cursors ([W08A2](tasks/W08A2.md)); `state-v10.sql` keys
 the audit projection by source row ([W08A3](tasks/W08A3.md)). `state-v11.sql`
 adds `run_networks`, the network session each run started with
 ([S01B2A](tasks/S01B2A.md)). The generated contract manifest covers all eleven
-migration files.
+migration files. `audit_cursors` (from `state-v9.sql`, unused by W08A3) holds
+one row since [W08D4](tasks/W08D4.md): `unified-log`, the last audit sequence
+the manager copied to the unified log (syslog on Linux). No migration was
+needed.
 
 The store root is an owned directory with mode `0700`. The database, manager
 lock, emergency reserve and migration backups use mode `0600`; symbolic links in

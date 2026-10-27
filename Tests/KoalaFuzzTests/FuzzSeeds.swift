@@ -111,6 +111,10 @@ private func seeds() throws -> [String: [Data]] {
             ].joined(separator: "\n"),
             #"{"schemaVersion":1,"runId":"run-fuzz","sequence":2,"kind":"flow-open","routeRevision":1}"#,
             #"{"schemaVersion":1,"runId":"other","sequence":1,"kind":"ready","routeRevision":1}"#,
+            // W08D3: denial details as the contract writer sends them, and broken ones.
+            #"{"schemaVersion":1,"runId":"run-fuzz","sequence":1,"kind":"frame-denied","routeRevision":1,"detail":{"originalKind":"dial-decision","reason":"prohibited-prefix","protocol":"tcp","port":22,"finalAddress":"10.0.0.1"}}"#,
+            #"{"schemaVersion":1,"runId":"run-fuzz","sequence":1,"kind":"frame-denied","routeRevision":1,"detail":{"originalKind":"dns-decision","reason":"internet-disabled","name":"evil.example"}}"#,
+            #"{"schemaVersion":1,"runId":"run-fuzz","sequence":1,"kind":"frame-denied","routeRevision":1,"detail":{"reason":"BAD\u001b","protocol":true,"port":70000}}"#,
             // One flow-open past maxFlows (2): the third must be refused.
             (2...4).map { #"{"schemaVersion":1,"runId":"run-fuzz","sequence":\#($0 - 1),"kind":"flow-open","routeRevision":1}"# }
                 .joined(separator: "\n")),

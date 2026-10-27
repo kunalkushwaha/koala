@@ -301,6 +301,35 @@ Example terminal execution result:
 
 For `timed_out`, `cancelled`, or `lost`, preserve an observed exit code only if actually received and label the reason independently. Missing observations remain null. A successful API call that observes a command exiting nonzero is not an API error. A guest agent failing to start a process is `EXEC_START_FAILED`, not a fabricated workload exit status. An execution the manager accepted but never delivered to its VM (the manager stopped in between) ends `failed` with reason `start_failed` once the manager is back, and is never started later; a deadline or a cancel of such an execution ends it without stopping the VM. A job's primary execution in that state is delivered instead, because the job is still waiting for it (C14).
 
+### Audit events
+
+`GET /v1/events` sends one SSE event per audit row: `event:` is the kind,
+`data:` a JSON object with `sequence`, `id`, `recordedAt`, `kind`, and any of
+`vmId`, `runId`, `operationId`, `executionId`, `transition`, `errorCode`,
+`grantDigest` and `count`. Every field has a closed grammar: no free text,
+guest bytes or credential values.
+
+| Kind | Meaning |
+| --- | --- |
+| `vm.created`, `vm.deleted` | A VM was created or removed. Since W08D2, `vm.created` carries `grantDigest`: the authority digest of its spec |
+| `spec.updated` | A stopped VM's spec was replaced (W08D2). `grantDigest`: the new authority digest; `count`: the new spec generation; `transition`: `grants-changed` or `grants-unchanged`. The previous digest is the operation result's `previousAuthorityDigest` |
+| `vm.started`, `vm.stopped`, `vm.failed`, `vm.degraded`, `vm.termination-unknown` | Lifecycle |
+| `network.attached` | A run's network session started; `grantDigest`: the compiled policy's digest, `count`: published listeners |
+| `flow.denied` | The network helper refused connections (W08D3). `transition`: `<protocol>.<port>.<reason>` (protocol `tcp`, `udp`, `dns` or `other`; `reason` the destination class, such as `host-address`, `prohibited-prefix`, `non-global-unicast`, `internet-disabled`); `count`: the denials it covers. At most one row per run and reason a minute, plus one when the session closes; every denial is counted |
+| `execution.terminal` | An execution ended; `transition`: how, `count`: exit code or signal |
+| `operation.failed`, `cleanup.completed` | Operations |
+| `log.dropped`, `log.evicted`, `log.quota-exhausted`, `log.recovered` | Log spool accounting |
+
+The **authority digest** (W08D2) is `sha256:` of the canonical JSON (sorted
+keys) of the stored spec's `network`, `shares`, `volumes` and `secrets`
+(`null` when absent). It changes with any grant, and not with resources, the
+process or labels. `vm.create` and `vm.spec` operation results carry it as
+`authorityDigest`.
+
+Audit rows are kept for `retention.auditHours` (W08D1). Since W08D4 the
+manager also copies each row to the unified log (subsystem `dev.koala`,
+category `audit`) on macOS, and to syslog (identifier `koala-audit`, collected by the journal) on Linux.
+
 ## Errors and compatibility
 
 ```json

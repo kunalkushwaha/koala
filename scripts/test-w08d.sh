@@ -151,6 +151,9 @@ vm_doc() {  # NAME NETWORK_JSON
     "$1" "$REGISTRY" "$2" >"$RUN/$1.json"
 }
 
+# W08D4: the unified-log window starts before any manager of this run.
+LOG_START="$(date '+%Y-%m-%d %H:%M:%S')"; echo "$LOG_START" >"$EVIDENCE/log-start.txt"
+
 # --- W08D1: retention -------------------------------------------------------
 # Refused configurations: nothing may listen afterwards.
 configure bad-zero '{"audit": {"retentionDays": 0}}'; refused_start bad-zero
@@ -183,12 +186,49 @@ vm_doc d1-ninety '{"internet":false}'
 cli create-d1-ninety create -f "$RUN/d1-ninety.json" --wait
 snapshot state-d1
 
+# --- W08D2: spec.updated ----------------------------------------------------
+P_PUB=$((20000 + RANDOM % 20000)); echo "$P_PUB" >"$EVIDENCE/d2-port.txt"
+vm_doc d2 '{"internet":false}'
+cli create-d2 create -f "$RUN/d2.json" --wait
+vm_doc d2 "{\"internet\":false,\"allow\":[],\"publish\":[{\"protocol\":\"tcp\",\"hostAddress\":\"127.0.0.1\",\"hostPort\":$P_PUB,\"guestPort\":8080}]}"
+cli update-d2-port update d2 -f "$RUN/d2.json" --wait
+python3 - "$RUN/d2.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1])); doc["spec"]["resources"]["memoryMiB"] = 640
+json.dump(doc, open(sys.argv[1], "w"))
+PY
+cli update-d2-resources update d2 -f "$RUN/d2.json" --wait
+# The rows survive a manager restart, neither lost nor repeated.
+stop_manager
+start_manager d2-restart
+
+# --- W08D3: flow.denied -----------------------------------------------------
+HOST_LAN="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
+echo "${HOST_LAN:-none}" >"$EVIDENCE/host-lan.txt"
+cli start-d2 start d2 --wait --timeout 300
+# Attempts per target; each wget is one connection the helper must refuse.
+TARGETS="10.0.0.1:22 169.254.169.254:80${HOST_LAN:+ $HOST_LAN:9}"
+echo "$TARGETS" >"$EVIDENCE/d3-targets.txt"
+cli probe-d3 exec d2 -- /bin/sh -c "for t in $TARGETS; do for i in 1 2 3 4 5 6 7 8 9 10; do /bin/busybox wget -q -T 2 -O /dev/null http://\$t/ 2>/dev/null; echo \"\$t \$?\"; done; done"
+# W08D2 AC3: a spec replacement while running is refused, not audited as spec.updated.
+cli update-d2-running update d2 -f "$RUN/d2.json" --wait
+cli events-d3-running --json events --vm d2
+cli stop-d2 stop d2 --wait --timeout 300
+sleep 3
+cli events-d2 events --vm d2
+cli events-d2-json --json events --vm d2
+snapshot state-d3
+
 # --- end of phases ----------------------------------------------------------
 cli events-all-json --json events
 cli events-all events
 stop_manager
 pgrep -fl 'koala-manager worker --run-dir|koala-net --production' >"$EVIDENCE/strays-after.txt" || true
 snapshot state-final
+# W08D4: this run's audit lines in the unified log (the default level is kept).
+sleep 2
+log show --style ndjson --start "$LOG_START" --predicate 'subsystem == "dev.koala" AND category == "audit"' \
+  >"$EVIDENCE/unified-log.ndjson" 2>"$EVIDENCE/unified-log.err" || true
 cp "$RUN/manager-base.json" "$EVIDENCE/config/base.json"
 
 python3 "$SCRIPT_DIR/validate_w08d.py" "$EVIDENCE" | tee "$EVIDENCE/validator.stdout"

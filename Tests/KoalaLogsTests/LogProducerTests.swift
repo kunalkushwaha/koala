@@ -278,3 +278,43 @@ private extension FileHandle {
     #expect(try await ingestor.drain(runID: "run-a") == 0)
     #expect(await ingestor.anomalies == 1)
 }
+
+// W08D2: vm.create and vm.spec results carry authority digests; the
+// projector turns them into vm.created and spec.updated rows.
+@Test func definitionOperationsCarryTheGrantsDigest() async throws {
+    let w = try World(); defer { w.remove() }
+    try await w.live("vm-a", "run-a")
+    let a = "sha256:" + String(repeating: "a", count: 64), b = "sha256:" + String(repeating: "b", count: 64)
+    func operation(_ id: String, _ kind: String, _ state: OperationState, _ result: [String: Any]?,
+                   error: String? = nil) async throws {
+        _ = try await w.store.acceptOperation(OperationAcceptance(
+            id: id, vmID: "vm-a", kind: kind, createdAt: "2027-01-01T00:00:07.000Z"))
+        _ = try await w.store.advanceOperation(
+            id: id, state: state, checkpoint: state == .succeeded ? "done" : "failed",
+            resultJSON: try result.map { try JSONSerialization.data(withJSONObject: $0) },
+            errorCode: error, completedAt: "2027-01-01T00:00:08.000Z")
+    }
+    try await operation("create-1", "vm.create", .succeeded, ["vmId": "vm-a", "authorityDigest": a])
+    try await operation("spec-1", "vm.spec", .succeeded, ["vmId": "vm-a", "specGeneration": 2,
+                                                          "authorityDigest": b, "previousAuthorityDigest": a])
+    try await operation("spec-2", "vm.spec", .succeeded, ["vmId": "vm-a", "specGeneration": 3,
+                                                          "authorityDigest": b, "previousAuthorityDigest": b])
+    try await operation("spec-3", "vm.spec", .failed, nil, error: "INVALID_STATE")
+    // An older manager's result: no digests.
+    try await operation("spec-4", "vm.spec", .succeeded, ["vmId": "vm-a", "specGeneration": 4])
+    // A digest outside the grammar is dropped, not the fact.
+    try await operation("spec-5", "vm.spec", .succeeded, ["vmId": "vm-a", "specGeneration": 5,
+                                                          "authorityDigest": "md5:x", "previousAuthorityDigest": b])
+    #expect(try await AuditProjector(store: w.store).tick() > 0)
+    let rows = try await w.store.auditEvents(after: 0, limit: 100).events.map(\.event)
+    func row(_ id: String) -> AuditEventInput? { rows.first { $0.operationID == id } }
+    #expect(row("create-1") == (try AuditEventInput(kind: .vmCreated, operationID: "create-1", vmID: "vm-a",
+                                                    grantDigest: a)))
+    #expect(row("spec-1") == (try AuditEventInput(kind: .specUpdated, operationID: "spec-1", vmID: "vm-a",
+                                                  transition: "grants-changed", grantDigest: b, count: 2)))
+    #expect(row("spec-2")?.transition == "grants-unchanged" && row("spec-2")?.count == 3)
+    #expect(row("spec-3")?.kind == .operationFailed && row("spec-3")?.transition == "vm.spec")
+    #expect(row("spec-4") == (try AuditEventInput(kind: .specUpdated, operationID: "spec-4", vmID: "vm-a",
+                                                  count: 4)))
+    #expect(row("spec-5")?.kind == .specUpdated && row("spec-5")?.grantDigest == nil)
+}

@@ -12,6 +12,17 @@ public struct SystemCapabilities: Encodable, Equatable, Sendable {
     public init() {}
 }
 
+/// W08D1: how long audit rows and completed runs' log segments are kept.
+public struct SystemRetention: Encodable, Equatable, Sendable {
+    public let auditHours: Int
+    public let completedLogHours: Int
+
+    public init(auditHours: Int, completedLogHours: Int) {
+        self.auditHours = auditHours
+        self.completedLogHours = completedLogHours
+    }
+}
+
 public struct SystemBudgets: Encodable, Equatable, Sendable {
     public let maximumControlBodyBytes: Int
     public let maximumHeaderBytes: Int
@@ -27,13 +38,15 @@ public struct SystemInformation: Encodable, Equatable, Sendable {
     public let admission: SystemAdmissionSummary
     public let capabilities: SystemCapabilities
     public let budgets: SystemBudgets
+    public let retention: SystemRetention?
 
     public init(
         serverBuild: String, architecture: String = HostPlatform.hostArchitecture, minimumMacOS: String = "26.0",
         maximumActiveConnections: Int,
         runtimeBundleVersions: [String: String] = [:],
         admission: SystemAdmissionSummary = SystemAdmissionSummary(
-            acceptingNewVMs: false, pressure: "unavailable")
+            acceptingNewVMs: false, pressure: "unavailable"),
+        retention: SystemRetention? = nil
     ) {
         self.apiVersion = "v1"
         self.serverBuild = serverBuild
@@ -41,6 +54,7 @@ public struct SystemInformation: Encodable, Equatable, Sendable {
         self.minimumMacOS = minimumMacOS
         self.runtimeBundleVersions = runtimeBundleVersions
         self.admission = admission
+        self.retention = retention
         self.capabilities = SystemCapabilities()
         self.budgets = SystemBudgets(
             maximumControlBodyBytes: LocalAPIServer.maximumControlBodyBytes,

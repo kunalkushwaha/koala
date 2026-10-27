@@ -30,6 +30,8 @@ struct DaemonConfiguration: Decodable {
     let registryLeafSHA256: String?
     /// Log spool bounds and retention (W08A3); defaults when absent.
     let logs: LogSettings?
+    /// Audit retention (W08D1); absent: the default, or the log retention if longer.
+    let audit: AuditSettings?
     /// The signed `koala-net` (S01B2A). Absent: VMs boot without a NIC, and a
     /// spec with grants or publication is refused with NETWORK_UNAVAILABLE.
     let networkHelper: String?
@@ -53,7 +55,7 @@ struct DaemonConfiguration: Decodable {
         case schemaVersion, stateRoot, storageRoot, runtimeRoot, artifactRoot
         case scratchRoot, socket, workerCodeIdentifier, imageExtractor, runtimeTrustKeys
         case defaultRuntimeDigests, catalogDigests, runtimeDigestsByFamily
-        case maximumActiveConnections, registryLeafSHA256, logs, networkHelper, brokerHelper, secrets
+        case maximumActiveConnections, registryLeafSHA256, logs, audit, networkHelper, brokerHelper, secrets
         case brokerCredentials
         case imageExtractorIdentifier, networkHelperIdentifier, brokerHelperIdentifier
     }
@@ -74,7 +76,8 @@ struct DaemonConfiguration: Decodable {
                 throw DaemonError.configuration("unknown field logs.\(unknown)")
             }
         }
-        for (field, allowed) in [("secrets", Set(SecretStoreSettings.CodingKeys.allCases.map(\.rawValue))),
+        for (field, allowed) in [("audit", Set(AuditSettings.CodingKeys.allCases.map(\.rawValue))),
+                                 ("secrets", Set(SecretStoreSettings.CodingKeys.allCases.map(\.rawValue))),
                                  ("brokerCredentials", Set(BrokerCredentialSettings.CodingKeys.allCases.map(\.rawValue)))] {
             guard let nested = object[field] else { continue }
             guard let nested = nested as? [String: Any] else { throw DaemonError.configuration(field) }
@@ -85,6 +88,7 @@ struct DaemonConfiguration: Decodable {
         let value: DaemonConfiguration
         do { value = try JSONDecoder().decode(DaemonConfiguration.self, from: data) }
         catch let error as DaemonError { throw error }
+        catch let error as AuditSettingsError { throw DaemonError.configuration(error.description) }
         catch DecodingError.keyNotFound(let key, let context) {
             let path = (context.codingPath + [key]).map(\.stringValue).joined(separator: ".")
             throw DaemonError.configuration("missing field \(path)")
@@ -125,7 +129,8 @@ struct DaemonConfiguration: Decodable {
                 perRunBytes: Int64(settings.perRunMiB) << 20, totalBytes: Int64(settings.totalMiB) << 20,
                 segmentBytes: 1 << 20, ingressBytes: 1 << 20,
                 completedRetention: TimeInterval(settings.completedRetentionHours) * 3_600,
-                auditRetention: TimeInterval(settings.completedRetentionHours) * 3_600, auditRateLimit: 60)
+                auditRetention: AuditSettings.retention(audit, completedLogHours: settings.completedRetentionHours),
+                auditRateLimit: 60)
         } catch {
             throw DaemonError.configuration("logs bounds (perRunMiB >= 2, totalMiB >= perRunMiB)")
         }
@@ -134,7 +139,7 @@ struct DaemonConfiguration: Decodable {
 
 /// The `logs` object of the documented daemon settings
 /// (docs/configuration.md, W07A): all three keys are required when present.
-/// Audit rows follow the completed-run retention.
+/// Audit rows have their own retention since W08D1 (`audit`).
 struct LogSettings: Decodable {
     var perRunMiB = 16
     var totalMiB = 256

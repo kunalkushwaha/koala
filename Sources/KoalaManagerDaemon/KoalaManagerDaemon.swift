@@ -258,7 +258,11 @@ struct Manager {
         let connections = c.maximumActiveConnections ?? 32
         let api = ControlAPI(
             operations: operations,
-            system: SystemInformation(serverBuild: "koala-manager", maximumActiveConnections: connections),
+            system: SystemInformation(
+                serverBuild: "koala-manager", maximumActiveConnections: connections,
+                retention: SystemRetention(
+                    auditHours: Int(spool.policy.auditRetention / 3_600),
+                    completedLogHours: Int(spool.policy.completedRetention / 3_600))),
             additionalRoutes: routes)
         let socket = c.socket.map { URL(fileURLWithPath: $0) } ?? KoalaPaths.defaultSocket
         let server = LocalAPIServer(

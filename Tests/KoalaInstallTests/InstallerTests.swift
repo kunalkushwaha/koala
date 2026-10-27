@@ -254,6 +254,7 @@ private struct Fixture {
     _ = try await fixture.installer.install(first, stopVMs: false, registryLeafSHA256: nil)
     var configuration = try fixture.configuration()
     configuration["logs"] = ["perRunMiB": 8, "totalMiB": 64, "completedRetentionHours": 24]
+    configuration["audit"] = ["retentionDays": 90]
     configuration["maximumActiveConnections"] = 7
     try JSONSerialization.data(withJSONObject: configuration).write(to: fixture.layout.managerConfiguration)
 
@@ -272,6 +273,7 @@ private struct Fixture {
     configuration = try fixture.configuration()
     #expect(configuration["maximumActiveConnections"] as? Int == 7)
     #expect((configuration["logs"] as? [String: Int])?["totalMiB"] == 64)
+    #expect((configuration["audit"] as? [String: Int])?["retentionDays"] == 90)
     // The previous version is kept for rollback; older ones are pruned.
     #expect(FileManager.default.fileExists(atPath: fixture.layout.version("1.0.0").path))
     _ = try await fixture.installer.install(try makePayload(fixture.root, version: "3.0.0"), stopVMs: true,

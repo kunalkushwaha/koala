@@ -130,7 +130,7 @@ extension Installer {
         object["brokerCredentials"] = previous?["brokerCredentials"]
             ?? ["root": layout.root.appendingPathComponent("broker-secrets").path,
                 "key": keys.appendingPathComponent("broker/secret.key").path]
-        for key in ["logs", "maximumActiveConnections", "registryLeafSHA256"] {
+        for key in ["logs", "audit", "maximumActiveConnections", "registryLeafSHA256"] {
             if let value = previous?[key] { object[key] = value }
         }
         if let registryLeafSHA256 { object["registryLeafSHA256"] = registryLeafSHA256 }

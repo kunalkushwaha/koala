@@ -179,6 +179,19 @@ private func failedHermes() -> [String: Any] { [
     #expect(InspectRenderer.systemInfo(["installation": ["verified": false, "reason": "no plist"], "manager": NSNull()]) == [
         "koala", "  install    unverified (no plist)", "  manager    not reachable",
     ])
+    // W08D1: how long events are kept, in days when whole, else hours.
+    func withRetention(_ hours: Int) -> [String] {
+        InspectRenderer.systemInfo(["installation": ["verified": true, "executable": "/x/koala-manager"],
+                                    "manager": ["serverBuild": "0.1.0",
+                                                "retention": ["auditHours": hours, "completedLogHours": 24]]])
+    }
+    #expect(withRetention(720) == [
+        "koala", "  install    verified, /x/koala-manager", "  manager    running, build 0.1.0",
+        "  events     kept 30 days",
+    ])
+    #expect(withRetention(24).last == "  events     kept 1 day")
+    #expect(withRetention(721).last == "  events     kept 721 hours")
+    #expect(withRetention(1).last == "  events     kept 1 hour")
 }
 
 @Test func unitsAndTimesAreReadable() {

@@ -190,3 +190,31 @@ koala events --vm dev --follow  # follow one VM's events
 
 Events record lifecycle changes, operations, executions and errors, one
 line each. `--json` prints one JSON object per event.
+
+### How long events are kept
+
+Events are kept **30 days** by default. `koala system info` shows the
+current value (`events    kept 30 days`). To keep them longer, from 1 to
+365 days, add an `audit` entry to
+`~/Library/Application Support/Koala/manager.json` (on Linux,
+`~/.local/share/koala/manager.json`):
+
+```json
+"audit": {"retentionDays": 90}
+```
+
+Then restart the manager:
+
+```sh
+koala system stop --stop-vms
+koala system start
+```
+
+- The new value applies to events recorded after the restart. Events
+  already recorded keep the expiry they were written with.
+- A value outside 1–365, or a misspelt key, stops the manager from
+  starting: `koala system info` then shows `manager    not reachable`, and
+  the manager's log names the key.
+- `koala system install` keeps the setting when you upgrade.
+- How long workload output is kept (`koala logs`) is a separate setting
+  and doesn't change.

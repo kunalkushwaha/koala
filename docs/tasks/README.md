@@ -380,6 +380,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [L12B](L12B.md) | A failed network rebuild never ends the worker (#226): any non-`WorkerError` from a backend's `reattachNetwork` becomes `WorkerError.backend`, so the VM stays running (Degraded). The real reattach passes on KVM. Complete | C09F1, [L07](L07.md) |
 | [L12C](L12C.md) | L07D's lean check reads the console from the serial output: since L10E the relay releases `console.log`'s copied blocks, so the early lines were zeros. `test-l07d.sh` 7/7 on KVM. Complete | [L07D](L07D.md), [L10E](L10E.md) |
 | [L13](L13.md) | W18's `koala system info` on a KVM Linux host (#221): 33/33, with journald stopped (5 lines dropped and counted, none after it came back); W17 42/42 and W08D 51/51 on the same tree (a validator race fixed). Complete | [W18](W18.md), [L11A](L11A.md) |
+| [L14](L14.md) | preview.16's Linux half from `64cbf27`: packaging 9/9, `test-l09e` 25/25, the upgrade from preview.15 24/24, the clean machine 17/17 (now with `koala stats` and `system info` on the published runtime). Complete; publishing is the user's | R02U, [L13](L13.md) |
 
 ## Requirement traceability
 

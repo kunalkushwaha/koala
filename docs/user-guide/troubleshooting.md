@@ -38,6 +38,7 @@ failed OPERATION_ID RESOURCE_ADMISSION_FAILED
 | `install    unverified (...)` in `system info` with another reason, or `the job plist is not a private regular file`, `the manager executable's signature is invalid` | The launchd agent or the manager binary is not owned by you, is writable by others, or is not signed as expected. Reinstall. |
 | `launchd has no loaded job gui/UID/dev.koala.manager` | The agent is installed but not loaded by launchd. Log out and in, or reinstall. |
 | `the manager did not answer within 600s` (exit status 3) | Run `koala system info` to see whether it came up late. |
+| `manager    not reachable` in `system info` after you edited `manager.json`, and its log (`~/Library/Application Support/Koala/logs/manager.log`) ends with `invalid configuration: audit.retentionDays (1 to 365 days)` or `unknown field audit.NAME` | The `audit` entry is wrong. Write it as `"audit": {"retentionDays": 90}`, a whole number from 1 to 365, then run `koala system start` ([how long events are kept](working-in-vms.md#how-long-events-are-kept)). |
 | `refusing the manager socket: ...` | The socket is not a private socket owned by you. Do not point `--socket` at another user's socket. |
 
 ## Messages from `koala` itself

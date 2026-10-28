@@ -245,7 +245,7 @@ Where each figure comes from matters, so Koala keeps them apart:
   anything, so treat these as the guest's word. CPU % is of one CPU, so a
   VM with several busy CPUs can show more than 100%. If the guest doesn't
   answer within 2 seconds, the figures show `-` and the details say why.
-- **Measured by your Mac:**
+- **Measured by the host:**
   - **disk:** the blocks allocated to the VM's disk files. A writable disk
     shares blocks with its image, so it isn't extra space to add up across
     VMs;
@@ -253,7 +253,7 @@ Where each figure comes from matters, so Koala keeps them apart:
     the connections it made and how many were blocked;
   - **Koala's own processes for the VM:** the worker and koala-net. The VM's
     own memory and CPU, held by Apple's Virtualization process, are not
-    included.
+    included. On Linux these processes aren't measured yet.
 - **Reserved by the manager:** the memory and disk set aside when the VM
   started, as before.
 

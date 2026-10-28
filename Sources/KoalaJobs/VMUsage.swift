@@ -67,8 +67,13 @@ public struct HostUsage: Equatable, Sendable {
         self.disks = disks; self.network = network; self.networkUnavailable = networkUnavailable
     }
 
-    /// What the process figures leave out, said wherever they are shown.
+    /// What the process figures leave out, said wherever they are shown: the
+    /// process that holds the guest's memory and runs its CPUs.
+    #if canImport(Darwin)
     public static let processesExclude = "the VM's own memory and CPU (Apple's Virtualization process)"
+    #else
+    public static let processesExclude = "the VM's own memory and CPU (the Cloud Hypervisor process)"
+    #endif
 
     var json: [String: Any] {
         var processes: [String: Any] = ["available": !self.processes.isEmpty, "excludes": Self.processesExclude]

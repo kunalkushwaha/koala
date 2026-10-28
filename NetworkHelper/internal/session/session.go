@@ -72,6 +72,9 @@ type Session struct {
 	countersEvery time.Duration
 	countersMu    sync.Mutex
 	lastCounters  nicCounters
+	// readySent is set once ready is emitted: a session that never got
+	// there closes with closed alone, as the event contract has it.
+	readySent atomic.Bool
 }
 
 const defaultCountersEvery = 5 * time.Second
@@ -95,11 +98,12 @@ func (s *Session) nicCounters() nicCounters {
 
 // reportCounters emits a counters event when the totals changed since the
 // last one, or always when final (just before closed). After the session is
-// cancelled only the final report is made, so none follows closed.
+// cancelled only the final report is made, so none follows closed; and none
+// at all before ready, so a session that fails to start sends closed alone.
 func (s *Session) reportCounters(final bool) {
 	s.countersMu.Lock()
 	defer s.countersMu.Unlock()
-	if !final && s.ctx.Err() != nil {
+	if !s.readySent.Load() || (!final && s.ctx.Err() != nil) {
 		return
 	}
 	now := s.nicCounters()
@@ -234,6 +238,7 @@ func (s *Session) Run(control io.Reader) error {
 	}
 	s.events.emit("ready", map[string]any{"vmID": s.policy.VMID, "runID": s.policy.RunID,
 		"policyDigest": s.policy.Digest(), "routeRevision": s.policy.RouteRevision, "published": reports})
+	s.readySent.Store(true)
 	faults.Hit("net.ready")
 	s.wg.Add(1)
 	go func() {

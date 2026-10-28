@@ -24,8 +24,9 @@ func countersSession(t *testing.T, every time.Duration) (*Session, *channel.Endp
 	events := &eventLog{}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); st.Close() })
-	return &Session{stack: st, events: &eventSink{w: events}, ctx: ctx, cancel: cancel, countersEvery: every},
-		link, events
+	s := &Session{stack: st, events: &eventSink{w: events}, ctx: ctx, cancel: cancel, countersEvery: every}
+	s.readySent.Store(true)
+	return s, link, events
 }
 
 // guestSends puts one frame of size bytes from the guest onto the NIC.
@@ -109,5 +110,19 @@ func TestCountersAreReportedPeriodicallyWhileTheyChange(t *testing.T) {
 	case <-done:
 	case <-time.After(generous):
 		t.Fatal("the reporter did not stop with the session")
+	}
+}
+
+// A session that never sent ready (it failed to start) reports no counters,
+// not even the final one: its first and only event stays closed.
+func TestCountersAreNotReportedBeforeReady(t *testing.T) {
+	s, link, events := countersSession(t, 0)
+	s.readySent.Store(false)
+	guestSends(link, 100)
+	s.reportCounters(false)
+	s.cancel()
+	s.reportCounters(true)
+	if got := len(events.kinds("counters")); got != 0 {
+		t.Fatalf("counters before ready: %s", events.String())
 	}
 }

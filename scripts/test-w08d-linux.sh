@@ -16,7 +16,9 @@
 #   - W08D1 through the installer: a newer payload (the same programs) is
 #     installed over the first with `koala system install`, as a .deb upgrade
 #     is followed by it; the audit setting must survive, and the mirror must
-#     neither repeat nor drop rows across that restart.
+#     neither repeat nor drop rows across that restart;
+#   - L11A: syslogProbe, from this tree's test build, shows that only the
+#     sink's lines carry the koala-audit identifier.
 # Prints the validator's PASS or FAIL lines and its RESULT line.
 #
 #   test-w08d-linux.sh [RELEASE [RUNTIME_BUILD]]
@@ -159,6 +161,15 @@ lsh_user "$COMMON"'
 docker exec "$NAME" bash -c 'journalctl -t koala-audit -o json --no-pager | wc -l; ls -l /var/log/journal /run/log/journal 2>&1 | head -20' \
   >"$OUT/journal-root.txt" 2>&1
 docker exec "$NAME" bash -c 'journalctl --version | head -1; uname -r' >"$OUT/host.txt" 2>&1
+# L11A: the probe, in this container's journald: one line through the sink,
+# one with syslog(3) from the same process, as libdispatch writes.
+docker exec -e NONCE="l11a-$(cat /proc/sys/kernel/random/uuid)" "$NAME" bash -c '
+  EV=/home/koala-test/ev; echo "$NONCE" >$EV/probe-nonce.txt; SINCE=$(date "+%Y-%m-%d %H:%M:%S")
+  KOALA_SYSLOG_PROBE=$NONCE /build/debug/KoalaPackageTests.xctest --testing-library swift-testing \
+    --filter syslogProbe >$EV/probe.log 2>&1; echo $? >$EV/probe.exit
+  sleep 2
+  journalctl --since "$SINCE" -o json --no-pager | grep -F "$NONCE" >$EV/probe.ndjson
+  chown -R koala-test $EV'
 lsh_collect
 docker cp "$NAME:/home/koala-test/ev" "$OUT/ev" >/dev/null
 python3 "$(dirname -- "$0")/validate_w08d.py" "$OUT/ev" | tee "$OUT/validator.stdout"

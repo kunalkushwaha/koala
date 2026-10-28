@@ -370,6 +370,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [L09](L09.md) | Linux distribution; [L09L](L09L.md) checks an upgrade from a published `.deb` (preview.14 → preview.15: 24/24) | [L08](L08.md) |
 | [L10](L10.md) | Fixes from the 2026-10-25 security review: [L10A](L10A.md) Unix connects and nested namespaces, [L10B](L10B.md) the AppArmor profile names only the package's `koala-confine`, [L10C](L10C.md)–[L10G](L10G.md) the medium and low findings, [L10H](L10H.md) 0.1.0-preview.14 | [L09](L09.md) |
 | [L11](L11.md) | W08D's audit trail on a KVM Linux host (#221): 47/47 through the installed manager, including a `koala system install` upgrade and the journal read as the user. Found and fixed: every journal line was empty (a Swift String passed to `%s`). Complete | [W08D](W08D.md), [L08](L08.md) |
+| [L11A](L11A.md) | Only audit lines carry the `koala-audit` tag on Linux (#221, option 2): each line is the sink's own syslog datagram to `/dev/log`, and `openlog` is no longer called, so libdispatch's lines keep the manager's name. 51/51 on KVM; rsyslog-only host 5/5. Complete | [L11](L11.md) |
 
 ## Requirement traceability
 

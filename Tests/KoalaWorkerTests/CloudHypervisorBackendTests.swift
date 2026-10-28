@@ -121,6 +121,34 @@ private func send(_ backend: ContainerizationBackend, _ path: String) async thro
             "status \(status.map(String.init) ?? "unknown"), \(stream.count) bytes, \(other)")
 }
 
+/// L12C: everything written to a pipe's read end, read on its own thread
+/// (the console relay's writes block on a full pipe).
+private final class SerialCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = Data()
+    init(_ handle: FileHandle) {
+        let descriptor = handle.fileDescriptor
+        Thread { [self] in
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            while true {
+                let count = read(descriptor, &buffer, buffer.count)
+                if count <= 0 { return }
+                lock.withLock { bytes.append(contentsOf: buffer[0..<count]) }
+            }
+        }.start()
+    }
+    var text: String { lock.withLock { String(decoding: bytes, as: UTF8.self) } }
+    /// The text once it holds every marker, or after 10 s.
+    func waitFor(_ markers: [String]) async -> String {
+        for _ in 0..<100 {
+            let now = text
+            if markers.allSatisfy(now.contains) { return now }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return text
+    }
+}
+
 @Test(.enabled(if: l07dDirectory != nil && hasKVM, "needs KVM and KOALA_L07D_DIR (scripts/test-l07d.sh)"))
 func aLeanVMBootsExecsAndDrainsOnCloudHypervisor() async throws {
     let files = try L07DFiles(), work = try scratch()
@@ -155,6 +183,10 @@ func aLeanVMBootsExecsAndDrainsOnCloudHypervisor() async throws {
     let hub = try ExecutionStreamHub(runID: "l07d-lean", controller: backend)
     try await backend.bind(streamHub: hub)
     let serial = Pipe()
+    // L12C: what the console relay delivers. Since L10E the relay releases the
+    // console file's copied blocks, so the file no longer holds the early lines.
+    let delivered = SerialCapture(serial.fileHandleForReading)
+    defer { try? serial.fileHandleForWriting.close() }
     try await backend.boot(plan: plan, serialOutput: serial.fileHandleForWriting, network: nil)
     try await backend.verifyReadiness(profile: .lean, timeoutSeconds: 60)
     #expect(try await backend.observedState() == "running")
@@ -195,8 +227,11 @@ func aLeanVMBootsExecsAndDrainsOnCloudHypervisor() async throws {
 
     try await backend.gracefulStop(profile: .lean, timeoutSeconds: 30)
     #expect(try await backend.observedState() == "stopped")
-    let console = (try? String(contentsOf: runDirectory.appendingPathComponent("console.log"), encoding: .utf8)) ?? ""
-    #expect(console.contains("vminitd") && console.contains("virtio_blk"), "the console reached the run directory")
+    #expect(FileManager.default.fileExists(atPath: runDirectory.appendingPathComponent("console.log").path),
+            "the console reached the run directory")
+    let console = await delivered.waitFor(["vminitd", "virtio_blk"])
+    #expect(console.contains("vminitd") && console.contains("virtio_blk"),
+            "the console reached the serial output, from its first lines: \(console.suffix(300))")
     let leftover = try FileManager.default.contentsOfDirectory(atPath: machineRoot.path)
     #expect(leftover.isEmpty, "the hypervisor's runtime root is empty after stop: \(leftover)")
 }

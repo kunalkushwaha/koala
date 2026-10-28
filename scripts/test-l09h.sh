@@ -9,7 +9,9 @@
 #   3. As a user in the kvm group with lingering on: `koala system check`,
 #      `koala system install` (the runtime pulled from ghcr.io and verified),
 #      `koala run` (the guide's example), then a VM that is created,
-#      started, runs a command, stops and is removed.
+#      started, runs a command, stops and is removed. While it runs (L14):
+#      `koala stats` has the guest's figures, and `koala system info` the
+#      release's version and the koala-audit copy.
 #   4. `koala system uninstall --purge --yes`, then `apt-get purge koala`:
 #      nothing of Koala is left.
 # Prints one PASS or FAIL line per check and a RESULT line.
@@ -69,6 +71,11 @@ as_user "
   koala start dev --wait >$U/start.txt 2>&1; echo \$? >$U/start.exit
   koala exec dev -- /bin/sh -c 'echo l09h; cat /etc/alpine-release' >$U/exec.txt 2>&1; echo \$? >$U/exec.exit
   koala list >$U/list.txt 2>&1
+  # L14: preview.16's stats and system info, with the runtime from ghcr.io.
+  koala --json stats dev >$U/stats.json 2>$U/stats.err; echo \$? >$U/stats.exit
+  koala stats >$U/stats-table.txt 2>&1
+  koala --json system info >$U/info-running.json 2>&1
+  koala system info >$U/info-running.txt 2>&1
   koala stop dev --wait >$U/stop.txt 2>&1; echo \$? >$U/stop.exit
   koala rm dev --wait >$U/rm.txt 2>&1; echo \$? >$U/rm.exit
   koala system info >$U/info.txt 2>&1
@@ -103,6 +110,23 @@ check(read("user/run.exit") == "0" and "hello from the guest" in read("user/run.
 check(read("user/create.exit") == "0" and read("user/start.exit") == "0", "a VM is created and starts",
       read("user/create.txt") + read("user/start.txt"))
 check(read("user/exec.exit") == "0" and "l09h" in read("user/exec.txt"), "a command runs in it", read("user/exec.txt"))
+import json
+def load(name):
+    try:
+        return json.loads(read(name))
+    except ValueError:
+        return {}
+stats = load("user/stats.json")
+guest = stats.get("guest") or {}
+check(read("user/stats.exit") == "0" and guest.get("available") is True and guest.get("trusted") is False
+      and (guest.get("memoryBytes") or 0) > 0 and (guest.get("processes") or 0) >= 1,
+      "koala stats shows the guest's own figures, with the runtime from ghcr.io (L14)", read("user/stats.json"))
+check(any(d.get("role") == "writable" and d.get("allocatedBytes", 0) > 0 for d in (stats.get("usage") or {}).get("disks", [])),
+      "koala stats shows the writable disk's allocation (L14)", read("user/stats.json"))
+status = load("user/info-running.json").get("status") or {}
+check(status.get("version") == version and (status.get("auditCopy") or {}).get("destination") == "syslog (koala-audit)"
+      and (status.get("admission") or {}).get("runningVMs") == 1,
+      "koala system info: this release's version, the koala-audit copy, one running VM (L14)", read("user/info-running.json"))
 check(read("user/stop.exit") == "0" and read("user/rm.exit") == "0", "it stops and is removed",
       read("user/stop.txt") + read("user/rm.txt"))
 check(read("user/uninstall.exit") == "0", "koala system uninstall --purge --yes succeeds", read("user/uninstall.txt"))

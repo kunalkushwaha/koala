@@ -235,7 +235,14 @@ public actor ProductionVZWorker {
             throw WorkerError.backend("network reattach: the VM has no network to rebuild")
         }
         do { try await backend.reattachNetwork(fileHandle: handle) }
-        catch { try? handle.close(); throw error }
+        catch let error as WorkerError { try? handle.close(); throw error }
+        catch {
+            // L12B (#226): the control loop ends the worker, and so the VM,
+            // on any error that isn't a WorkerError. A failed rebuild must
+            // leave the VM running (the manager marks it Degraded).
+            try? handle.close()
+            throw WorkerError.backend("network reattach: \(type(of: error))")
+        }
         networkAttachment = WorkerNetworkAttachment(fileHandle: handle, activated: true)
         helperStatus = .ready
         _ = try? await old.revoke()

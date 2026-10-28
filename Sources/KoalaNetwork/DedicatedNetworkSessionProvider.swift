@@ -16,6 +16,7 @@ private final class LiveNetworkSession: @unchecked Sendable {
     var openedFlows: UInt64 = 0
     var closedFlows: UInt64 = 0
     var denialEvents: UInt64 = 0
+    var counters = NetworkCounters.zero
     var failure: String?
     var published: [NetworkPublishedPort] = []
     /// S01B2B: the helper's stated reason when it closes (`reason: error`).
@@ -362,8 +363,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             requested: record.activation.publish, phase: record.phase, lastSequence: record.lastSequence,
             routeRevision: record.routeRevision, activeFlows: record.activeFlows,
             openedFlows: record.openedFlows, closedFlows: record.closedFlows,
-            denialEvents: record.denialEvents, published: record.published, closeReason: record.closeReason)
+            denialEvents: record.denialEvents, published: record.published, closeReason: record.closeReason,
+            counters: record.counters)
         let kind = try state.apply(data)
+        record.counters = state.counters
         record.lastSequence = state.lastSequence; record.routeRevision = state.routeRevision
         record.activeFlows = state.activeFlows; record.openedFlows = state.openedFlows
         record.closedFlows = state.closedFlows; record.denialEvents = state.denialEvents
@@ -452,7 +455,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             lastSequence: record.lastSequence, routeRevision: record.routeRevision,
             activeFlows: record.activeFlows, openedFlows: record.openedFlows,
             closedFlows: record.closedFlows, denialEvents: record.denialEvents,
-            failure: record.failure, published: record.phase == .failed ? [] : record.published)
+            failure: record.failure, published: record.phase == .failed ? [] : record.published,
+            counters: record.counters)
     }
 
     private func send(_ control: LifecycleControl, to record: LiveNetworkSession) throws {
@@ -797,6 +801,8 @@ struct NetworkEventState: Equatable, Sendable {
     var denialEvents: UInt64
     var published: [NetworkPublishedPort]
     var closeReason: String?
+    /// W17C: the latest totals of a `counters` event.
+    var counters = NetworkCounters.zero
     /// W08D3: the denial an accepted `frame-denied` event reports; nil for
     /// any other event.
     var denial: NetworkDenial? = nil
@@ -816,7 +822,8 @@ struct NetworkEventState: Equatable, Sendable {
               sequence == lastSequence + 1,
               let revision = positive(object["routeRevision"]),
               let kind = object["kind"] as? String,
-              ["ready", "flow-open", "flow-close", "frame-denied", "suspended", "resumed", "closed"].contains(kind),
+              ["ready", "flow-open", "flow-close", "frame-denied", "suspended", "resumed", "closed", "counters"]
+                .contains(kind),
               object["detail"] == nil || object["detail"] is [String: Any],
               kind == "resumed" ? revision > routeRevision : revision == routeRevision else {
             throw NetworkProviderError.protocolViolation("invalid event envelope")
@@ -837,6 +844,11 @@ struct NetworkEventState: Equatable, Sendable {
         case "flow-open": next.activeFlows += 1; next.openedFlows += 1
         case "flow-close": next.activeFlows = max(0, next.activeFlows - 1); next.closedFlows += 1
         case "frame-denied": next.denialEvents += 1
+        case "counters":
+            guard let counters = NetworkCounters.parse(object["detail"], after: counters) else {
+                throw NetworkProviderError.protocolViolation("invalid counters")
+            }
+            next.counters = counters
         case "closed":
             next.activeFlows = 0
             if let detail = object["detail"] as? [String: Any] {

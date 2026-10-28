@@ -181,4 +181,8 @@ actor DaemonNetworkSessions: RunNetworkSessions {
     }
 
     func hasSession(runID: String) async -> Bool { await table?.hasSession(runID: runID) ?? false }
+
+    func observation(runID: String) async -> NetworkSessionObservation? {
+        await table?.observation(runID: runID)
+    }
 }

@@ -124,6 +124,8 @@ public actor VMDefinitionService {
     /// S01B2B: whether a run has a live network session (the manager's
     /// session table); absent when no helper is configured.
     private let networkPresence: (@Sendable (String) async -> Bool)?
+    /// W17A: host measurements of live runs; nil gives reservations only.
+    private let usage: (any VMUsageSampling)?
 
     /// `components` must use resolvers configured for environment and service
     /// modes; `cleanup` must be running (it performs removals).
@@ -132,12 +134,14 @@ public actor VMDefinitionService {
         components: LocalProductionJobComponents, cleanup: JobCleanupCoordinator,
         cursors: CursorCodec = CursorCodec(), removalPoll: Duration = .milliseconds(200),
         diagnostics: (@Sendable (String) -> Void)? = nil,
-        networkPresence: (@Sendable (String) async -> Bool)? = nil
+        networkPresence: (@Sendable (String) async -> Bool)? = nil,
+        usage: (any VMUsageSampling)? = nil
     ) {
         self.state = state; self.operations = operations; self.components = components
         self.cleanup = cleanup; self.cursors = cursors; self.removalPoll = removalPoll
         self.diagnostics = diagnostics
         self.networkPresence = networkPresence
+        self.usage = usage
     }
 
     // MARK: Create
@@ -301,20 +305,62 @@ public actor VMDefinitionService {
     // MARK: Stats (W09A2A)
 
     /// `GET /v1/vms/{id}/stats`: the manager's admitted reservations for the
-    /// live run, with provenance and a timestamp. These are what the host set
-    /// aside, not measurements; guest metrics have no channel yet and are
+    /// live run, with provenance and a timestamp (`host`), and since W17A
+    /// what the run uses as the host observes it (`usage`). Guest figures are
     /// reported as unavailable rather than invented.
     public func stats(id: String) async throws -> Data {
         let vm = try await state.vm(id: id)
         guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
         let live = try await state.recoveryInventory().first { $0.vm.id == id }
+        let reservations = live == nil ? [] : try await state.resourceReservations().runs
+        var sample: VMUsageSample?
+        if let live { sample = await self.sample(vm: vm, run: live.run) }
+        let view = statsView(vm: vm, run: live?.run, reservations: reservations, sample: sample)
+        return try JSONSerialization.data(withJSONObject: view, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// W17A: `GET /v1/stats`: one view per VM with a live run, by name.
+    public func allStats() async throws -> Data {
+        let live = try await state.recoveryInventory()
+            .filter { $0.vm.observedState != .deleted }
+            .sorted { ($0.vm.name, $0.vm.id) < ($1.vm.name, $1.vm.id) }
+        let reservations = live.isEmpty ? [] : try await state.resourceReservations().runs
+        // Every VM is sampled at once: a silent guest costs its 2 s deadline
+        // once, not once per VM.
+        let samples = await withTaskGroup(of: (Int, VMUsageSample?).self) { group in
+            for (index, entry) in live.enumerated() {
+                group.addTask { (index, await self.sample(vm: entry.vm, run: entry.run)) }
+            }
+            var result = [VMUsageSample?](repeating: nil, count: live.count)
+            for await (index, sample) in group { result[index] = sample }
+            return result
+        }
+        let views = live.enumerated().map { index, entry in
+            statsView(vm: entry.vm, run: entry.run, reservations: reservations, sample: samples[index])
+        }
+        let object: [String: Any] = ["sampledAt": Self.timestamp(Date()), "vms": views]
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// What the host and the guest say about one live run, sampled together.
+    private func sample(vm: VMSnapshot, run: RunSnapshot) async -> VMUsageSample? {
+        guard let usage else { return nil }
+        async let host = usage.host(vm: vm, run: run)
+        async let guest = usage.guest(run: run)
+        return VMUsageSample(host: await host, guest: await guest)
+    }
+
+    private func statsView(
+        vm: VMSnapshot, run: RunSnapshot?, reservations: [LiveRunReservation], sample: VMUsageSample?
+    ) -> [String: Any] {
         var object: [String: Any] = [
             "vmId": vm.id, "name": vm.name, "observedState": vm.observedState.rawValue,
             "sampledAt": Self.timestamp(Date()), "provenance": "manager-reservations",
-            "guest": ["available": false, "reason": "no guest metrics channel in v0.1"],
+            "guest": ["available": false,
+                      "reason": run == nil ? "the VM is not running" : "this manager collects no guest figures"],
         ]
-        object["currentRunId"] = live?.run.id ?? NSNull()
-        if let live, let reservation = try await state.resourceReservations().runs.first(where: { $0.runID == live.run.id }) {
+        object["currentRunId"] = run?.id ?? NSNull()
+        if let run, let reservation = reservations.first(where: { $0.runID == run.id }) {
             object["host"] = [
                 "mode": reservation.mode.rawValue, "startedAt": reservation.startedAt,
                 "guestMemoryBytes": reservation.guestMemoryBytes,
@@ -324,7 +370,15 @@ public actor VMDefinitionService {
         } else {
             object["host"] = NSNull()
         }
-        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        if run != nil, let sample {
+            object["usage"] = sample.host.json
+            var guestObject = sample.guest.json
+            guestObject["sampledAt"] = Self.timestamp(sample.guest.sampledAt)
+            object["guest"] = guestObject
+        } else {
+            object["usage"] = NSNull()
+        }
+        return object
     }
 
     // MARK: Spec replacement

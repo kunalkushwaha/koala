@@ -779,7 +779,7 @@ public enum CLIArguments {
         case "console":
             try require(count == 1, "console [--follow] [--json] VM")
         case "stats":
-            try require(count == 1, "stats [--json] VM")
+            try require(count <= 1, "stats [VM] [--follow] [--json]")
         case "registry-login":
             try require(count == 1 && command.username != nil,
                         "registry login REGISTRY --username U [--password-stdin] [--json]")
@@ -886,7 +886,8 @@ public enum CLIArguments {
         try require(command.registryLogin == nil || verb == "image-pull", "--registry-login applies to image pull")
         try require(verb == "logs" || (command.execution == nil && !command.serial && command.run == nil),
                     "--execution, --serial and --run apply to logs")
-        try require(!command.follow || ["logs", "events", "console"].contains(verb), "--follow applies to logs, events and console")
+        try require(!command.follow || ["logs", "events", "console", "stats"].contains(verb),
+                    "--follow applies to logs, events, console and stats")
         try require((command.publish.isEmpty && command.volumes.isEmpty && command.mounts.isEmpty) || verb == "create",
                     "--publish, --volume and --mount apply to create")
         try require(command.size == nil || verb == "volume-create", "--size applies to volume create")

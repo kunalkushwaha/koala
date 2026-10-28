@@ -193,6 +193,10 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W08D2](W08D2.md) | `spec.updated` events with the grants' digest; `vm.created` carries the first | [W08A3](W08A3.md), [W09B2](W09B2.md) |
 | [W08D3](W08D3.md) | `flow.denied` events from the network helper's denials, counted per run, reason and minute | [S01B2A](S01B2A.md), [W08A3](W08A3.md) |
 | [W08D4](W08D4.md) | Every audit event copied to the unified log (`dev.koala`), and to syslog (the journal) on Linux | [W08B2](W08B2.md) |
+| [W17](W17.md) | `koala stats` shows what a VM uses, not only what was reserved (the user, 2026-10-28: all of the proposal except the VM's own CPU and RAM on macOS). Complete on macOS; Linux host run [#226](https://github.com/kunalkushwaha/koala/issues/226) | [W09A2A](W09A2A.md), [W12](W12.md), [S01B2A](S01B2A.md) |
+| [W17A](W17A.md) | Host figures (Koala's worker and koala-net, disk files, flow counts), `koala stats` as a table of running VMs, `--follow`, `GET /v1/stats` | [W09A2A](W09A2A.md), [W12](W12.md) |
+| [W17B](W17B.md) | Guest-reported memory, CPU time and processes (vminitd's cgroup figures), marked untrusted, through a worker `statistics` operation | [W17A](W17A.md) |
+| [W17C](W17C.md) | Network bytes and packets counted at koala-net's virtual NIC (a `counters` event) | [W17A](W17A.md), [W08D3](W08D3.md) |
 | [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A](W09A.md) | Complete developer CLI command composition | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A1](W09A1.md) | run, exec and attach | [W02B](W02B.md), [W07C](W07C.md), [W08B1](W08B1.md) |

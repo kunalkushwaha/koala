@@ -185,7 +185,7 @@ func (w *EventWriter) Write(data []byte) (int, error) {
 		return len(data), nil
 	}
 	allowed := map[string]bool{"ready": true, "flow-open": true, "flow-close": true,
-		"frame-denied": true, "suspended": true, "resumed": true, "closed": true}
+		"frame-denied": true, "suspended": true, "resumed": true, "closed": true, "counters": true}
 	if !allowed[kind] {
 		source["originalKind"] = kind
 		kind = "frame-denied"

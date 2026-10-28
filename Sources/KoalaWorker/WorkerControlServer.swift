@@ -37,6 +37,17 @@ public actor WorkerControlEndpoint {
         }
         if request.operation == "stop" { _ = await worker.stop(force: false) }
         let observation = await worker.observation()
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        if request.operation == "statistics" {
+            // W17B: the serve loop ends the worker on any error that isn't a
+            // WorkerError, so nothing else may leave here.
+            let guest = await worker.guestStatistics()
+            let response = WorkerStatisticsResponse(
+                runId: observation.runId, workerInstanceId: observation.workerInstanceId, nonce: request.nonce,
+                guest: guest, proof: authenticator.statisticsProof(
+                    nonce: request.nonce, workerInstanceID: observation.workerInstanceId, guest: guest))
+            do { return try encoder.encode(response) } catch { throw WorkerError.backend("statistics encoding") }
+        }
         let phase: WorkerControlPhase = switch observation.phase {
         case .starting: .starting
         case .ready: .ready
@@ -55,7 +66,6 @@ public actor WorkerControlEndpoint {
                 helperStatus: observation.helperStatus),
             phase: phase, lastJournalSequence: observation.lastJournalSequence,
             helperStatus: observation.helperStatus)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(response)
     }
 

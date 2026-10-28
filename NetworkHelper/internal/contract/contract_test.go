@@ -170,3 +170,21 @@ func TestActivationRevalidatesPublication(t *testing.T) {
 		t.Error("65 publications accepted")
 	}
 }
+
+// W17C: counters keep their kind and their four figures as detail.
+func TestEventWriterPassesCounters(t *testing.T) {
+	var output bytes.Buffer
+	writer := NewEventWriter(&output, "run-host", 1)
+	line := `{"kind":"counters","at":"x","guestSentBytes":10,"guestReceivedBytes":20,"guestSentPackets":1,"guestReceivedPackets":2}`
+	if _, err := writer.Write([]byte(line + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	detail, _ := event["detail"].(map[string]any)
+	if event["kind"] != "counters" || len(detail) != 4 || detail["guestReceivedBytes"] != float64(20) {
+		t.Fatalf("counters event changed on the way out: %#v", event)
+	}
+}

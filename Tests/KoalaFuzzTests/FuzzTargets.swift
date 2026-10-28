@@ -132,6 +132,12 @@ enum FuzzTargets {
             // W08D3: a denial is reported exactly for frame-denied, within the
             // audit transition grammar and length, whatever its detail held.
             precondition((kind == "frame-denied") == (state.denial != nil), "denial without frame-denied")
+            // W17C: counters change only on a counters event, and never go back.
+            if kind != "counters" { precondition(state.counters == before.counters, "counters changed by \(kind)") }
+            precondition(state.counters.guestSentBytes >= before.counters.guestSentBytes
+                && state.counters.guestReceivedBytes >= before.counters.guestReceivedBytes
+                && state.counters.guestSentPackets >= before.counters.guestSentPackets
+                && state.counters.guestReceivedPackets >= before.counters.guestReceivedPackets, "counters went back")
             if let denial = state.denial {
                 let transition = Array(denial.transition.utf8)
                 precondition((1...64).contains(transition.count), "denial transition length")

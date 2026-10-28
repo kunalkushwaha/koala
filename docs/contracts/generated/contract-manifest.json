@@ -2,8 +2,8 @@
   "files": [
     {
       "path": "openapi.json",
-      "sha256": "4dab993b967f33ae76dadad0e6dc943e2e8dbb25239285d28b3903809c8bcfe2",
-      "sizeBytes": 50223
+      "sha256": "5340e4dd54805cefe86ac53b9555f0fbe19fce3be095d094d6c30dc1cde6bf90",
+      "sizeBytes": 50489
     },
     {
       "path": "performance-budgets.json",
@@ -87,8 +87,8 @@
     },
     {
       "path": "schemas/network-session.schema.json",
-      "sha256": "1645d8b8fe4fd69abdf59b3815e12ae3ada530774e393b1e3699f89501fc6edb",
-      "sizeBytes": 12054
+      "sha256": "3716dd272c81b48f6e2bc57e563d29b484e6763722c550db0d3af589782adf3b",
+      "sizeBytes": 12078
     },
     {
       "path": "schemas/public-api.schema.json",
@@ -112,8 +112,8 @@
     },
     {
       "path": "schemas/worker-ipc.schema.json",
-      "sha256": "4b6e0496b2a8266adc4bf40677bbc5e93a0528e6db9563e883da6f6c4266aeec",
-      "sizeBytes": 5928
+      "sha256": "bdd500c94835fb047b9cf6e4953e62987b1db1b6ce7abd7e390c04551d060ba6",
+      "sizeBytes": 8226
     },
     {
       "path": "fixtures/api/invalid/execution-missing-run.json",

@@ -40,7 +40,7 @@ public protocol WorkerMachine: Sendable {
 
 public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBackend,
     GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend,
-    GuestSecretDelivering, NetworkReattaching, MachineExitObserving {
+    GuestSecretDelivering, NetworkReattaching, MachineExitObserving, GuestStatisticsReporting {
     private struct GuestProcessRecord: Sendable {
         var process: LinuxProcess?
         let input: GuestExecutionInput
@@ -61,8 +61,35 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
     private var secretDirectory = false
 
     private let machine: any WorkerMachine
+    private let statistics = GuestStatisticsGate()
 
     public init(machine: any WorkerMachine) { self.machine = machine }
+
+    /// W17B: the workload container's cgroup figures from vminitd. The agent
+    /// is dialled outside `LinuxContainer`'s state lock, so a silent guest
+    /// can't block `stop`, `exec` or copies. Only process, memory and CPU
+    /// are asked for: the other categories carry guest-chosen names.
+    public func guestStatistics() async -> GuestStatistics {
+        guard let container, let virtualMachine else { return .unavailable("the VM is not running") }
+        let id = container.id
+        return await statistics.run {
+            let agent = try await virtualMachine.dialAgent()
+            let all: [ContainerStatistics]
+            do {
+                all = try await agent.containerStatistics(containerIDs: [id], categories: [.process, .memory, .cpu])
+            } catch {
+                try? await agent.close()
+                throw error
+            }
+            try? await agent.close()
+            guard let figures = all.first(where: { $0.id == id }), let memory = figures.memory,
+                  let cpu = figures.cpu, let process = figures.process else {
+                return .unavailable("the guest reported no figures for the workload")
+            }
+            return .reported(memoryBytes: memory.usageBytes, memoryLimitBytes: memory.limitBytes,
+                             cpuMicroseconds: cpu.usageUsec, processes: process.current)
+        }
+    }
 
     public func deliverSecrets(_ material: GuestSecretMaterial) async throws {
         var environment: [(String, String)] = []

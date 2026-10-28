@@ -662,3 +662,60 @@ private final class TestClock: @unchecked Sendable {
     await #expect(throws: refusal) { _ = try await backend.observedState() }
 }
 #endif
+
+// W17B: the fake guest reports fixed figures; "no limit" (0) is left out.
+extension FakeBackend: GuestStatisticsReporting {
+    func guestStatistics() async -> GuestStatistics {
+        .reported(memoryBytes: 1 << 20, memoryLimitBytes: 0, cpuMicroseconds: 5_000, processes: 2)
+    }
+}
+
+@Test func controlEndpointAnswersStatisticsWithAProofOverTheFigures() async throws {
+    let secret = Data(repeating: 4, count: 32)
+    let client = try ReconnectAuthenticator(secret: secret, runID: "run-1")
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("statistics.jsonl"),
+        backend: FakeBackend())
+    let endpoint = WorkerControlEndpoint(
+        worker: worker, authenticator: try ReconnectAuthenticator(secret: secret, runID: "run-1"))
+    func ask() async throws -> (WorkerStatisticsResponse, String) {
+        let nonce = ReconnectAuthenticator.makeNonce()
+        let request = WorkerControlRequest(
+            operation: "statistics", runId: "run-1", nonce: nonce,
+            proof: client.proof(operation: "statistics", nonce: nonce))
+        let data = try await endpoint.handle(try JSONEncoder().encode(request))
+        return (try JSONDecoder().decode(WorkerStatisticsResponse.self, from: data), nonce)
+    }
+    // Before the VM runs, the answer is unavailable, not an error.
+    let (early, _) = try await ask()
+    #expect(early.guest == .unavailable("the VM is not running"))
+
+    _ = try await worker.start()
+    let (response, nonce) = try await ask()
+    #expect(response.type == "statistics-response")
+    #expect(response.guest.available && response.guest.memoryBytes == 1 << 20 && response.guest.processes == 2)
+    #expect(response.guest.memoryLimitBytes == nil)
+    #expect(client.verifyStatistics(response, nonce: nonce))
+    // AC5: the proof covers the figures, the nonce and the worker instance.
+    let forged = WorkerStatisticsResponse(
+        runId: response.runId, workerInstanceId: response.workerInstanceId, nonce: nonce,
+        guest: .reported(memoryBytes: 1, memoryLimitBytes: 0, cpuMicroseconds: 5_000, processes: 2),
+        proof: response.proof)
+    #expect(!client.verifyStatistics(forged, nonce: nonce))
+    #expect(!client.verifyStatistics(response, nonce: ReconnectAuthenticator.makeNonce()))
+    let moved = WorkerStatisticsResponse(
+        runId: response.runId, workerInstanceId: "other", nonce: nonce, guest: response.guest, proof: response.proof)
+    #expect(!client.verifyStatistics(moved, nonce: nonce))
+    #expect(!(try ReconnectAuthenticator(secret: Data(repeating: 5, count: 32), runID: "run-1"))
+        .verifyStatistics(response, nonce: nonce))
+
+    // The worker keeps answering status after statistics.
+    let statusNonce = ReconnectAuthenticator.makeNonce()
+    let status = WorkerControlRequest(
+        operation: "status", runId: "run-1", nonce: statusNonce,
+        proof: client.proof(operation: "status", nonce: statusNonce))
+    let answer = try JSONDecoder().decode(
+        WorkerControlResponse.self, from: await endpoint.handle(try JSONEncoder().encode(status)))
+    #expect(answer.phase == .ready && client.verifyResponse(answer, nonce: statusNonce))
+    _ = await worker.stop(force: true)
+}

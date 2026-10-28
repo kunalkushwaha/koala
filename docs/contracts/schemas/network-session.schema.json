@@ -439,7 +439,8 @@
             "frame-denied",
             "suspended",
             "resumed",
-            "closed"
+            "closed",
+            "counters"
           ]
         },
         "routeRevision": {

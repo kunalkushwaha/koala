@@ -222,8 +222,11 @@ public enum CLIHelp {
         Command(name: "console", summary: "Show a VM's serial console", usage: ["console VM [--follow]"],
                 about: nil, options: [Option("--follow", "Keep printing new output"), json],
                 examples: ["koala console dev"]),
-        Command(name: "stats", summary: "Show the memory and disk reserved for a VM", usage: ["stats VM"],
-                about: nil, options: [json], examples: ["koala stats dev"]),
+        Command(name: "stats", summary: "Show what running VMs use", usage: ["stats [VM] [--follow]"],
+                about: "Without a VM, a table of every running VM. CPU, memory and processes are reported by "
+                    + "each guest and not verified; disk and network are measured by the host.",
+                options: [Option("--follow", "Refresh every 2 seconds until Ctrl-C"), json],
+                examples: ["koala stats", "koala stats dev"]),
         Command(name: "events", summary: "Show VM events", usage: ["events [--vm VM] [--follow]"], about: nil,
                 options: [Option("--vm VM", "Only this VM's events"), Option("--follow", "Keep printing new events"),
                           json],

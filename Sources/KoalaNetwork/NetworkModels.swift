@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 public enum NetworkProviderError: Error, Equatable, Sendable, CustomStringConvertible {
     case invalidActivation(String)
@@ -211,6 +212,39 @@ public struct NetworkSessionObservation: Codable, Equatable, Sendable {
     public let failure: String?
     /// The listeners the helper bound before ready, with actual ports.
     public let published: [NetworkPublishedPort]
+    /// W17C: the guest NIC's totals from the helper's last `counters` event.
+    public var counters: NetworkCounters = .zero
+}
+
+/// W17C: what the guest sent and received through koala-net's virtual NIC.
+public struct NetworkCounters: Codable, Equatable, Sendable {
+    public var guestSentBytes: UInt64
+    public var guestReceivedBytes: UInt64
+    public var guestSentPackets: UInt64
+    public var guestReceivedPackets: UInt64
+    public static let zero = NetworkCounters(
+        guestSentBytes: 0, guestReceivedBytes: 0, guestSentPackets: 0, guestReceivedPackets: 0)
+
+    /// A `counters` event's detail: exactly the four totals, whole numbers
+    /// up to 2^53 − 1, none below `previous`'s. Nil for anything else.
+    static func parse(_ detail: Any?, after previous: NetworkCounters) -> NetworkCounters? {
+        let keys = ["guestSentBytes", "guestReceivedBytes", "guestSentPackets", "guestReceivedPackets"]
+        guard let detail = detail as? [String: Any], Set(detail.keys) == Set(keys) else { return nil }
+        var values: [UInt64] = []
+        for key in keys {
+            guard let number = detail[key] as? NSNumber, !isBooleanNumber(number),
+                  let value = UInt64(number.stringValue), value <= (1 << 53) - 1 else { return nil }
+            values.append(value)
+        }
+        let next = NetworkCounters(
+            guestSentBytes: values[0], guestReceivedBytes: values[1],
+            guestSentPackets: values[2], guestReceivedPackets: values[3])
+        guard next.guestSentBytes >= previous.guestSentBytes,
+              next.guestReceivedBytes >= previous.guestReceivedBytes,
+              next.guestSentPackets >= previous.guestSentPackets,
+              next.guestReceivedPackets >= previous.guestReceivedPackets else { return nil }
+        return next
+    }
 }
 
 public struct NetworkProviderLimits: Equatable, Sendable {

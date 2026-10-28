@@ -17,8 +17,11 @@ private func parse(_ line: String) throws -> ParsedCommand {
     #expect(try parse("volume rm data").verb == "volume-rm")
     #expect(try parse("console --follow dev").verb == "console")
     #expect(try parse("stats --json dev").verb == "stats")
+    // W17: without a VM, every running VM; --follow applies to both forms.
+    #expect(try parse("stats").arguments.isEmpty)
+    #expect(try parse("stats --follow dev").follow)
     for bad in ["volume create data", "volume create data --size 64MiB", "volume create data --size 2TiB",
-                "volume list dev", "console", "stats", "stop --size 1GiB dev", "start --publish 8080:80 dev",
+                "volume list dev", "console", "stats a b", "stop --follow dev", "stop --size 1GiB dev", "start --publish 8080:80 dev",
                 "create -f spec.json --volume data:/data", "create x --image a --publish 8080:80:1:2"] {
         #expect(throws: CLIUsageError.self, Comment(rawValue: bad)) { _ = try parse(bad) }
     }

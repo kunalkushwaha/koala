@@ -58,6 +58,22 @@ public struct DarwinResourceSampler: HostResourceSampling {
             startMicroseconds: info.pbi_start_tvusec)
     }
 
+    /// W17A: `rusage_info`'s CPU times are in Mach absolute-time ticks, not
+    /// nanoseconds (125/3 ns each on Apple silicon, 1 on Intel). Nil when the
+    /// value doesn't fit.
+    public static func nanoseconds(machTicks: UInt64, timebase: mach_timebase_info_data_t = machTimebase) -> Int64? {
+        guard timebase.denom > 0 else { return nil }
+        let (high, low) = machTicks.multipliedFullWidth(by: UInt64(timebase.numer))
+        guard high < UInt64(timebase.denom) else { return nil }
+        let (quotient, _) = UInt64(timebase.denom).dividingFullWidth((high, low))
+        return Int64(exactly: quotient)
+    }
+
+    public static let machTimebase: mach_timebase_info_data_t = {
+        var value = mach_timebase_info_data_t()
+        return mach_timebase_info(&value) == KERN_SUCCESS ? value : mach_timebase_info_data_t(numer: 0, denom: 0)
+    }()
+
     public func processMetrics(
         identity: ProcessIdentity, source: String, sampledAt: Date = Date()
     ) -> ProcessResourceMetrics {
@@ -81,8 +97,8 @@ public struct DarwinResourceSampler: HostResourceSampling {
         }
         guard result == 0,
               let footprint = Int64(exactly: usage.ri_phys_footprint),
-              let user = Int64(exactly: usage.ri_user_time),
-              let system = Int64(exactly: usage.ri_system_time) else {
+              let user = Self.nanoseconds(machTicks: usage.ri_user_time),
+              let system = Self.nanoseconds(machTicks: usage.ri_system_time) else {
             return unavailable("proc_pid_rusage unavailable")
         }
         guard let after = try? processIdentity(pid: identity.pid), after == identity else {

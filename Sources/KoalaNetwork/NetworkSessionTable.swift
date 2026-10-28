@@ -112,6 +112,13 @@ public actor NetworkSessionTable {
         entries[runID] != nil && !failed.contains(runID)
     }
 
+    /// W17A: a run's session counters for `koala stats`. Nil when the run
+    /// has no session, it failed, or an exchange owns its lifecycle channel.
+    public func observation(runID: String) async -> NetworkSessionObservation? {
+        guard let entry = entries[runID], !entry.busy, !failed.contains(runID) else { return nil }
+        return try? await provider.observe(entry.handle)
+    }
+
     /// For evidence and tests: a session's phase and route revision.
     public func state(runID: String) -> (phase: Phase, revision: UInt64)? {
         entries[runID].map { ($0.phase, $0.revision) }

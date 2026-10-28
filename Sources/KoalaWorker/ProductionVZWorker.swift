@@ -243,6 +243,16 @@ public actor ProductionVZWorker {
         FaultPoints.hit("worker.network-reattached")
     }
 
+    /// W17B: the workload's figures from the guest. Never throws: a guest
+    /// that is silent, slow or lying gives an unavailable answer.
+    public func guestStatistics() async -> GuestStatistics {
+        guard phase == .ready || phase == .degraded else { return .unavailable("the VM is not running") }
+        guard let backend = backend as? any GuestStatisticsReporting else {
+            return .unavailable("this VM's backend has no guest figures")
+        }
+        return await backend.guestStatistics()
+    }
+
     /// L07G3: whether the running machine exited on its own (its hypervisor
     /// was killed or crashed). If so, journals it, cleans up with a forced
     /// stop and returns true: the worker process then ends, and the manager

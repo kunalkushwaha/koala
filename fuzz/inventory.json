@@ -1023,6 +1023,7 @@
   "Sources/KoalaClient/ExecutionAttachClient.swift": "the CLI parsing manager responses",
   "Sources/KoalaClient/KoalaClient.swift": "the CLI parsing manager responses",
   "Sources/KoalaConfiguration/PortableVMExport.swift": "re-parses JSON it just encoded",
+  "Sources/KoalaConfiguration/SpecAuthority.swift": "W08D2: digests the spec the manager stored after validating it (ConfigurationParser, fuzzed); reads no outside input",
   "Sources/KoalaImage/ContentStore.swift": "reads Koala-written image records",
   "Sources/KoalaImageExtractor/main.swift": "the extractor reading its plan from the manager (more trusted side)",
   "Sources/KoalaInstall/Installer.swift": "reads Koala-written manager.json and install state",

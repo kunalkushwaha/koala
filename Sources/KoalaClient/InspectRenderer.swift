@@ -128,7 +128,9 @@ public enum InspectRenderer {
 
     // MARK: koala stats VM
 
-    public static func stats(_ view: [String: Any], zone: TimeZone = .current) -> [String] {
+    /// W17: `previous` is an earlier sample of the same VM; with it the
+    /// guest's CPU reads as a percentage too.
+    public static func stats(_ view: [String: Any], previous: [String: Any]? = nil, zone: TimeZone = .current) -> [String] {
         var entries: [Entry] = []
         var state = text(view["observedState"]) ?? "-"
         if let run = text(view["currentRunId"]) { state += ", run \(run)" }
@@ -143,9 +145,7 @@ public enum InspectRenderer {
         } else {
             entries.append(("memory", ["none (no live run)"]))
         }
-        let guest = view["guest"] as? [String: Any] ?? [:]
-        entries.append(("guest", [guest["available"] as? Bool == true ? "available"
-                                  : "no figures from inside the guest (\(text(guest["reason"]) ?? "-"))"]))
+        entries += StatsRenderer.usageEntries(previous: previous, current: view)
         if let sampled = time(view["sampledAt"], zone: zone) { entries.append(("sampled", [sampled])) }
         return labeled(title: "\(text(view["name"]) ?? "-") (\(text(view["vmId"]) ?? "-"))", entries)
     }

@@ -59,13 +59,35 @@ public final class ReconnectAuthenticator: @unchecked Sendable {
             proof, authenticating: message, using: secret)
     }
 
+    /// W17B: a statistics answer's proof covers the nonce, the worker
+    /// instance and the exact `guest` bytes.
+    public func statisticsProof(nonce: String, workerInstanceID: String, guest: GuestStatistics) -> String {
+        Self.hex(HMAC<SHA256>.authenticationCode(
+            for: Self.statisticsMessage(runID: runID, nonce: nonce, workerInstanceID: workerInstanceID, guest: guest),
+            using: secret))
+    }
+
+    public func verifyStatistics(_ response: WorkerStatisticsResponse, nonce: String) -> Bool {
+        guard response.schemaVersion == 1, response.type == "statistics-response",
+              response.runId == runID, response.nonce == nonce, response.protocolVersion.major == 1,
+              let proof = Self.decodeHex(response.proof) else { return false }
+        return HMAC<SHA256>.isValidAuthenticationCode(
+            proof, authenticating: Self.statisticsMessage(
+                runID: runID, nonce: nonce, workerInstanceID: response.workerInstanceId, guest: response.guest),
+            using: secret)
+    }
+
+    static func statisticsMessage(runID: String, nonce: String, workerInstanceID: String, guest: GuestStatistics) -> Data {
+        Data("1\nstatistics\n\(runID)\n\(nonce)\n\(workerInstanceID)\n".utf8) + guest.canonical
+    }
+
     public func authenticate(_ request: WorkerControlRequest) throws {
         let message = Data("1\n\(request.operation)\n\(runID)\n\(request.nonce)".utf8)
         guard let proofBytes = Self.decodeHex(request.proof) else {
             throw WorkerError.authenticationFailed
         }
         guard request.schemaVersion == 1, request.type == "control-request",
-              request.runId == runID, ["status", "stop", "network-reattach"].contains(request.operation),
+              request.runId == runID, ["status", "stop", "network-reattach", "statistics"].contains(request.operation),
               (32...128).contains(request.nonce.utf8.count),
               request.nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               HMAC<SHA256>.isValidAuthenticationCode(

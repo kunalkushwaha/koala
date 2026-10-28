@@ -1429,6 +1429,19 @@
         }
       }
     },
+    "/v1/stats": {
+      "get": {
+        "operationId": "get_v1_stats",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          }
+        }
+      }
+    },
     "/v1/system": {
       "get": {
         "operationId": "get_v1_system",

@@ -209,7 +209,10 @@ struct Manager {
             state: state, operations: operations,
             components: try components([.environment, .service]), cleanup: cleanup,
             diagnostics: { log($0) },
-            networkPresence: { await network.hasSession(runID: $0) })
+            networkPresence: { await network.hasSession(runID: $0) },
+            usage: DaemonUsageSampler(
+                state: state, storage: storage, network: network,
+                runtime: ProductionRuntimeInspector(runtimeRoot: url(c.runtimeRoot))))
         let vmLifecycle = try VMLifecycleService(
             state: state, operations: operations, lifecycle: lifecycle, budget: .production,
             storageRoot: url(c.storageRoot), diagnostics: { log($0) })

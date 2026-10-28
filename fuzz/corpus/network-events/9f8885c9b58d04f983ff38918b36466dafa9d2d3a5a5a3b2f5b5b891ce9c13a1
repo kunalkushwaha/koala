@@ -1,0 +1,4 @@
+{"schemaVersion":1,"runId":"run-fuzz","sequence":1,"kind":"ready","routeRevision":1,"detail":{"published":[{"protocol":"tcp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":8080,"guestPort":80},{"protocol":"udp","scope":"loopback","hostAddress":"127.0.0.1","hostPort":40000,"guestPort":53}]}}
+{"schemaVersion":1,"runId":"run-fuzz","sequence":2,"kind":"counters","routeRevision":1,"detail":{"guestSentBytes":true,"guestReceivedBytes":0,"guestSentPackets":0,"guestReceivedPackets":0}}
+{"schemaVersion":1,"runId":"run-fuzz","sequence":2,"kind":"counters","routeRevision":1,"detail":{"guestSentBytes":9007199254740992,"guestReceivedBytes":0,"guestSentPackets":0,"guestReceivedPackets":0}}
+{"schemaVersion":1,"runId":"run-fuzz","sequence":2,"kind":"counters","routeRevision":1,"detail":{"guestSentBytes":9007199254740991,"guestReceivedBytes":0,"guestSentPackets":0,"guestReceivedPackets":0}}

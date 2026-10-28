@@ -393,3 +393,77 @@ public struct WorkerControlResponse: Codable, Equatable, Sendable {
         self.lastJournalSequence = lastJournalSequence; self.helperStatus = helperStatus
     }
 }
+
+/// W17B: the workload container's cgroup figures, as the guest's vminitd
+/// reports them: untrusted, numbers only (no guest-chosen text).
+public struct GuestStatistics: Codable, Equatable, Sendable {
+    public let available: Bool
+    public let reason: String?
+    public let memoryBytes: Int64?
+    public let memoryLimitBytes: Int64?
+    public let cpuMicroseconds: Int64?
+    public let processes: Int64?
+
+    public static let largest: UInt64 = (1 << 53) - 1
+
+    public static func unavailable(_ reason: String) -> GuestStatistics {
+        GuestStatistics(available: false, reason: reason, memoryBytes: nil, memoryLimitBytes: nil,
+                        cpuMicroseconds: nil, processes: nil)
+    }
+
+    /// Checks the guest's numbers: each at most 2^53 − 1 (JSON-exact). A
+    /// limit of 0 or more than that means "no limit" and is left out.
+    public static func reported(
+        memoryBytes: UInt64, memoryLimitBytes: UInt64, cpuMicroseconds: UInt64, processes: UInt64
+    ) -> GuestStatistics {
+        guard memoryBytes <= largest, cpuMicroseconds <= largest, processes <= largest else {
+            return .unavailable("the guest reported an impossible value")
+        }
+        let limit = memoryLimitBytes == 0 || memoryLimitBytes > largest ? nil : Int64(memoryLimitBytes)
+        return GuestStatistics(available: true, reason: nil, memoryBytes: Int64(memoryBytes),
+                               memoryLimitBytes: limit, cpuMicroseconds: Int64(cpuMicroseconds),
+                               processes: Int64(processes))
+    }
+
+    init(available: Bool, reason: String?, memoryBytes: Int64?, memoryLimitBytes: Int64?,
+         cpuMicroseconds: Int64?, processes: Int64?) {
+        self.available = available; self.reason = reason; self.memoryBytes = memoryBytes
+        self.memoryLimitBytes = memoryLimitBytes; self.cpuMicroseconds = cpuMicroseconds
+        self.processes = processes
+    }
+
+    /// The bytes a statistics proof covers: sorted keys, no whitespace.
+    public var canonical: Data {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)) ?? Data()
+    }
+}
+
+/// W17B: the answer to a `statistics` control request. Its own type, so a
+/// `status` response keeps its exact shape for every manager.
+public struct WorkerStatisticsResponse: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let type: String
+    public let runId: String
+    public let workerInstanceId: String
+    public let nonce: String
+    public let protocolVersion: WorkerProtocolVersion
+    public let guest: GuestStatistics
+    public let proof: String
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, type, runId, workerInstanceId, nonce, guest, proof
+        case protocolVersion = "protocol"
+    }
+
+    public init(runId: String, workerInstanceId: String, nonce: String, guest: GuestStatistics, proof: String) {
+        schemaVersion = 1; type = "statistics-response"; self.runId = runId
+        self.workerInstanceId = workerInstanceId; self.nonce = nonce
+        protocolVersion = WorkerProtocolVersion(major: 1, minor: 2); self.guest = guest; self.proof = proof
+    }
+}
+
+/// W17B: a backend that can ask its guest for the workload's figures.
+public protocol GuestStatisticsReporting: Sendable {
+    func guestStatistics() async -> GuestStatistics
+}

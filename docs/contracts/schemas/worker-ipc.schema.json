@@ -98,11 +98,12 @@
           "type": "string"
         },
         "operation": {
-          "description": "C09F1: network-reattach carries one AF_UNIX SOCK_DGRAM descriptor (SCM_RIGHTS) with the frame header; no other operation may carry a descriptor.",
+          "description": "C09F1: network-reattach carries one AF_UNIX SOCK_DGRAM descriptor (SCM_RIGHTS) with the frame header; no other operation may carry a descriptor. W17B: statistics is answered by a StatisticsResponse, not a ControlResponse.",
           "enum": [
             "status",
             "stop",
-            "network-reattach"
+            "network-reattach",
+            "statistics"
           ]
         },
         "proof": {
@@ -235,6 +236,86 @@
         "kind",
         "hostTimestamp",
         "payload"
+      ],
+      "type": "object"
+    },
+    "StatisticsResponse": {
+      "additionalProperties": false,
+      "description": "W17B: the workload container's cgroup figures as the guest reports them (untrusted). proof is the HMAC over the nonce, the worker instance and the canonical guest object.",
+      "properties": {
+        "guest": {
+          "additionalProperties": false,
+          "properties": {
+            "available": {
+              "type": "boolean"
+            },
+            "cpuMicroseconds": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "memoryBytes": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "memoryLimitBytes": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "processes": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          "required": [
+            "available"
+          ],
+          "type": "object"
+        },
+        "nonce": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "proof": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "https://koala.dev/contracts/v1/common.schema.json#/$defs/ProtocolVersion"
+        },
+        "runId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "statistics-response"
+        },
+        "workerInstanceId": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "runId",
+        "workerInstanceId",
+        "nonce",
+        "protocol",
+        "guest",
+        "proof"
       ],
       "type": "object"
     }

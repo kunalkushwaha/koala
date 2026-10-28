@@ -422,9 +422,14 @@ public final class KoalaClient: Sendable {
                        headers: ["Idempotency-Key": idempotencyKey]).json()
     }
 
-    /// `GET /v1/vms/{id}/stats`: the manager's reservations with provenance.
+    /// `GET /v1/vms/{id}/stats`: reservations, host usage and guest figures.
     public func stats(vmID: String) async throws -> [String: Any] {
         try await call(method: "GET", path: "/v1/vms/\(Self.segment(vmID))/stats").json()
+    }
+
+    /// W17A: `GET /v1/stats`: every VM with a live run.
+    public func allStats() async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/stats").json()
     }
 
     public func logsPage(vmID: String, query: [String: String]) async throws -> [String: Any] {

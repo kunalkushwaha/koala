@@ -40,6 +40,12 @@ public struct ProductionRuntimeInspector: Sendable {
             response: try await control.stop(handle))
     }
 
+    /// W17B: the guest's figures for a live run; unavailable on any failure.
+    public func statistics(runID: String) async -> GuestStatistics {
+        guard let handle = try? handle(runID: runID) else { return .unavailable("the VM's worker is not reachable") }
+        return await control.statistics(handle)
+    }
+
     public func leaseAvailable(runID: String) throws -> Bool {
         let layout = try RuntimeLayout(root: runtimeRoot, runID: runID)
         try RuntimeFiles.ensureExistingRun(layout)

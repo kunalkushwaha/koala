@@ -387,3 +387,26 @@ private func run(
     #endif
 }
 
+
+#if canImport(Darwin)
+// W17A: rusage CPU times are Mach ticks; the sampler reports nanoseconds.
+@Test func processCPUTimeIsInNanoseconds() throws {
+    #expect(DarwinResourceSampler.nanoseconds(
+        machTicks: 3, timebase: mach_timebase_info_data_t(numer: 125, denom: 3)) == 125)
+    #expect(DarwinResourceSampler.nanoseconds(
+        machTicks: 7, timebase: mach_timebase_info_data_t(numer: 1, denom: 1)) == 7)
+    #expect(DarwinResourceSampler.nanoseconds(
+        machTicks: .max, timebase: mach_timebase_info_data_t(numer: 125, denom: 3)) == nil)
+    #expect(DarwinResourceSampler.nanoseconds(
+        machTicks: 1, timebase: mach_timebase_info_data_t(numer: 0, denom: 0)) == nil)
+    // This process's own CPU time agrees with getrusage within 50 ms.
+    let start = Date(); var x = 0.0
+    while Date().timeIntervalSince(start) < 0.3 { x += sin(x) + 1 }
+    let sampler = DarwinResourceSampler()
+    let metrics = sampler.processMetrics(identity: try sampler.processIdentity(pid: getpid()), source: "self")
+    var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
+    let expected = (Int64(usage.ru_utime.tv_sec) * 1_000_000 + Int64(usage.ru_utime.tv_usec)) * 1_000
+    let measured = try #require(metrics.userCPUTime.value)
+    #expect(abs(measured - expected) < 50_000_000, "measured \(measured) ns, getrusage \(expected) ns, \(x)")
+}
+#endif

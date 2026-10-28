@@ -67,6 +67,71 @@ type Session struct {
 	// the connects waiting now.
 	dialWait    time.Duration
 	dialWaiters atomic.Int32
+	// countersEvery is how often changed NIC counters are reported (W17C);
+	// zero means defaultCountersEvery.
+	countersEvery time.Duration
+	countersMu    sync.Mutex
+	lastCounters  nicCounters
+	// readySent is set once ready is emitted: a session that never got
+	// there closes with closed alone, as the event contract has it.
+	readySent atomic.Bool
+}
+
+const defaultCountersEvery = 5 * time.Second
+
+// nicCounters are the guest NIC's totals, from the guest's side: the stack
+// receives what the guest sends (W17C).
+type nicCounters struct {
+	sentBytes, receivedBytes, sentPackets, receivedPackets uint64
+}
+
+func (s *Session) nicCounters() nicCounters {
+	info, ok := s.stack.NICInfo()[1]
+	if !ok {
+		return nicCounters{}
+	}
+	return nicCounters{
+		sentBytes: info.Stats.Rx.Bytes.Value(), receivedBytes: info.Stats.Tx.Bytes.Value(),
+		sentPackets: info.Stats.Rx.Packets.Value(), receivedPackets: info.Stats.Tx.Packets.Value(),
+	}
+}
+
+// reportCounters emits a counters event when the totals changed since the
+// last one, or always when final (just before closed). After the session is
+// cancelled only the final report is made, so none follows closed; and none
+// at all before ready, so a session that fails to start sends closed alone.
+func (s *Session) reportCounters(final bool) {
+	s.countersMu.Lock()
+	defer s.countersMu.Unlock()
+	if !s.readySent.Load() || (!final && s.ctx.Err() != nil) {
+		return
+	}
+	now := s.nicCounters()
+	if !final && now == s.lastCounters {
+		return
+	}
+	s.lastCounters = now
+	s.events.emit("counters", map[string]any{
+		"guestSentBytes": now.sentBytes, "guestReceivedBytes": now.receivedBytes,
+		"guestSentPackets": now.sentPackets, "guestReceivedPackets": now.receivedPackets,
+	})
+}
+
+func (s *Session) reportCountersPeriodically() {
+	every := s.countersEvery
+	if every <= 0 {
+		every = defaultCountersEvery
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.reportCounters(false)
+		}
+	}
 }
 
 type controlMessage struct {
@@ -173,7 +238,13 @@ func (s *Session) Run(control io.Reader) error {
 	}
 	s.events.emit("ready", map[string]any{"vmID": s.policy.VMID, "runID": s.policy.RunID,
 		"policyDigest": s.policy.Digest(), "routeRevision": s.policy.RouteRevision, "published": reports})
+	s.readySent.Store(true)
 	faults.Hit("net.ready")
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.reportCountersPeriodically()
+	}()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -206,6 +277,7 @@ func (s *Session) Close(reason string) {
 			_ = closer.Close()
 		}
 		_ = s.packet.Close()
+		s.reportCounters(true)
 		s.events.emit("closed", map[string]any{"reason": reason, "flowsClosed": closed,
 			"framesDenied": s.guard.dropped.Load()})
 	})

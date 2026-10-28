@@ -218,14 +218,51 @@ struct Runner {
         }
     }
 
-    /// `koala stats [--json] VM`: the manager's reservations with provenance.
+    /// `koala stats [VM] [--follow] [--json]` (W17): every running VM as a
+    /// table, or one VM's details. The text takes two samples a second apart
+    /// so the guest's CPU reads as a percentage; `--json` prints the API's
+    /// samples as they are, one per line with `--follow`.
     func stats() async throws -> Int32 {
-        let id = try await resolve(command.arguments[0])
-        let view = try await client.stats(vmID: id)
-        if command.json { emit(jsonText(view)); return 0 }
-        InspectRenderer.stats(view).forEach(emit)
-        return 0
+        var id: String?
+        if let name = command.arguments.first { id = try await resolve(name) }
+        func sample() async throws -> [String: Any] {
+            if let id { return try await client.stats(vmID: id) }
+            return try await client.allStats()
+        }
+        /// False when Ctrl-C arrived meanwhile.
+        func pause(_ seconds: Double) async -> Bool {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                if interrupt.raised { return false }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return !interrupt.raised
+        }
+        if command.json {
+            while true {
+                emit(jsonText(try await sample()))
+                if !command.follow { return 0 }
+                guard await pause(Self.statsInterval) else { return 130 }
+            }
+        }
+        var previous = try await sample()
+        let live = id == nil ? !(previous["vms"] as? [Any] ?? []).isEmpty : previous["currentRunId"] is String
+        if live { guard await pause(1) else { return 130 } }
+        let terminal = isatty(STDOUT_FILENO) == 1
+        while true {
+            let current = live || command.follow ? try await sample() : previous
+            let lines = id == nil ? StatsRenderer.table(previous: previous, current: current)
+                : InspectRenderer.stats(current, previous: previous)
+            if !command.follow { lines.forEach(emit); return 0 }
+            if terminal { FileHandle.standardOutput.write(Data("\u{1b}[H\u{1b}[2J".utf8)) }
+            lines.forEach(emit)
+            if !terminal { emit("") }
+            previous = current
+            guard await pause(Self.statsInterval) else { return 130 }
+        }
     }
+
+    static let statsInterval = 2.0
 
     // MARK: Executions (W09A1)
 

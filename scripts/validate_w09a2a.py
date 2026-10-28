@@ -84,8 +84,10 @@ def main():
     require(live["host"]["guestMemoryBytes"] == 512 << 20 and live["host"]["mode"] == "environment"
             and live["currentRunId"] and live["sampledAt"], f"stats during the run report the admitted reservations: {live}")
     human = text("stats-human.out")
-    # W12: the readable stats view, as InspectRendererTests pins it.
-    require("512 MiB for the guest" in human and "no figures from inside the guest" in human, f"the human stats view: {human}")
+    # W12: the readable stats view, as InspectRendererTests pins it. Since W17
+    # a running guest's own figures appear, marked as the guest's word.
+    require("512 MiB for the guest" in human and ("reported by the guest, not verified" in human
+            or "no figures from inside the guest" in human), f"the human stats view: {human}")
     require(js("stats-after")["host"] is None, "stats after stop: no host data")
     require(code("httpd") in ("130",), f"the attached httpd exec was cancelled by Ctrl-C: {code('httpd')}")
     require(text("workers-final.txt").split() == [], "no worker remains")

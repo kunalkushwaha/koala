@@ -229,6 +229,19 @@ public actor DiskStorageService {
         try await state.detachDisk(diskID: id, vmID: vmID)
     }
 
+    /// W17A: a ready disk's logical size and the blocks allocated to its
+    /// file, for `koala stats`. Only reads metadata (`lstat`): never opens the
+    /// file a running VM writes. Nil for a disk that isn't a regular file of
+    /// this user under the storage root.
+    public nonisolated func usage(of disk: DiskSnapshot) -> (logicalBytes: Int64, allocatedBytes: Int64)? {
+        guard disk.state == .ready, !disk.relativePath.hasPrefix("/"),
+              !disk.relativePath.split(separator: "/").contains("..") else { return nil }
+        var info = stat()
+        guard lstat(root.appendingPathComponent(disk.relativePath).path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == geteuid() else { return nil }
+        return (Int64(info.st_size), Int64(info.st_blocks) * 512)
+    }
+
     public func volumesView() async throws -> VolumeList {
         var values: [VolumeView] = []
         for disk in try await state.disks() where disk.kind == .volume {

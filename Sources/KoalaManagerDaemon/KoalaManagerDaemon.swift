@@ -258,6 +258,10 @@ struct Manager {
             + RuntimeUpdateRoutes.make(service: runtimeUpdates)
             + LogRoutes.make(service: LogsService(store: state, spool: spool))
             + EventRoutes.make(service: EventsService(store: state))
+        // W08D4: every audit row is copied to the unified log (journal on Linux).
+        let mirror = AuditMirror(store: state)
+        // W18: the release this manager runs, from where the installer put it.
+        let version = ManagerVersion.of(executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
         let connections = c.maximumActiveConnections ?? 32
         let api = ControlAPI(
             operations: operations,
@@ -265,8 +269,10 @@ struct Manager {
                 serverBuild: "koala-manager", maximumActiveConnections: connections,
                 retention: SystemRetention(
                     auditHours: Int(spool.policy.auditRetention / 3_600),
-                    completedLogHours: Int(spool.policy.completedRetention / 3_600))),
-            additionalRoutes: routes)
+                    completedLogHours: Int(spool.policy.completedRetention / 3_600)),
+                version: version),
+            additionalRoutes: routes + [SystemStatusRoute.make(
+                version: version, admission: admission, device: UInt64(status.st_dev), mirror: mirror)])
         let socket = c.socket.map { URL(fileURLWithPath: $0) } ?? KoalaPaths.defaultSocket
         let server = LocalAPIServer(
             socketURL: socket, maximumActiveConnections: connections, router: api.router,
@@ -301,8 +307,6 @@ struct Manager {
         // never reached Running still has its serial log.
         await lifecycle.installRunFinalizer { runID in _ = try? await serialLogs.drain(runID: runID) }
         let projector = AuditProjector(store: state, retention: spool.policy.auditRetention)
-        // W08D4: every audit row is copied to the unified log (journal on Linux).
-        let mirror = AuditMirror(store: state)
         Task.detached { await mirror.run() }
         Task.detached {
             var ticks = 0

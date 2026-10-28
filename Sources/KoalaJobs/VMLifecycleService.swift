@@ -113,8 +113,31 @@ public actor VMLifecycleService {
             diagnostics?("vm.start \(operationID) failed: \(error)")
             try? await operations.complete(
                 id: operationID, state: .failed, checkpoint: "vm-start-failed",
+                resultJSON: Self.admissionReason(error).flatMap { try? Self.result(["reason": $0]) },
                 errorCode: Self.code(error))
         }
+    }
+
+    /// W18: why admission refused a start, in figures the user can compare
+    /// with `koala system info`; nil for any other failure.
+    static func admissionReason(_ error: Error) -> String? {
+        switch error {
+        case StateStoreError.insufficientMemory(let requested, let available):
+            return "not enough memory for new VMs: this VM needs \(size(requested)) (its memory plus host "
+                + "overhead) and \(size(available)) is free for new VMs; see koala system info"
+        case StateStoreError.insufficientDisk(let requested, let available):
+            return "not enough disk space for new VMs: this VM needs \(size(requested)) to grow into and "
+                + "\(size(available)) is free for new VMs; see koala system info"
+        case ResourceAdmissionError.pressure(_, let cause):
+            return "\(cause); see koala system info"
+        default:
+            return nil
+        }
+    }
+
+    /// MiB below 1 GiB, else GiB with one decimal.
+    static func size(_ bytes: Int64) -> String {
+        bytes < 1 << 30 ? "\(bytes >> 20) MiB" : String(format: "%.1f GiB", Double(bytes) / Double(1 << 30))
     }
 
     // MARK: Stop
@@ -262,6 +285,8 @@ public actor VMLifecycleService {
         case ManagerError.grantRequired: return "GRANT_REQUIRED"
         case ManagerError.operationInProgress: return "CONFLICT"
         case is ResourceAdmissionError: return "RESOURCE_ADMISSION_FAILED"
+        // W18: the store's own capacity check is an admission refusal too.
+        case StateStoreError.insufficientMemory, StateStoreError.insufficientDisk: return "RESOURCE_ADMISSION_FAILED"
         default: return VMDefinitionService.code(error)
         }
     }

@@ -292,3 +292,34 @@ public enum ResourceAdmissionError: Error, Equatable, Sendable, CustomStringConv
         }
     }
 }
+
+/// W18: what admission would decide now, in the store's own terms, for
+/// `koala system info`. Read-only: computing it stops nothing.
+public struct AdmissionCapacityReport: Codable, Equatable, Sendable {
+    public struct Memory: Codable, Equatable, Sendable {
+        public let physicalBytes: Int64
+        public let hostReserveBytes: Int64
+        /// Guest memory and host overhead reserved by live runs.
+        public let reservedBytes: Int64
+        /// physical − host reserve − reserved, at least 0.
+        public let availableBytes: Int64
+        public let pressure: String
+        public let pressureSource: String
+        public let leanOverheadBytes: Int64
+        public let fullOverheadBytes: Int64
+    }
+    public struct Disk: Codable, Equatable, Sendable {
+        public let capacityBytes: Int64
+        public let freeBytes: Int64
+        public let hostReserveBytes: Int64
+        /// Preparations and disk growth promised to live runs.
+        public let promisedBytes: Int64
+        /// free − host reserve − promised, at least 0.
+        public let availableBytes: Int64
+    }
+    public let acceptingNewVMs: Bool
+    public let reason: String?
+    public let runningVMs: Int
+    public let memory: Memory
+    public let disk: Disk
+}

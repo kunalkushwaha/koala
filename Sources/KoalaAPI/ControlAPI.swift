@@ -39,6 +39,8 @@ public struct SystemInformation: Encodable, Equatable, Sendable {
     public let capabilities: SystemCapabilities
     public let budgets: SystemBudgets
     public let retention: SystemRetention?
+    /// W18: the manager's release (`ManagerVersion`), `dev` outside an install.
+    public let version: String
 
     public init(
         serverBuild: String, architecture: String = HostPlatform.hostArchitecture, minimumMacOS: String = "26.0",
@@ -46,9 +48,11 @@ public struct SystemInformation: Encodable, Equatable, Sendable {
         runtimeBundleVersions: [String: String] = [:],
         admission: SystemAdmissionSummary = SystemAdmissionSummary(
             acceptingNewVMs: false, pressure: "unavailable"),
-        retention: SystemRetention? = nil
+        retention: SystemRetention? = nil,
+        version: String = "dev"
     ) {
         self.apiVersion = "v1"
+        self.version = version
         self.serverBuild = serverBuild
         self.architecture = architecture
         self.minimumMacOS = minimumMacOS
@@ -60,6 +64,31 @@ public struct SystemInformation: Encodable, Equatable, Sendable {
             maximumControlBodyBytes: LocalAPIServer.maximumControlBodyBytes,
             maximumHeaderBytes: LocalAPIServer.maximumHeaderBytes,
             maximumActiveConnections: maximumActiveConnections)
+    }
+}
+
+/// W18: the release a manager runs, from where the installer put it:
+/// `<root>/versions/<version>/koala-manager` on both platforms (R02A, L03).
+/// Anything else (a development build) is `dev`.
+public enum ManagerVersion {
+    public static func of(executable path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return "dev" }
+        defer { free(resolved) }
+        let parts = String(cString: resolved).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 3, parts[parts.count - 1] == "koala-manager", parts[parts.count - 3] == "versions",
+              valid(String(parts[parts.count - 2])) else { return "dev" }
+        return String(parts[parts.count - 2])
+    }
+
+    /// The installer's rule (`InstallManifest.validVersion`).
+    static func valid(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        func alphanumeric(_ byte: UInt8) -> Bool {
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+        }
+        guard (1...64).contains(bytes.count), let first = bytes.first, alphanumeric(first) else { return false }
+        return bytes.allSatisfy { alphanumeric($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_")
+            || $0 == UInt8(ascii: "-") }
     }
 }
 

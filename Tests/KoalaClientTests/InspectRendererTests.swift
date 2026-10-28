@@ -210,3 +210,81 @@ private func failedHermes() -> [String: Any] { [
     #expect(lines[1] == "  template   github v1")
     #expect(lines[2] == "  repositories app")
 }
+
+// W18: versions, the audit copy and what a new VM would get, exactly.
+private func systemReport(
+    cli: String = "0.1.0-preview.16", manager: String = "0.1.0-preview.16", accepting: Bool = true,
+    reason: String? = nil, dropped: Any = NSNull(), pressure: String = "normal"
+) -> [String: Any] {
+    let gib: Int64 = 1 << 30, mib: Int64 = 1 << 20
+    return [
+        "cli": ["version": cli],
+        "installation": ["verified": true, "executable": "/x/versions/\(manager)/koala-manager"],
+        "manager": ["serverBuild": "koala-manager", "version": manager,
+                    "retention": ["auditHours": 720, "completedLogHours": 24]],
+        "status": [
+            "version": manager, "sampledAt": "2026-10-28T06:00:00Z",
+            "auditCopy": ["destination": "the unified log (dev.koala, audit)", "behind": 0, "droppedLines": dropped],
+            "admission": [
+                "available": true, "acceptingNewVMs": accepting, "reason": reason ?? NSNull(), "runningVMs": 2,
+                "memory": ["physicalBytes": 32 * gib, "hostReserveBytes": 6_871_947_673,
+                           "reservedBytes": 1408 * mib, "availableBytes": 32 * gib - 6_871_947_673 - 1408 * mib,
+                           "pressure": pressure, "pressureSource": "macOS memory pressure",
+                           "leanOverheadBytes": 192 * mib, "fullOverheadBytes": 256 * mib],
+                "disk": ["capacityBytes": 926 * gib, "freeBytes": 33 * gib, "hostReserveBytes": 18_966_000_000,
+                         "promisedBytes": 2 * gib, "availableBytes": 33 * gib - 18_966_000_000 - 2 * gib],
+            ] as [String: Any],
+        ] as [String: Any],
+    ]
+}
+
+@Test func systemInfoExplainsWhatANewVMWouldGet() {
+    let lines = InspectRenderer.systemInfo(systemReport())
+    #expect(lines == [
+        "koala",
+        "  version    0.1.0-preview.16",
+        "  install    verified, /x/versions/0.1.0-preview.16/koala-manager",
+        "  manager    running, build koala-manager",
+        "  events     kept 30 days",
+        "  audit copy the unified log (dev.koala, audit), up to date; drops aren't reported by macOS",
+        "  new VMs    accepted (2 running)",
+        "  memory     24.2 GiB free for new VMs: 32 GiB, less 6.4 GiB kept for the system",
+        "             and 1.4 GiB reserved by running VMs",
+        "             a new VM needs its memory plus 192 MiB (lean) or 256 MiB (full)",
+        "  disk       13.3 GiB free for new VMs: 33 GiB free, less 17.7 GiB kept free",
+        "             and 2 GiB promised to running VMs",
+    ])
+    #expect(lines.allSatisfy { $0.count <= 100 })
+}
+
+@Test func systemInfoSaysWhyNewVMsAreRefusedAndWhatFixesIt() {
+    let disk = InspectRenderer.systemInfo(systemReport(
+        accepting: false, reason: "free disk space is at or below Koala's reserve"))
+    #expect(disk.contains("  new VMs    refused: free disk space is at or below Koala's reserve"))
+    #expect(disk.contains(
+        "             to fix: free disk space, or remove images (koala image prune) or VMs (koala rm VM)"))
+    let low = InspectRenderer.systemInfo(systemReport(accepting: false, reason:
+        "free disk space is too low for the space already promised to running VMs and preparations"))
+    #expect(low.contains("  new VMs    refused: free disk space is too low for the space already promised to running VMs and"))
+    #expect(low.contains("             preparations"))
+    let memory = InspectRenderer.systemInfo(systemReport(
+        accepting: false, reason: "macOS memory pressure is warning", pressure: "warning"))
+    #expect(memory.contains("             to fix: close other apps, or stop a VM you don't need (koala stop VM)"))
+    #expect(memory.contains("             macOS memory pressure is warning"))
+    #expect((disk + memory + low).allSatisfy { $0.count <= 100 })
+}
+
+@Test func systemInfoNamesVersionsDropsAndOlderManagers() {
+    let older = InspectRenderer.systemInfo(systemReport(manager: "0.1.0-preview.15"))
+    #expect(older[1] == "  version    0.1.0-preview.16 (manager 0.1.0-preview.15: restart it to use the new version)")
+    #expect(InspectRenderer.systemInfo(systemReport(cli: "dev", manager: "0.0.0-test"))[1]
+            == "  version    dev (manager 0.0.0-test)")
+    let linux = InspectRenderer.systemInfo(systemReport(dropped: 2))
+    #expect(linux.contains { $0.hasSuffix("up to date; 2 lines dropped") })
+    #expect(InspectRenderer.systemInfo(systemReport(dropped: 0)).contains { $0.hasSuffix("; none dropped") })
+    var noStatus = systemReport(); noStatus["status"] = NSNull()
+    #expect(InspectRenderer.systemInfo(noStatus).last == "  capacity   not available from this manager")
+    var unmeasured = systemReport()
+    unmeasured["status"] = ["admission": ["available": false, "reason": "the host could not be measured (stale)"]]
+    #expect(InspectRenderer.systemInfo(unmeasured).last == "  new VMs    unknown: the host could not be measured (stale)")
+}

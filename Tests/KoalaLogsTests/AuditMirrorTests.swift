@@ -164,3 +164,38 @@ func syslogProbe() {
     #expect(UnifiedLogSink.socket.dropped == 0)
 }
 #endif
+
+// W18: how far behind the copy is, and the sink's drops for `system info`.
+private final class DroppingLines: AuditLogSink, @unchecked Sendable {
+    func write(_ line: String) {}
+    var droppedLines: Int? { 3 }
+    var destination: String { "syslog (koala-audit)" }
+}
+
+@Test func theMirrorReportsWhatIsWaitingAndWhatWasDropped() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kam-\(UUID().uuidString.prefix(8).lowercased())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root.appendingPathComponent("state"))
+    func add(_ count: Int) async throws {
+        for _ in 0..<count {
+            _ = try await store.recordAudit(try AuditEventInput(kind: .vmStopped, vmID: "vm-a"),
+                                            id: UUID().uuidString.lowercased(),
+                                            at: "2027-01-01T00:00:00.000Z", retainUntil: "2099-01-01T00:00:00.000Z")
+        }
+    }
+    let mirror = AuditMirror(store: store, sink: DroppingLines(), batch: 2)
+    // Before the first pass nothing is behind: the copy starts at the high water.
+    try await add(2)
+    #expect(try await mirror.status() == AuditCopyStatus(destination: "syslog (koala-audit)", behind: 0, droppedLines: 3))
+    _ = try await mirror.pass()
+    try await add(3)
+    #expect(try await mirror.status().behind == 3)
+    _ = try await mirror.pass(); _ = try await mirror.pass()
+    #expect(try await mirror.status().behind == 0)
+    // A sink with no failure signal reports null, not zero.
+    let quiet = AuditMirror(store: store, sink: Lines())
+    let status = try await quiet.status()
+    #expect(status.droppedLines == nil)
+    let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any]
+    #expect(json?["droppedLines"] is NSNull, "null is written, not left out")
+}

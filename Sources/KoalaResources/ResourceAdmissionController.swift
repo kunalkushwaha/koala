@@ -191,6 +191,37 @@ public actor ResourceAdmissionController {
             overall: levels.overall, actions: actions)
     }
 
+    /// W18: the figures admission decides by, as they are now. Read-only,
+    /// unlike `inspectPressure`: no permit is taken or cancelled and no VM is
+    /// asked to stop. The limits are the store's (`beginAdmittedRun`), and the
+    /// refusal reason is `cause`, the same words as a refused start.
+    public func capacity(expectedFilesystemDevice: UInt64) async throws -> AdmissionCapacityReport {
+        let sample = try freshSample(expectedFilesystemDevice: expectedFilesystemDevice)
+        let reservations = try await store.resourceReservations()
+        let levels = try pressureLevels(sample: sample, reservations: reservations)
+        let limits = try admissionCapacity(sample)
+        let (reserved, memoryOverflow) = reservations.guestMemoryBytes.addingReportingOverflow(
+            reservations.hostOverheadBytes)
+        let (promised, diskOverflow) = reservations.preparationBytes.addingReportingOverflow(
+            reservations.diskGrowthBytes)
+        guard !memoryOverflow, !diskOverflow else { throw ResourceAdmissionError.arithmeticOverflow }
+        let accepting = levels.overall == .normal
+        return AdmissionCapacityReport(
+            acceptingNewVMs: accepting,
+            reason: accepting ? nil : Self.cause(sample: sample, levels: levels),
+            runningVMs: reservations.runs.count,
+            memory: .init(
+                physicalBytes: sample.physicalMemoryBytes, hostReserveBytes: limits.memoryReserveBytes,
+                reservedBytes: reserved,
+                availableBytes: max(0, sample.physicalMemoryBytes - limits.memoryReserveBytes - reserved),
+                pressure: sample.memoryPressure.rawValue, pressureSource: Self.memoryPressureName,
+                leanOverheadBytes: budget.leanOverheadBytes, fullOverheadBytes: budget.fullOverheadBytes),
+            disk: .init(
+                capacityBytes: sample.filesystemCapacityBytes, freeBytes: sample.filesystemAvailableBytes,
+                hostReserveBytes: limits.diskReserveBytes, promisedBytes: promised,
+                availableBytes: max(0, sample.filesystemAvailableBytes - limits.diskReserveBytes - promised)))
+    }
+
     private func freshSample(expectedFilesystemDevice: UInt64) throws -> HostResourceSample {
         let sample = try sampler.sample(root: root, pressure: memorySignal)
         guard sample.physicalMemoryBytes > 0, sample.availableMemoryBytes >= 0,

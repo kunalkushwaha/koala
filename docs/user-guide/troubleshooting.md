@@ -104,7 +104,7 @@ failed OPERATION_ID RESOURCE_ADMISSION_FAILED
 
 | Code | Meaning and what to do |
 | --- | --- |
-| `RESOURCE_ADMISSION_FAILED` | Not enough unreserved memory or disk to start the VM, or macOS reports memory pressure. Stop other VMs, or lower `memoryMiB`. See [limits](limits.md#memory-cpu-and-disk). Koala starts nothing while macOS memory pressure is above normal: check Activity Monitor's Memory Pressure graph, or `sysctl kern.memorystatus_vm_pressure_level` (1 is normal). Quit memory-hungry apps and start again; each start checks the pressure afresh. The manager log names the cause (memory pressure or disk space). |
+| `RESOURCE_ADMISSION_FAILED` | Not enough unreserved memory or disk to start the VM, or macOS reports memory pressure. The message says which, with the figures, for example `not enough memory for new VMs: this VM needs 37.7 GiB … and 37.0 GiB is free for new VMs`. **Run `koala system info`:** its `new VMs`, `memory` and `disk` rows show what is free for new VMs, what Koala keeps for the system (memory) or keeps free (disk: 2% of the volume, at least 2 GiB), and what running VMs hold, and they name the fix. Stop other VMs, lower `memoryMiB`, free disk space or run `koala image prune`. See [limits](limits.md#memory-cpu-and-disk). Koala starts nothing while macOS memory pressure is above normal: check Activity Monitor's Memory Pressure graph, or `sysctl kern.memorystatus_vm_pressure_level` (1 is normal). Quit memory-hungry apps and start again; each start checks the pressure afresh. |
 | `STORAGE_SPACE_EXHAUSTED` | Your Mac's disk is too full. Free space and retry. |
 | `RESOURCE_EXHAUSTED` | A manager limit was reached, such as too many open log or event streams, or a busy state store. Retry shortly. |
 

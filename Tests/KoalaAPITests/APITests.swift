@@ -225,3 +225,31 @@ private func errorCode(_ response: APIResponse) throws -> String? {
     let plain = try #require(try JSONSerialization.jsonObject(with: encoder.encode(without)) as? [String: Any])
     #expect(plain["retention"] == nil)
 }
+
+// W18: the manager's release comes from the installer's layout.
+@Test func managerVersionComesFromTheInstallLayout() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("w18-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let directory = root.appendingPathComponent("versions/0.1.0-preview.16")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let manager = directory.appendingPathComponent("koala-manager")
+    try Data("x".utf8).write(to: manager)
+    #expect(ManagerVersion.of(executable: manager.path) == "0.1.0-preview.16")
+    // A link (e.g. a launcher's) resolves to the real path first.
+    let link = root.appendingPathComponent("koala-manager")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: manager)
+    #expect(ManagerVersion.of(executable: link.path) == "0.1.0-preview.16")
+    // Anything else is a development build.
+    #expect(ManagerVersion.of(executable: link.path + "-missing") == "dev")
+    let bad = root.appendingPathComponent("versions/.hidden")
+    try FileManager.default.createDirectory(at: bad, withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: bad.appendingPathComponent("koala-manager"))
+    #expect(ManagerVersion.of(executable: bad.appendingPathComponent("koala-manager").path) == "dev")
+    let other = root.appendingPathComponent("bin")
+    try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: other.appendingPathComponent("koala-manager"))
+    #expect(ManagerVersion.of(executable: other.appendingPathComponent("koala-manager").path) == "dev")
+    let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+        SystemInformation(serverBuild: "t", maximumActiveConnections: 1, version: "0.1.0-preview.16"))) as? [String: Any]
+    #expect(encoded?["version"] as? String == "0.1.0-preview.16" && encoded?["serverBuild"] as? String == "t")
+}

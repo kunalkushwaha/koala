@@ -410,3 +410,53 @@ private func run(
     #expect(abs(measured - expected) < 50_000_000, "measured \(measured) ns, getrusage \(expected) ns, \(x)")
 }
 #endif
+
+// W18: the capacity report uses the store's formulas, says why admission
+// would refuse, and never acts (no VM stopped, no start cancelled).
+@Test func capacityReportFollowsTheAdmissionRules() async throws {
+    let directory = try root("capacity")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StateStore(root: directory)
+    try await createVM(store, id: "01")
+    let fixed = MutableSampler(sample())
+    let responder = RecordingResponder()
+    let controller = try ResourceAdmissionController(
+        store: store, root: directory, sampler: fixed, responder: responder, budget: budget())
+
+    let empty = try await controller.capacity(expectedFilesystemDevice: 7)
+    #expect(empty.acceptingNewVMs && empty.reason == nil && empty.runningVMs == 0)
+    #expect(empty.memory.physicalBytes == 1000 && empty.memory.hostReserveBytes == 200)
+    #expect(empty.memory.reservedBytes == 0 && empty.memory.availableBytes == 800)
+    #expect(empty.memory.leanOverheadBytes == 100 && empty.memory.fullOverheadBytes == 200)
+    #expect(empty.disk.freeBytes == 1000 && empty.disk.hostReserveBytes == 200 && empty.disk.availableBytes == 800)
+
+    // One job run: 200 guest + 100 overhead, 100 disk growth.
+    _ = try await controller.admitRun(run("01"), expectedFilesystemDevice: 7)
+    let one = try await controller.capacity(expectedFilesystemDevice: 7)
+    #expect(one.runningVMs == 1 && one.memory.reservedBytes == 300 && one.memory.availableBytes == 500)
+    #expect(one.disk.promisedBytes == 100 && one.disk.availableBytes == 700)
+
+    // Free disk above the reserve but below reserve + promises: low.
+    fixed.set(sample(diskAvailable: 250))
+    let low = try await controller.capacity(expectedFilesystemDevice: 7)
+    #expect(!low.acceptingNewVMs && low.disk.availableBytes == 0)
+    #expect(low.reason == "free disk space is too low for the space already promised to running VMs and preparations")
+    // At or below the reserve: critical. Still read-only.
+    fixed.set(sample(diskAvailable: 150))
+    let critical = try await controller.capacity(expectedFilesystemDevice: 7)
+    #expect(!critical.acceptingNewVMs && critical.reason == "free disk space is at or below Koala's reserve")
+    fixed.set(sample(pressure: .warning))
+    let pressured = try await controller.capacity(expectedFilesystemDevice: 7)
+    #expect(!pressured.acceptingNewVMs && pressured.memory.pressure == "warning")
+    #expect(pressured.reason == "\(ResourceAdmissionController.memoryPressureName) is warning")
+    #expect(await responder.calls.isEmpty, "reading capacity must not stop VMs")
+    #expect(try await store.resourceReservations().runs.count == 1)
+
+    // Reservations above what's left floor at zero.
+    fixed.set(sample(physical: 300))  // 300 − 60 reserve − 300 reserved < 0
+    #expect(try await controller.capacity(expectedFilesystemDevice: 7).memory.availableBytes == 0)
+    // A sample from another filesystem is refused, not reported.
+    await #expect(throws: ResourceAdmissionError.self) {
+        _ = try await controller.capacity(expectedFilesystemDevice: 8)
+    }
+}

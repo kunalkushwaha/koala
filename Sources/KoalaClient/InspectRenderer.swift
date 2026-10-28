@@ -222,7 +222,20 @@ public enum InspectRenderer {
     public static func systemInfo(_ report: [String: Any]) -> [String] {
         let installation = report["installation"] as? [String: Any] ?? [:]
         let manager = report["manager"] as? [String: Any]
-        var rows: [Entry] = [
+        let status = report["status"] as? [String: Any]
+        var rows: [Entry] = []
+        // W18: the CLI's release, and the manager's when it differs.
+        if let cli = text((report["cli"] as? [String: Any])?["version"]) {
+            let running = text(status?["version"]) ?? text(manager?["version"])
+            var line = cli
+            if let running, running != cli {
+                // A restart helps only between releases, not with a development build.
+                line += cli == "dev" || running == "dev" ? " (manager \(running))"
+                    : " (manager \(running): restart it to use the new version)"
+            }
+            rows.append(("version", [line]))
+        }
+        rows += [
             ("install", [installation["verified"] as? Bool == true
                 ? "verified, \(text(installation["executable"]) ?? "-")"
                 : "unverified (\(text(installation["reason"]) ?? "-"))"]),
@@ -232,7 +245,65 @@ public enum InspectRenderer {
         if let hours = int((manager?["retention"] as? [String: Any])?["auditHours"]), hours > 0 {
             rows.append(("events", ["kept \(duration(hours: hours))"]))
         }
+        // A null status (not an absent one) is an older manager's 404.
+        if manager != nil, let value = report["status"] {
+            if let status = value as? [String: Any] { rows += systemStatus(status) }
+            else { rows.append(("capacity", ["not available from this manager"])) }
+        }
         return labeled(title: "koala", rows)
+    }
+
+    /// W18: the audit copy, then what a new VM would get, in the terms
+    /// admission decides by, so a refusal can be understood and fixed.
+    static func systemStatus(_ status: [String: Any]) -> [Entry] {
+        var rows: [Entry] = []
+        if let copy = status["auditCopy"] as? [String: Any] {
+            let behind = int64(copy["behind"])
+            var line = (text(copy["destination"]) ?? "-")
+                + (behind == 0 ? ", up to date" : ", \(behind) \(behind == 1 ? "event" : "events") waiting")
+            if let dropped = int(copy["droppedLines"]) {
+                line += dropped == 0 ? "; none dropped" : "; \(dropped) \(dropped == 1 ? "line" : "lines") dropped"
+            } else {
+                line += "; drops aren't reported by macOS"
+            }
+            rows.append(("audit copy", [line]))
+        }
+        guard let admission = status["admission"] as? [String: Any] else { return rows }
+        guard admission["available"] as? Bool == true else {
+            rows.append(("new VMs", ["unknown: \(text(admission["reason"]) ?? "-")"]))
+            return rows
+        }
+        let running = int(admission["runningVMs"]) ?? 0
+        let reason = text(admission["reason"]) ?? "-"
+        if admission["acceptingNewVMs"] as? Bool == true {
+            rows.append(("new VMs", ["accepted (\(running) running)"]))
+        } else {
+            let fix = reason.contains("disk")
+                ? "free disk space, or remove images (koala image prune) or VMs (koala rm VM)"
+                : "close other apps, or stop a VM you don't need (koala stop VM)"
+            // Under the 13-column label, within 100 columns.
+            rows.append(("new VMs", TemplateListing.wrap("refused: \(reason)", 87)
+                                    + TemplateListing.wrap("to fix: \(fix)", 87)))
+        }
+        let memory = admission["memory"] as? [String: Any] ?? [:]
+        var memoryLines = [
+            "\(bytes(int64(memory["availableBytes"]))) free for new VMs: \(bytes(int64(memory["physicalBytes"]))), "
+                + "less \(bytes(int64(memory["hostReserveBytes"]))) kept for the system",
+            "and \(bytes(int64(memory["reservedBytes"]))) reserved by running VMs",
+            "a new VM needs its memory plus \(bytes(int64(memory["leanOverheadBytes"]))) (lean) "
+                + "or \(bytes(int64(memory["fullOverheadBytes"]))) (full)",
+        ]
+        if let pressure = text(memory["pressure"]), pressure != "normal" {
+            memoryLines.append("\(text(memory["pressureSource"]) ?? "memory pressure") is \(pressure)")
+        }
+        rows.append(("memory", memoryLines))
+        let disk = admission["disk"] as? [String: Any] ?? [:]
+        rows.append(("disk", [
+            "\(bytes(int64(disk["availableBytes"]))) free for new VMs: \(bytes(int64(disk["freeBytes"]))) free, "
+                + "less \(bytes(int64(disk["hostReserveBytes"]))) kept free",
+            "and \(bytes(int64(disk["promisedBytes"]))) promised to running VMs",
+        ]))
+        return rows
     }
 
     /// Whole days when the hours divide evenly, else hours.

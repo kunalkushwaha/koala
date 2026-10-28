@@ -318,6 +318,50 @@ private actor AbsentBackend: VirtualMachineBackend {
     #expect(await worker.observation().helperStatus == .stopped)
 }
 
+/// L12B (#226): a backend whose network rebuild fails with any error.
+private actor ReattachFailingBackend: VirtualMachineBackend, NetworkReattaching {
+    struct Unexpected: Error {}
+    let failure: any Error
+    var state = "absent"
+    init(_ failure: any Error) { self.failure = failure }
+    func boot(plan: WorkerLaunchPlan, serialOutput: FileHandle, network: WorkerNetworkAttachment?) async throws {
+        state = "running"
+    }
+    func verifyReadiness(profile: WorkerProfile, timeoutSeconds: Int) async throws {}
+    func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws { state = "stopped" }
+    func forceStop() async throws { state = "stopped" }
+    func observedState() async throws -> String { state }
+    func reattachNetwork(fileHandle: FileHandle) async throws { throw failure }
+}
+
+// L12B (#226): the worker's control loop ends the worker (and the VM) on an
+// error that isn't a WorkerError. A failed network rebuild after a manager
+// restart reaches it as a WorkerError, whatever the backend threw, and leaves
+// the VM running on its old attachment.
+@Test func aFailedNetworkRebuildIsAWorkerErrorAndTheVMKeepsRunning() async throws {
+    for failure in [ReattachFailingBackend.Unexpected() as any Error,
+                    WorkerError.backend("network reattach: the device refused the new socket")] {
+        let flag = RevocationFlag()
+        let worker = try ProductionVZWorker(
+            bootstrap: bootstrap(), plan: plan(), journalURL: try temporary("reattach.jsonl"),
+            backend: ReattachFailingBackend(failure))
+        let attachment = WorkerNetworkAttachment(
+            fileHandle: FileHandle(fileDescriptor: dup(STDIN_FILENO), closeOnDealloc: true),
+            activated: true, revoke: { await flag.mark() })
+        _ = try await worker.start(network: attachment)
+        var caught: (any Error)?
+        do { try await worker.reattachNetwork(descriptor: dup(STDIN_FILENO)) } catch { caught = error }
+        if let expected = failure as? WorkerError {
+            #expect(caught as? WorkerError == expected, "a WorkerError passes unchanged")
+        } else {
+            #expect(caught as? WorkerError == .backend("network reattach: Unexpected"), "\(String(describing: caught))")
+        }
+        #expect(await worker.observation().phase == .ready)
+        #expect(await flag.revoked == false, "the old attachment is kept")
+        #expect(await worker.stop(force: true).confirmed)
+    }
+}
+
 // L01C1: tests the VZ backend (macOS-only; the Cloud Hypervisor backend is L07).
 #if canImport(Virtualization)
 @Test func backendRejectsDuplicateDiskRolesBeforeVZConstruction() async throws {

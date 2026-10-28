@@ -49,6 +49,10 @@ def readable(name):
                                               if not line.startswith("  install "))
 
 
+# L13: a Linux run (platform.txt, test-w18-linux.sh): the installed manager
+# runs from versions/<payload version>/, and the audit copy goes to syslog,
+# which reports drops.
+LINUX = text("platform.txt").strip() == "linux"
 idle, one, two = admission("info-idle"), admission("info-one"), admission("info-two")
 memory = lambda a: a.get("memory") or {}
 disk = lambda a: a.get("disk") or {}
@@ -98,19 +102,67 @@ check("AC2 the memory and disk lines say what is free for new VMs and why",
 
 # --- AC3: versions ---------------------------------------------------------------
 raw_status, raw_system = doc("api/status-raw.json"), doc("api/system-raw.json")
-check("AC3 a manager run from versions/0.0.0-test/ reports that version",
-      raw_status.get("version") == "0.0.0-test" and raw_system.get("version") == "0.0.0-test",
-      f"{raw_status.get('version')} {raw_system.get('version')}")
-check("AC3 the development CLI says whose version is whose, without a restart hint",
-      "  version    dev (manager 0.0.0-test)\n" in info_text, info_text.splitlines()[:3])
+if LINUX:
+    installed = text("installed-versions.txt").split()
+    version = installed[0] if len(installed) == 1 else None
+    check("L13 AC3 the installed manager reports its versions/<v>/ version",
+          version is not None and raw_status.get("version") == version and raw_system.get("version") == version,
+          f"{installed} {raw_status.get('version')} {raw_system.get('version')}")
+    check("L13 AC3 the installed CLI and manager agree: one version",
+          version is not None and f"  version    {version}\n" in info_text, info_text.splitlines()[:3])
+else:
+    check("AC3 a manager run from versions/0.0.0-test/ reports that version",
+          raw_status.get("version") == "0.0.0-test" and raw_system.get("version") == "0.0.0-test",
+          f"{raw_status.get('version')} {raw_system.get('version')}")
+    check("AC3 the development CLI says whose version is whose, without a restart hint",
+          "  version    dev (manager 0.0.0-test)\n" in info_text, info_text.splitlines()[:3])
 
 # --- AC4: the audit copy ------------------------------------------------------------
-copy = (doc("cli/info-copied-json.out").get("status") or {}).get("auditCopy") or {}
-check("AC4 the audit copy is up to date and names its destination",
-      copy.get("behind") == 0 and copy.get("destination") == "the unified log (dev.koala, audit)", json.dumps(copy))
-check("AC4 macOS reports no drop count (null), and says so",
-      "droppedLines" in copy and copy["droppedLines"] is None
-      and "drops aren't reported by macOS" in text("cli/info-copied.out"), json.dumps(copy))
+def audit_copy(name):
+    return (doc(f"cli/{name}-json.out").get("status") or {}).get("auditCopy") or {}
+
+
+copy = audit_copy("info-copied")
+if LINUX:
+    check("L13 AC4 the audit copy is up to date, goes to syslog, and has dropped nothing",
+          copy.get("behind") == 0 and copy.get("destination") == "syslog (koala-audit)"
+          and copy.get("droppedLines") == 0
+          and "  audit copy syslog (koala-audit), up to date; none dropped\n" in text("cli/info-copied.out"),
+          json.dumps(copy))
+    # #221: the log daemon gone, then back.
+    check("L13 with journald stopped, nothing listens on /dev/log (a connect is refused)",
+          "inactive" in text("journald-stopped.txt").split()
+          and "ConnectionRefusedError" in text("journald-stopped.txt"), text("journald-stopped.txt"))
+    dropped = audit_copy("info-dropped")
+    count = dropped.get("droppedLines")
+    check("L13 the outage's audit lines are dropped and counted; the copy is not held back",
+          code("outage-start") == "0" and code("outage-stop") == "0" and isinstance(count, int) and count > 0
+          and dropped.get("behind") == 0, json.dumps(dropped))
+    check("L13 system info says how many lines were dropped",
+          isinstance(count, int) and f"; {count} line{'s' if count != 1 else ''} dropped\n" in text("cli/info-dropped.out"),
+          text("cli/info-dropped.out"))
+    recovered = audit_copy("info-recovered")
+    check("L13 once journald is back, nothing more is dropped",
+          "active" in text("journald-started.txt").split() and code("recovered-start") == "0"
+          and recovered.get("droppedLines") == count and recovered.get("behind") == 0, json.dumps(recovered))
+    lines = []
+    for line in text("journal.ndjson").splitlines():
+        try:
+            entry = json.loads(line)
+            lines.append(json.loads(entry.get("MESSAGE", "")))
+        except (ValueError, TypeError):
+            continue
+    since = text("recovered-start.txt").strip().replace(" ", "T")
+    kinds = [m.get("kind") for m in lines]
+    check("L13 after journald is back, the next VM's events reach the journal, and none from the outage",
+          {"vm.started", "vm.stopped"} <= set(kinds) and all(m.get("recordedAt", "") >= since for m in lines),
+          f"since {since}: {[(m.get('kind'), m.get('recordedAt')) for m in lines]}")
+else:
+    check("AC4 the audit copy is up to date and names its destination",
+          copy.get("behind") == 0 and copy.get("destination") == "the unified log (dev.koala, audit)", json.dumps(copy))
+    check("AC4 macOS reports no drop count (null), and says so",
+          "droppedLines" in copy and copy["droppedLines"] is None
+          and "drops aren't reported by macOS" in text("cli/info-copied.out"), json.dumps(copy))
 
 # --- AC7: compatibility and reading -----------------------------------------------
 check("AC7 /v1/system keeps its keys (retention among them)",
@@ -124,7 +176,8 @@ check("after both stops, the reservations are released",
       stopped.get("runningVMs") == 0 and memory(stopped).get("reservedBytes") == memory(idle).get("reservedBytes"),
       json.dumps(memory(stopped)))
 
-strays = [line for line in text("strays-after.txt").splitlines() if "koala-w18-" in line]
+# A Linux run's container holds only this run's processes.
+strays = [line for line in text("strays-after.txt").splitlines() if LINUX or "koala-w18-" in line]
 check("no worker or network helper of this run left running", not strays, str(strays))
 
 passed = sum(RESULTS)

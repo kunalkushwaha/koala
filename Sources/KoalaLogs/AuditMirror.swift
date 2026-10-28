@@ -24,10 +24,17 @@ public struct UnifiedLogSink: AuditLogSink {
     public func write(_ line: String) {
         // syslog(3) is variadic; vsyslog takes the list. The line is an
         // argument, never the format.
-        withVaList([line]) { vsyslog(LOG_NOTICE, "%s", $0) }
+        Self.withMessage(line) { vsyslog(LOG_NOTICE, "%s", $0) }
+    }
+
+    /// L11: the line as a C string for `%s`. A Swift String in the va_list
+    /// is not one, and gave every journal line an empty message.
+    static func withMessage<R>(_ line: String, _ body: (CVaListPointer) -> R) -> R {
+        line.withCString { message in withVaList([message]) { body($0) } }
     }
     public init() { Self.open }
-    private static let open: Void = openlog("koala-audit", LOG_PID, LOG_USER)
+    /// openlog(3) keeps the identifier's pointer: a copy that is never freed.
+    private static let open: Void = openlog(strdup("koala-audit"), LOG_PID, LOG_USER)
     #endif
 }
 

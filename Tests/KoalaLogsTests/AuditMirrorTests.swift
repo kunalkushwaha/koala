@@ -65,3 +65,17 @@ private final class Lines: AuditLogSink, @unchecked Sendable {
     #expect(try await store.auditCursor(AuditMirror.cursorName) == 10)
     await #expect(throws: StateStoreError.self) { try await store.setAuditCursor("x", to: -1) }
 }
+
+#if os(Linux)
+// L11 (#221): on Linux the line reaches syslog's %s as a C string. A Swift
+// String in the va_list is not one: every journal line was empty.
+@Test func theJournalLineCarriesTheEvent() {
+    let line = #"{"id":"0f2c","kind":"vm.created","sequence":7}"#
+    let rendered = UnifiedLogSink.withMessage(line) { arguments -> String in
+        var buffer = [CChar](repeating: 0, count: 512)
+        _ = vsnprintf(&buffer, buffer.count, "%s", arguments)
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+    #expect(rendered == line)
+}
+#endif

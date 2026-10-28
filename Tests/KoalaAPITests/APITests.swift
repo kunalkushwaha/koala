@@ -212,3 +212,16 @@ private func errorCode(_ response: APIResponse) throws -> String? {
     }
     #expect(throws: CursorError.invalid) { try codec.decode(String(repeating: "A", count: 2_048)) }
 }
+
+// W08D1: `/v1/system` reports audit and log retention; without it, no key.
+@Test func systemInformationReportsRetention() throws {
+    let encoder = JSONEncoder()
+    let with = SystemInformation(serverBuild: "t", maximumActiveConnections: 1,
+                                 retention: SystemRetention(auditHours: 2_160, completedLogHours: 24))
+    let object = try #require(try JSONSerialization.jsonObject(with: encoder.encode(with)) as? [String: Any])
+    let retention = try #require(object["retention"] as? [String: Int])
+    #expect(retention == ["auditHours": 2_160, "completedLogHours": 24])
+    let without = SystemInformation(serverBuild: "t", maximumActiveConnections: 1)
+    let plain = try #require(try JSONSerialization.jsonObject(with: encoder.encode(without)) as? [String: Any])
+    #expect(plain["retention"] == nil)
+}

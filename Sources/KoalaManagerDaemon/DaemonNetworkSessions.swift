@@ -14,10 +14,15 @@ actor DaemonNetworkSessions: RunNetworkSessions {
     private var audit: (@Sendable (AuditEventInput) async -> Void)?
     /// B01A2b: koala-broker, when configured; started on first use.
     let broker: BrokerSupervisor?
+    /// W08D3: the helper's denials, counted per run, reason and minute.
+    private let denials: FlowDenialLedger
+    private var denialWriter: Task<Void, Never>?
 
     init(helper: URL?, diagnosticsRoot: URL, routes: NetworkRouteSnapshot,
          broker: BrokerHostConfiguration? = nil, helperIdentifier: String? = nil) throws {
         self.broker = broker.map { BrokerSupervisor(configuration: $0) }
+        let ledger = FlowDenialLedger()
+        denials = ledger
         table = try helper.map {
             NetworkSessionTable(
                 provider: try DedicatedNetworkSessionProvider(
@@ -25,13 +30,34 @@ actor DaemonNetworkSessions: RunNetworkSessions {
                     limits: NetworkProviderLimits(
                         maxSessions: 64, maxAggregateFlows: 64 * 256, maxAggregatePendingDials: 64 * 32,
                         maxAggregateSocketBytes: 64 * 2 * (5 << 20), maxAggregateDescriptors: 64 * 5),
-                    helperIdentifier: helperIdentifier),
+                    helperIdentifier: helperIdentifier, denials: ledger),
                 routes: routes)
         }
     }
 
-    /// Installed once the log spool is open, before the API serves.
-    func setAudit(_ sink: @escaping @Sendable (AuditEventInput) async -> Void) { audit = sink }
+    /// Installed once the log spool is open, before the API serves. Also
+    /// starts writing `flow.denied` rows (W08D3), once a second.
+    func setAudit(_ sink: @escaping @Sendable (AuditEventInput) async -> Void) {
+        audit = sink
+        guard denialWriter == nil else { return }
+        denialWriter = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                await self?.writeDenials()
+            }
+        }
+    }
+
+    /// W08D3: one `flow.denied` row per ledger record.
+    private func writeDenials() async {
+        guard let audit else { return }
+        for record in denials.take() {
+            guard let event = try? AuditEventInput(
+                kind: .flowDenied, vmID: record.vmID, runID: record.runID,
+                transition: record.transition, count: record.count) else { continue }
+            await audit(event)
+        }
+    }
 
     func routeEvent(_ event: HostRouteEvent) async { await table?.routeEvent(event) }
 
@@ -131,6 +157,9 @@ actor DaemonNetworkSessions: RunNetworkSessions {
     func close(runID: String) async {
         await table?.close(runID: runID)
         await broker?.detach(runID: runID)
+        // W08D3: the closed session's last denials, read during its close.
+        denials.close(runID: runID)
+        await writeDenials()
     }
 
     /// Also supervises koala-broker: a dead broker is restarted (with

@@ -321,7 +321,7 @@ private func gaps(_ result: LogReadResult) -> [(Int64, Int64, LogGapReason, Int6
         { try AuditEventInput(kind: .operationFailed, vmID: String(repeating: "a", count: 65)) },
         { try AuditEventInput(kind: .operationFailed, runID: "") },
         { try AuditEventInput(kind: .operationFailed, transition: "a\u{1b}[31m") },
-        { try AuditEventInput(kind: .grantChanged, grantDigest: "sha256:\(canary)") },
+        { try AuditEventInput(kind: .specUpdated, grantDigest: "sha256:\(canary)") },
         { try AuditEventInput(kind: .flowDenied, count: -1) },
     ]
     for refusal in refusals { #expect(throws: StateStoreError.self) { _ = try refusal() } }

@@ -94,6 +94,22 @@ disk accounting, snapshots and cleanup, and `inspect` reports them as
 there that host editors, build tools or backups may later follow with your
 authority. Prefer read-only shares for source code.
 
+## Manager settings in `manager.json`
+
+`koala system install` writes `manager.json` in the install root
+(`~/Library/Application Support/Koala`, or `$XDG_DATA_HOME/koala` on
+Linux) and keeps these user keys across upgrades. The manager reads them at
+start and refuses to start on an unknown key or an out-of-range value.
+
+| Key | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `logs` | `perRunMiB` 2–4096, `totalMiB` 2–65536, `completedRetentionHours` 1–8760; all three when present | 16, 256, 24 | Log spool bounds, and how long a completed run's log segments are kept |
+| `audit` | `retentionDays` 1–365 | 30, or `logs.completedRetentionHours` if longer | How long audit events (`koala events`) are kept ([W08D1](tasks/W08D1.md)). Applies to rows written after the manager restarts with it |
+| `maximumActiveConnections` | > 0 | 32 | Concurrent API connections |
+
+`GET /v1/system` reports the effective values as
+`retention.auditHours` and `retention.completedLogHours`.
+
 ## Daemon settings
 
 **Not loaded yet:** `koala-manager` does not read this file; it reads only the installation JSON passed with `--config` (`Sources/KoalaManagerDaemon`). Loading these settings is task [C12](tasks/C12.md).

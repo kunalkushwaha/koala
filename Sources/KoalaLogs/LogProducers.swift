@@ -162,20 +162,46 @@ public actor AuditProjector {
     }
 
     private func event(_ kind: AuditKind, _ operation: OperationSnapshot,
-                       transition: String? = nil, errorCode: String? = nil) -> AuditEventInput? {
+                       transition: String? = nil, errorCode: String? = nil,
+                       grantDigest: String? = nil, count: Int64? = nil) -> AuditEventInput? {
         do {
             return try AuditEventInput(
                 kind: kind, operationID: operation.id, vmID: vmID(operation), runID: operation.runID,
-                transition: transition, errorCode: errorCode)
+                transition: transition, errorCode: errorCode, grantDigest: grantDigest, count: count)
         } catch {
             // An ID outside the audit grammar is never stored; a bad error
-            // code is dropped rather than the whole fact.
-            if errorCode != nil, let retry = event(kind, operation, transition: transition) {
+            // code or result value is dropped rather than the whole fact.
+            if errorCode != nil || grantDigest != nil || count != nil,
+               let retry = event(kind, operation, transition: transition) {
                 return retry
             }
             skipped += 1
             return nil
         }
+    }
+
+    /// W08D2: the result object of a succeeded operation.
+    private func result(_ operation: OperationSnapshot) -> [String: Any] {
+        guard let json = operation.resultJSON,
+              let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+            return [:]
+        }
+        return object
+    }
+
+    /// W08D2: `vm.created` carries the first authority digest; `spec.updated`
+    /// the new one, the new generation, and whether the grants changed.
+    private func definitionEvent(_ operation: OperationSnapshot) -> AuditEventInput? {
+        let object = result(operation)
+        let digest = object["authorityDigest"] as? String
+        guard operation.kind == "vm.spec" else {
+            return event(.vmCreated, operation, grantDigest: digest)
+        }
+        let previous = object["previousAuthorityDigest"] as? String
+        let transition = digest == nil || previous == nil ? nil
+            : (digest == previous ? "grants-unchanged" : "grants-changed")
+        let generation = (object["specGeneration"] as? NSNumber).map { $0.int64Value }
+        return event(.specUpdated, operation, transition: transition, grantDigest: digest, count: generation)
     }
 
     func map(_ operation: OperationSnapshot) -> [AuditEventInput] {
@@ -188,7 +214,7 @@ public actor AuditProjector {
         case ("start", false): kind = unknown ? .vmTerminationUnknown : .vmFailed
         case ("stop", true), ("pressure-stop", true), ("cancel-start", true): kind = .vmStopped
         case ("reconcile", false) where !unknown: kind = .vmFailed
-        case ("vm.create", true): kind = .vmCreated
+        case ("vm.create", true), ("vm.spec", true): return definitionEvent(operation).map { [$0] } ?? []
         case ("vm.remove", true): kind = .vmDeleted
         case ("job.run", _) where operation.checkpoint == "cleanup-complete": kind = .cleanupCompleted
         case (_, false) where unknown: kind = .vmTerminationUnknown

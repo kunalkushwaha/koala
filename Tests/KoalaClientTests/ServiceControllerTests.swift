@@ -169,6 +169,16 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     let (out, err) = EventRenderer.render(name: name, data: data)
     #expect(err.isEmpty && out.hasPrefix("7 t operation.failed vm=vm-1") && !out.contains("\u{1b}"))
     #expect(EventRenderer.parse(Data(": heartbeat".utf8)) == nil)
+    // W08D2 and W08D3: the grants' digest, shortened; a denial's label.
+    let digest = "sha256:" + String(repeating: "ab", count: 32)
+    #expect(EventRenderer.render(name: "spec.updated", data: [
+        "sequence": 9, "recordedAt": "t", "vmId": "vm-1", "operationId": "op-1", "transition": "grants-changed",
+        "grantDigest": digest, "count": 2,
+    ]).stdout == "9 t spec.updated vm=vm-1 op=op-1 transition=grants-changed count=2 grants=sha256:abababababab…\n")
+    #expect(EventRenderer.render(name: "flow.denied", data: [
+        "sequence": 10, "recordedAt": "t", "vmId": "vm-1", "runId": "run-1",
+        "transition": "tcp.22.prohibited-prefix", "count": 3,
+    ]).stdout == "10 t flow.denied vm=vm-1 run=run-1 denied=tcp.22.prohibited-prefix count=3\n")
     let gap = try #require(EventRenderer.parse(Data("event: event-gap\ndata: {\"from\":2,\"firstAvailable\":9}".utf8)))
     #expect(EventRenderer.render(name: gap.name, data: gap.data).stderr == "[event gap: from 2, first available 9]\n")
     #expect(try CLIArguments.parse(["events", "--vm", "box", "--follow"]).vm == "box")

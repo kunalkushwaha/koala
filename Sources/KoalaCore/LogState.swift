@@ -119,7 +119,11 @@ public enum AuditKind: String, Codable, CaseIterable, Sendable {
     case vmDeleted = "vm.deleted"
     case operationFailed = "operation.failed"
     case executionTerminal = "execution.terminal"
-    case grantChanged = "grant.changed"
+    /// W08D2: a stopped VM's spec was replaced (grant digest: the new
+    /// authority digest; count: the new generation; transition:
+    /// grants-changed or grants-unchanged). Replaces the never-emitted
+    /// `grant.changed`.
+    case specUpdated = "spec.updated"
     case flowDenied = "flow.denied"
     case cleanupCompleted = "cleanup.completed"
     case logDropped = "log.dropped"
@@ -547,6 +551,22 @@ extension StateStore {
             return AuditEventRecord(sequence: sequence, id: id, recordedAt: recordedAt, event: event)
         }
         return (events, first)
+    }
+
+    /// W08D4: a named reader's audit position (`audit_cursors`, unused
+    /// before W08D4): the last sequence it has handled, or nil if none.
+    public func auditCursor(_ name: String) throws -> Int64? {
+        try database.rows("SELECT position FROM audit_cursors WHERE name=?;", [.text(name)])
+            .first?.text("position").flatMap { Int64($0) }
+    }
+
+    public func setAuditCursor(_ name: String, to sequence: Int64) throws {
+        guard sequence >= 0 else { throw StateStoreError.invalidInput("audit cursor") }
+        _ = try database.execute(
+            """
+            INSERT INTO audit_cursors (name,position) VALUES (?,?)
+            ON CONFLICT(name) DO UPDATE SET position=excluded.position;
+            """, [.text(name), .text(String(sequence))])
     }
 
     /// The highest audit sequence ever assigned (AUTOINCREMENT never

@@ -258,7 +258,11 @@ struct Manager {
         let connections = c.maximumActiveConnections ?? 32
         let api = ControlAPI(
             operations: operations,
-            system: SystemInformation(serverBuild: "koala-manager", maximumActiveConnections: connections),
+            system: SystemInformation(
+                serverBuild: "koala-manager", maximumActiveConnections: connections,
+                retention: SystemRetention(
+                    auditHours: Int(spool.policy.auditRetention / 3_600),
+                    completedLogHours: Int(spool.policy.completedRetention / 3_600))),
             additionalRoutes: routes)
         let socket = c.socket.map { URL(fileURLWithPath: $0) } ?? KoalaPaths.defaultSocket
         let server = LocalAPIServer(
@@ -294,6 +298,9 @@ struct Manager {
         // never reached Running still has its serial log.
         await lifecycle.installRunFinalizer { runID in _ = try? await serialLogs.drain(runID: runID) }
         let projector = AuditProjector(store: state, retention: spool.policy.auditRetention)
+        // W08D4: every audit row is copied to the unified log (journal on Linux).
+        let mirror = AuditMirror(store: state)
+        Task.detached { await mirror.run() }
         Task.detached {
             var ticks = 0
             while true {

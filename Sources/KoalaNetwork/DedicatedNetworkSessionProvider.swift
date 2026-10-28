@@ -63,14 +63,17 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     /// L08F3: koala-net's `sha256:` identity; when set, the file is checked
     /// against it before each start (ExecutableIdentity).
     private let helperIdentifier: String?
+    /// W08D3: receives every denial the helper reports, synchronously.
+    private let denials: FlowDenialLedger?
 
     /// C06A: every helper must be App Sandboxed (`NetworkHelperConfinement`).
     public init(
         helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
-        helperIdentifier: String? = nil
+        helperIdentifier: String? = nil, denials: FlowDenialLedger? = nil
     ) throws {
         try self.init(helper: helper, diagnosticsRoot: diagnosticsRoot, limits: limits,
-                      confinement: NetworkHelperConfinement.verify, helperIdentifier: helperIdentifier)
+                      confinement: NetworkHelperConfinement.verify, helperIdentifier: helperIdentifier,
+                      denials: denials)
     }
 
     /// Tests only: another confinement check, so protocol tests can use
@@ -78,9 +81,11 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     @_spi(Testing) public init(
         helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
         confinement: @escaping @Sendable (pid_t) throws -> Void,
-        confineSpawn: Bool = true, spawnSyscalls: [String]? = nil, helperIdentifier: String? = nil
+        confineSpawn: Bool = true, spawnSyscalls: [String]? = nil, helperIdentifier: String? = nil,
+        denials: FlowDenialLedger? = nil
     ) throws {
         self.helperIdentifier = helperIdentifier
+        self.denials = denials
         self.confineSpawn = confineSpawn
         self.spawnSyscalls = spawnSyscalls
         self.helper = helper.standardizedFileURL
@@ -269,6 +274,9 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 
     public func closeSession(_ handle: NetworkSessionHandle) async throws {
         let record = try live(handle)
+        // W08D3: events written since the last observation (denials among
+        // them) are read before the channel closes.
+        await drainPending(record)
         if record.lifecycleFD >= 0 {
             try? send(LifecycleControl(
                 type: "close", routeRevision: nil, policyDigest: nil,
@@ -286,6 +294,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             _ = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
         }
         record.reaped = true
+        await drainPending(record)
         try? record.packetEndpoint.fileHandle.close()
         if record.lifecycleFD >= 0 { close(record.lifecycleFD); record.lifecycleFD = -1 }
         release(record)
@@ -359,7 +368,22 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         record.activeFlows = state.activeFlows; record.openedFlows = state.openedFlows
         record.closedFlows = state.closedFlows; record.denialEvents = state.denialEvents
         record.published = state.published; record.closeReason = state.closeReason
+        if let denial = state.denial {
+            denials?.record(vmID: record.activation.vmId, runID: record.activation.runId, denial)
+        }
         return kind
+    }
+
+    /// W08D3: ingests every line already waiting, best effort: a closing
+    /// session's last events still count, and nothing here can fail it.
+    private func drainPending(_ record: LiveNetworkSession) async {
+        guard record.lifecycleFD >= 0 else { return }
+        for _ in 0..<4_096 {
+            let result = await Task.detached {
+                Self.readLine(record.lifecycleFD, timeoutMilliseconds: 0)
+            }.value
+            guard case .line(let data) = result, (try? ingest(data, record: record)) != nil else { return }
+        }
     }
 
     /// S01B1: the ready report must name exactly the requested listeners,
@@ -773,6 +797,9 @@ struct NetworkEventState: Equatable, Sendable {
     var denialEvents: UInt64
     var published: [NetworkPublishedPort]
     var closeReason: String?
+    /// W08D3: the denial an accepted `frame-denied` event reports; nil for
+    /// any other event.
+    var denial: NetworkDenial? = nil
 
     /// Applies one event line and returns its kind; on any error the state
     /// is unchanged.
@@ -800,6 +827,7 @@ struct NetworkEventState: Equatable, Sendable {
             throw NetworkProviderError.protocolViolation("invalid event transition")
         }
         var next = self
+        next.denial = kind == "frame-denied" ? NetworkDenial(detail: object["detail"]) : nil
         if kind == "ready" {
             next.published = try DedicatedNetworkSessionProvider.boundListeners(
                 (object["detail"] as? [String: Any])?["published"], requested: requested)

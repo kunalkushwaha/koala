@@ -129,6 +129,15 @@ enum FuzzTargets {
             precondition(state.lastSequence == before.lastSequence + 1, "sequence did not advance by one")
             precondition(state.routeRevision >= before.routeRevision, "route revision went back")
             precondition((state.closeReason?.count ?? 0) <= 600, "close reason unbounded")
+            // W08D3: a denial is reported exactly for frame-denied, within the
+            // audit transition grammar and length, whatever its detail held.
+            precondition((kind == "frame-denied") == (state.denial != nil), "denial without frame-denied")
+            if let denial = state.denial {
+                let transition = Array(denial.transition.utf8)
+                precondition((1...64).contains(transition.count), "denial transition length")
+                precondition(transition.allSatisfy { (0x61...0x7a).contains($0) || (0x30...0x39).contains($0)
+                    || $0 == 0x2d || $0 == 0x2e }, "denial transition grammar")
+            }
         }
         return kinds
     }

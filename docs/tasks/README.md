@@ -188,6 +188,11 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W08B1](W08B1.md) | Streaming transport and the resumable logs API | [W08A](W08A.md), [W02B](W02B.md), [C02](C02.md) |
 | [W08B2](W08B2.md) | Server-sent audit events | [W08B1](W08B1.md) |
 | [W08C](W08C.md) | Real noisy-workload retention and recovery proof | [W08B](W08B.md), [W01C](W01C.md), [W03C](W03C.md), [C09C](C09C.md) |
+| [W08D](W08D.md) | An audit trail that can answer a security review (the user, 2026-10-27; proposal 2a, `execution.started`, left out by the user) | [W08](W08.md), [S01B2A](S01B2A.md), [W09B2](W09B2.md) |
+| [W08D1](W08D1.md) | Audit events kept 30 days by default (`audit.retentionDays`, 1–365), apart from log retention, shown by `koala system info` | [W08A3](W08A3.md) |
+| [W08D2](W08D2.md) | `spec.updated` events with the grants' digest; `vm.created` carries the first | [W08A3](W08A3.md), [W09B2](W09B2.md) |
+| [W08D3](W08D3.md) | `flow.denied` events from the network helper's denials, counted per run, reason and minute | [S01B2A](S01B2A.md), [W08A3](W08A3.md) |
+| [W08D4](W08D4.md) | Every audit event copied to the unified log (`dev.koala`), and to syslog (the journal) on Linux | [W08B2](W08B2.md) |
 | [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A](W09A.md) | Complete developer CLI command composition | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A1](W09A1.md) | run, exec and attach | [W02B](W02B.md), [W07C](W07C.md), [W08B1](W08B1.md) |

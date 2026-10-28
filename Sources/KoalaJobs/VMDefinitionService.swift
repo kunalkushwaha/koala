@@ -190,9 +190,16 @@ public actor VMDefinitionService {
             try await components.admitPreparation(intent, artifacts: artifacts)
             let vm = try await components.ensureVM(intent, artifacts: artifacts)
             _ = try await components.ensureStorage(intent, artifacts: artifacts, vm: vm)
+            // W08D2: the audit row for vm.created carries the stored spec's
+            // grants. The VM exists by now: a digest that can't be computed
+            // is left out, never a failed create.
+            var created: [String: Any] = ["vmId": vmID]
+            if let stored = try? await state.currentSpec(vmID: vmID) {
+                created["authorityDigest"] = try? SpecAuthority.digest(canonicalSpec: Data(stored.normalizedJSON.utf8))
+            }
             try await operations.complete(
                 id: operationID, state: .succeeded, checkpoint: "vm-created",
-                resultJSON: try Self.result(["vmId": vmID]))
+                resultJSON: try Self.result(created))
         } catch {
             diagnostics?("vm.create \(operationID) failed: \(error)")
             await failCreate(operationID: operationID, vmID: vmID,
@@ -368,9 +375,16 @@ public actor VMDefinitionService {
                 imageDigest: current.imageDigest, runtimeDigest: current.runtimeDigest,
                 profileID: current.profileID, createdAt: Self.timestamp(Date()),
                 shareGrants: grants))
+            // W08D2: the audit row for spec.updated compares the grants. The
+            // spec is replaced by now: a digest that can't be computed is left
+            // out, never a failed replacement.
+            var replaced: [String: Any] = ["vmId": id, "specGeneration": generation]
+            replaced["authorityDigest"] = try? SpecAuthority.digest(canonicalSpec: canonical)
+            replaced["previousAuthorityDigest"] = try? SpecAuthority.digest(
+                canonicalSpec: Data(current.normalizedJSON.utf8))
             try await operations.complete(
                 id: receipt.operationId, state: .succeeded, checkpoint: "spec-replaced",
-                resultJSON: try Self.result(["vmId": id, "specGeneration": generation]))
+                resultJSON: try Self.result(replaced))
             let done = OperationReceipt(
                 operationId: receipt.operationId, state: OperationState.succeeded.rawValue,
                 kind: receipt.kind, resourceId: id, replayed: false)

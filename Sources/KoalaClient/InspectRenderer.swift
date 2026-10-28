@@ -222,12 +222,23 @@ public enum InspectRenderer {
     public static func systemInfo(_ report: [String: Any]) -> [String] {
         let installation = report["installation"] as? [String: Any] ?? [:]
         let manager = report["manager"] as? [String: Any]
-        return labeled(title: "koala", [
+        var rows: [Entry] = [
             ("install", [installation["verified"] as? Bool == true
                 ? "verified, \(text(installation["executable"]) ?? "-")"
                 : "unverified (\(text(installation["reason"]) ?? "-"))"]),
             ("manager", [manager.map { "running, build \(text($0["serverBuild"]) ?? "-")" } ?? "not reachable"]),
-        ])
+        ]
+        // W08D1: how long `koala events` keeps audit events.
+        if let hours = int((manager?["retention"] as? [String: Any])?["auditHours"]), hours > 0 {
+            rows.append(("events", ["kept \(duration(hours: hours))"]))
+        }
+        return labeled(title: "koala", rows)
+    }
+
+    /// Whole days when the hours divide evenly, else hours.
+    static func duration(hours: Int) -> String {
+        if hours % 24 == 0 { return hours == 24 ? "1 day" : "\(hours / 24) days" }
+        return hours == 1 ? "1 hour" : "\(hours) hours"
     }
 
     // MARK: Formatting

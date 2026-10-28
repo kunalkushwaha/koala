@@ -81,9 +81,15 @@ public enum EventRenderer {
             return ("", "[event gap: from \(data["from"] ?? "?"), first available \(data["firstAvailable"] ?? "?")]\n")
         }
         var fields = ["\(data["sequence"] ?? "?")", "\(data["recordedAt"] ?? "-")", name]
+        // W08D3: a flow.denied transition is what was refused.
+        let transitionLabel = name == "flow.denied" ? "denied" : "transition"
         for (key, label) in [("vmId", "vm"), ("runId", "run"), ("operationId", "op"), ("executionId", "exec"),
-                             ("transition", "transition"), ("errorCode", "error"), ("count", "count")] {
+                             ("transition", transitionLabel), ("errorCode", "error"), ("count", "count")] {
             if let value = data[key] { fields.append("\(label)=\(value)") }
+        }
+        // W08D2: the grants' digest, shortened as inspect shortens digests.
+        if let digest = data["grantDigest"] as? String {
+            fields.append("grants=\(digest.hasPrefix("sha256:") && digest.count > 19 ? String(digest.prefix(19)) + "…" : digest)")
         }
         return (TerminalText.escape(fields.joined(separator: " ")) + "\n", "")
     }

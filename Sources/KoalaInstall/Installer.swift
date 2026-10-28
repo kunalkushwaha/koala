@@ -511,7 +511,7 @@ public struct Installer {
         // B01A2b: only when this version installed the broker.
         let broker = binaries.appendingPathComponent("KoalaBroker.app/Contents/MacOS/koala-broker")
         if FileManager.default.isExecutableFile(atPath: broker.path) { object["brokerHelper"] = broker.path }
-        for key in ["logs", "maximumActiveConnections", "registryLeafSHA256"] {
+        for key in ["logs", "audit", "maximumActiveConnections", "registryLeafSHA256"] {
             if let value = previous?[key] { object[key] = value }
         }
         if let registryLeafSHA256 { object["registryLeafSHA256"] = registryLeafSHA256 }

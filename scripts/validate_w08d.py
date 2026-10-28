@@ -171,16 +171,35 @@ check("W08D3 AC6 koala events labels the refusal denied=",
       str(denied_lines[:2]))
 
 # --- W08D4 -----------------------------------------------------------------
+# L11: a Linux run (platform.txt) reads the journal, as its user, with the
+# guide's command (journalctl -t koala-audit); a Mac run, the unified log.
+LINUX = text("platform.txt").strip() == "linux"
 messages = []
-for line in text("unified-log.ndjson").splitlines():
+journal = []
+for line in text("journal.ndjson" if LINUX else "unified-log.ndjson").splitlines():
     try:
         entry = json.loads(line)
     except ValueError:
         continue
-    if entry.get("subsystem") == "dev.koala" and entry.get("category") == "audit":
+    if LINUX and entry.get("SYSLOG_IDENTIFIER") == "koala-audit":
+        journal.append(entry)
+        message = entry.get("MESSAGE", "")
+        messages.append(message if isinstance(message, str) else bytes(message).decode(errors="replace"))
+    elif not LINUX and entry.get("subsystem") == "dev.koala" and entry.get("category") == "audit":
         messages.append(entry.get("eventMessage", ""))
-check("W08D4 AC1 the unified log has this run's audit lines, readable (no <private>)",
-      bool(messages) and not any("<private>" in m for m in messages), f"{len(messages)} lines")
+if LINUX:
+    check("L11 the user reads the journal without root (journalctl -t koala-audit)",
+          text("journal.exit").strip() == "0" and text("journal-guide.exit").strip() == "0" and bool(messages),
+          f"exit {text('journal.exit').strip()}, {len(messages)} lines: {text('journal.err').strip()[:200]}")
+    uid = text("uid.txt").strip()
+    check("L11 each line is the user's manager's (its uid, koala-manager.service)",
+          bool(journal) and all(e.get("_UID") == uid and e.get("_SYSTEMD_USER_UNIT") == "koala-manager.service"
+                                for e in journal),
+          str({(e.get("_UID"), e.get("_SYSTEMD_USER_UNIT")) for e in journal}))
+    check("W08D4 AC1 the journal has this run's audit lines", bool(messages), f"{len(messages)} lines")
+else:
+    check("W08D4 AC1 the unified log has this run's audit lines, readable (no <private>)",
+          bool(messages) and not any("<private>" in m for m in messages), f"{len(messages)} lines")
 mirrored = []
 for message in messages:
     try:
@@ -201,8 +220,25 @@ check("W08D4 AC1 lines match their rows (kind, sequence)",
       all(by_id[m["id"]]["kind"] == m.get("kind") and by_id[m["id"]]["sequence"] == m.get("sequence")
           for m in mirrored if m.get("id") in by_id))
 
+# --- L11: W08D1 through the Linux installer ---------------------------------
+if LINUX:
+    after = json_file("config/after-upgrade.json") or {}
+    before = json_file("config/before-upgrade.json") or {}
+    check("L11 W08D1 the upgrade install succeeded", text("install-upgrade.exit").strip() == "0",
+          text("install-upgrade.log").strip()[-300:])
+    check("L11 W08D1 the upgrade kept audit.retentionDays 90 in manager.json",
+          before.get("audit") == {"retentionDays": 90} and after.get("audit") == {"retentionDays": 90},
+          f"before {before.get('audit')}, after {after.get('audit')}")
+    upgraded = text("cli/info-after-upgrade.out").splitlines()
+    check("L11 W08D1 after the upgrade, system info reads 'events     kept 90 days'",
+          "  events     kept 90 days" in upgraded, str(upgraded))
+    check("L11 W08D1 after the upgrade, --json reports 2160 audit hours",
+          retention("info-after-upgrade-json") == {"auditHours": 2160, "completedLogHours": 24},
+          str(retention("info-after-upgrade-json")))
+
 # --- general ---------------------------------------------------------------
-strays = [line for line in text("strays-after.txt").splitlines() if "koala-w08d-" in line]
+# A Linux run's container holds only this run's processes.
+strays = [line for line in text("strays-after.txt").splitlines() if LINUX or "koala-w08d-" in line]
 check("no worker or network helper of this run left running", not strays, str(strays))
 
 passed = sum(RESULTS)

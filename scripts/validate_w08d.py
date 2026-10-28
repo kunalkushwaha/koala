@@ -216,6 +216,11 @@ check("W08D4 AC1 every row from the first mirrored one is in the unified log",
       first is not None and set(expected) <= set(ours), f"missing {len(set(expected) - set(ours))} of {len(expected)}")
 check("W08D4 AC2 across manager restarts, no row is written twice", len(ours) == len(set(ours)),
       f"{len(ours) - len(set(ours))} repeated")
+# L11A: only audit lines carry the tag (no libdispatch or other line in it).
+check("L11A every audit line is one JSON event (an id, or an event-gap)",
+      bool(messages) and len(mirrored) == len(messages)
+      and all(isinstance(m, dict) and ("id" in m or m.get("event") == "event-gap") for m in mirrored),
+      str([m for m in messages if not m.startswith("{")][:3]))
 check("W08D4 AC1 lines match their rows (kind, sequence)",
       all(by_id[m["id"]]["kind"] == m.get("kind") and by_id[m["id"]]["sequence"] == m.get("sequence")
           for m in mirrored if m.get("id") in by_id))
@@ -235,6 +240,26 @@ if LINUX:
     check("L11 W08D1 after the upgrade, --json reports 2160 audit hours",
           retention("info-after-upgrade-json") == {"auditHours": 2160, "completedLogHours": 24},
           str(retention("info-after-upgrade-json")))
+
+# --- L11A: the tag is the audit sink's, not the process's ------------------
+# syslogProbe wrote {"probe":NONCE} through the sink and "plain NONCE" with
+# syslog(3), as libdispatch does; probe.ndjson is the journal's entries for it.
+if LINUX:
+    nonce = text("probe-nonce.txt").strip()
+    probe = {}
+    for line in text("probe.ndjson").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        message = entry.get("MESSAGE", "")
+        message = message if isinstance(message, str) else bytes(message).decode(errors="replace")
+        if nonce and nonce in message:
+            probe["sink" if message.startswith("{") else "plain"] = entry.get("SYSLOG_IDENTIFIER")
+    check("L11A the probe ran (exit 0)", text("probe.exit").strip() == "0", text("probe.log").strip()[-300:])
+    check("L11A the sink's line has the identifier koala-audit", probe.get("sink") == "koala-audit", str(probe))
+    check("L11A the same process's syslog(3) line keeps its own identifier",
+          "plain" in probe and probe["plain"] not in (None, "koala-audit"), str(probe))
 
 # --- general ---------------------------------------------------------------
 # A Linux run's container holds only this run's processes.

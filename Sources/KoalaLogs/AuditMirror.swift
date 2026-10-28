@@ -2,6 +2,8 @@ import Foundation
 import KoalaCore
 #if canImport(os)
 import os
+#else
+import Glibc
 #endif
 
 /// W08D4: where mirrored audit lines go.
@@ -12,31 +14,88 @@ public protocol AuditLogSink: Sendable {
 /// macOS: the unified log, subsystem `dev.koala`, category `audit`, at the
 /// default level (kept on disk; info and debug aren't). The line is public:
 /// every audit field has a closed grammar (`AuditEventInput`), so it holds no
-/// free text, guest bytes or credential values. Linux: syslog(3) with the
-/// identifier `koala-audit`, which journald collects (the manager's own
-/// stderr goes to its log file, not the journal).
+/// free text, guest bytes or credential values. Linux: a syslog datagram to
+/// `/dev/log` tagged `koala-audit`, which journald or rsyslog collects (the
+/// manager's own stderr goes to its log file, not the journal).
 public struct UnifiedLogSink: AuditLogSink {
     #if canImport(os)
     private let logger = Logger(subsystem: "dev.koala", category: "audit")
     public func write(_ line: String) { logger.log(level: .default, "\(line, privacy: .public)") }
     public init() {}
     #else
-    public func write(_ line: String) {
-        // syslog(3) is variadic; vsyslog takes the list. The line is an
-        // argument, never the format.
-        Self.withMessage(line) { vsyslog(LOG_NOTICE, "%s", $0) }
-    }
-
-    /// L11: the line as a C string for `%s`. A Swift String in the va_list
-    /// is not one, and gave every journal line an empty message.
-    static func withMessage<R>(_ line: String, _ body: (CVaListPointer) -> R) -> R {
-        line.withCString { message in withVaList([message]) { body($0) } }
-    }
-    public init() { Self.open }
-    /// openlog(3) keeps the identifier's pointer: a copy that is never freed.
-    private static let open: Void = openlog(strdup("koala-audit"), LOG_PID, LOG_USER)
+    public func write(_ line: String) { Self.socket.send(line) }
+    public init() {}
+    /// L11A (#221): not openlog(3), which would tag every syslog message of
+    /// the process (libdispatch's among them) as `koala-audit`.
+    static let socket = SyslogDatagram(path: "/dev/log", tag: "koala-audit")
     #endif
 }
+
+#if !canImport(os)
+/// L11A (#221): one line, one RFC 3164 datagram to a syslog socket, with its
+/// own tag. Never blocks: a line that can't be sent (a full queue, no log
+/// daemon, too large) is dropped and counted. A restarted daemon is
+/// reconnected on the next line.
+final class SyslogDatagram: @unchecked Sendable {
+    let path: String
+    let tag: String
+    private let lock = NSLock()
+    private var descriptor: Int32 = -1
+    private var drops = 0
+
+    init(path: String, tag: String) { self.path = path; self.tag = tag }
+    deinit { if descriptor >= 0 { close(descriptor) } }
+
+    /// Lines dropped since the start.
+    var dropped: Int { lock.withLock { drops } }
+
+    func send(_ line: String) {
+        let datagram = Array(Self.frame(line, tag: tag, pid: getpid(), at: time(nil)).utf8)
+        lock.withLock {
+            for attempt in 0..<2 {
+                if descriptor < 0 { descriptor = Self.connect(path) }
+                guard descriptor >= 0 else { break }
+                let sent = datagram.withUnsafeBytes {
+                    Glibc.send(descriptor, $0.baseAddress, $0.count, Int32(MSG_DONTWAIT | MSG_NOSIGNAL))
+                }
+                if sent == datagram.count { return }
+                // The daemon restarted or went away: reconnect once.
+                guard sent < 0, attempt == 0, [ECONNREFUSED, ENOENT, ENOTCONN].contains(errno) else { break }
+                close(descriptor); descriptor = -1
+            }
+            drops += 1
+        }
+    }
+
+    /// `<13>Oct 28 03:28:08 koala-audit[PID]: LINE`: user.notice, then the
+    /// local time as glibc's syslog(3) writes it.
+    static func frame(_ line: String, tag: String, pid: pid_t, at seconds: time_t) -> String {
+        var clock = seconds, local = tm()
+        localtime_r(&clock, &local)
+        var stamp = [CChar](repeating: 0, count: 32)
+        let length = strftime(&stamp, stamp.count, "%h %e %T", &local)
+        let time = String(decoding: stamp.prefix(length).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return "<13>\(time) \(tag)[\(pid)]: \(line)"
+    }
+
+    private static func connect(_ path: String) -> Int32 {
+        let fd = socket(AF_UNIX, Int32(SOCK_DGRAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
+        guard fd >= 0 else { return -1 }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { close(fd); return -1 }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Glibc.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else { close(fd); return -1 }
+        return fd
+    }
+}
+#endif
 
 /// W08D4: copies audit rows, in sequence order, to a sink. Its position is
 /// the `unified-log` row of `audit_cursors`: a sequence cursor is safe

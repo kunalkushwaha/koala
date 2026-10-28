@@ -223,7 +223,8 @@ log show --last 1h --predicate 'subsystem == "dev.koala" AND category == "audit"
 
 Each line is the event as `koala events --json` prints it, with its `id`.
 On Linux, the events go to the system log with the identifier
-`koala-audit`: `journalctl -t koala-audit`.
+`koala-audit`: `journalctl -t koala-audit`, or `/var/log/syslog` on a host
+where rsyslog keeps the log. Only events carry that identifier.
 
 ### How long events are kept
 

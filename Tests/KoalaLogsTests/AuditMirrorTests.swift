@@ -67,15 +67,100 @@ private final class Lines: AuditLogSink, @unchecked Sendable {
 }
 
 #if os(Linux)
-// L11 (#221): on Linux the line reaches syslog's %s as a C string. A Swift
-// String in the va_list is not one: every journal line was empty.
-@Test func theJournalLineCarriesTheEvent() {
-    let line = #"{"id":"0f2c","kind":"vm.created","sequence":7}"#
-    let rendered = UnifiedLogSink.withMessage(line) { arguments -> String in
-        var buffer = [CChar](repeating: 0, count: 512)
-        _ = vsnprintf(&buffer, buffer.count, "%s", arguments)
-        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+// L11A (#221): on Linux each line is one syslog datagram with its own tag;
+// the process's other syslog messages keep their own name.
+
+/// A recording `/dev/log`: a datagram socket bound at a path.
+private final class Receiver {
+    let path: String
+    let descriptor: Int32
+    init(path: String) throws {
+        self.path = path
+        unlink(path)
+        descriptor = socket(AF_UNIX, Int32(SOCK_DGRAM.rawValue), 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(descriptor >= 0 && bound == 0)
+        var wait = timeval(tv_sec: 0, tv_usec: 200_000)
+        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
     }
-    #expect(rendered == line)
+    /// Every datagram queued now.
+    func drain() -> [String] {
+        var received: [String] = []
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = recv(descriptor, &buffer, buffer.count, 0)
+            guard count > 0 else { return received }
+            received.append(String(decoding: buffer.prefix(count), as: UTF8.self))
+        }
+    }
+    func close() { Glibc.close(descriptor); unlink(path) }
+}
+
+private func socketPath() -> String { "/tmp/kal-\(UUID().uuidString.prefix(8).lowercased()).sock" }
+
+@Test func eachLineIsOneTaggedDatagram() throws {
+    let receiver = try Receiver(path: socketPath())
+    defer { receiver.close() }
+    let sink = SyslogDatagram(path: receiver.path, tag: "koala-audit")
+    let lines = [#"{"id":"0f2c","kind":"vm.created","sequence":7}"#, #"{"event":"event-gap","from":8}"#]
+    for line in lines { sink.send(line) }
+    let received = receiver.drain()
+    #expect(received.count == 2 && sink.dropped == 0)
+    let pattern = try Regex(#"^<13>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} koala-audit\[([0-9]+)\]: (.*)$"#)
+    for (datagram, line) in zip(received, lines) {
+        let match = try #require(try pattern.wholeMatch(in: datagram))
+        #expect(String(match.output[1].substring ?? "") == String(getpid()))
+        #expect(String(match.output[2].substring ?? "") == line)
+    }
+    // The time as glibc's syslog(3) writes it: a one-digit day is padded with a space.
+    var day = tm(); day.tm_year = 126; day.tm_mon = 9; day.tm_mday = 3; day.tm_hour = 4; day.tm_min = 5; day.tm_sec = 6
+    day.tm_isdst = -1
+    #expect(SyslogDatagram.frame("x", tag: "t", pid: 42, at: mktime(&day)) == "<13>Oct  3 04:05:06 t[42]: x")
+}
+
+@Test func aLostDaemonDropsLinesUntilItIsBack() throws {
+    let path = socketPath()
+    var receiver = try Receiver(path: path)
+    let sink = SyslogDatagram(path: path, tag: "koala-audit")
+    sink.send("one")
+    #expect(receiver.drain().count == 1)
+    receiver.close()                       // the daemon stops: the line is dropped
+    sink.send("two")
+    #expect(sink.dropped == 1)
+    receiver = try Receiver(path: path)    // and comes back at the same path
+    defer { receiver.close() }
+    sink.send("three")
+    let received = receiver.drain()
+    #expect(received.count == 1 && received.first?.hasSuffix(": three") == true && sink.dropped == 1)
+}
+
+@Test func aFullQueueNeverBlocksTheWriter() throws {
+    let receiver = try Receiver(path: socketPath())
+    defer { receiver.close() }
+    let sink = SyslogDatagram(path: receiver.path, tag: "koala-audit")
+    let line = String(repeating: "x", count: 1_000)
+    // Nobody reads: the kernel's queue fills, and the rest are dropped.
+    for _ in 0..<5_000 { sink.send(line) }
+    let dropped = sink.dropped
+    #expect(dropped > 0)
+    #expect(receiver.drain().count + dropped == 5_000)
+}
+
+// The KVM and rsyslog harnesses run this with KOALA_SYSLOG_PROBE=NONCE and
+// read where the two lines went (L11A AC4, AC6).
+@Test(.enabled(if: ProcessInfo.processInfo.environment["KOALA_SYSLOG_PROBE"] != nil))
+func syslogProbe() {
+    let nonce = ProcessInfo.processInfo.environment["KOALA_SYSLOG_PROBE"] ?? ""
+    UnifiedLogSink().write(#"{"probe":"\#(nonce)"}"#)
+    // As libdispatch reports its errors: syslog(3), no openlog of its own.
+    "plain \(nonce)".withCString { message in withVaList([message]) { vsyslog(LOG_NOTICE, "%s", $0) } }
+    #expect(UnifiedLogSink.socket.dropped == 0)
 }
 #endif

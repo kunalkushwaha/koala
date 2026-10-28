@@ -203,6 +203,12 @@ public final class KoalaClient: Sendable {
         try await call(method: "GET", path: "/v1/system").json()
     }
 
+    /// W18: `GET /v1/system/status`: capacity for new VMs, the audit copy and
+    /// the manager's version, as they are now.
+    public func systemStatus() async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/system/status").json()
+    }
+
     public func operation(id: String) async throws -> [String: Any] {
         try await call(method: "GET", path: "/v1/operations/\(Self.segment(id))").json()
     }

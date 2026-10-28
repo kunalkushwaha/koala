@@ -197,6 +197,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [W17A](W17A.md) | Host figures (Koala's worker and koala-net, disk files, flow counts), `koala stats` as a table of running VMs, `--follow`, `GET /v1/stats` | [W09A2A](W09A2A.md), [W12](W12.md) |
 | [W17B](W17B.md) | Guest-reported memory, CPU time and processes (vminitd's cgroup figures), marked untrusted, through a worker `statistics` operation | [W17A](W17A.md) |
 | [W17C](W17C.md) | Network bytes and packets counted at koala-net's virtual NIC (a `counters` event) | [W17A](W17A.md), [W08D3](W08D3.md) |
+| [W18](W18.md) | `koala system info` explains capacity for new VMs (memory and disk free, reserves, what running VMs hold, the refusal reason and its fix), the audit copy (lines waiting; drops on Linux) and versions; a start refused by the store's capacity check is `RESOURCE_ADMISSION_FAILED` with figures (the user, 2026-10-28). Complete on macOS; Linux drop count on KVM: #221 | [W08D4](W08D4.md), [W10C](W10C.md) |
 | [W09](W09.md) | CLI developer workflows end to end | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A](W09A.md) | Complete developer CLI command composition | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [S01](S01.md) |
 | [W09A1](W09A1.md) | run, exec and attach | [W02B](W02B.md), [W07C](W07C.md), [W08B1](W08B1.md) |

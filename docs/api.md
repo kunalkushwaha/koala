@@ -147,6 +147,7 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 | Method and path | Purpose and completion semantics |
 | --- | --- |
 | `GET /v1/system` | Versions, capabilities, global admission and pressure summary, and retention: `retention.auditHours` (audit events) and `retention.completedLogHours` (completed runs' log segments), since W08D1 |
+| `GET /v1/system/status` | W18: computed per request and read-only. `version` is the manager's release, from its `versions/<v>/` install path, or `dev`; `/v1/system` has it too. `admission`: `acceptingNewVMs`, `reason` (the words a refused start uses), `runningVMs`, `memory` (`physicalBytes`, `hostReserveBytes`, `reservedBytes`, `availableBytes` = physical − reserve − reserved, `pressure`, `pressureSource`, `leanOverheadBytes`, `fullOverheadBytes`) and `disk` (`capacityBytes`, `freeBytes`, `hostReserveBytes`, `promisedBytes`, `availableBytes` = free − reserve − promised), or `{available: false, reason}` when the host can't be measured. `auditCopy`: `destination`, `behind` (rows not yet copied), `droppedLines` (Linux; `null` on macOS, whose log reports no failures) |
 | `POST /v1/images/pull` | Resolve/verify/prepare an image; returns operation |
 | `GET /v1/images` | List cached image records and reference/lease status |
 | `POST /v1/images/prune` | Remove unreferenced cached content; returns operation and bytes actually reclaimed |

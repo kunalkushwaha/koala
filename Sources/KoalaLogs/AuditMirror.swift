@@ -9,6 +9,16 @@ import Glibc
 /// W08D4: where mirrored audit lines go.
 public protocol AuditLogSink: Sendable {
     func write(_ line: String)
+    /// W18: lines dropped since the start, or nil where the log gives no
+    /// failure signal (macOS's `os.Logger`).
+    var droppedLines: Int? { get }
+    /// W18: where the lines go, in words.
+    var destination: String { get }
+}
+
+extension AuditLogSink {
+    public var droppedLines: Int? { nil }
+    public var destination: String { "a test sink" }
 }
 
 /// macOS: the unified log, subsystem `dev.koala`, category `audit`, at the
@@ -22,9 +32,12 @@ public struct UnifiedLogSink: AuditLogSink {
     private let logger = Logger(subsystem: "dev.koala", category: "audit")
     public func write(_ line: String) { logger.log(level: .default, "\(line, privacy: .public)") }
     public init() {}
+    public var destination: String { "the unified log (dev.koala, audit)" }
     #else
     public func write(_ line: String) { Self.socket.send(line) }
     public init() {}
+    public var destination: String { "syslog (koala-audit)" }
+    public var droppedLines: Int? { Self.socket.dropped }
     /// L11A (#221): not openlog(3), which would tag every syslog message of
     /// the process (libdispatch's among them) as `koala-audit`.
     static let socket = SyslogDatagram(path: "/dev/log", tag: "koala-audit")
@@ -130,6 +143,16 @@ public actor AuditMirror {
         return events.count
     }
 
+    /// W18: how far the copy is behind the audit table, and what the sink
+    /// dropped. Before the first pass nothing is behind (it starts at the
+    /// high-water mark).
+    public func status() async throws -> AuditCopyStatus {
+        let high = try await store.auditHighWater()
+        let cursor = try await store.auditCursor(Self.cursorName) ?? high
+        return AuditCopyStatus(destination: sink.destination, behind: max(0, high - cursor),
+                               droppedLines: sink.droppedLines)
+    }
+
     /// Passes once a second until cancelled; a full batch goes on at once.
     public func run(every interval: Duration = .seconds(1)) async {
         while !Task.isCancelled {
@@ -159,5 +182,24 @@ public actor AuditMirror {
     static func json(_ object: [String: Any]) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// W18: the audit copy's state for `koala system info`.
+public struct AuditCopyStatus: Codable, Equatable, Sendable {
+    public let destination: String
+    public let behind: Int64
+    /// Nil where the platform's log reports no failures (macOS).
+    public let droppedLines: Int?
+    public init(destination: String, behind: Int64, droppedLines: Int?) {
+        self.destination = destination; self.behind = behind; self.droppedLines = droppedLines
+    }
+
+    enum CodingKeys: String, CodingKey { case destination, behind, droppedLines }
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(destination, forKey: .destination)
+        try container.encode(behind, forKey: .behind)
+        try container.encode(droppedLines, forKey: .droppedLines)  // null on macOS, not absent
     }
 }

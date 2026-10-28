@@ -669,7 +669,11 @@ struct Runner {
     func systemInfo() async -> Int32 {
         var report: [String: Any] = [:]
         report["installation"] = ServiceInstallationReport.make { try KoalaServiceController().verify() }
-        report["manager"] = await reachable() ?? NSNull()
+        let manager = await reachable()
+        report["manager"] = manager ?? NSNull()
+        // W18: what new VMs would get now; an older manager has no status (404).
+        report["status"] = manager == nil ? NSNull() : ((try? await client.systemStatus()) ?? NSNull())
+        report["cli"] = ["version": installedVersion()]
         if command.json { emit(jsonText(report)); return 0 }
         InspectRenderer.systemInfo(report).forEach(emit)
         return 0

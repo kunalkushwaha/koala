@@ -92,7 +92,11 @@ info = text("cli/info-audit-90.out").splitlines()
 check("W08D1 AC4 system info reads 'events     kept 90 days'", "  events     kept 90 days" in info, str(info))
 check("W08D1 AC4 the events line is within 100 columns",
       all(len(line) <= 100 for line in info if line.startswith("  events")))
-rows = audit_rows("state-d1.sqlite3")
+# L13: from the final copy. Audit rows are made from completed operations
+# by their own producer, a moment after `create --wait` returns, so the copy
+# taken just after it may not hold d1-ninety's yet. A row's expiry is fixed
+# when it is written.
+rows = audit_rows("state-final.sqlite3")
 default = retention_of(rows, "vm.created", "d1-default")
 ninety = retention_of(rows, "vm.created", "d1-ninety")
 check("W08D1 AC2 a row written under the default expires after 30 days",

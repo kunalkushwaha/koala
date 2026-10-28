@@ -74,15 +74,28 @@ def rows(name):
 
 
 # --- W17A: host figures ----------------------------------------------------------
+# L12: a Linux run (platform.txt, test-w17-linux.sh). Koala's own processes
+# are not measured there yet (#226), and the VM's own figures are Cloud
+# Hypervisor's, not Apple's Virtualization process.
+LINUX = text("platform.txt").strip() == "linux"
 idle = stats("s1-idle-json")
 processes = usage(idle).get("processes") or {}
 members = {m.get("role"): m for m in processes.get("members", [])}
-check("W17A AC1 the worker and koala-net are measured",
-      code("s1-idle-json") == "0" and set(members) == {"worker", "network-helper"}
-      and all(m.get("footprintBytes", 0) > 0 and m.get("cpuNanoseconds", 0) > 0 for m in members.values()),
-      json.dumps(processes))
-check("W17A AC1 the host figures say what they leave out",
-      usage(idle).get("provenance") == "host-observed" and "Virtualization" in processes.get("excludes", ""))
+if LINUX:
+    check("L12 W17A AC1 on Linux the processes say they are not measured yet",
+          code("s1-idle-json") == "0" and processes.get("available") is False
+          and processes.get("reason") == "not measured on this host yet" and not members, json.dumps(processes))
+    check("L12 W17A AC1 the host figures say what they leave out, for this host (not Apple's process)",
+          usage(idle).get("provenance") == "host-observed" and bool(processes.get("excludes"))
+          and "Apple" not in processes.get("excludes", "") and "Apple" not in text("cli/s1-net.out"),
+          processes.get("excludes", ""))
+else:
+    check("W17A AC1 the worker and koala-net are measured",
+          code("s1-idle-json") == "0" and set(members) == {"worker", "network-helper"}
+          and all(m.get("footprintBytes", 0) > 0 and m.get("cpuNanoseconds", 0) > 0 for m in members.values()),
+          json.dumps(processes))
+    check("W17A AC1 the host figures say what they leave out",
+          usage(idle).get("provenance") == "host-observed" and "Virtualization" in processes.get("excludes", ""))
 check("W17A AC1 the writable disk's logical size is the configured disk",
       writable(idle).get("logicalBytes") == 1024 * MIB, json.dumps(usage(idle).get("disks")))
 filled = stats("s1-filled-json")
@@ -132,11 +145,12 @@ check("W17A AC5 the reservations are still there while running",
 for name in ("table-idle", "table-busy", "table-net", "s1-idle", "s1-busy", "s1-net", "s1-stopped", "s3-stopped"):
     check(f"W17A AC7 `{name}` reads cleanly (no escapes, within 100 columns)", readable(name))
 details_text = text("cli/s1-net.out")
-check("W17A AC7 the details name each source",
-      all(label in details_text for label in ("  disk used  ", "allocated of", "shares blocks with the image",
-                                              "  network    ", "  koala      ", "are not included",
-                                              "reserved by the manager", "reported by the guest, not verified")),
-      details_text)
+# L12: "are not included" follows measured processes; on Linux (until L12A)
+# the koala row says instead that they aren't measured.
+labels = ["  disk used  ", "allocated of", "shares blocks with the image", "  network    ", "  koala      ",
+          "reserved by the manager", "reported by the guest, not verified"]
+labels.append("koala      not measured (not measured on this host yet)" if LINUX else "are not included")
+check("W17A AC7 the details name each source", all(label in details_text for label in labels), details_text)
 check("W17A AC7 help describes the table", "Without a VM, a table of every running VM" in text("cli/help.out"),
       text("cli/help.out")[:300])
 
@@ -183,7 +197,8 @@ check("W17C after a manager restart the rebuilt session counts again",
       restarted.get("available") is True and "guestSentBytes" in restarted, json.dumps(restarted))
 
 # --- general -----------------------------------------------------------------------
-strays = [line for line in text("strays-after.txt").splitlines() if "koala-w17-" in line]
+# A Linux run's container holds only this run's processes.
+strays = [line for line in text("strays-after.txt").splitlines() if LINUX or "koala-w17-" in line]
 check("no worker or network helper of this run left running", not strays, str(strays))
 
 passed = sum(RESULTS)

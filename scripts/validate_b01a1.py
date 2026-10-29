@@ -239,7 +239,7 @@ check(r["exitAfterControlClose"] == 0, "AC5 the broker exits when the manager's 
       str(r["exitAfterControlClose"]))
 allowed = {"t", "event", "vm", "run", "grant", "policy", "method", "rule", "status", "outcome", "requestBytes",
            "responseBytes", "upstreamMs", "totalMs", "reason", "cancelled", "remaining", "drainMs", "grants",
-           "policies", "changed", "errors"}
+           "policies", "changed", "errors", "failed"}  # B01A2b2: the failed policies' names
 raw_audit = open(os.path.join(E, "audit.jsonl")).read()
 check(all(set(x) <= allowed for x in audit) and not any(s in raw_audit for s in
       ("m-normal-7f3a", "trace-ok-55", "model-a", "acme", "page=2", "guest-forged", "fixture")),

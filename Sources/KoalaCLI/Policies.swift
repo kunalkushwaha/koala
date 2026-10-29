@@ -33,7 +33,8 @@ extension Runner {
         let reply = try await client.putPolicy(name: policy.name, document: data)
         if command.json { emit(jsonText(reply)); return 0 }
         if let error = reply["error"] as? String {
-            say("policy \(TerminalText.escape(policy.name)) stored, not loaded: \(TerminalText.escape(error))")
+            PolicyListing.storedNotLoaded("policy \(TerminalText.escape(policy.name)) stored, not loaded", reason: error)
+                .forEach(say)
         } else {
             say("policy \(TerminalText.escape(policy.name)) stored" + ((reply["disabled"] as? Bool == true) ? " (disabled)" : ""))
         }
@@ -184,7 +185,9 @@ extension Runner {
         say("policy \(TerminalText.escape(name)) created from \(template.name) v\(template.version) "
             + "(\(TerminalText.escape((policy.template?.groups ?? []).joined(separator: ", ") + models))); "
             + TerminalText.escape(credentialNote))
-        if let error = reply["error"] as? String { say("koala: stored, not loaded: \(TerminalText.escape(error))") }
+        if let error = reply["error"] as? String {
+            PolicyListing.storedNotLoaded("koala: stored, not loaded", reason: error).forEach(say)
+        }
         return 0
     }
 

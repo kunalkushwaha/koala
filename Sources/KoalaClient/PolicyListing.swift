@@ -50,6 +50,12 @@ public enum PolicyListing {
         return [state + "; not loaded:"] + TemplateListing.wrap(reason, TemplateListing.width - 13)
     }
 
+    /// `koala policy add` and `create` for a policy stored but not loaded:
+    /// `first:`, then the reason (escaped) wrapped under it.
+    public static func storedNotLoaded(_ first: String, reason: String) -> [String] {
+        [first + ":"] + TemplateListing.wrap(TerminalText.escape(reason), TemplateListing.width - 2).map { "  " + $0 }
+    }
+
     /// Whether any policy uses a credential (only those can need approval).
     public static func usesCredentials(_ policies: [[String: Any]]) -> Bool {
         policies.contains { $0["credential"] is String }

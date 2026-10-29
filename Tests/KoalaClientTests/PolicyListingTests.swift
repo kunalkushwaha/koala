@@ -61,6 +61,21 @@ nonisolated(unsafe) private let policies: [[String: Any]] = [
     #expect(PolicyListing.inspectState("disabled", reason: nil) == ["disabled"])
 }
 
+@Test func aStoredPolicyThatDidntLoadWrapsItsReason() {
+    let reason = "macOS refused koala-broker credential koala-b01a2b2-canary-3 (status -128): "
+        + "run koala policy check and choose Always Allow"
+    let lines = PolicyListing.storedNotLoaded("policy b01a2b2-three stored, not loaded", reason: reason)
+    #expect(lines == [
+        "policy b01a2b2-three stored, not loaded:",
+        "  macOS refused koala-broker credential koala-b01a2b2-canary-3 (status -128): run koala policy check",
+        "  and choose Always Allow",
+    ])
+    #expect(lines.allSatisfy { $0.count <= 100 })
+    #expect(PolicyListing.storedNotLoaded("koala: stored, not loaded", reason: "credential k1 is not stored: koala credential set k1")
+            == ["koala: stored, not loaded:", "  credential k1 is not stored: koala credential set k1"])
+    #expect(!PolicyListing.storedNotLoaded("p", reason: "r\u{1b}[2J").joined().unicodeScalars.contains { $0.value == 0x1b })
+}
+
 @Test func onlyPoliciesWithACredentialCanNeedApproval() {
     #expect(PolicyListing.usesCredentials(policies))
     #expect(!PolicyListing.usesCredentials([policies[2], policies[3]]))

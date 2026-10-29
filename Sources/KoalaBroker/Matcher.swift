@@ -107,7 +107,9 @@ extension BrokerPolicy {
         return true
     }
 
-    static func matches(_ rule: Rule, _ segments: [String]) -> Bool {
+    /// `checkValues: false` (B01F1, explanations only) ignores a rule's
+    /// allowed `{param}` values, to say which value was refused.
+    static func matches(_ rule: Rule, _ segments: [String], checkValues: Bool = true) -> Bool {
         if case .tail = rule.segments.last {
             guard segments.count >= rule.segments.count else { return false }
         } else {
@@ -123,7 +125,7 @@ extension BrokerPolicy {
                 if text != actual { return false }
             case .parameter(let name):
                 if !validSegment(actual) { return false }
-                if let allowed = rule.params[name], !allowed.contains(actual) { return false }
+                if checkValues, let allowed = rule.params[name], !allowed.contains(actual) { return false }
             case .credential(let prefix):
                 // B01B2: the guest's placeholder after the prefix is checked, then discarded.
                 guard actual.hasPrefix(prefix) else { return false }

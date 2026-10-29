@@ -370,6 +370,8 @@ public struct ParsedCommand: Equatable, Sendable {
     public var tlsPin: String?
     public var allow: [String] = []
     public var models: [String] = []
+    /// `policy test --field NAME=VALUE` (B01F1): a request body's fields.
+    public var fields: [Setting] = []
     public var printOnly = false
     /// `policy create --template github` (B01C1).
     public var appId: String?
@@ -555,7 +557,7 @@ public enum CLIArguments {
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
         "credential-set", "credential-inspect", "credential-rm",
         "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
-        "policy-disable", "policy-enable", "policy-status", "policy-check", "policy-templates", "policy-create", "policy-upgrade",
+        "policy-disable", "policy-enable", "policy-status", "policy-check", "policy-test", "policy-templates", "policy-create", "policy-upgrade",
         "template-list", "template-inspect", "template-update",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
@@ -642,6 +644,12 @@ public enum CLIArguments {
             case "--tls-pin": command.tlsPin = try next()
             case "--allow": command.allow += try next().split(separator: ",", omittingEmptySubsequences: false).map(String.init)
             case "--model": command.models.append(try next())
+            case "--field":
+                let pair = try next()
+                guard let equals = pair.firstIndex(of: "="), equals != pair.startIndex else {
+                    throw CLIUsageError.invalid("--field takes NAME=VALUE")
+                }
+                command.fields.append(.init(name: String(pair[..<equals]), value: String(pair[pair.index(after: equals)...])))
             case "--app-id": command.appId = try next()
             case "--installation-id":
                 guard let number = Int(try next()), number > 0 else {
@@ -793,6 +801,16 @@ public enum CLIArguments {
             try require(count == 0 && command.file != nil, "policy \(verb.dropFirst(7)) -f FILE")
         case "policy-list", "policy-status", "policy-check":
             try require(count == 0, "policy \(verb.dropFirst(7)) [--json]")
+        case "policy-test":
+            // B01F1: a dry run of one request against a stored policy or a draft.
+            let usage = "policy test (NAME | -f FILE) METHOD TARGET [--model M] [--field NAME=VALUE]... [--json]"
+            try require(count == (command.file == nil ? 3 : 2), usage)
+            let method = positional[count - 2], target = positional[count - 1]
+            try require((1...16).contains(method.utf8.count) && method.utf8.allSatisfy { (65...90).contains($0) },
+                        "METHOD is in capitals, e.g. GET or POST")
+            try require(target.hasPrefix("/"), "TARGET is a path, e.g. /v1/models")
+            let names = command.models.map { _ in "model" } + command.fields.map(\.name)
+            try require(Set(names).count == names.count, "each body field once (--model sets model)")
         case "policy-templates":
             try require(count <= 1, "policy templates [NAME] [--json]")
         case "policy-create":
@@ -901,10 +919,13 @@ public enum CLIArguments {
                     "--template applies to create and policy create")
         try require(command.source == nil || verb == "template-update", "--source applies to template update")
         try require((command.credential == nil && command.origin == nil && command.tlsPin == nil
-                     && command.allow.isEmpty && command.models.isEmpty && !command.printOnly && command.appId == nil
+                     && command.allow.isEmpty && !command.printOnly && command.appId == nil
                      && command.installationId == nil && command.repos.isEmpty) || verb == "policy-create",
-                    "--credential, --origin, --tls-pin, --allow, --model, --print, --app-id, "
+                    "--credential, --origin, --tls-pin, --allow, --print, --app-id, "
                     + "--installation-id and --repo apply to policy create")
+        try require(command.models.isEmpty || verb == "policy-create" || verb == "policy-test",
+                    "--model applies to policy create and policy test")
+        try require(command.fields.isEmpty || verb == "policy-test", "--field applies to policy test")
         try require((command.username == nil && !command.passwordStdin) || verb == "registry-login",
                     "--username and --password-stdin apply to registry login")
         try require(!command.valueStdin || ["secret-set", "credential-set", "policy-create"].contains(verb)

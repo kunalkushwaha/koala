@@ -6,7 +6,8 @@ import KoalaCore
 
 /// One of Koala's host processes serving a run.
 public struct ProcessUsage: Equatable, Sendable {
-    public enum Role: String, Sendable { case worker, networkHelper = "network-helper" }
+    /// L12A: `network-device` is the run's `koala-net --vhost-user` (Linux).
+    public enum Role: String, Sendable { case worker, networkHelper = "network-helper", networkDevice = "network-device" }
     public let role: Role
     public let footprintBytes: Int64
     public let cpuNanoseconds: Int64
@@ -25,6 +26,18 @@ public struct DiskUsage: Equatable, Sendable {
     public init(role: Role, name: String?, logicalBytes: Int64, allocatedBytes: Int64) {
         self.role = role; self.name = name
         self.logicalBytes = logicalBytes; self.allocatedBytes = allocatedBytes
+    }
+}
+
+/// L12A: a process of the VM itself (Linux): Cloud Hypervisor, which holds
+/// the guest's memory and runs its CPUs, and the file share.
+public struct VMProcessUsage: Equatable, Sendable {
+    public enum Role: String, Sendable { case hypervisor, fileShare = "file-share", other }
+    public let role: Role
+    public let memoryBytes: Int64
+    public let cpuNanoseconds: Int64
+    public init(role: Role, memoryBytes: Int64, cpuNanoseconds: Int64) {
+        self.role = role; self.memoryBytes = memoryBytes; self.cpuNanoseconds = cpuNanoseconds
     }
 }
 
@@ -59,12 +72,18 @@ public struct HostUsage: Equatable, Sendable {
     public let disks: [DiskUsage]
     public let network: NetworkUsage?
     public let networkUnavailable: String?
+    /// L12A: the VM's own processes (Linux). `nil` on macOS, where they are
+    /// Apple's Virtualization process and not measured: no `vm` section.
+    public let vm: [VMProcessUsage]?
+    public let vmUnavailable: String?
     public init(
         processes: [ProcessUsage], processesUnavailable: String? = nil, disks: [DiskUsage],
-        network: NetworkUsage?, networkUnavailable: String? = nil
+        network: NetworkUsage?, networkUnavailable: String? = nil,
+        vm: [VMProcessUsage]? = nil, vmUnavailable: String? = nil
     ) {
         self.processes = processes; self.processesUnavailable = processesUnavailable
         self.disks = disks; self.network = network; self.networkUnavailable = networkUnavailable
+        self.vm = vm; self.vmUnavailable = vmUnavailable
     }
 
     /// What the process figures leave out, said wherever they are shown: the
@@ -72,7 +91,7 @@ public struct HostUsage: Equatable, Sendable {
     #if canImport(Darwin)
     public static let processesExclude = "the VM's own memory and CPU (Apple's Virtualization process)"
     #else
-    public static let processesExclude = "the VM's own memory and CPU (the Cloud Hypervisor process)"
+    public static let processesExclude = "the VM's own memory and CPU (Cloud Hypervisor and virtiofsd; see vm)"
     #endif
 
     var json: [String: Any] {
@@ -93,13 +112,30 @@ public struct HostUsage: Equatable, Sendable {
              "guestSentBytes": $0.guestSentBytes, "guestReceivedBytes": $0.guestReceivedBytes,
              "guestSentPackets": $0.guestSentPackets, "guestReceivedPackets": $0.guestReceivedPackets]
         } ?? ["available": false, "reason": networkUnavailable ?? "no network"]
-        return [
+        var json: [String: Any] = [
             "provenance": "host-observed", "processes": processes, "network": network,
             "disks": disks.map { disk -> [String: Any] in
                 var object: [String: Any] = ["role": disk.role.rawValue, "logicalBytes": disk.logicalBytes,
                                              "allocatedBytes": disk.allocatedBytes]
                 if let name = disk.name { object["name"] = name }
                 return object
+            },
+        ]
+        if let vm { json["vm"] = Self.vmJSON(vm, reason: vmUnavailable) }
+        return json
+    }
+
+    static func vmJSON(_ members: [VMProcessUsage], reason: String?) -> [String: Any] {
+        guard !members.isEmpty else {
+            return ["available": false, "reason": reason ?? "no process could be measured"]
+        }
+        return [
+            "available": true,
+            "memoryBytes": members.reduce(Int64(0)) { $0 &+ $1.memoryBytes },
+            "cpuNanoseconds": members.reduce(Int64(0)) { $0 &+ $1.cpuNanoseconds },
+            "members": members.map {
+                ["role": $0.role.rawValue, "memoryBytes": $0.memoryBytes,
+                 "cpuNanoseconds": $0.cpuNanoseconds] as [String: Any]
             },
         ]
     }

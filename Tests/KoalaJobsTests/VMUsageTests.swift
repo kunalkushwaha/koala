@@ -50,3 +50,38 @@ import Testing
     #expect(silent["available"] as? Bool == false && silent["reason"] as? String == "the guest did not answer in time")
     #expect(silent["memoryBytes"] == nil && silent["trusted"] as? Bool == false)
 }
+
+// L12A: the VM's own processes (Linux) are their own section; macOS has none.
+@Test func theVMsOwnFiguresAreTheirOwnSection() {
+    let measured = HostUsage(
+        processes: [ProcessUsage(role: .worker, footprintBytes: 40, cpuNanoseconds: 7),
+                    ProcessUsage(role: .networkDevice, footprintBytes: 2, cpuNanoseconds: 3)],
+        disks: [], network: nil,
+        vm: [VMProcessUsage(role: .hypervisor, memoryBytes: 1000, cpuNanoseconds: 90),
+             VMProcessUsage(role: .fileShare, memoryBytes: 5, cpuNanoseconds: 1)]).json
+    let vm = measured["vm"] as? [String: Any] ?? [:]
+    #expect(vm["available"] as? Bool == true)
+    #expect(vm["memoryBytes"] as? Int64 == 1005 && vm["cpuNanoseconds"] as? Int64 == 91)
+    #expect((vm["members"] as? [[String: Any]])?.map { $0["role"] as? String } == ["hypervisor", "file-share"])
+    let processes = measured["processes"] as? [String: Any] ?? [:]
+    #expect((processes["members"] as? [[String: Any]])?.map { $0["role"] as? String } == ["worker", "network-device"])
+    #expect(JSONSerialization.isValidJSONObject(measured))
+
+    let missing = HostUsage(processes: [], processesUnavailable: "no process could be measured", disks: [],
+                            network: nil, vm: [], vmUnavailable: "no process could be measured").json
+    #expect((missing["vm"] as? [String: Any])?["available"] as? Bool == false)
+    #expect((missing["vm"] as? [String: Any])?["reason"] as? String == "no process could be measured")
+    #expect((missing["vm"] as? [String: Any])?["memoryBytes"] == nil)
+
+    // macOS: no section, as before W17's user decision.
+    let mac = HostUsage(processes: [], disks: [], network: nil).json
+    #expect(mac["vm"] == nil)
+}
+
+@Test func theExcludedFiguresAreNamedForThisHost() {
+    #if canImport(Darwin)
+    #expect(HostUsage.processesExclude == "the VM's own memory and CPU (Apple's Virtualization process)")
+    #else
+    #expect(HostUsage.processesExclude == "the VM's own memory and CPU (Cloud Hypervisor and virtiofsd; see vm)")
+    #endif
+}

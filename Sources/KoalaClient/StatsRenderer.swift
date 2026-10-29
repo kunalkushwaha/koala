@@ -52,6 +52,10 @@ public enum StatsRenderer {
             }
             entries.append(("network", [Network(usage).line]))
             entries.append(("koala", processes(usage["processes"] as? [String: Any] ?? [:])))
+            // L12A: the VM's own processes, measured on Linux (no section on macOS).
+            if let vm = usage["vm"] as? [String: Any] {
+                entries.append(("vm", vmLines(vm, percent: vmCPUPercent(previous: previous, current: view))))
+            }
         }
         let guest = Guest(view)
         if guest.available {
@@ -95,11 +99,53 @@ public enum StatsRenderer {
             return ["not measured (\(InspectRenderer.text(object["reason"]) ?? "-"))"]
         }
         let roles = Set((object["members"] as? [[String: Any]] ?? []).compactMap { InspectRenderer.text($0["role"]) })
-        let who = roles == ["worker"] ? "the worker" : roles == ["network-helper"] ? "koala-net" : "the worker and koala-net"
+        // L12A: on Linux the run's network device is a koala-net too.
+        let net = !roles.isDisjoint(with: ["network-helper", "network-device"])
+        let who = !roles.contains("worker") ? "koala-net" : net ? "the worker and koala-net" : "the worker"
         let cpu = Double(InspectRenderer.int64(object["cpuNanoseconds"])) / 1_000_000_000
         return ["\(InspectRenderer.bytes(InspectRenderer.int64(object["footprintBytes"]))) memory, "
                 + String(format: "%.1f s CPU", cpu) + ", used by \(who)",
                 "(the VM's own memory and CPU are not included)"]
+    }
+
+    /// L12A: the VM's own memory and CPU, as the host measures them.
+    static func vmLines(_ object: [String: Any], percent: Double?) -> [String] {
+        guard object["available"] as? Bool == true else {
+            return ["not measured (\(InspectRenderer.text(object["reason"]) ?? "-"))"]
+        }
+        let cpu = Double(InspectRenderer.int64(object["cpuNanoseconds"])) / 1_000_000_000
+        let roles = (object["members"] as? [[String: Any]] ?? []).compactMap { InspectRenderer.text($0["role"]) }
+        let names = roles.map { role -> String in
+            switch role {
+            case "hypervisor": "Cloud Hypervisor"
+            case "file-share": "virtiofsd"
+            default: "other processes"
+            }
+        }
+        let who = names.count < 2 ? names.joined()
+            : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        return ["\(InspectRenderer.bytes(InspectRenderer.int64(object["memoryBytes"]))) memory, "
+                + String(format: "%.1f s CPU", cpu) + (percent.map { String(format: " (%.1f%%)", $0) } ?? ""),
+                (who.isEmpty ? "" : who + ", ") + "measured by the host"]
+    }
+
+    /// The VM's own CPU use between two samples of the same run, in percent of
+    /// one CPU.
+    static func vmCPUPercent(previous: [String: Any]?, current: [String: Any]) -> Double? {
+        func cpu(_ view: [String: Any]) -> Int64? {
+            guard let vm = (view["usage"] as? [String: Any])?["vm"] as? [String: Any],
+                  vm["available"] as? Bool == true, let value = vm["cpuNanoseconds"] as? NSNumber,
+                  !isBooleanNumber(value) else { return nil }
+            return value.int64Value
+        }
+        guard let previous, let run = InspectRenderer.text(current["currentRunId"]),
+              InspectRenderer.text(previous["currentRunId"]) == run,
+              let now = cpu(current), let then = cpu(previous), now >= then,
+              let end = InspectRenderer.date(current["sampledAt"]),
+              let start = InspectRenderer.date(previous["sampledAt"]) else { return nil }
+        let seconds = end.timeIntervalSince(start)
+        guard seconds >= 0.1 else { return nil }
+        return Double(now - then) / 1_000_000_000 / seconds * 100
     }
 
     struct Guest {

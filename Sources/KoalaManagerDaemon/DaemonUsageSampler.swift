@@ -25,7 +25,7 @@ struct DaemonUsageSampler: VMUsageSampling {
     func host(vm: VMSnapshot, run: RunSnapshot) async -> HostUsage {
         let observation = await network.observation(runID: run.id)
         let helper = observation.flatMap { $0.helperAlive ? $0.helperPID : nil }
-        let (processes, unavailable) = Self.processes(run: run, helperPID: helper)
+        let measured = Self.processes(run: run, helperPID: helper)
         var disks: [DiskUsage] = []
         let owned = ((try? await state.disks()) ?? []).filter {
             $0.kind == .writable ? $0.vmID == vm.id : $0.attachments.contains { $0.vmID == vm.id }
@@ -39,8 +39,9 @@ struct DaemonUsageSampler: VMUsageSampling {
         }
         disks.sort { ($0.role == .writable ? 0 : 1, $0.name ?? "") < ($1.role == .writable ? 0 : 1, $1.name ?? "") }
         return HostUsage(
-            processes: processes, processesUnavailable: unavailable, disks: disks,
-            network: observation.map(Self.network), networkUnavailable: "no network session")
+            processes: measured.koala, processesUnavailable: measured.koala.isEmpty ? measured.reason : nil,
+            disks: disks, network: observation.map(Self.network), networkUnavailable: "no network session",
+            vm: measured.vm, vmUnavailable: measured.vm?.isEmpty == true ? measured.reason : nil)
     }
 
     static func network(_ observation: NetworkSessionObservation) -> NetworkUsage {
@@ -55,10 +56,18 @@ struct DaemonUsageSampler: VMUsageSampling {
             guestReceivedPackets: Int64(clamping: observation.counters.guestReceivedPackets))
     }
 
+    /// Koala's processes for the run and, on Linux, the VM's own (`nil` on
+    /// macOS), with the reason when none could be measured.
+    struct MeasuredProcesses {
+        let koala: [ProcessUsage]
+        let vm: [VMProcessUsage]?
+        let reason: String
+    }
+
     /// The worker (by the PID and start identity its run recorded) and
     /// koala-net. A process whose start identity doesn't match is not
     /// measured: its PID now belongs to something else.
-    static func processes(run: RunSnapshot, helperPID: Int32?) -> ([ProcessUsage], String?) {
+    static func processes(run: RunSnapshot, helperPID: Int32?) -> MeasuredProcesses {
         #if canImport(Darwin)
         let sampler = DarwinResourceSampler()
         var result: [ProcessUsage] = []
@@ -70,11 +79,41 @@ struct DaemonUsageSampler: VMUsageSampling {
            let usage = measure(sampler, identity, role: .networkHelper) {
             result.append(usage)
         }
-        return (result, result.isEmpty ? "no process could be measured" : nil)
+        return MeasuredProcesses(koala: result, vm: nil, reason: "no process could be measured")
         #else
-        return ([], "not measured on this host yet")
+        return linuxProcesses(LinuxProcessSampler(), run: run, helperPID: helperPID, manager: getpid())
         #endif
     }
+
+    #if os(Linux)
+    /// L12A: the run's tree under its owner (`koala-confine`, then the
+    /// worker and its children), split into Koala's and the VM's, and the
+    /// session helper while it is this manager's child.
+    static func linuxProcesses(
+        _ sampler: LinuxProcessSampler, run: RunSnapshot, helperPID: Int32?, manager: Int32
+    ) -> MeasuredProcesses {
+        var koala: [ProcessUsage] = []
+        var vm: [VMProcessUsage] = []
+        if let pid = run.ownerPID, let identity = run.ownerStartIdentity,
+           let tree = sampler.run(ownerPID: pid, ownerStartIdentity: identity) {
+            koala += tree.koala.compactMap { member in
+                ProcessUsage.Role(rawValue: member.role).map {
+                    ProcessUsage(role: $0, footprintBytes: member.memoryBytes, cpuNanoseconds: member.cpuNanoseconds)
+                }
+            }
+            vm = tree.vm.compactMap { member in
+                VMProcessUsage.Role(rawValue: member.role).map {
+                    VMProcessUsage(role: $0, memoryBytes: member.memoryBytes, cpuNanoseconds: member.cpuNanoseconds)
+                }
+            }
+        }
+        if let helperPID, let member = sampler.child(helperPID, of: manager, role: "network-helper") {
+            koala.append(ProcessUsage(
+                role: .networkHelper, footprintBytes: member.memoryBytes, cpuNanoseconds: member.cpuNanoseconds))
+        }
+        return MeasuredProcesses(koala: koala, vm: vm, reason: "no process could be measured")
+    }
+    #endif
 
     /// The run record's `ownerStartIdentity` is `seconds:microseconds`.
     static func workerIdentity(pid: Int32, _ text: String) -> ProcessIdentity? {

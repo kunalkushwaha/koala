@@ -41,8 +41,8 @@ lsh_user '
     wait "$pid"; echo $? >"$EV/cli/$name.exit"
   }
   vm_doc() {
-    printf "{\"apiVersion\":\"koala.dev/v1alpha1\",\"kind\":\"VirtualMachine\",\"spec\":{\"name\":\"%s\",\"mode\":\"environment\",\"profile\":\"lean\",\"image\":{\"kind\":\"oci\",\"reference\":\"%s/tools/busybox:v1\",\"platform\":\"linux/amd64\"},\"resources\":{\"vcpus\":1,\"memoryMiB\":512,\"diskMiB\":1024},\"network\":%s}}" \
-      "$1" "$REGISTRY" "$2" >~/"$1.json"
+    printf "{\"apiVersion\":\"koala.dev/v1alpha1\",\"kind\":\"VirtualMachine\",\"spec\":{\"name\":\"%s\",\"mode\":\"environment\",\"profile\":\"lean\",\"image\":{\"kind\":\"oci\",\"reference\":\"%s/tools/busybox:v1\",\"platform\":\"linux/amd64\"},\"resources\":{\"vcpus\":1,\"memoryMiB\":512,\"diskMiB\":1024},\"network\":%s%s}}" \
+      "$1" "$REGISTRY" "$2" "${3:-}" >~/"$1.json"
   }
 
   "$K" system install --registry-leaf-sha256 "$PIN" >"$EV/install.log" 2>&1; echo $? >"$EV/install.exit"
@@ -51,7 +51,9 @@ lsh_user '
   start_manager
   P_WEB=$((20000 + RANDOM % 20000)); echo "$P_WEB" >"$EV/web-port.txt"
   vm_doc s1 "{\"internet\":false,\"allow\":[],\"publish\":[{\"protocol\":\"tcp\",\"hostAddress\":\"127.0.0.1\",\"hostPort\":$P_WEB,\"guestPort\":8080}]}"
-  vm_doc s2 "{\"internet\":false}"
+  # L12A: s2 shares a folder, so its VM has a virtiofsd.
+  mkdir -p ~/w17-share && echo shared >~/w17-share/hello.txt
+  vm_doc s2 "{\"internet\":false}" ",\"shares\":[{\"source\":\"$HOME/w17-share\",\"destination\":\"/mnt/share\",\"readOnly\":true}]"
   vm_doc s3 "{\"internet\":false}"
   for vm in s1 s2 s3; do cli "create-$vm" create -f ~/"$vm.json" --wait; done
 
@@ -100,6 +102,8 @@ lsh_user '
   cli s1-net-json --json stats s1
   cli table-net stats
   cli s1-net stats s1
+  # L12A: the process tree beside the figures, to compare with /proc.
+  ps -u "$(id -u)" -o pid,ppid,rss,time,comm,args --forest | cut -c1-200 >"$EV/ps-net.txt"
   kill -INT "$HTTPD_PID" 2>/dev/null; wait "$HTTPD_PID"; echo $? >"$EV/cli/httpd.exit"
 
   # --- AC4: --follow, text and JSON ---

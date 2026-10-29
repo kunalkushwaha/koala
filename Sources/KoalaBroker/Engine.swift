@@ -62,11 +62,23 @@ final class PolicyStore: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     private var disabled = Set<String>()
     private var pushed: [(name: String, data: Data)] = []
+    /// B01A2b2: the last reload's reasons, by policy (`status` reports them).
+    private var failures: [String: String] = [:]
+    let reader: CredentialReader
+    /// How long a reload waits for credential reads (an approval prompt).
+    let readSeconds: Double
 
-    init(directory: String?, keychain: String?) {
+    init(directory: String?, keychain: String?, readSeconds: Double = 45,
+         read: CredentialReader.Read? = nil) {
         self.directory = directory
         self.keychain = keychain
+        self.readSeconds = readSeconds
+        reader = CredentialReader(read: read ?? { name in
+            Result { try BrokerCredential.load(name: name, keychain: keychain) }
+        })
     }
+
+    var lastFailures: [String: String] { lock.withLock { failures } }
 
     /// Replaces the pushed policy set, then reloads it.
     func install(_ items: [(name: String, data: Data)]) -> (changed: [String], loaded: [String], errors: [String]) {
@@ -80,13 +92,16 @@ final class PolicyStore: @unchecked Sendable {
     func reload() -> (changed: [String], loaded: [String], errors: [String]) {
         var next: [String: Entry] = [:]
         var errors: [String] = []
+        var reasons: [String: String] = [:]
+        let deadline = DispatchTime.now() + readSeconds
         func add(_ name: String, _ load: () throws -> BrokerPolicy) {
             do {
                 let policy = try load()
-                let credential = try policy.credentialName.map { try BrokerCredential.load(name: $0, keychain: keychain) }
+                let credential = try policy.credentialName.map { try reader.credential($0, deadline: deadline).get() }
                 next[name] = Entry(policy: policy, credential: credential)
             } catch {
                 errors.append("\(name): \(error)")
+                reasons[name] = "\(error)"
             }
         }
         if let directory {
@@ -110,6 +125,7 @@ final class PolicyStore: @unchecked Sendable {
                 return new.policy != old.policy || new.credential?.raw != old.credential?.raw
             }
             entries = next
+            failures = reasons
             for name in changed { tokens.discard(name) }
             return (changed.sorted(), next.keys.sorted(), errors)
         }
@@ -222,9 +238,41 @@ public final class BrokerEngine: @unchecked Sendable {
     public init(policies: String?, audit: BrokerAudit, keychain: String?) throws {
         store = PolicyStore(directory: policies, keychain: keychain)
         self.audit = audit
+        watchLateReads()
         let result = store.reload()
         for error in result.errors { brokerLog("policy not loaded: \(error)") }
         brokerLog("ready policies=\(result.loaded.count)")
+    }
+
+    /// Host tests: a stand-in credential read and a short read deadline.
+    init(store: PolicyStore, audit: BrokerAudit) {
+        self.store = store
+        self.audit = audit
+        watchLateReads()
+    }
+
+    private let lateQueue = DispatchQueue(label: "dev.koala.broker.late-reads")
+
+    /// B01A2b2: a credential read that finished after its reload stopped
+    /// waiting (an approval given late) reloads the policies, as `reload`.
+    private func watchLateReads() {
+        store.reader.onLate { [weak self] in
+            self?.lateQueue.async { [weak self] in _ = self?.applyReload("reload", store: { $0.reload() }) }
+        }
+    }
+
+    /// Reloads through `load`, then logs each policy that didn't load,
+    /// cancels changed policies' requests and writes the audit line (the
+    /// failed policies' names, not their reasons).
+    func applyReload(_ event: String, store load: (PolicyStore) -> (changed: [String], loaded: [String], errors: [String]))
+        -> (loaded: [String], errors: [String], cancelled: Int) {
+        let result = load(store)
+        for error in result.errors { brokerLog("policy not loaded: \(error)") }
+        var cancelled = 0
+        for name in result.changed { cancelled += cancel(policy: name, status: 503, code: "policy_changed") }
+        audit.record(["event": event, "policies": result.loaded.count, "changed": result.changed.count,
+                      "errors": result.errors.count, "failed": store.lastFailures.keys.sorted(), "cancelled": cancelled])
+        return (result.loaded, result.errors, cancelled)
     }
 
     // MARK: Control channel (FD 3)
@@ -278,19 +326,11 @@ public final class BrokerEngine: @unchecked Sendable {
                 pushed.append((name, Data(text.utf8)))
             }
             guard store.directory == nil else { return ["ok": false, "code": "directory_mode"] }
-            let result = store.install(pushed)
-            var cancelled = 0
-            for name in result.changed { cancelled += cancel(policy: name, status: 503, code: "policy_changed") }
-            audit.record(["event": "policies", "policies": result.loaded.count, "changed": result.changed.count,
-                          "errors": result.errors.count, "cancelled": cancelled])
-            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": cancelled]
+            let result = applyReload("policies") { $0.install(pushed) }
+            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": result.cancelled]
         case "reload":
-            let result = store.reload()
-            var cancelled = 0
-            for name in result.changed { cancelled += cancel(policy: name, status: 503, code: "policy_changed") }
-            audit.record(["event": "reload", "policies": result.loaded.count, "changed": result.changed.count,
-                          "errors": result.errors.count, "cancelled": cancelled])
-            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": cancelled]
+            let result = applyReload("reload") { $0.reload() }
+            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": result.cancelled]
         case "disable", "enable":
             // Any valid name: a disable recorded by the manager holds even for
             // a policy that is not loaded right now (B01A2c).
@@ -316,10 +356,8 @@ public final class BrokerEngine: @unchecked Sendable {
                 return ["ok": false, "code": "keychain", "reason": "\(error)"]
             }
             audit.record(["event": "credential-set", "credential": name])
-            let result = store.reload()
-            var cancelled = 0
-            for changed in result.changed { cancelled += cancel(policy: changed, status: 503, code: "policy_changed") }
-            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": cancelled]
+            let result = applyReload("reload") { $0.reload() }
+            return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": result.cancelled]
         case "credential-delete", "credential-exists":
             guard let name = message["name"] as? String, validName(name, max: 128) else {
                 return ["ok": false, "code": "bad_message"]
@@ -331,11 +369,13 @@ public final class BrokerEngine: @unchecked Sendable {
                 let deleted = try BrokerCredential.delete(name: name, keychain: store.keychain)
                 audit.record(["event": "credential-delete", "credential": name, "deleted": deleted])
                 return ["ok": true, "deleted": deleted]
+            } catch is BrokerCredentialNotOwner {
+                return ["ok": false, "code": "not_owner"]
             } catch {
                 return ["ok": false, "code": "keychain", "reason": "\(error)"]
             }
         case "status":
-            return ["ok": true, "runs": lock.withLock { runs.values.map(status) }]
+            return ["ok": true, "runs": lock.withLock { runs.values.map(status) }, "notLoaded": store.lastFailures]
         case "cancel-all":
             // L06D3c: before a planned restart (new upstream ports on Linux),
             // every in-flight request ends with 503 policy_changed, as an edit

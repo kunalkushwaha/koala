@@ -186,7 +186,8 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 | `GET /v1/broker/credentials/{name}` | `name` and `exists` only; never the value |
 | `DELETE /v1/broker/credentials/{name}` | Delete the broker's Keychain item |
 | `PUT /v1/broker/policies/{name}` | A policy document (JSON, at most 64 KiB), validated by the broker's parser, stored mode 0600 and pushed; a replaced policy cancels its in-flight requests (B01A2c) |
-| `GET /v1/broker/policies` | `policies`: `name`, `disabled`, `error` for an invalid file, and `template` (`name`, `version`, `groups`) for a policy made from a template (B01B1) |
+| `GET /v1/broker/policies` | `policies`: `name`, `disabled`, `error` for an invalid file, and `template` (`name`, `version`, `groups`) for a policy made from a template (B01B1); `credential`, the credential it uses; while the broker runs, `loaded` and, when not loaded, `reason` (B01A2b2) |
+| `POST /v1/broker/check` | Read every policy's credential again, starting the broker if needed (macOS may ask whether `koala-broker` may use one), then answer as `GET /v1/broker/policies` with `loaded` and `reason` filled (B01A2b2) |
 | `GET /v1/broker/policies/{name}` | The stored policy document |
 | `DELETE /v1/broker/policies/{name}` | Remove; VMs using it lose access at once |
 | `POST /v1/broker/policies/{name}/disable` | Disable, cancelling in-flight requests; persists across restarts |

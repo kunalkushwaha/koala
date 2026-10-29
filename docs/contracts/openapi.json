@@ -68,6 +68,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "credential": {
+            "description": "The credential the policy uses (B01A2b2)",
+            "type": "string"
+          },
           "disabled": {
             "type": "boolean"
           },
@@ -86,6 +90,10 @@
           "name": {
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the policy isn't loaded, naming the credential and what to do; only while the broker runs (B01A2b2)",
             "type": "string"
           },
           "template": {
@@ -412,6 +420,29 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
   "paths": {
+    "/v1/broker/check": {
+      "post": {
+        "operationId": "post_v1_broker_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerPolicyList"
+                }
+              }
+            },
+            "description": "Every policy's credential read again (B01A2b2), starting the broker if needed; macOS may ask whether koala-broker may use one, and the broker waits up to 45 s for an answer. Then as `GET /v1/broker/policies`, with `loaded` and `reason` filled"
+          },
+          "400": {
+            "description": "Query parameters are not accepted"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or could not be started"
+          }
+        }
+      }
+    },
     "/v1/broker/credentials/{name}": {
       "delete": {
         "operationId": "delete_v1_broker_credentials_name",
@@ -525,7 +556,7 @@
                 }
               }
             },
-            "description": "Every stored policy: `error` for a file the broker's parser refuses, `template` for a policy made from a template"
+            "description": "Every stored policy: `error` for a file the broker's parser refuses, `template` for a policy made from a template, `credential` for the credential it uses; while the broker runs, `loaded` and, when not loaded, `reason`"
           },
           "400": {
             "description": "Query parameters are not accepted"

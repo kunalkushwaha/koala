@@ -20,9 +20,27 @@ extension BrokerCredential {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess, let data = item as? Data else {
-            throw PolicyError("credential \(name): not available (\(status))")
+            throw PolicyError(readFailure(name: name, status: status))
         }
         return try BrokerCredential([UInt8](data))
+    }
+
+    /// B01A2b2 (#218): why a credential couldn't be read, and what to do.
+    /// After an upgrade macOS asks whether the new broker may use each item
+    /// (it trusts the binary that created it); Always Allow settles it.
+    static func readFailure(name: String, status: OSStatus) -> String {
+        switch status {
+        case errSecItemNotFound:
+            return "credential \(name) is not stored: koala credential set \(name)"
+        case errSecUserCanceled, errSecAuthFailed:
+            return "macOS refused koala-broker credential \(name) (status \(status)): "
+                + "run koala policy check and choose Always Allow"
+        case errSecInteractionNotAllowed:
+            return "macOS couldn't ask about credential \(name) (status \(status); screen locked?): "
+                + "run koala policy check"
+        default:
+            return "credential \(name) can't be read (keychain status \(status))"
+        }
     }
 
     /// B01A2b: credentials are written by the broker itself. On the login
@@ -56,6 +74,9 @@ extension BrokerCredential {
         if let keychain { match[kSecMatchSearchList] = [try open(keychain)] }
         let status = SecItemDelete(match as CFDictionary)
         if status == errSecItemNotFound { return false }
+        // B01A2b2: an item an earlier broker created can be read once
+        // allowed, but only its owner may delete it; the manager can.
+        if status == errSecInvalidOwnerEdit { throw BrokerCredentialNotOwner() }
         guard status == errSecSuccess else { throw PolicyError("credential \(name): keychain delete \(status)") }
         return true
     }

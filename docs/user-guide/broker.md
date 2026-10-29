@@ -291,7 +291,8 @@ refuses others before GitHub sees them.
 ## Day to day
 
 ```sh
-koala policy list                 # policies, their templates, and whether they are disabled
+koala policy list                 # policies, their templates, and whether each is loaded or disabled
+koala policy check                # read the keys again; says why a policy isn't loaded
 koala policy status               # per-VM request counts (no content)
 koala policy disable openai-main  # stop it at once; in-flight requests are cancelled
 koala policy enable openai-main
@@ -325,8 +326,18 @@ koala credential rm openai-main
   reaches the agent.
 - **Another process on your Mac can't use a VM's channel,** because there is
   no port to connect to. Policies and keys belong to your macOS user.
-- **After you upgrade Koala,** macOS may ask once whether the new
-  `koala-broker` may use its keychain items. Allow it.
+- **After you upgrade Koala,** macOS asks once whether the new
+  `koala-broker` may use each key: the keychain trusts the program that
+  stored a key, and each release is a new program to macOS. Choose **Always
+  Allow** (it may ask for your login password).
+  - `koala system install` reads the keys right after an upgrade, so the
+    prompts appear while you are there. It then lists any policy that still
+    didn't load, with the reason.
+  - Koala waits up to 45 seconds for your answer. An approval given later
+    still applies: the policy loads when you allow it.
+  - If you chose **Deny**, or missed the prompt, run `koala policy check`:
+    macOS asks again, and it lists any policy that still didn't load, with
+    the reason.
 - **The app must let you set its API address**, as most AI SDKs and agents
   do (for example with `OPENAI_BASE_URL`). An app that insists on holding a
   real key can only use a [secret](secrets.md).

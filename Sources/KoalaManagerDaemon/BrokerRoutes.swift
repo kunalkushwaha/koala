@@ -52,7 +52,8 @@ enum BrokerRoutes {
                 guard let name = request.pathParameters["name"], request.query.isEmpty else { return invalid(request) }
                 guard let broker else { return unavailable(request) }
                 do {
-                    let reply = try await call(broker, ["op": "credential-delete", "name": name])
+                    var reply = try await call(broker, ["op": "credential-delete", "name": name])
+                    if reply["code"] as? String == "not_owner", deleteForeignItem(name) { reply = ["ok": true, "deleted": true] }
                     return outcome(reply, request) {
                         reply["deleted"] as? Bool == true
                             ? APIResponse(status: 204, headers: ["X-Request-ID": request.requestID])
@@ -74,6 +75,10 @@ enum BrokerRoutes {
         let cancelled: Int?
         /// B01B1: the template the policy was made from (list only).
         var template: TemplateView? = nil
+        /// B01A2b2: the credential it uses, and why it isn't loaded (list
+        /// and check; `loaded` is known only while the broker runs).
+        var credential: String? = nil
+        var reason: String? = nil
     }
 
     struct TemplateView: Encodable {
@@ -124,21 +129,20 @@ enum BrokerRoutes {
             APIRoute(method: "GET", pathPattern: "/v1/broker/policies") { request in
                 guard request.query.isEmpty else { return invalid(request) }
                 guard let broker else { return unavailable(request) }
-                let directory = broker.configuration.policies
-                let disabled = Set(await broker.disabledPolicies())
-                let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
-                    .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
-                let views = names.map { name -> PolicyView in
-                    var problem: String?
-                    var template: TemplateView?
-                    do {
-                        let policy = try BrokerPolicy.load(directory: directory, name: name)
-                        template = policy.template.map { TemplateView(name: $0.name, version: $0.version, groups: $0.groups) }
-                    } catch let failure { problem = "\(failure)" }
-                    return PolicyView(name: name, disabled: disabled.contains(name), loaded: nil, error: problem,
-                                      errors: nil, cancelled: nil, template: template)
-                }
-                return .json(status: 200, PolicyList(policies: views), headers: ["X-Request-ID": request.requestID])
+                let notLoaded = try? await broker.notLoaded()
+                return .json(status: 200, await listing(broker, notLoaded: notLoaded ?? nil),
+                             headers: ["X-Request-ID": request.requestID])
+            },
+            // B01A2b2 (#218): read every credential again (macOS may ask
+            // whether koala-broker may use one), then list.
+            APIRoute(method: "POST", pathPattern: "/v1/broker/check") { request in
+                guard request.query.isEmpty else { return invalid(request) }
+                guard let broker else { return unavailable(request) }
+                do {
+                    let notLoaded = try await broker.checkPolicies()
+                    return .json(status: 200, await listing(broker, notLoaded: notLoaded),
+                                 headers: ["X-Request-ID": request.requestID])
+                } catch { return unavailable(request) }
             },
             APIRoute(method: "GET", pathPattern: "/v1/broker/policies/{name}") { request in
                 guard let name = request.pathParameters["name"], validName(name), request.query.isEmpty else {
@@ -185,11 +189,54 @@ enum BrokerRoutes {
                     var reply = try await call(broker, ["op": "status"])
                     reply["running"] = true
                     reply["ok"] = nil
+                    reply["notLoaded"] = nil  // B01A2b2: the policy list reports it
                     return APIResponse(status: 200, headers: ["Content-Type": "application/json", "X-Request-ID": request.requestID],
                                        body: try JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys]))
                 } catch { return unavailable(request) }
             },
         ]
+    }
+
+    /// The stored policies; `notLoaded` (the broker's reasons) fills
+    /// `loaded` and `reason`, and is nil when the broker isn't running.
+    static func listing(_ broker: BrokerSupervisor, notLoaded: [String: String]?) async -> PolicyList {
+        let directory = broker.configuration.policies
+        let disabled = Set(await broker.disabledPolicies())
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+            .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+        return PolicyList(policies: names.map { name -> PolicyView in
+            var problem: String?
+            var template: TemplateView?
+            var credential: String?
+            do {
+                let policy = try BrokerPolicy.load(directory: directory, name: name)
+                template = policy.template.map { TemplateView(name: $0.name, version: $0.version, groups: $0.groups) }
+                credential = policy.credentialName
+            } catch let failure { problem = "\(failure)" }
+            let reason = notLoaded?[name]
+            return PolicyView(name: name, disabled: disabled.contains(name),
+                              loaded: notLoaded.map { _ in problem == nil && reason == nil }, error: problem,
+                              errors: nil, cancelled: nil, template: template, credential: credential, reason: reason)
+        })
+    }
+
+    /// B01A2b2: only an item's owner may delete it, and an earlier broker
+    /// owns the items it made. The manager isn't sandboxed and deletes it as
+    /// the purge does, with `security`. True if it was deleted.
+    static func deleteForeignItem(_ name: String) -> Bool {
+        #if canImport(Darwin)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["delete-generic-password", "-s", BrokerCredential.credentialService, "-a", name]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+        #else
+        return false
+        #endif
     }
 
     private static func call(_ broker: BrokerSupervisor, _ message: [String: Any]) async throws -> [String: Any] {

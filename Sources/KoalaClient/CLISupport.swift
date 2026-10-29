@@ -555,7 +555,7 @@ public enum CLIArguments {
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
         "credential-set", "credential-inspect", "credential-rm",
         "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
-        "policy-disable", "policy-enable", "policy-status", "policy-templates", "policy-create", "policy-upgrade",
+        "policy-disable", "policy-enable", "policy-status", "policy-check", "policy-templates", "policy-create", "policy-upgrade",
         "template-list", "template-inspect", "template-update",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
@@ -791,7 +791,7 @@ public enum CLIArguments {
         case "policy-add", "policy-validate":
             // B01A2c: broker policies (JSON); the name comes from the file.
             try require(count == 0 && command.file != nil, "policy \(verb.dropFirst(7)) -f FILE")
-        case "policy-list", "policy-status":
+        case "policy-list", "policy-status", "policy-check":
             try require(count == 0, "policy \(verb.dropFirst(7)) [--json]")
         case "policy-templates":
             try require(count <= 1, "policy templates [NAME] [--json]")

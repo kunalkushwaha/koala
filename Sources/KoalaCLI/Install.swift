@@ -101,6 +101,9 @@ extension Runner {
             } else {
                 let from = report.previousVersion.map { " (was \(TerminalText.escape($0)))" } ?? ""
                 emit("Koala \(TerminalText.escape(report.version)) \(report.action)\(from); the manager is running")
+                #if os(macOS)
+                if let previous = report.previousVersion, previous != report.version { await checkBrokerCredentials() }
+                #endif
             }
             return 0
         } catch let error as InstallError {
@@ -108,6 +111,25 @@ extension Runner {
         } catch {
             say("koala: install failed: \(TerminalText.escape("\(error)"))"); return 1
         }
+    }
+
+    /// B01A2b2 (#218): the new koala-broker is a different program to macOS,
+    /// which asks once whether it may use each credential. The user is at the
+    /// terminal now, so the credentials are read here; the policies that
+    /// still didn't load are listed with the reason.
+    func checkBrokerCredentials() async {
+        guard let listed = (try? await client.policies())?["policies"] as? [[String: Any]],
+              PolicyListing.usesCredentials(listed) else { return }
+        say(PolicyListing.checkNote)
+        guard let policies = (try? await client.checkPolicies())?["policies"] as? [[String: Any]] else {
+            say("koala: couldn't read the broker's credentials; the install is complete; check them: koala policy check")
+            return
+        }
+        let reasons = PolicyListing.reasons(policies)
+        if reasons.isEmpty { emit("Every broker policy loaded"); return }
+        reasons.forEach(emit)
+        emit("")
+        emit("Ask again: koala policy check")
     }
 
     func systemUninstall() async -> Int32 {

@@ -33,30 +33,53 @@ extension Runner {
         let reply = try await client.putPolicy(name: policy.name, document: data)
         if command.json { emit(jsonText(reply)); return 0 }
         if let error = reply["error"] as? String {
-            say("policy \(TerminalText.escape(policy.name)) stored, not loaded: \(TerminalText.escape(error))")
+            PolicyListing.storedNotLoaded("policy \(TerminalText.escape(policy.name)) stored, not loaded", reason: error)
+                .forEach(say)
         } else {
             say("policy \(TerminalText.escape(policy.name)) stored" + ((reply["disabled"] as? Bool == true) ? " (disabled)" : ""))
         }
         return 0
     }
 
+    /// B01A2b2: a table, `NAME  STATE  TEMPLATE`; STATE says when the
+    /// broker couldn't load a policy (`koala policy check` says why).
     func policyList() async throws -> Int32 {
         let reply = try await client.policies()
         if command.json { emit(jsonText(reply)); return 0 }
-        for item in reply["policies"] as? [[String: Any]] ?? [] {
-            let state = (item["disabled"] as? Bool == true) ? "disabled" : "enabled"
-            let problem = (item["error"] as? String).map { "  invalid: \($0)" } ?? ""
-            var origin = ""
-            if let template = item["template"] as? [String: Any], let name = template["name"] as? String,
-               let version = template["version"] as? Int {
-                origin = "  \(name) v\(version)"
-                if let current = TemplateCatalog.current.policy[name]?.template, current.version > version {
-                    origin += " (v\(current.version) available: koala policy upgrade)"
-                }
-            }
-            emit("\(TerminalText.escape("\(item["name"] ?? "-")"))  \(state)\(TerminalText.escape(origin + problem))")
-        }
+        let policies = reply["policies"] as? [[String: Any]] ?? []
+        PolicyListing.table(policies, templates: Self.templateTexts(policies)).forEach(emit)
         return 0
+    }
+
+    /// B01A2b2 (#218): `koala policy check`, which reads every policy's
+    /// credential again; macOS may ask whether koala-broker may use one.
+    func policyCheck() async throws -> Int32 {
+        if command.json { emit(jsonText(try await client.checkPolicies())); return 0 }
+        let listed = (try await client.policies())["policies"] as? [[String: Any]] ?? []
+        #if os(macOS)
+        if PolicyListing.usesCredentials(listed) { say(PolicyListing.checkNote) }
+        #endif
+        let policies = (try await client.checkPolicies())["policies"] as? [[String: Any]] ?? []
+        PolicyListing.table(policies, templates: Self.templateTexts(policies), pointer: false).forEach(emit)
+        let reasons = PolicyListing.reasons(policies)
+        if !reasons.isEmpty { emit(""); reasons.forEach(emit) }
+        return 0
+    }
+
+    /// Each policy's template and version, and a newer version if this koala
+    /// knows one.
+    static func templateTexts(_ policies: [[String: Any]]) -> [String: String] {
+        var texts: [String: String] = [:]
+        for item in policies {
+            guard let policy = item["name"] as? String, let template = item["template"] as? [String: Any],
+                  let name = template["name"] as? String, let version = template["version"] as? Int else { continue }
+            var text = "\(name) v\(version)"
+            if let current = TemplateCatalog.current.policy[name]?.template, current.version > version {
+                text += " (v\(current.version) available: koala policy upgrade)"
+            }
+            texts[policy] = text
+        }
+        return texts
     }
 
     /// B01B1: `koala policy templates [NAME]`, the templates compiled into
@@ -162,7 +185,9 @@ extension Runner {
         say("policy \(TerminalText.escape(name)) created from \(template.name) v\(template.version) "
             + "(\(TerminalText.escape((policy.template?.groups ?? []).joined(separator: ", ") + models))); "
             + TerminalText.escape(credentialNote))
-        if let error = reply["error"] as? String { say("koala: stored, not loaded: \(TerminalText.escape(error))") }
+        if let error = reply["error"] as? String {
+            PolicyListing.storedNotLoaded("koala: stored, not loaded", reason: error).forEach(say)
+        }
         return 0
     }
 
@@ -226,7 +251,10 @@ extension Runner {
            current.version > template.version {
             state += "; \(template.name) v\(current.version) is available: koala policy upgrade \(name)"
         }
-        InspectRenderer.labeled(title: name, policy.describe() + [(label: "state", lines: [state])]).forEach(emit)
+        // B01A2b2: why the broker couldn't load it, when it is running.
+        let reason = listed?["loaded"] as? Bool == false ? listed?["reason"] as? String : nil
+        InspectRenderer.labeled(title: name, policy.describe()
+                                + [(label: "state", lines: PolicyListing.inspectState(state, reason: reason))]).forEach(emit)
         return 0
     }
 

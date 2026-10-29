@@ -300,6 +300,23 @@ public actor BrokerSupervisor {
         return reply["errors"] as? [String] ?? []
     }
 
+    /// B01A2b2 (#218): reads every policy's credential again, starting the
+    /// broker if needed (a start pushes the policies), and returns the
+    /// policies that didn't load, with their reasons.
+    public func checkPolicies() throws -> [String: String] {
+        let before = pid
+        try ensureRunning()  // starts a stopped or dead broker
+        if pid == before { _ = try pushPolicies() }  // it was running: read them again
+        return try notLoaded() ?? [:]
+    }
+
+    /// The running broker's last reasons by policy; nil when it isn't running
+    /// (listing doesn't start it).
+    public func notLoaded() throws -> [String: String]? {
+        guard pid > 0 else { return nil }
+        return try request(["op": "status"])["notLoaded"] as? [String: String] ?? [:]
+    }
+
     // MARK: Policies (B01A2c)
 
     /// The persisted disabled set.
@@ -431,7 +448,7 @@ public actor BrokerSupervisor {
         var noPipe: Int32 = 1
         setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
         #endif  // L01B4: Linux sends pass MSG_NOSIGNAL (writeNoSignal)
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        var timeout = timeval(tv_sec: Self.controlSeconds, tv_usec: 0)
         setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let audit = open(configuration.audit, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -573,8 +590,18 @@ public actor BrokerSupervisor {
 
     // MARK: Control protocol (4-byte length + JSON; one request at a time)
 
+    /// B01A2b2 (#218): requests that read credentials may wait on a macOS
+    /// approval prompt; the broker stops waiting at 45 s and answers. Killing
+    /// it sooner took the prompt off the screen.
+    static let keyReadingOps: Set<String> = ["policies", "reload", "credential-set"]
+    static let keyReadingSeconds = 55
+    static let controlSeconds = 10
+
     private func request(_ message: [String: Any], descriptor: Int32? = nil) throws -> [String: Any] {
         guard control >= 0 else { throw BrokerHostError.unavailable("not running") }
+        let seconds = Self.keyReadingOps.contains(message["op"] as? String ?? "") ? Self.keyReadingSeconds : Self.controlSeconds
+        var timeout = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(control, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let data = try JSONSerialization.data(withJSONObject: message)
         let size = UInt32(data.count)
         let frame = [UInt8(size >> 24), UInt8((size >> 16) & 0xff), UInt8((size >> 8) & 0xff), UInt8(size & 0xff)]

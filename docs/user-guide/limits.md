@@ -66,10 +66,10 @@ cores, and VMs together can have more vCPUs than your Mac has cores.
   Koala keeps in reserve and what running VMs hold.
 
 `koala stats` shows what each running VM uses: CPU, memory and processes as
-the guest reports them (not verified), and disk and network as your Mac
-measures them. On a Mac, the VM's own memory and CPU, held by Apple's
-Virtualization process, aren't shown yet; neither are Koala's own processes
-on Linux. See [what a VM uses](vms.md#what-a-vm-uses-koala-stats).
+the guest reports them (not verified), and disk, network and Koala's own
+processes as your computer measures them. On Linux it also shows the VM's
+own memory and CPU; on a Mac, Apple's Virtualization process holds them and
+they aren't shown yet. See [what a VM uses](vms.md#what-a-vm-uses-koala-stats).
 
 ## Not available yet
 

@@ -74,21 +74,63 @@ def rows(name):
 
 
 # --- W17A: host figures ----------------------------------------------------------
-# L12: a Linux run (platform.txt, test-w17-linux.sh). Koala's own processes
-# are not measured there yet (#226), and the VM's own figures are Cloud
-# Hypervisor's, not Apple's Virtualization process.
+# L12: a Linux run (platform.txt, test-w17-linux.sh). L12A: Koala's own
+# processes are measured there from /proc, and the VM's own figures are
+# Cloud Hypervisor's and virtiofsd's (`usage.vm`), not Apple's process.
 LINUX = text("platform.txt").strip() == "linux"
 idle = stats("s1-idle-json")
 processes = usage(idle).get("processes") or {}
 members = {m.get("role"): m for m in processes.get("members", [])}
+
+
+def vm(view):
+    return usage(view).get("vm") or {}
+
+
 if LINUX:
-    check("L12 W17A AC1 on Linux the processes say they are not measured yet",
-          code("s1-idle-json") == "0" and processes.get("available") is False
-          and processes.get("reason") == "not measured on this host yet" and not members, json.dumps(processes))
+    # CPU is counted in clock ticks (10 ms), so an idle koala-net can be at 0:
+    # its CPU is checked after the guest's traffic (s1-net).
+    net_members = {m.get("role"): m for m in usage(stats("s1-net-json")).get("processes", {}).get("members", [])}
+    check("L12A AC1 the worker, its network device and koala-net are measured",
+          code("s1-idle-json") == "0" and set(members) == {"worker", "network-device", "network-helper"}
+          and all(m.get("footprintBytes", 0) > 0 for m in members.values())
+          and members["worker"].get("cpuNanoseconds", 0) > 0
+          and set(net_members) == set(members)
+          and all(m.get("cpuNanoseconds", 0) > 0 for m in net_members.values()),
+          json.dumps(processes) + " then " + json.dumps(net_members))
     check("L12 W17A AC1 the host figures say what they leave out, for this host (not Apple's process)",
-          usage(idle).get("provenance") == "host-observed" and bool(processes.get("excludes"))
+          usage(idle).get("provenance") == "host-observed" and "Cloud Hypervisor" in processes.get("excludes", "")
           and "Apple" not in processes.get("excludes", "") and "Apple" not in text("cli/s1-net.out"),
           processes.get("excludes", ""))
+    vm_idle, vm_hogged = vm(idle), vm(stats("s1-hogged-json"))
+    vm_roles = [m.get("role") for m in vm_idle.get("members", [])]
+    check("L12A AC2 the VM's own figures: Cloud Hypervisor alone, for a VM without a shared folder",
+          vm_idle.get("available") is True and vm_roles == ["hypervisor"]
+          and vm_idle.get("memoryBytes", 0) > 0 and vm_idle.get("cpuNanoseconds", 0) > 0, json.dumps(vm_idle))
+    s2_idle = next((v for v in doc("api/all-idle.json").get("vms", []) if v.get("name") == "s2"), {})
+    s2_vm = vm(s2_idle)
+    check("L12A AC2 a VM with a shared folder: Cloud Hypervisor and virtiofsd",
+          s2_vm.get("available") is True
+          and [m.get("role") for m in s2_vm.get("members", [])] == ["hypervisor", "file-share"]
+          and all(m.get("memoryBytes", 0) > 0 for m in s2_vm.get("members", [])), json.dumps(s2_vm))
+    vm_rise = vm_hogged.get("memoryBytes", 0) - vm_idle.get("memoryBytes", 0)
+    check("L12A AC2 200 MiB held in the guest raises the VM's memory by at least 150 MiB", vm_rise >= 150 * MIB,
+          f"rose {vm_rise / MIB:.1f} MiB: {json.dumps(vm_idle)} then {json.dumps(vm_hogged)}")
+    va, vb = stats("s1-busy-a-json"), stats("s1-busy-b-json")
+    span = (when(vb["sampledAt"]) - when(va["sampledAt"])).total_seconds() if va.get("sampledAt") and vb.get("sampledAt") else 0
+    vm_rate = (vm(vb).get("cpuNanoseconds", 0) - vm(va).get("cpuNanoseconds", 0)) / 1e9 / span if span > 0 else 0
+    check("L12A AC2 a guest busy loop gives the VM at least 0.5 s of CPU per second", vm_rate >= 0.5,
+          f"{vm_rate:.2f} s/s over {span:.1f} s")
+    check("L12A AC3 the details show the VM's own CPU as a percentage, measured by the host",
+          re.search(r"  vm         \S+ \S+ memory, \d+\.\d s CPU \(\d+\.\d%\)\n             Cloud Hypervisor, "
+                    r"measured by the host", text("cli/s1-busy.out")) is not None, text("cli/s1-busy.out"))
+    restarted = stats("s1-restart-json")
+    check("L12A after a manager restart the VM and the new koala-net are still measured",
+          vm(restarted).get("available") is True
+          and "network-helper" in {m.get("role") for m in usage(restarted).get("processes", {}).get("members", [])},
+          json.dumps(usage(restarted).get("processes")) + " " + json.dumps(vm(restarted)))
+    check("L12A a stopped VM has no vm section", "vm" not in usage(stats("s1-stopped-json")),
+          json.dumps(usage(stats("s1-stopped-json"))))
 else:
     check("W17A AC1 the worker and koala-net are measured",
           code("s1-idle-json") == "0" and set(members) == {"worker", "network-helper"}
@@ -145,11 +187,11 @@ check("W17A AC5 the reservations are still there while running",
 for name in ("table-idle", "table-busy", "table-net", "s1-idle", "s1-busy", "s1-net", "s1-stopped", "s3-stopped"):
     check(f"W17A AC7 `{name}` reads cleanly (no escapes, within 100 columns)", readable(name))
 details_text = text("cli/s1-net.out")
-# L12: "are not included" follows measured processes; on Linux (until L12A)
-# the koala row says instead that they aren't measured.
 labels = ["  disk used  ", "allocated of", "shares blocks with the image", "  network    ", "  koala      ",
-          "reserved by the manager", "reported by the guest, not verified"]
-labels.append("koala      not measured (not measured on this host yet)" if LINUX else "are not included")
+          "reserved by the manager", "reported by the guest, not verified", "are not included"]
+# L12A: on Linux the VM's own line follows.
+if LINUX:
+    labels.append("  vm         ")
 check("W17A AC7 the details name each source", all(label in details_text for label in labels), details_text)
 check("W17A AC7 help describes the table", "Without a VM, a table of every running VM" in text("cli/help.out"),
       text("cli/help.out")[:300])

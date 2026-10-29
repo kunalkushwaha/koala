@@ -121,3 +121,56 @@ private func view(
     #expect(StatsRenderer.cpuPercent(previous: later, current: view()) == nil)
     #expect(StatsRenderer.cpuPercent(previous: view(), current: view()) == nil)
 }
+
+// L12A: on Linux the host measures the VM itself; the `vm` line follows
+// Koala's processes, with its CPU % from two samples of the same run.
+private func linuxView(sampledAt: String = "2026-10-28T01:00:00.000Z", vmCPU: Int64 = 9_100_000_000,
+                       vm: [String: Any]? = nil) -> [String: Any] {
+    var current = view(sampledAt: sampledAt)
+    var usage = current["usage"] as! [String: Any]
+    usage["processes"] = ["available": true, "footprintBytes": 50_536_448, "cpuNanoseconds": 1_300_000_000,
+                          "members": [["role": "worker"], ["role": "network-device"], ["role": "network-helper"]],
+                          "excludes": "the VM's own memory and CPU (Cloud Hypervisor and virtiofsd; see vm)"]
+    usage["vm"] = vm ?? ["available": true, "memoryBytes": 3_677_405_184, "cpuNanoseconds": vmCPU,
+                         "members": [["role": "hypervisor"], ["role": "file-share"]]]
+    current["usage"] = usage
+    return current
+}
+
+@Test func statsDetailsShowTheVMsOwnFiguresOnLinux() {
+    let lines = InspectRenderer.stats(
+        linuxView(sampledAt: "2026-10-28T01:00:02.000Z", vmCPU: 11_040_000_000),
+        previous: linuxView(), zone: utcZone)
+    #expect(Array(lines[8...11]) == [
+        "  koala      48.2 MiB memory, 1.3 s CPU, used by the worker and koala-net",
+        "             (the VM's own memory and CPU are not included)",
+        "  vm         3.4 GiB memory, 11.0 s CPU (97.0%)",
+        "             Cloud Hypervisor and virtiofsd, measured by the host",
+    ])
+    #expect(lines.allSatisfy { $0.count <= 100 })
+    // Without a previous sample, no rate.
+    #expect(InspectRenderer.stats(linuxView(), zone: utcZone).contains("  vm         3.4 GiB memory, 9.1 s CPU"))
+}
+
+@Test func statsDetailsSayWhenTheVMIsNotMeasured() {
+    let lines = InspectRenderer.stats(
+        linuxView(vm: ["available": false, "reason": "no process could be measured"]), zone: utcZone)
+    #expect(lines.contains("  vm         not measured (no process could be measured)"))
+    let other = InspectRenderer.stats(linuxView(vm: [
+        "available": true, "memoryBytes": 1_048_576, "cpuNanoseconds": 0,
+        "members": [["role": "hypervisor"], ["role": "file-share"], ["role": "other"]]]), zone: utcZone)
+    #expect(other.contains("             Cloud Hypervisor, virtiofsd and other processes, measured by the host"))
+}
+
+@Test func macOSDetailsHaveNoVMLine() {
+    #expect(!InspectRenderer.stats(view(), zone: utcZone).contains { $0.hasPrefix("  vm ") })
+}
+
+@Test func vmCPUPercentNeedsTheSameRun() {
+    let later = linuxView(sampledAt: "2026-10-28T01:00:02.000Z", vmCPU: 11_100_000_000)
+    #expect(StatsRenderer.vmCPUPercent(previous: linuxView(), current: later) == 100)
+    var other = linuxView()
+    other["currentRunId"] = "run-0"
+    #expect(StatsRenderer.vmCPUPercent(previous: other, current: later) == nil)
+    #expect(StatsRenderer.vmCPUPercent(previous: later, current: linuxView()) == nil)
+}

@@ -73,6 +73,7 @@ struct Runner {
             case "policy-disable", "policy-enable": return try await policySetEnabled(command.verb == "policy-enable")
             case "policy-status": return try await policyStatus()
             case "policy-check": return try await policyCheck()
+            case "policy-test": return try await policyTest()
             case "policy-templates": return policyTemplates()
             case "policy-create": return try await policyCreate()
             case "policy-upgrade": return try await policyUpgrade()

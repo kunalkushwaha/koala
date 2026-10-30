@@ -66,6 +66,45 @@ extension Runner {
         return 0
     }
 
+    /// B01F1: `koala policy test`, a dry run of one request: the broker's own
+    /// checks, run here on the stored policy or a draft. Nothing is sent and
+    /// no key is read. Exits 0 if allowed, 1 if refused.
+    func policyTest() async throws -> Int32 {
+        let count = command.arguments.count
+        let method = command.arguments[count - 2], target = command.arguments[count - 1]
+        let policy: BrokerPolicy
+        var state: String?
+        if command.file != nil {
+            do { (policy, _) = try readPolicyFile() } catch let error as PolicyError {
+                say("koala: invalid policy: \(TerminalText.escape(error.description))")
+                return 1
+            }
+        } else {
+            let name = command.arguments[0]
+            do { policy = try BrokerPolicy.parse(try await client.policy(name: name)) } catch let error as PolicyError {
+                say("koala: stored policy \(TerminalText.escape(name)) is invalid: \(TerminalText.escape(error.description)); "
+                    + "nothing was tested; see koala policy check")
+                return 1
+            }
+            let listed = ((try? await client.policies())?["policies"] as? [[String: Any]] ?? [])
+                .first { $0["name"] as? String == name }
+            if listed?["disabled"] as? Bool == true {
+                state = "disabled: the broker refuses every request until koala policy enable \(name)"
+            } else if listed?["loaded"] as? Bool == false {
+                state = "not loaded: " + ((listed?["reason"] as? String) ?? "see koala policy check")
+            }
+        }
+        let fields = command.models.map { (name: "model", value: $0) } + command.fields.map { (name: $0.name, value: $0.value) }
+        let result = policy.test(method: method, target: target, fields: fields)
+        if command.json {
+            emit(jsonText(result.json(policy: policy.name, method: method, target: target)))
+        } else {
+            InspectRenderer.labeled(title: result.title(policy: policy.name, method: method, target: target),
+                                    result.entries(policy: policy, state: state)).forEach(emit)
+        }
+        return result.allowed ? 0 : 1
+    }
+
     /// Each policy's template and version, and a newer version if this koala
     /// knows one.
     static func templateTexts(_ policies: [[String: Any]]) -> [String: String] {

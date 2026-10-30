@@ -55,7 +55,15 @@ limits, but it can't steal the key.
    - `--credential NAME` uses a key you already stored, by its name.
 
    `koala policy inspect openai-main` shows what the policy allows, and
-   `--json` prints the policy itself.
+   `--json` prints the policy itself. `koala policy test` checks one request
+   against it, as the broker would, without sending anything:
+
+   ```sh
+   koala policy test openai-main POST /v1/chat/completions --model gpt-4.1-mini
+   ```
+
+   It names the rule that allows the request, or says why it's refused and
+   what the policy allows instead. It exits 0 if allowed and 1 if refused.
 
 2. **Grant it to the VM**, with no secrets and, if the agent needs nothing
    else, no internet:
@@ -86,6 +94,7 @@ start from a template's policy, edit it, then add it:
 ```sh
 koala policy create my-api --template openai --print > my-api.json
 koala policy validate -f my-api.json
+koala policy test -f my-api.json POST /v1/chat/completions --model gpt-4.1-mini
 koala credential set my-api
 koala policy add -f my-api.json
 ```
@@ -293,6 +302,7 @@ refuses others before GitHub sees them.
 ```sh
 koala policy list                 # policies, their templates, and whether each is loaded or disabled
 koala policy check                # read the keys again; says why a policy isn't loaded
+koala policy test openai-main GET /v1/models   # would the broker allow it? nothing is sent
 koala policy status               # per-VM request counts (no content)
 koala policy disable openai-main  # stop it at once; in-flight requests are cancelled
 koala policy enable openai-main

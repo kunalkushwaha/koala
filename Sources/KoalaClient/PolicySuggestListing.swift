@@ -22,7 +22,9 @@ public enum PolicySuggestListing {
 
     /// `09:40` today, else `Oct 29 09:40`, in the local time zone.
     public static func clock(_ iso: String?, now: Date = Date(), zone: TimeZone = .current) -> String {
-        guard let iso, let date = ISO8601DateFormatter().date(from: iso) else { return "-" }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let iso, let date = fractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else { return "-" }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let format = DateFormatter()
@@ -39,7 +41,7 @@ public enum PolicySuggestListing {
             return ["No refused requests for \(TerminalText.escape(policy)) since \(since)."]
                 + (skipped > 0 ? [skippedNote(skipped)] : [])
         }
-        var out = ["Refused by \(TerminalText.escape(policy)) since \(since) (while the broker has been running)"]
+        var out = ["Refused by \(TerminalText.escape(policy)) since \(since) (kept in the broker's memory)"]
         out += TemplateListing.table(["#", "REQUEST", "TIMES", "LAST", "SUGGESTION"], rows.enumerated().map { index, row in
             var request = row.requests.first ?? "-"
             if request.count > requestWidth { request = String(request.prefix(requestWidth - 1)) + "…" }

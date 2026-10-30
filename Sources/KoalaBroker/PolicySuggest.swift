@@ -80,11 +80,15 @@ extension BrokerPolicy {
                 grouped[key] = ([request], count, last, change, edit)
             }
         }
-        return order.map { key in
+        let suggestions: [PolicySuggestion] = order.map { key in
             let group = grouped[key]!
             return PolicySuggestion(requests: group.requests, count: group.count, lastSeen: group.last,
                                     change: group.change, edit: group.edit)
-        }.sorted { $0.lastSeen > $1.lastSeen }
+        }
+        // Most recent first; a tie keeps the rows' order (`list`'s fixed one).
+        return suggestions.indices.sorted { a, b in
+            suggestions[a].lastSeen != suggestions[b].lastSeen ? suggestions[a].lastSeen > suggestions[b].lastSeen : a < b
+        }.map { suggestions[$0] }
     }
 
     private func suggestion(for request: PolicySuggestion.Request, refusal: Refusal) -> (String, PolicySuggestion.Edit?) {

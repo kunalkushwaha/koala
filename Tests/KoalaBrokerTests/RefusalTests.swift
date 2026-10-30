@@ -110,8 +110,51 @@ private func row(_ method: String, _ path: String, query: [String] = [], field: 
     new.restore(saved)
     let kept = rows(new, "hand")
     #expect(kept.count == 1 && kept[0]["count"] as? Int == 2, "malformed rows are dropped")
-    #expect(new.list(policy: nil)["since"] as? String == "2023-11-14T22:13:20Z", "the original start is kept")
+    #expect(new.list(policy: nil)["since"] as? String == "2023-11-14T22:13:20.000Z", "the original start is kept")
     #expect((new.list(policy: nil)["policies"] as? [String: Any])?["../bad"] == nil)
+}
+
+@Test func refusalsFromTheSameSecondKeepTheirOrderAcrossAPlannedRestart() throws {
+    // Found on KVM (#244): the times were carried to the second, so the new
+    // broker's order came from the dictionary.
+    let policy = try BrokerPolicy.parse(try document())
+    let second = Date(timeIntervalSince1970: 1_793_336_525)  // 2026-10-30T05:02:05Z
+    let old = RefusalLog(since: second.addingTimeInterval(-60))
+    for index in 0..<10 {
+        old.record(policy: "hand", rules: policy.rules, method: "GET", target: "/v1/p\(index)", code: "not_allowed",
+                   field: nil, now: second.addingTimeInterval(0.05 * Double(index)))
+    }
+    let before = rows(old, "hand")
+    #expect(before.map { $0["path"] as? String } == (0..<10).reversed().map { "/v1/p\($0)" }, "most recent first")
+    let new = RefusalLog()
+    new.restore(old.list(policy: nil))
+    let after = rows(new, "hand")
+    #expect(after.map { $0["path"] as? String } == before.map { $0["path"] as? String })
+    #expect(after.map { $0["lastSeen"] as? String } == before.map { $0["lastSeen"] as? String })
+    #expect(before.first?["lastSeen"] as? String == "2026-10-30T05:02:05.450Z")
+}
+
+@Test func equalTimesAreListedInAFixedOrderAndWholeSecondsAreStillRead() throws {
+    let policy = try BrokerPolicy.parse(try document())
+    let now = Date(timeIntervalSince1970: 1_793_336_525)
+    let log = RefusalLog(since: now)
+    for (method, target) in [("POST", "/v1/a"), ("GET", "/v1/b"), ("GET", "/v1/a?z=1"), ("GET", "/v1/a")] {
+        log.record(policy: "hand", rules: policy.rules, method: method, target: target, code: "not_allowed", field: nil,
+                   now: now)
+    }
+    #expect(rows(log, "hand").map { "\($0["method"]!) \($0["path"]!) \($0["query"]!)" }
+            == ["GET /v1/a []", "GET /v1/a [\"z\"]", "GET /v1/b []", "POST /v1/a []"])
+    // The same millisecond, as written, is a tie too, whatever the finer time.
+    let tie = RefusalLog(since: now)
+    tie.record(policy: "hand", rules: policy.rules, method: "GET", target: "/v1/b", code: "not_allowed", field: nil,
+               now: now.addingTimeInterval(0.0004))
+    tie.record(policy: "hand", rules: policy.rules, method: "GET", target: "/v1/a", code: "not_allowed", field: nil,
+               now: now.addingTimeInterval(0.0001))
+    #expect(rows(tie, "hand").map { $0["path"] as? String } == ["/v1/a", "/v1/b"])
+    let new = RefusalLog()
+    new.restore(["since": "2026-10-30T05:00:00Z", "policies": ["hand": ["refusals": [row("GET", "/v1/c")]]]])
+    #expect(rows(new, "hand").first?["lastSeen"] as? String == "2026-10-30T09:40:00.000Z")
+    #expect(new.list(policy: nil)["since"] as? String == "2026-10-30T05:00:00.000Z")
 }
 
 @Test func theManagerKeepsOnlyWhatItExpectsFromTheBroker() {
@@ -204,4 +247,13 @@ private func row(_ method: String, _ path: String, query: [String] = [], field: 
     #expect(BrokerPolicy.looksLikeID("12345") && BrokerPolicy.looksLikeID("0123456789abcdef")
             && BrokerPolicy.looksLikeID("0f8fad5b-d9cb-469f-a165-70867728950e"))
     #expect(!BrokerPolicy.looksLikeID("v1") && !BrokerPolicy.looksLikeID("completions") && !BrokerPolicy.looksLikeID("abc"))
+}
+
+@Test func suggestionsFromTheSameTimeKeepTheRowsOrder() throws {
+    let data = try document()
+    let policy = try BrokerPolicy.parse(data)
+    let paths = (0..<12).map { "/v3/p\($0)" }
+    let suggestions = policy.suggestions(for: paths.map { row("GET", $0, last: "2026-10-30T05:02:05.000Z") }
+                                         + [row("GET", "/v3/latest", last: "2026-10-30T05:02:05.001Z")], document: data)
+    #expect(suggestions.map(\.change) == ["add rule GET /v3/latest"] + paths.map { "add rule GET \($0)" })
 }

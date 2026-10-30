@@ -21,6 +21,13 @@ public final class RefusalLog: @unchecked Sendable {
         let field: String?
         let value: String?  // nil with a field: the value wasn't a string
         let code: String
+
+        /// Breaks a tie in the last time, so the order never comes from
+        /// the dictionary.
+        static func ordered(_ a: Key, _ b: Key) -> Bool {
+            (a.method, a.path, a.query.joined(separator: "&"), a.field ?? "", a.value ?? "", a.code)
+                < (b.method, b.path, b.query.joined(separator: "&"), b.field ?? "", b.value ?? "", b.code)
+        }
     }
 
     struct Seen {
@@ -35,6 +42,20 @@ public final class RefusalLog: @unchecked Sendable {
     private var since: Date
 
     public init(since: Date = Date()) { self.since = since }
+
+    /// Times are written with milliseconds, so a planned restart keeps the
+    /// order of refusals from the same second; whole seconds are read too.
+    static func timestamp(_ date: Date) -> String {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return format.string(from: date)
+    }
+
+    static func date(_ text: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return format.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
 
     /// Records one refusal of `policy`'s request. `field` is the pinned
     /// field and its value (nil if not a string), for `field_not_allowed`.
@@ -82,30 +103,32 @@ public final class RefusalLog: @unchecked Sendable {
     /// `{"since", "policies": {NAME: {"skipped", "refusals": [...]}}}`, for
     /// one policy or all.
     func list(policy: String?) -> [String: Any] {
-        let format = ISO8601DateFormatter()
-        return lock.withLock {
+        lock.withLock {
             let names = policy.map { [$0] } ?? Array(Set(entries.keys).union(skipped.keys)).sorted()
             var policies: [String: Any] = [:]
             for name in names {
-                let rows = (entries[name] ?? [:]).sorted { $0.value.last > $1.value.last }.map { key, seen -> [String: Any] in
+                // Ordered by the time as written, which a restored broker
+                // reads back, so it lists them the same way.
+                let sorted = (entries[name] ?? [:]).map { ($0.key, $0.value, Self.timestamp($0.value.last)) }.sorted {
+                    $0.2 != $1.2 ? $0.2 > $1.2 : Key.ordered($0.0, $1.0)
+                }
+                let rows = sorted.map { key, seen, last -> [String: Any] in
                     var row: [String: Any] = ["method": key.method, "path": key.path, "query": key.query, "code": key.code,
-                                              "count": seen.count, "firstSeen": format.string(from: seen.first),
-                                              "lastSeen": format.string(from: seen.last)]
+                                              "count": seen.count, "firstSeen": Self.timestamp(seen.first), "lastSeen": last]
                     if let field = key.field { row["field"] = field; row["value"] = key.value ?? NSNull() }
                     return row
                 }
                 policies[name] = ["skipped": skipped[name] ?? 0, "refusals": rows]
             }
-            return ["since": format.string(from: since), "policies": policies]
+            return ["since": Self.timestamp(since), "policies": policies]
         }
     }
 
     /// A planned restart (Linux, L06D3c): the old broker's `list(policy: nil)`,
     /// handed to the new one. Malformed rows are dropped.
     func restore(_ object: [String: Any]) {
-        let format = ISO8601DateFormatter()
         lock.withLock {
-            if let text = object["since"] as? String, let date = format.date(from: text) { since = min(since, date) }
+            if let text = object["since"] as? String, let date = Self.date(text) { since = min(since, date) }
             for (name, value) in object["policies"] as? [String: Any] ?? [:] {
                 guard validName(name), let policy = value as? [String: Any] else { continue }
                 skipped[name, default: 0] += policy["skipped"] as? Int ?? 0
@@ -114,8 +137,8 @@ public final class RefusalLog: @unchecked Sendable {
                     guard let method = row["method"] as? String, let path = row["path"] as? String,
                           path.utf8.count <= Self.maxPathBytes, let code = row["code"] as? String,
                           Self.recordedCodes.contains(code), let count = row["count"] as? Int, count > 0,
-                          let first = (row["firstSeen"] as? String).flatMap(format.date(from:)),
-                          let last = (row["lastSeen"] as? String).flatMap(format.date(from:)) else { continue }
+                          let first = (row["firstSeen"] as? String).flatMap(Self.date),
+                          let last = (row["lastSeen"] as? String).flatMap(Self.date) else { continue }
                     let query = (row["query"] as? [String] ?? []).prefix(Self.maxQueryNames)
                     let field = row["field"] as? String
                     let key = Key(method: method, path: path, query: Array(query), field: field,

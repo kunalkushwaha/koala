@@ -14,7 +14,7 @@ import Testing
                                  lastSeen: "09:42", change: "add rule GET /v2/users/{id}/orders/{id2}"),
     ]
     #expect(PolicySuggestListing.lines(policy: "claw-openai", since: "09:12", rows: rows, skipped: 0) == [
-        "Refused by claw-openai since 09:12 (while the broker has been running)",
+        "Refused by claw-openai since 09:12 (kept in the broker's memory)",
         "#  REQUEST                         TIMES  LAST   SUGGESTION",
         "1  POST /v1/embeddings             14     09:40  add rule POST /v1/embeddings",
         "2  GET /v1/models?limit            3      09:41  allow query limit in GET /v1/models",
@@ -43,6 +43,7 @@ import Testing
     let now = try #require(ISO8601DateFormatter().date(from: "2026-10-30T03:00:00Z"))  // 12:00 in Tokyo
     #expect(PolicySuggestListing.clock("2026-10-30T00:40:00Z", now: now, zone: zone) == "09:40")
     #expect(PolicySuggestListing.clock("2026-10-29T00:40:00Z", now: now, zone: zone) == "Oct 29 09:40")
+    #expect(PolicySuggestListing.clock("2026-10-30T00:40:05.450Z", now: now, zone: zone) == "09:40")
     #expect(PolicySuggestListing.clock(nil, now: now, zone: zone) == "-")
 }
 

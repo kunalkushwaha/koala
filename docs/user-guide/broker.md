@@ -125,7 +125,7 @@ koala policy suggest openai-main
 ```
 
 ```
-Refused by openai-main since 11:38 (while the broker has been running)
+Refused by openai-main since 11:38 (kept in the broker's memory)
 #  REQUEST                               TIMES  LAST   SUGGESTION
 1  GET /v1/items/5678 +1                 2      11:39  add rule GET /v1/items/{id}
 2  POST /v1/chat/completions (model mo…  1      11:39  allow model model-b

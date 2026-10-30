@@ -74,6 +74,7 @@ struct Runner {
             case "policy-status": return try await policyStatus()
             case "policy-check": return try await policyCheck()
             case "policy-test": return try await policyTest()
+            case "policy-suggest": return try await policySuggest()
             case "policy-templates": return policyTemplates()
             case "policy-create": return try await policyCreate()
             case "policy-upgrade": return try await policyUpgrade()

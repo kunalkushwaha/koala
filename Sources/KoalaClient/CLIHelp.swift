@@ -72,7 +72,7 @@ public enum CLIHelp {
         Group(name: "credential", summary: "Manage keys the broker uses on \(thisHost)", subcommands: ["set", "inspect", "rm"]),
         Group(name: "policy", summary: "Manage what VMs may ask the broker to do",
               subcommands: ["templates", "create", "upgrade", "add", "validate", "list", "inspect", "rm", "disable",
-                            "enable", "status", "check", "test"]),
+                            "enable", "status", "check", "test", "suggest"]),
         Group(name: "execution", summary: "Inspect or cancel commands", subcommands: ["inspect", "cancel"]),
         Group(name: "system", summary: "Install and run Koala",
               subcommands: ["install", "uninstall", "check", "info", "start", "stop"]),
@@ -388,6 +388,12 @@ public enum CLIHelp {
                           Option("--field K=V", "Send a JSON body with field K set to V (repeatable)"), json],
                 examples: ["koala policy test openai-main POST /v1/chat/completions --model gpt-4o-mini",
                            "koala policy test -f my-api.json GET /v1/models"]),
+        Command(name: "policy suggest", summary: "List what the broker refused under a policy, and offer to allow it",
+                usage: ["policy suggest NAME"],
+                about: "The broker keeps the requests it refused in memory while it runs (method, path, query "
+                    + "names, a pinned field's value). In a terminal this asks, for each, whether to add the "
+                    + "smallest change that would allow it; otherwise it only lists them.",
+                options: [json], examples: ["koala policy suggest openai-main"]),
         Command(name: "execution inspect", summary: "Show a command's status and result",
                 usage: ["execution inspect EXECUTION"], about: nil, options: [json],
                 examples: ["koala execution inspect EXECUTION_ID"]),

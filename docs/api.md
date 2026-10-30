@@ -189,6 +189,7 @@ Responses use `200` for reads/completed updates, `201` for synchronous resource 
 | `GET /v1/broker/policies` | `policies`: `name`, `disabled`, `error` for an invalid file, and `template` (`name`, `version`, `groups`) for a policy made from a template (B01B1); `credential`, the credential it uses; while the broker runs, `loaded` and, when not loaded, `reason` (B01A2b2) |
 | `POST /v1/broker/check` | Read every policy's credential again, starting the broker if needed (macOS may ask whether `koala-broker` may use one), then answer as `GET /v1/broker/policies` with `loaded` and `reason` filled (B01A2b2) |
 | `GET /v1/broker/policies/{name}` | The stored policy document |
+| `GET /v1/broker/policies/{name}/refusals` | The requests the running broker refused under the policy (`not_allowed`, `query_not_allowed`, `field_not_allowed`), kept in its memory only: method, path, query parameter names, a pinned field's refused value, counts and times since `since`. `running: false` when the broker isn't running; reading doesn't start it (B01F2) |
 | `DELETE /v1/broker/policies/{name}` | Remove; VMs using it lose access at once |
 | `POST /v1/broker/policies/{name}/disable` | Disable, cancelling in-flight requests; persists across restarts |
 | `POST /v1/broker/policies/{name}/enable` | Enable; persists across restarts |

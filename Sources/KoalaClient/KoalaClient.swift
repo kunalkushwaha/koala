@@ -380,6 +380,11 @@ public final class KoalaClient: Sendable {
         try await call(method: "POST", path: "/v1/broker/policies/\(Self.segment(name))/\(enabled ? "enable" : "disable")").json()
     }
 
+    /// B01F2: what the broker refused under a policy (memory only).
+    public func policyRefusals(name: String) async throws -> [String: Any] {
+        try await call(method: "GET", path: "/v1/broker/policies/\(Self.segment(name))/refusals").json()
+    }
+
     /// B01A2b2: read every policy's credential again, then the policy list.
     public func checkPolicies() async throws -> [String: Any] {
         try await call(method: "POST", path: "/v1/broker/check").json()

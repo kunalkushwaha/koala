@@ -557,7 +557,7 @@ public enum CLIArguments {
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
         "credential-set", "credential-inspect", "credential-rm",
         "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
-        "policy-disable", "policy-enable", "policy-status", "policy-check", "policy-test", "policy-templates", "policy-create", "policy-upgrade",
+        "policy-disable", "policy-enable", "policy-status", "policy-check", "policy-test", "policy-suggest", "policy-templates", "policy-create", "policy-upgrade",
         "template-list", "template-inspect", "template-update",
     ]
     static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
@@ -801,6 +801,9 @@ public enum CLIArguments {
             try require(count == 0 && command.file != nil, "policy \(verb.dropFirst(7)) -f FILE")
         case "policy-list", "policy-status", "policy-check":
             try require(count == 0, "policy \(verb.dropFirst(7)) [--json]")
+        case "policy-suggest":
+            // B01F2: what the broker refused under a policy, and what would allow it.
+            try require(count == 1, "policy suggest NAME [--json]")
         case "policy-test":
             // B01F1: a dry run of one request against a stored policy or a draft.
             let usage = "policy test (NAME | -f FILE) METHOD TARGET [--model M] [--field NAME=VALUE]... [--json]"

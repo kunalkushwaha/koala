@@ -115,6 +115,50 @@ koala credential set groq
 koala policy add -f groq.json
 ```
 
+### Learn from refusals
+
+You don't need to know every request an agent makes. Start with a strict
+policy, run the agent, then see what the broker refused:
+
+```sh
+koala policy suggest openai-main
+```
+
+```
+Refused by openai-main since 11:38 (kept in the broker's memory)
+#  REQUEST                               TIMES  LAST   SUGGESTION
+1  GET /v1/items/5678 +1                 2      11:39  add rule GET /v1/items/{id}
+2  POST /v1/chat/completions (model mo…  1      11:39  allow model model-b
+3  GET /v1/models?limit                  1      11:39  add rule GET /v1/models?limit
+4  POST /v1/embeddings                   2      11:38  add rule POST /v1/embeddings
+
+Add 1, add rule GET /v1/items/{id}? [y/N] y
+Add 2, allow model model-b? [y/N] n
+Add 3, add rule GET /v1/models?limit? [y/N] y
+Add 4, add rule POST /v1/embeddings? [y/N] y
+policy openai-main updated: 3 changes
+  GET /v1/items/5678: now allowed by rule 2
+  GET /v1/items/1234: now allowed by rule 2
+  GET /v1/models?limit: now allowed by rule 3
+  POST /v1/embeddings: now allowed by rule 4
+```
+
+IDs in a path (numbers, UUIDs) become a parameter, so `/v1/items/1234` and
+`/v1/items/5678` are one suggestion; you see the rule before saying yes.
+
+- Each row is the smallest change that would allow those requests. In a
+  terminal, it asks about each, saves the ones you approve, and tests those
+  requests again. Running VMs
+  get the change at once; no restart.
+- Nothing is allowed without your yes. Not in a terminal, or with `--json`,
+  it only lists.
+- The broker keeps refused requests in memory while it runs: the method,
+  the path, the names of query parameters (not their values), and the
+  refused value of a field the policy pins, such as the model. Nothing else
+  from the request, and nothing on disk. They're gone when the broker stops
+  (an upgrade, `koala system stop`, logout or a restart); stopping a VM
+  doesn't clear them.
+
 ## Chat platforms
 
 A bot's token can stay on your Mac too. Three templates cover the requests
@@ -303,6 +347,7 @@ refuses others before GitHub sees them.
 koala policy list                 # policies, their templates, and whether each is loaded or disabled
 koala policy check                # read the keys again; says why a policy isn't loaded
 koala policy test openai-main GET /v1/models   # would the broker allow it? nothing is sent
+koala policy suggest openai-main  # what was refused, and add what you approve
 koala policy status               # per-VM request counts (no content)
 koala policy disable openai-main  # stop it at once; in-flight requests are cancelled
 koala policy enable openai-main

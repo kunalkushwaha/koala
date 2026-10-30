@@ -155,6 +155,21 @@ enum BrokerRoutes {
                 return APIResponse(status: 200, headers: ["Content-Type": "application/json", "X-Request-ID": request.requestID],
                                    body: data)
             },
+            // B01F2: what the broker refused under this policy since it started
+            // (memory only); reading doesn't start it.
+            APIRoute(method: "GET", pathPattern: "/v1/broker/policies/{name}/refusals") { request in
+                guard let name = request.pathParameters["name"], validName(name), request.query.isEmpty else {
+                    return invalid(request)
+                }
+                guard let broker else { return unavailable(request) }
+                guard FileManager.default.fileExists(atPath: broker.configuration.policies + "/" + name + ".json") else {
+                    return notFound(request, "policy")
+                }
+                let reply: Data?
+                do { reply = try await broker.refusals(policy: name) } catch { return unavailable(request) }
+                let object = reply.map { (try? BrokerJSON.object($0) as? [String: Any]) ?? [:] }
+                return .json(status: 200, RefusalLog.view(policy: name, reply: object), headers: ["X-Request-ID": request.requestID])
+            },
             APIRoute(method: "DELETE", pathPattern: "/v1/broker/policies/{name}") { request in
                 guard let name = request.pathParameters["name"], validName(name), request.query.isEmpty else {
                     return invalid(request)

@@ -70,6 +70,11 @@ private final class ReleaseRegistryFake: URLProtocol, @unchecked Sendable {
 
 private func host() -> String { "rel-\(UUID().uuidString.prefix(8).lowercased()).test" }
 
+/// A streamed body's length, and what the fake may have sent once the client
+/// stopped reading (no socket here).
+private let streamPieces = 1024
+private let streamBound = 8 << 20
+
 private func client(_ host: String) -> ReleaseRegistryClient {
     ReleaseRegistryClient(registry: host, repository: "koala/runtime", credential: nil, pinnedLeafSHA256: nil,
                           protocolClasses: [ReleaseRegistryFake.self])
@@ -113,6 +118,22 @@ private final class ReleaseRegistryFake: @unchecked Sendable {
 
 private func host() -> String { ReleaseRegistryFake.start() }
 
+/// L15A: the fake counts a piece once the kernel takes it. After the client
+/// stops reading, the kernel still takes up to the client's receive buffer
+/// and the server's send buffer, which Linux grows to `tcp_rmem` and
+/// `tcp_wmem`'s maximums. So the bound is the client's largest limit, plus
+/// those two as this host sets them, plus 1 MiB for TLS records and a piece
+/// in flight; the stream is at least twice the bound.
+private let streamBound: Int = {
+    func maximum(_ name: String) -> Int? {
+        guard let text = try? String(contentsOfFile: "/proc/sys/net/ipv4/\(name)", encoding: .utf8) else { return nil }
+        return text.split(whereSeparator: \.isWhitespace).last.flatMap { Int($0) }
+    }
+    guard let receive = maximum("tcp_rmem"), let send = maximum("tcp_wmem") else { return 64 << 20 }
+    return ReleaseRegistryClient.maximumManifestBytes + receive + send + (1 << 20)
+}()
+private let streamPieces = 2 * streamBound / (64 * 1024) + 1
+
 private func client(_ host: String) -> ReleaseRegistryClient {
     ReleaseRegistryClient(registry: host, repository: "koala/runtime", credential: nil,
                           pinnedLeafSHA256: ReleaseRegistryFake.server(host).leafSHA256, additionalTrustRoots: [],
@@ -136,11 +157,11 @@ private func messageOf(_ body: () async throws -> Void) async -> String {
 @Test func anOversizedReleaseTokenIsNotReadToTheEnd() async throws {
     let name = host()
     ReleaseRegistryFake.install(name) { request in
-        if request.url?.path == "/token" { return .stream(200, pieces: 1024) }
+        if request.url?.path == "/token" { return .stream(200, pieces: streamPieces) }
         return .data(401, ["WWW-Authenticate": "Bearer realm=\"https://\(name)/token\",service=\"t\""], Data())
     }
     await #expect(throws: (any Error).self) { _ = try await client(name).manifest("latest") }
-    #expect(ReleaseRegistryFake.bytesSent(name) < 8 << 20, "sent \(ReleaseRegistryFake.bytesSent(name))")
+    #expect(ReleaseRegistryFake.bytesSent(name) < streamBound, "sent \(ReleaseRegistryFake.bytesSent(name)) of \(streamBound)")
 }
 
 /// R02T: a registry answers HEAD for an existing blob with the blob's size as
@@ -162,20 +183,20 @@ private func messageOf(_ body: () async throws -> Void) async -> String {
 
 @Test func anOversizedReleaseManifestIsNotReadToTheEnd() async throws {
     let name = host()
-    ReleaseRegistryFake.install(name) { _ in .stream(200, pieces: 1024) }
+    ReleaseRegistryFake.install(name) { _ in .stream(200, pieces: streamPieces) }
     await #expect(throws: (any Error).self) { _ = try await client(name).manifest("latest") }
-    #expect(ReleaseRegistryFake.bytesSent(name) < 8 << 20, "sent \(ReleaseRegistryFake.bytesSent(name))")
+    #expect(ReleaseRegistryFake.bytesSent(name) < streamBound, "sent \(ReleaseRegistryFake.bytesSent(name)) of \(streamBound)")
 }
 
 @Test func aBlobLongerThanDeclaredIsNotDownloadedToTheEnd() async throws {
     let name = host()
-    ReleaseRegistryFake.install(name) { _ in .stream(200, pieces: 1024) }
+    ReleaseRegistryFake.install(name) { _ in .stream(200, pieces: streamPieces) }
     let root = try scratch("blob"); defer { try? FileManager.default.removeItem(at: root) }
     let output = root.appendingPathComponent("chunk")
     await #expect(throws: (any Error).self) {
         try await client(name).blob("sha256:" + String(repeating: "0", count: 64), size: 1024, to: output)
     }
-    #expect(ReleaseRegistryFake.bytesSent(name) < 8 << 20, "sent \(ReleaseRegistryFake.bytesSent(name))")
+    #expect(ReleaseRegistryFake.bytesSent(name) < streamBound, "sent \(ReleaseRegistryFake.bytesSent(name)) of \(streamBound)")
     #expect(!FileManager.default.fileExists(atPath: output.path))
 }
 

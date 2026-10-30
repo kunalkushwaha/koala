@@ -289,8 +289,14 @@ public actor BrokerSupervisor {
         // and every live run is attached again. Fewer ports need no restart.
         if confineSpawn, !Set(Self.neededPorts(directory: configuration.policies)).isSubset(of: allowedPorts) {
             _ = try? request(["op": "cancel-all"])
+            // B01F2 (the user, 2026-10-30): a restart Koala chooses keeps the
+            // refusals `koala policy suggest` reads; a failed read loses them.
+            let refused = try? request(["op": "refusals"])
             stop()
             try start()
+            if let refused, let policies = refused["policies"] {
+                _ = try? request(["op": "refusals-restore", "since": refused["since"] ?? NSNull(), "policies": policies])
+            }
             restarts += 1
             _ = reattach(runs.keys.sorted())
         }
@@ -308,6 +314,13 @@ public actor BrokerSupervisor {
         try ensureRunning()  // starts a stopped or dead broker
         if pid == before { _ = try pushPolicies() }  // it was running: read them again
         return try notLoaded() ?? [:]
+    }
+
+    /// B01F2: what the running broker refused under `policy` (memory only);
+    /// nil when it isn't running (reading doesn't start it).
+    public func refusals(policy: String) throws -> Data? {
+        guard pid > 0 else { return nil }
+        return try JSONSerialization.data(withJSONObject: try request(["op": "refusals", "policy": policy]))
     }
 
     /// The running broker's last reasons by policy; nil when it isn't running

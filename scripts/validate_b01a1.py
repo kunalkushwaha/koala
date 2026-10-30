@@ -245,6 +245,24 @@ check(all(set(x) <= allowed for x in audit) and not any(s in raw_audit for s in
       ("m-normal-7f3a", "trace-ok-55", "model-a", "acme", "page=2", "guest-forged", "fixture")),
       "AC5 the audit is metadata only (no bodies, header or query values)", str({k for x in audit for k in x} - allowed))
 check(not any(s in stderr for s in ("m-normal", "model-a", "trace-ok")), "AC5 broker stderr carries no content")
+# B01F2: the refusals the broker keeps for `koala policy suggest`.
+kept = ((r.get("refusals_bearer") or {}).get("policies") or {}).get("p-bearer", {}).get("refusals", [])
+shapes = {(x.get("method"), x.get("path"), tuple(x.get("query", [])), x.get("code"), x.get("value")) for x in kept}
+expected = {("POST", "/v1/admin", (), "not_allowed", None), ("DELETE", "/v1/models", (), "not_allowed", None),
+            ("GET", "/repos/evil/app/pulls", (), "not_allowed", None),
+            ("GET", "/repos/acme/app/pulls", ("state",), "query_not_allowed", None),
+            ("GET", "/v1/models", ("x",), "query_not_allowed", None),
+            ("POST", "/v1/chat/completions", (), "field_not_allowed", "model-b")}
+check(expected <= shapes, "B01F2 refusals kept: unknown path, other method, parameter, query names, pinned field value",
+      str(sorted(map(str, shapes - expected)) or sorted(map(str, expected - shapes))))
+raw_kept = json.dumps(r.get("refusals_all"))
+check(all(x.get("code") in ("not_allowed", "query_not_allowed", "field_not_allowed") for x in kept)
+      and not any(s in raw_kept for s in ("..", "//", "%2", "\\\\", "\\u00e9", "state=all", "x=1", "m-normal",
+                                          "rate_limited", "busy")),
+      "B01F2 never kept: malformed paths, query values, other body content, rate refusals", raw_kept[:300])
+check(all(set(x) <= {"method", "path", "query", "code", "count", "firstSeen", "lastSeen", "field", "value"} for x in kept)
+      and all(x.get("count", 0) >= 1 for x in kept), "B01F2 each refusal is metadata and a count")
+
 rows = [line.split() for line in open(os.path.join(E, "resources.tsv")) if len(line.split()) == 4]
 rss = [int(x[1]) for x in rows if x[1].isdigit()]
 fds = [int(x[2]) for x in rows if x[2].isdigit()]

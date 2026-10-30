@@ -230,6 +230,8 @@ final class AttachedRun: @unchecked Sendable {
 public final class BrokerEngine: @unchecked Sendable {
     let store: PolicyStore
     let audit: BrokerAudit
+    /// B01F2: what was refused, for `koala policy suggest` (memory only).
+    let refusals = RefusalLog()
     private let lock = NSLock()
     private var runs: [String: AttachedRun] = [:]   // "vm/run"
 
@@ -326,6 +328,7 @@ public final class BrokerEngine: @unchecked Sendable {
                 pushed.append((name, Data(text.utf8)))
             }
             guard store.directory == nil else { return ["ok": false, "code": "directory_mode"] }
+            refusals.keep(only: Set(pushed.map(\.name)))  // a removed policy's refusals go with it
             let result = applyReload("policies") { $0.install(pushed) }
             return ["ok": true, "policies": result.loaded, "errors": result.errors, "cancelled": result.cancelled]
         case "reload":
@@ -374,6 +377,14 @@ public final class BrokerEngine: @unchecked Sendable {
             } catch {
                 return ["ok": false, "code": "keychain", "reason": "\(error)"]
             }
+        case "refusals":
+            // B01F2: one policy's refusals, or every policy's (a planned restart).
+            let policy = message["policy"] as? String
+            guard policy.map({ validName($0) }) ?? true else { return ["ok": false, "code": "bad_message"] }
+            return refusals.list(policy: policy).merging(["ok": true]) { $1 }
+        case "refusals-restore":
+            refusals.restore(message)
+            return ["ok": true]
         case "status":
             return ["ok": true, "runs": lock.withLock { runs.values.map(status) }, "notLoaded": store.lastFailures]
         case "cancel-all":
@@ -571,6 +582,9 @@ public final class BrokerEngine: @unchecked Sendable {
             matched = try policy.match(method: request.method, target: request.target, headers: request.headers)
             try policy.checkBody(request.body, contentType: request.header("content-type"))
         } catch let refusal as Refusal {
+            refusals.record(policy: state.policy, rules: policy.rules, method: request.method, target: request.target,
+                            code: refusal.code,
+                            field: refusal.code == "field_not_allowed" ? policy.refusedPinnedField(request.body) : nil)
             return refuse(refusal, method: request.method, bytes: requestBytes)
         } catch { return refuse(Refusal(400, "bad_request")) }
         // Rate, then concurrency, both owned by this run's grant.

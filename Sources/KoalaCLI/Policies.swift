@@ -105,6 +105,78 @@ extension Runner {
         return result.allowed ? 0 : 1
     }
 
+    /// B01F2: `koala policy suggest`: the requests the broker refused under
+    /// a policy, each with the smallest change that would allow it. In a
+    /// terminal it asks for each and applies the approved ones (`PUT`, as
+    /// `policy add`), then tests those requests again; otherwise it lists.
+    func policySuggest() async throws -> Int32 {
+        let name = command.arguments[0]
+        let document = try await client.policy(name: name)
+        let policy: BrokerPolicy
+        do { policy = try BrokerPolicy.parse(document) } catch let error as PolicyError {
+            say("koala: stored policy \(TerminalText.escape(name)) is invalid: \(TerminalText.escape(error.description)); "
+                + "nothing was changed; see koala policy check")
+            return 1
+        }
+        let reply = try await client.policyRefusals(name: name)
+        let running = reply["running"] as? Bool == true
+        let suggestions = policy.suggestions(for: reply["refusals"] as? [[String: Any]] ?? [], document: document)
+        if command.json {
+            emit(jsonText(["policy": name, "running": running, "since": reply["since"] ?? NSNull(),
+                           "skipped": reply["skipped"] ?? 0,
+                           "suggestions": suggestions.map { item -> [String: Any] in
+                               ["requests": item.requests.map(\.text), "count": item.count, "lastSeen": item.lastSeen,
+                                "change": item.change, "applicable": item.edit != nil]
+                           }]))
+            return 0
+        }
+        guard running else { emit(PolicySuggestListing.notRunning); return 0 }
+        let rows = suggestions.map {
+            PolicySuggestListing.Row(requests: $0.requests.map(\.text), count: $0.count,
+                                     lastSeen: PolicySuggestListing.clock($0.lastSeen), change: $0.change)
+        }
+        PolicySuggestListing.lines(policy: name, since: PolicySuggestListing.clock(reply["since"] as? String),
+                                   rows: rows, skipped: reply["skipped"] as? Int ?? 0).forEach(emit)
+        let offered = suggestions.enumerated().filter { $0.element.edit != nil }
+        guard !offered.isEmpty else { return 0 }
+        guard isatty(1) == 1, Self.hasTerminal() else { emit(""); emit(PolicySuggestListing.listOnly(name)); return 0 }
+
+        emit("")
+        var approved: [PolicySuggestion] = []
+        for (index, item) in offered {
+            switch Self.confirm("Add \(index + 1), \(TerminalText.escape(item.change))? [y/N] ") {
+            case .yes: approved.append(item)
+            case .no where interrupt.raised: say("koala: nothing was changed"); return 130
+            default: break
+            }
+        }
+        guard !approved.isEmpty else { emit("Nothing was changed."); return 0 }
+        let updated: Data, next: BrokerPolicy
+        do {
+            updated = try BrokerPolicy.apply(approved.compactMap(\.edit), to: document)
+            next = try BrokerPolicy.parse(updated)
+        } catch let error as PolicyError {
+            say("koala: the changes make an invalid policy: \(TerminalText.escape(error.description)); nothing was changed")
+            return 1
+        }
+        let stored = try await client.putPolicy(name: name, document: updated)
+        emit("policy \(TerminalText.escape(name)) updated: \(approved.count) \(approved.count == 1 ? "change" : "changes")")
+        if let error = stored["error"] as? String {
+            PolicyListing.storedNotLoaded("policy \(TerminalText.escape(name)) stored, not loaded", reason: error).forEach(say)
+        }
+        for request in approved.flatMap(\.requests) {
+            let result = next.test(method: request.method, target: request.target, fields: request.fields)
+            emit("  \(TerminalText.escape(request.text)): "
+                 + (result.allowed ? "now allowed by rule \(result.ruleIndex ?? 0)"
+                    : "still refused: \(TerminalText.escape(result.reason ?? "refused"))"))
+        }
+        if let template = policy.template {
+            emit("From template \(TerminalText.escape(template.name)) v\(template.version): "
+                 + "koala policy upgrade shows these additions as edits.")
+        }
+        return 0
+    }
+
     /// Each policy's template and version, and a newer version if this koala
     /// knows one.
     static func templateTexts(_ policies: [[String: Any]]) -> [String: String] {

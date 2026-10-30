@@ -145,6 +145,95 @@
         ],
         "type": "object"
       },
+      "BrokerRefusalList": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "type": "string"
+          },
+          "refusals": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "enum": [
+                    "not_allowed",
+                    "query_not_allowed",
+                    "field_not_allowed"
+                  ],
+                  "type": "string"
+                },
+                "count": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "field": {
+                  "description": "field_not_allowed: the pinned field",
+                  "type": "string"
+                },
+                "firstSeen": {
+                  "type": "string"
+                },
+                "lastSeen": {
+                  "type": "string"
+                },
+                "method": {
+                  "type": "string"
+                },
+                "path": {
+                  "description": "No query; a credential placeholder is stored as PREFIX{credential}",
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "query": {
+                  "description": "Query parameter names, never values",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
+                "value": {
+                  "description": "field_not_allowed: its refused value, absent if not a string",
+                  "maxLength": 128,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method",
+                "path",
+                "query",
+                "code",
+                "count",
+                "firstSeen",
+                "lastSeen"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "since": {
+            "description": "When the broker started recording (ISO 8601)",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Refusals too long to keep",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "policy",
+          "running",
+          "skipped",
+          "refusals"
+        ],
+        "type": "object"
+      },
       "BrokerStatus": {
         "additionalProperties": false,
         "properties": {
@@ -729,6 +818,44 @@
           }
         }
       }
+    },
+    "/v1/broker/policies/{name}/refusals": {
+      "get": {
+        "operationId": "get_v1_broker_policies_name_refusals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerRefusalList"
+                }
+              }
+            },
+            "description": "The requests the running broker refused under this policy, kept in its memory since `since` (B01F2); `running: false` and none when the broker isn't running (reading doesn't start it)"
+          },
+          "400": {
+            "description": "Invalid name or query"
+          },
+          "404": {
+            "description": "No such broker policy"
+          },
+          "503": {
+            "description": "BROKER_UNAVAILABLE: koala-broker is not configured or did not answer"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/broker/status": {
       "get": {

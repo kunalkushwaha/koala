@@ -91,16 +91,22 @@ check(planned.get("running") is True and rows(planned) == rows(before),
       f"before {rows(before)} after {rows(planned)}")
 check(planned.get("since") == before.get("since"), "the same since time",
       f"{before.get('since')} -> {planned.get('since')}")
-def changes(data):
-    """The suggestions, by change. Their order is by last-seen time, which the
-    hand-over keeps to the second: two refused in the same second may swap."""
-    return sorted(json.dumps(s, sort_keys=True) for s in data.get("suggestions", []))
+def order(view):
+    return [(r["method"], r["path"], tuple(r["query"]), r.get("value"), r["code"]) for r in view.get("refusals", [])]
 
 
-check(changes(json.loads(cli("suggest-planned")[1] or "{}")) == changes(suggest),
-      "policy suggest offers the same changes after the restart (counts and requests included)")
-check(cli("suggest-planned-text")[1].startswith("Refused by b01f2-strict since "),
-      "the text form lists them", cli("suggest-planned-text")[1][:300])
+# The times carry milliseconds, so refusals from the same second keep their
+# order through the hand-over (#244's fix for the first run's finding).
+times = [r[t] for r in before.get("refusals", []) for t in ("firstSeen", "lastSeen")] + [before.get("since") or ""]
+check(times and all("." in t for t in times), "the times are written with milliseconds", str(times[:3]))
+check(order(planned) == order(before), "the refusals are listed in the same order", f"{order(before)} -> {order(planned)}")
+suggest_planned = json.loads(cli("suggest-planned")[1] or "{}")
+check(suggest_planned.get("suggestions") == suggest.get("suggestions"),
+      "policy suggest offers the same changes, in the same order (counts and requests included)",
+      json.dumps(suggest_planned)[:400])
+check(cli("suggest-planned-text")[1].startswith("Refused by b01f2-strict since ")
+      and "(kept in the broker's memory)" in cli("suggest-planned-text")[1].splitlines()[0],
+      "the text form lists them, under the new header", cli("suggest-planned-text")[1][:300])
 check(allowed("planned-chat-a"), "the VM's grant is served by the new broker (re-attached)",
       guest("planned-chat-a")[-200:])
 check(refused("planned-item-1234"), "a refusal after the restart is still refused", guest("planned-item-1234")[-200:])

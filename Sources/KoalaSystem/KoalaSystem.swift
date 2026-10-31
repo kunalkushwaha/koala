@@ -399,6 +399,20 @@ public func punchHole(_ descriptor: Int32, length: Int64) -> Int32 {
 }
 #endif
 
+/// C15: releases the blocks of `length` bytes of `descriptor` from `offset`
+/// (a hole punched; the size is kept; reading it gives zeros):
+/// `fallocate(PUNCH_HOLE)` on Linux, `F_PUNCHHOLE` on Darwin. Both ends
+/// must be multiples of the file system's block size on Darwin. Returns 0,
+/// or -1 with errno set.
+public func punchHole(_ descriptor: Int32, offset: Int64, length: Int64) -> Int32 {
+    #if canImport(Darwin)
+    var range = fpunchhole_t(fp_flags: 0, reserved: 0, fp_offset: off_t(offset), fp_length: off_t(length))
+    return fcntl(descriptor, F_PUNCHHOLE, &range) == -1 ? -1 : 0
+    #else
+    koala_punch_range(descriptor, offset, length)
+    #endif
+}
+
 /// The birth time of the open file `descriptor`, whose `fstat` is `status`:
 /// `st_birthtimespec` on Darwin, `statx` on Linux. Nil when the file system
 /// does not record one, or on error (L01B1).

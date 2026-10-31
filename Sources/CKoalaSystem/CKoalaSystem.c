@@ -102,7 +102,11 @@ int koala_clone_at(int source, int directory, const char *name) {
 }
 
 int koala_punch_hole(int descriptor, long long length) {
-    return fallocate(descriptor, FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE, 0, (off_t)length);
+    return koala_punch_range(descriptor, 0, length);
+}
+
+int koala_punch_range(int descriptor, long long offset, long long length) {
+    return fallocate(descriptor, FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE, (off_t)offset, (off_t)length);
 }
 
 int koala_sparse_copy(int input, int output) {

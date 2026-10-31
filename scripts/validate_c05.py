@@ -122,7 +122,7 @@ def main() -> int:
 
     templates = list((work / "scenario/storage/templates").glob("*.ext4"))
     checks.require(len(templates) == 1, "template key count changed")
-    checks.require("containerization-0.47.0_koala-c05.1-ext4-blank-v1" in templates[0].name,
+    checks.require("containerization-0.47.0_koala-c05.1-ext4-journal-v2" in templates[0].name,
                    "template key omits builder or format version")
     checks.require(stat.S_IMODE(templates[0].stat().st_mode) == 0o400,
                    "template is writable")

@@ -274,6 +274,23 @@ public actor ProductionVZWorker {
         return true
     }
 
+    /// C15: an execution's guest wrapper exited, but its result could not be
+    /// read. The worker can't record a guessed outcome, and the manager
+    /// records `lost` only for a run that has ended, so the VM is stopped
+    /// as when its machine exits on its own: journalled, a forced stop, and
+    /// the worker process ends. The manager records the VM `Failed` and its
+    /// executions `lost`. Only while ready.
+    public func checkUnrecordedResult() async -> Bool {
+        guard phase == .ready || phase == .degraded,
+              let backend = backend as? any MachineExitObserving,
+              let execution = await backend.unrecordedResult(),
+              phase == .ready || phase == .degraded else { return false }
+        _ = try? journal.append(
+            kind: "execution-result-unrecorded", payload: ["executionId": execution], durable: true)
+        _ = await stop(force: true)
+        return true
+    }
+
     public func observation() -> WorkerObservation {
         let snapshot = serial.snapshot
         return WorkerObservation(

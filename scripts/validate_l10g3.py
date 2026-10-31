@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """L10G3: validates test-l10g3.sh's evidence. PASS/FAIL lines for the probe
-itself; FINDING lines for what the host got (the answer to L13); RESULT."""
+and for what reached the Mac; FINDING lines for each file's mode and owner;
+RESULT."""
 import os
 import sys
 
@@ -37,6 +38,10 @@ for name, bits in (("b4755", "setuid"), ("b2755", "setgid"), ("b6755", "setuid a
         print(f"FINDING {bits} file from the guest: host mode {modes[name][0]} ({modes[name][1]}), owner {modes[name][2]}")
 if "chowned" in modes:
     print(f"FINDING chown to root from the guest: host owner {modes['chowned'][2]} (the user is {uid})")
+# The regression check: VZ dropped the bits and kept the user as owner
+# (2026-10-31). A bit or another owner on the Mac would be a new gap.
+kept = {name: m for name, m in modes.items() if int(m[1], 8) & 0o6000 or m[2].split(":")[0] != uid}
+check(modes and not kept, "no setuid or setgid bit, and no owner but the user, reaches the Mac", str(kept))
 check(ok("stop") and ok("rm"), "the VM stops and is removed")
 check(not read("strays-after.txt").strip(), "no worker left running", read("strays-after.txt"))
 print(f"RESULT: {'PASS' if failed == 0 else 'FAIL'} ({passed}/{passed + failed})")

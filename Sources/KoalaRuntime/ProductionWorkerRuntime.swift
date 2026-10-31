@@ -302,11 +302,14 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
                 root: configuration.runtimeRoot, runID: recovery.run.id)
             // S04A1: a run whose worker identity was never bound, and which
             // has no directory, was never launched. A bound run without its
-            // directory stays uncertain: something outside Koala removed it.
-            if recovery.run.ownerPID == nil, recovery.run.ownerStartIdentity == nil,
-               RuntimeFiles.runNeverLaunched(layout) {
-                return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
-                    source: "run-directory-absent", runID: recovery.run.id))
+            // directory stays uncertain while its worker lives: something
+            // outside Koala removed it.
+            if RuntimeFiles.runNeverLaunched(layout) {
+                if recovery.run.ownerPID == nil, recovery.run.ownerStartIdentity == nil {
+                    return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
+                        source: "run-directory-absent", runID: recovery.run.id))
+                }
+                return try locateWithoutDirectory(recovery, layout: layout)
             }
             try RuntimeFiles.ensureExistingRun(layout)
             guard try RuntimeFiles.regularFileExists(layout.process) else {
@@ -358,6 +361,30 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         } catch {
             return .uncertain(Self.stableReason(error))
         }
+    }
+
+    /// L17: a bound run whose directory is gone. On Linux a logout without
+    /// linger removes `/run/user/UID`, the runtime root's parent, with every
+    /// process of the user's manager. The bound worker's recorded start
+    /// identity is then the evidence: no process has it, so the worker is
+    /// gone; its hypervisor and `virtiofsd` are reaped by name as after a
+    /// killed worker. A live worker, or an identity that cannot be read,
+    /// stays uncertain. macOS keeps S04A1's rule: its root survives logout.
+    private func locateWithoutDirectory(
+        _ recovery: RecoveryRunSnapshot, layout: RuntimeLayout
+    ) throws -> WorkerLookupResult {
+        #if os(Linux)
+        guard let pid = recovery.run.ownerPID, let start = recovery.run.ownerStartIdentity else {
+            return .uncertain("run directory absent for a partly bound run")
+        }
+        guard try identityReader.identity(pid: pid) != start else {
+            return .uncertain("run directory absent while its worker lives")
+        }
+        return Self.confirmedAbsent(layout, evidence: RuntimeFiles.canonicalEvidence(
+            source: "run-directory-and-worker-absent", runID: recovery.run.id))
+        #else
+        return .uncertain("run directory absent for a bound run")
+        #endif
     }
 
     /// L07G1: a worker is confirmed absent only once nothing of its run is

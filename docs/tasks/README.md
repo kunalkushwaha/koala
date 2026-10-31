@@ -95,7 +95,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [C04B](C04B.md) | Anonymous pulls from public registries (gap found in R01C; Complete) | [C04](C04.md), [W09A3](W09A3.md) |
 | [C12](C12.md) | Load the documented daemon settings into koala-manager | [C11](C11.md), [W07A](W07A.md) |
 | [C13](C13.md) | Readable `koala` help (Docker/kubectl style) | [W07B3A](W07B3A.md), [R02A](R02A.md) |
-| [C02B](C02B.md) | Intermittent hang in a transfer stream test (gap) | [C02A](C02A.md), [W09A2B](W09A2B.md) |
+| [C02B](C02B.md) | Intermittent hang in a transfer stream test: the product's lost first WebSocket frame, fixed by L08B; confirmed on macOS (#250; Complete 2026-10-31) | [C02A](C02A.md), [W09A2B](W09A2B.md) |
 | [C06A](C06A.md) | Run `koala-net` in the App Sandbox (gap; blocks S02B AC4) | [C06](C06.md), [F09](F09.md), [R02A](R02A.md) |
 | [C06B](C06B.md) | A deny-default Seatbelt profile for `koala-net` (option) | [C06A](C06A.md), [W05A2](W05A2.md) |
 | [S02A2B3](S02A2B3.md) | Pinned TLS on streamed requests (regression) | [S02A2B1](S02A2B1.md) |

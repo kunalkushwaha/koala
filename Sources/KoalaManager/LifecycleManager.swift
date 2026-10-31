@@ -277,6 +277,21 @@ public actor LifecycleManager {
         return reconciled
     }
 
+    /// C18: removes the directories an earlier manager left for runs whose
+    /// termination is confirmed, each once `drain` (its console into the log
+    /// spool) succeeds. A run the store doesn't know, or one not yet
+    /// terminated, keeps its directory. Returns how many were removed.
+    @discardableResult
+    public func sweepFinishedRunDirectories(drain: @Sendable (String) async -> Bool) async -> Int {
+        var removed = 0
+        for runID in await runtime.runDirectories() {
+            guard let run = try? await store.run(id: runID), run.terminationConfirmedAt != nil,
+                  await drain(runID) else { continue }
+            if await runtime.removeRunDirectory(runID: runID) { removed += 1 }
+        }
+        return removed
+    }
+
     public func installOutputDrainer(_ drainer: any TerminalOutputDraining) {
         outputDrainer = drainer
     }
@@ -871,6 +886,9 @@ public actor LifecycleManager {
         // Termination is durably confirmed; the run's scratch clones and its
         // network session (and so every published listener) are unused.
         await runtime.releaseRunScratch(runID: run.id)
+        // C18: the journal is applied and the console drained, so nothing
+        // reads the run's directory again.
+        _ = await runtime.removeRunDirectory(runID: run.id)
         await network?.close(runID: run.id)
         if vm.mode == .job { await cleanup?.notifyCleanup(vmID: vm.id) }
         return vm

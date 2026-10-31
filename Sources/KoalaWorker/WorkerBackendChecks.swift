@@ -14,6 +14,31 @@ import Glibc
 #endif
 
 public enum WorkerBackendChecks {
+    /// The guest's resolver: Koala's network gateway.
+    static let guestDNS = DNS(nameservers: ["192.168.127.1"], options: ["timeout:1", "attempts:2"])
+    /// C15A: a lean guest's resolver file, as containerization's
+    /// `configureDns` wrote it before.
+    @_spi(Testing) public static let leanResolver = guestDNS.resolvConf
+
+    /// C15A: `koala_ensure TEXT FILE` makes FILE hold exactly TEXT, writing
+    /// only when it doesn't. An atomic write needs a new file, which a full
+    /// disk can't take, so other text is rewritten in place (its blocks
+    /// reused), and only a symlink or a missing file is replaced. `$B` runs
+    /// busybox.
+    @_spi(Testing) public static let ensureFileFunction =
+        "koala_ensure() { if [ -L \"$2\" ] || [ ! -e \"$2\" ]; then " +
+        "$B rm -f \"$2\"; printf '%s' \"$1\" >\"$2\"; $B chmod 0644 \"$2\"; " +
+        "elif [ \"$($B cat \"$2\"; printf x)\" != \"${1}x\" ]; then printf '%s' \"$1\" >\"$2\"; fi; }"
+
+    /// C15A: a lean guest's resolver file (`$1`, when it has a network) and
+    /// hostname (`$2`), which containerization wrote atomically at every
+    /// boot. The hostname is set first; its file, which changes every boot,
+    /// is best effort.
+    static func leanGuestFilesScript(resolver: Bool) -> String {
+        ensureFileFunction + "; " + (resolver ? "koala_ensure \"$1\" /etc/resolv.conf; " : "") +
+            "$B hostname \"$2\"; koala_ensure \"$2\" /etc/hostname || true"
+    }
+
     @_spi(Testing) public static let shellReadScript =
         "exec < \"$1\" || exit 1; " +
         "while IFS= read -r line; do printf '%s\\n' \"$line\"; done; " +

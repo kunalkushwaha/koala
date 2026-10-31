@@ -2,8 +2,9 @@
 """C15: validates test-c15-linux.sh's evidence (#249): disks made before still
 work after the upgrade; new disks and volumes are journaled; a command whose
 result can't be written ends lost, the VM stopped; and hard stops during
-heavy writes leave disks the guest repairs. One PASS/FAIL line per check,
-then a RESULT line."""
+heavy writes leave disks the guest repairs. C15A (#261): a VM whose disk is
+full boots, and its resolver file is written only when it differs. One
+PASS/FAIL line per check, then a RESULT line."""
 import json
 import os
 import re
@@ -52,6 +53,21 @@ def journal_bytes(capacity):
     return min(max(capacity // 64 // 4096 * 4096, 1024 * 4096), maximum)
 
 
+RESOLVER = "nameserver 192.168.127.1\noptions timeout:1 attempts:2\n"
+
+
+def resolver(name):
+    """The resolver file's text, its inode and time, its kind, and nslookup."""
+    text, _, rest = read("cli", name + ".out").partition("---\n")
+    return text, fields(rest), rest
+
+
+def answered(rest):
+    """nslookup used 192.168.127.1, and it answered (an answer or a refusal)."""
+    return re.search(r"Server:\s*192\.168\.127\.1", rest) is not None and "timed out" not in rest \
+        and "no servers could be reached" not in rest
+
+
 def result(name):
     try:
         body = json.loads(read("full", name + "-result.json") or "{}")
@@ -83,11 +99,36 @@ text = read("cli", "old-read.out")
 check("made-by-preview16" in text and "vol-by-preview16" in text and "after-upgrade" in text,
       "its disk and its volume keep what preview.16 wrote, and take new writes", text[-200:])
 check("has_journal" not in features(read("disks", "old-after.dumpe2fs")), "its disk is left as it was (no journal)")
+old_text, old_stat, _ = resolver("old-resolv-old")
+new_text, new_stat, _ = resolver("old-resolv-new")
+check(ok("old-resolv-old") and ok("old-resolv-new") and old_text == RESOLVER and new_text == RESOLVER
+      and new_stat.get("inode") and new_stat.get("inode") == old_stat.get("inode")
+      and new_stat.get("mtime") == old_stat.get("mtime"),
+      "C15A: its first boot after the upgrade leaves the resolver file preview.16 wrote untouched "
+      "(the same text, inode and time)", f"{old_text!r} {old_stat} | {new_text!r} {new_stat}")
 
 # 3. New disks and volumes.
 check(all(ok(n) for n in ("newvol-create", "fresh-create", "fresh2-create", "fresh-start", "fresh-stop",
                           "fresh2-start", "fresh2-stop")),
       "this build makes a volume and two VMs, which start and stop", why("fresh-create", "fresh-start", "fresh2-start"))
+text1, stat1, rest1 = resolver("fresh-resolv1")
+check(ok("fresh-resolv1") and text1 == RESOLVER and stat1.get("kind") == "file",
+      "C15A: a new VM boots with the resolver file", f"{text1!r} {stat1}")
+check(answered(rest1), "C15A: DNS answers through it (192.168.127.1)", rest1[-300:])
+text2, stat2, _ = resolver("fresh-resolv2")
+check(stat1.get("hostname") and stat1.get("hostname") == stat1.get("hostfile")
+      and stat2.get("hostname") and stat2.get("hostname") == stat2.get("hostfile")
+      and stat1.get("hostname") != stat2.get("hostname"),
+      "C15A: the hostname is set at boot, matches /etc/hostname, and is new each boot (as before)",
+      f"{stat1} {stat2}")
+check(ok("fresh-edit") and ok("fresh-start-b") and text2 == RESOLVER and stat2.get("inode") == stat1.get("inode"),
+      "C15A: a resolver file edited in the guest is rewritten in place at the next boot (the same inode)",
+      f"{text2!r} {stat1} {stat2} " + why("fresh-edit", "fresh-start-b"))
+text3, stat3, rest3 = resolver("fresh-resolv3")
+check(ok("fresh-link") and ok("fresh-start-c") and text3 == RESOLVER and stat3.get("kind") == "file"
+      and answered(rest3),
+      "C15A: a resolver symlink is replaced by the file at the next boot, and DNS answers",
+      f"{text3!r} {stat3} " + why("fresh-link", "fresh-start-c"))
 uuids = []
 for name, capacity in (("fresh", 1 << 30), ("fresh2", 2 << 30), ("newvol", 1 << 30)):
     dump = read("disks", f"{name}.dumpe2fs")
@@ -131,20 +172,18 @@ vm = state.get("vm", state) if isinstance(state, dict) else {}
 code = (vm.get("lastFailure") or {}).get("code")
 check(vm.get("observedState") == "Failed" and code in ("WORKER_STOPPED_UNEXPECTEDLY", "WORKER_LOST"),
       f"the worker stopped the VM: Failed, {code}", json.dumps(vm)[:300])
-# A VM whose disk is full doesn't boot (vminitd writes /etc/resolv.conf at
-# boot): #261, as in preview.16. Reported, not counted, while it lasts.
+# C15A (#261): started again while still full, it boots (the resolver file
+# is not rewritten); a command that frees space completes, the next one runs.
+check(ok("full-restart"), "C15A: started again while its disk is still full, the VM boots",
+      why("full-restart") + read("full", "full-restart-worker.stderr")[-300:])
+freed = result("full-free")
+check(fields(read("full", "full-free.txt")).get("exit") == "0" and freed.get("state") == "completed"
+      and freed.get("exitCode") == 0,
+      "C15A: a command that frees space completes, exit 0", read("full", "full-free.out")[-300:] + json.dumps(freed)[:200])
 after = result("full-after")
-restarted = (ok("full-restart") and fields(read("full", "full-free.txt")).get("exit") == "0"
-             and fields(read("full", "full-after.txt")).get("exit") == "0"
-             and after.get("state") == "completed" and after.get("exitCode") == 0)
-if restarted:
-    check(True, "started again, with space freed, the VM runs commands")
-elif "BOOT_FAILED" in read("cli", "full-restart.out") and "configureDns" in read("full", "full-restart-worker.stderr"):
-    print("KNOWN-GAP started again, the VM doesn't boot while its disk is full: BOOT_FAILED, configureDns "
-          "(#261, as preview.16)")
-else:
-    check(False, "started again, with space freed, the VM runs commands",
-          why("full-restart") + read("full", "full-after.out")[-200:] + json.dumps(after)[:200])
+check(fields(read("full", "full-after.txt")).get("exit") == "0" and after.get("state") == "completed"
+      and after.get("exitCode") == 0,
+      "C15A: and the next command runs", read("full", "full-after.out")[-200:] + json.dumps(after)[:200])
 
 # 5. Hard stops during heavy writes. A disk is clean when e2fsck, after
 # replaying its journal, changes nothing but the free summary counts (which

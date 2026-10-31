@@ -64,6 +64,11 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
     private var secretEnvironment: [(String, String)] = []
     /// Whether boot mounts a private tmpfs at `/run/secrets` (lean).
     private var secretDirectory = false
+    /// C15A: the resolver text (with a network) and hostname the readiness
+    /// check writes for a lean VM with the control filesystem, instead of
+    /// containerization's writes at boot.
+    private var leanResolver: String?
+    private var leanHostname: String?
 
     private let machine: any WorkerMachine
     private let statistics = GuestStatisticsGate()
@@ -179,8 +184,10 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
         let interface = try network.map { try machine.interface(network: $0) }
         let bootLog = try machine.bootLog(serialOutput: serialOutput)
         let mountSecretDirectory = secretDirectory
+        let resolverByReadiness = plan.profile == .lean && plan.controlFilesystemPath != nil
+        let containerID = machine.containerID()
         let value = try LinuxContainer(
-            machine.containerID(), rootfs: root,
+            containerID, rootfs: root,
             writableLayer: writable, vmm: vmm,
             vm: VMResources(
                 cpus: plan.cpuCount, memoryInBytes: UInt64(plan.memoryMiB) << 20)
@@ -189,8 +196,16 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
             config.memoryInBytes = UInt64(plan.memoryMiB) << 20
             if let interface {
                 config.interfaces = [interface]
-                config.dns = DNS(nameservers: ["192.168.127.1"], options: ["timeout:1", "attempts:2"])
+                // C15A: a lean VM's readiness check writes the resolver only
+                // when it differs; `configureDns` writes a new file every
+                // boot, which a full disk can't take.
+                if !resolverByReadiness {
+                    config.dns = WorkerBackendChecks.guestDNS
+                }
             }
+            // C15A: with no hostname, the guest writes no /etc/hostname at
+            // boot; the readiness check sets it (the same container ID).
+            if resolverByReadiness { config.hostname = "" }
             if let control { config.mounts.append(control) }
             config.mounts.append(contentsOf: volumes)
             config.mounts.append(contentsOf: shares)
@@ -220,12 +235,14 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
         container = value
         profile = plan.profile
         controlFilesystemMounted = plan.controlFilesystemPath != nil
+        leanResolver = resolverByReadiness && interface != nil ? WorkerBackendChecks.leanResolver : nil
+        leanHostname = resolverByReadiness ? containerID : nil
         do {
             try await value.create(); try await value.start()
             virtualMachine = try await value.withVirtualMachineInstance { $0 }
         } catch {
             try? await value.stop(); container = nil; virtualMachine = nil; profile = nil
-            controlFilesystemMounted = false
+            controlFilesystemMounted = false; leanResolver = nil; leanHostname = nil
             await machine.stopped()
             throw WorkerError.backend("boot: \(error)")
         }
@@ -492,7 +509,10 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
                 ? "set -e; B=/run/koala-control/bin/busybox; $B mkdir -p /var/lib/koala; " +
                     "test -f /var/lib/koala/runtime-persistence-v1 || " +
                     "$B printf koala-runtime-persistence-v1 >/var/lib/koala/runtime-persistence-v1; " +
-                    "$B grep -qx koala-runtime-persistence-v1 /var/lib/koala/runtime-persistence-v1; $B sync"
+                    "$B grep -qx koala-runtime-persistence-v1 /var/lib/koala/runtime-persistence-v1; " +
+                    (leanHostname == nil ? ""
+                        : WorkerBackendChecks.leanGuestFilesScript(resolver: leanResolver != nil) + "; ") +
+                    "$B sync"
                 : "set -e; mkdir -p /var/lib/koala; " +
                     "test -f /var/lib/koala/runtime-persistence-v1 || " +
                     "printf koala-runtime-persistence-v1 >/var/lib/koala/runtime-persistence-v1; " +
@@ -501,7 +521,7 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
             arguments = [
                 shell, "-c",
                 command,
-            ]
+            ] + (controlFilesystemMounted ? ["koala-ready", leanResolver ?? "", leanHostname ?? ""] : [])
         case .full:
             arguments = [
                 "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec",

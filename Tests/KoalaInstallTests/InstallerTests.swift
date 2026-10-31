@@ -416,5 +416,36 @@ private struct Fixture {
     #expect(!FileManager.default.fileExists(atPath: fixture.layout.root.path))
     #expect(fixture.tools.keychainSawRoot == [true, true], "the keychain is purged before the data root")
 }
-#endif
 
+// L10G2 (L10): a purge deletes the broker's API keys too. Run on a temporary
+// file keychain, never the login keychain.
+@Test(.serialized) func aPurgeDeletesKoalasThreeKeychainServicesAndNothingElse() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("l10g2-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let keychain = directory.appendingPathComponent("t.keychain-db").path
+    func security(_ arguments: [String]) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+    #expect(try security(["create-keychain", "-p", "l10g2", keychain]) == 0)
+    defer { _ = try? security(["delete-keychain", keychain]) }
+    #expect(try security(["unlock-keychain", "-p", "l10g2", keychain]) == 0)
+    let koala = ["dev.koala.registry.v1", "dev.koala.guest-secret.v1", "dev.koala.broker-credential.v1"]
+    for service in koala + ["dev.example.other"] {
+        #expect(try security(["add-generic-password", "-s", service, "-a", "canary", "-w", "canary-value", keychain]) == 0)
+    }
+    #expect(try SystemInstallTools().deleteKeychainItems(keychain: keychain) == 3)
+    for service in koala {
+        #expect(try security(["find-generic-password", "-s", service, "-a", "canary", keychain]) == 44, "\(service) is gone")
+    }
+    #expect(try security(["find-generic-password", "-s", "dev.example.other", "-a", "canary", keychain]) == 0,
+            "another program's item is kept")
+}
+#endif

@@ -64,7 +64,8 @@ This removes the agent, the binaries and the configuration. It keeps your
 VMs, volumes, images and runtimes under
 `~/Library/Application Support/Koala` and prints their paths, so a later
 install finds them again. `--purge --yes` also deletes that folder, plus
-Koala's registry logins and secrets in your login keychain. `--purge`
+Koala's registry logins, secrets and the broker's API keys in your login
+keychain. `--purge`
 without `--yes` lists what it would delete and stops.
 
 **Files outside the Application Support folder:**

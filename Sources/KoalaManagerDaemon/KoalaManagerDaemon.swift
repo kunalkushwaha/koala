@@ -306,6 +306,11 @@ struct Manager {
         // W10E: a terminated run's console is read to the end, so a run that
         // never reached Running still has its serial log.
         await lifecycle.installRunFinalizer { runID in _ = try? await serialLogs.drain(runID: runID) }
+        // C18: directories of runs an earlier manager saw end.
+        let finishedRuns = await lifecycle.sweepFinishedRunDirectories { runID in
+            (try? await serialLogs.drain(runID: runID)) != nil
+        }
+        if finishedRuns > 0 { log("removed \(finishedRuns) finished run directories") }
         let projector = AuditProjector(store: state, retention: spool.policy.auditRetention)
         Task.detached { await mirror.run() }
         Task.detached {

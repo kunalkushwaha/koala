@@ -43,6 +43,14 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         await resolver.reconcileScratch(keeping: runIDs)
     }
 
+    public func removeRunDirectory(runID: String) async -> Bool {
+        RunDirectoryRemover.remove(root: configuration.runtimeRoot, runID: runID)
+    }
+
+    public func runDirectories() async -> [String] {
+        RunDirectoryRemover.runIDs(root: configuration.runtimeRoot)
+    }
+
     public func journalLocation(runID: String) async -> URL? {
         try? RuntimeLayout(root: configuration.runtimeRoot, runID: runID).journal
     }

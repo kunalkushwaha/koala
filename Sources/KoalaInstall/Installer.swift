@@ -87,7 +87,8 @@ public protocol InstallTools {
     func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws
     /// Returns the `manager.json` runtime keys (R01B import).
     func importRuntime(release: URL, trust: [String: Data], artifactRoot: URL, stateRoot: URL) async throws -> [String: Any]
-    /// Deletes Koala's registry logins and guest secrets; returns the count.
+    /// Deletes Koala's registry logins, guest secrets and (macOS) the broker's
+    /// API keys; returns the count.
     func deleteKeychainItems() throws -> Int
 }
 
@@ -281,7 +282,9 @@ public struct Installer {
             if let keys = layout.keyRoot { doomed.append(keys.path) }
             if layout.isDefaultRoot { doomed.append("Koala registry logins and guest secrets in your keyring") }
             #else
-            if layout.isDefaultRoot { doomed.append("Koala registry logins and guest secrets in the login keychain") }
+            if layout.isDefaultRoot {
+                doomed.append("Koala registry logins, guest secrets and broker API keys in the login keychain")
+            }
             #endif
             throw InstallError("INSTALL_PURGE_NEEDS_YES",
                                "--purge deletes \(doomed.joined(separator: " and ")); add --yes to confirm")

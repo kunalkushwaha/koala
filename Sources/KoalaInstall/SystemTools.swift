@@ -31,19 +31,25 @@ public struct SystemInstallTools: InstallTools {
         try await RuntimeTools.importRelease(release, trust: trust, artifactRoot: artifactRoot, stateRoot: stateRoot)
     }
 
-    /// Registry logins (C04/W06D) and guest secrets (W06D) in the login keychain.
-    static let keychainServices = ["dev.koala.registry.v1", "dev.koala.guest-secret.v1"]
+    /// Registry logins (C04/W06D), guest secrets (W06D) and the broker's API
+    /// keys (B01A2b; `BrokerCredential.credentialService`, L10G2) in the login
+    /// keychain.
+    static let keychainServices = ["dev.koala.registry.v1", "dev.koala.guest-secret.v1", "dev.koala.broker-credential.v1"]
 
     /// The items' access control trusts only the manager that created them and
     /// Apple's tools, so `SecItemDelete` from this process is refused
     /// (errSecInvalidOwnerEdit, R02D). Listing attributes is allowed; each item
     /// is deleted with `/usr/bin/security`, then the listing is repeated.
-    public func deleteKeychainItems() throws -> Int {
+    public func deleteKeychainItems() throws -> Int { try deleteKeychainItems(keychain: nil) }
+
+    /// The same in a keychain file instead of the login keychain (tests).
+    func deleteKeychainItems(keychain: String?) throws -> Int {
         var deleted = 0
         for service in Self.keychainServices {
-            for account in try Self.keychainAccounts(service) {
+            for account in try Self.keychainAccounts(service, keychain: keychain) {
                 let (status, _, error) = Self.run("/usr/bin/security",
-                                                  ["delete-generic-password", "-s", service, "-a", account])
+                                                  ["delete-generic-password", "-s", service, "-a", account]
+                                                      + (keychain.map { [$0] } ?? []))
                 if status == 0 { deleted += 1; continue }
                 guard status == 44 else {  // 44: the item is already gone
                     let reason = String(decoding: error, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,20 +58,27 @@ public struct SystemInstallTools: InstallTools {
                 }
             }
         }
-        let left = try Self.keychainServices.reduce(0) { $0 + (try Self.keychainAccounts($1)).count }
+        let left = try Self.keychainServices.reduce(0) { $0 + (try Self.keychainAccounts($1, keychain: keychain)).count }
         guard left == 0 else {
             throw InstallError("INSTALL_FAILED", "\(left) Koala keychain item(s) remain after deletion; "
                                + "delete them with: security delete-generic-password -s SERVICE -a ACCOUNT, "
-                               + "for the services \(Self.keychainServices.joined(separator: " and "))")
+                               + "for the services \(Self.keychainServices.joined(separator: ", "))")
         }
         return deleted
     }
 
-    static func keychainAccounts(_ service: String) throws -> [String] {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+    static func keychainAccounts(_ service: String, keychain: String? = nil) throws -> [String] {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecMatchLimit as String: kSecMatchLimitAll,
                                     kSecReturnAttributes as String: true]
+        if let keychain {
+            var reference: SecKeychain?
+            guard SecKeychainOpen(keychain, &reference) == errSecSuccess, let reference else {
+                throw InstallError("INSTALL_FAILED", "cannot open the keychain \(keychain)")
+            }
+            query[kSecMatchSearchList as String] = [reference]
+        }
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status != errSecItemNotFound else { return [] }

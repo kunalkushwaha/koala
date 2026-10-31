@@ -389,6 +389,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [L14](L14.md) | preview.16's Linux half from `64cbf27`: packaging 9/9, `test-l09e` 25/25, the upgrade from preview.15 24/24, the clean machine 17/17 (now with `koala stats` and `system info` on the published runtime). Complete; publishing is the user's | R02U, [L13](L13.md) |
 | [L15A](L15A.md) | #245 part 2: the release-download bound tests allow for Linux's socket buffers (the fake counts what the kernel took, up to `tcp_rmem` + `tcp_wmem`; the Mac's Docker failure was 158 pieces, its 10 MiB of buffers). Test code only. Under load 20/20; with the client's limits deleted, all three fail | [S02A2B1](S02A2B1.md), [L05A](L05A.md) |
 | [L15B](L15B.md) | #245 part 1: B01F2's refusals across the broker's planned restart, on KVM (`scripts/test-b01f2-linux.sh`, the installed manager, the confined broker, a lean VM): kept, in order, through a restart Koala chooses; gone after a kill. Harness only, no product code | [B01F2](B01F2.md), [L06D3c](L06D3c.md), [L07G3](L07G3.md) |
+| [L10G2](L10G2.md) | L10 (#251), macOS: `koala system uninstall --purge --yes` also deletes the broker's API keys (`dev.koala.broker-credential.v1`) from the login keychain; the plan line and the guide say so. A test on a temporary keychain fails before and passes after; 833 tests. Complete | [R02D](R02D.md), [L10G](L10G.md) |
 
 ## Requirement traceability
 

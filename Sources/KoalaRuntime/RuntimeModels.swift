@@ -101,8 +101,6 @@ public enum RunScratchRemover {
             _ = unlinkat(runFD, name, 0)
         }
         close(runFD)
-        // L07D: Cloud Hypervisor empties its runtime root when the VM stops.
-        if let layout = try? RuntimeLayout(root: root, runID: runID) { _ = rmdir(layout.hypervisorDirectory.path) }
         return unlinkat(rootFD, runID, AT_REMOVEDIR) == 0
     }
 
@@ -110,6 +108,90 @@ public enum RunScratchRemover {
     public static func runIDs(root: URL) -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [])
             .filter { (try? RuntimeLayout(root: root, runID: $0)) != nil }
+    }
+}
+
+/// C18: deletes a terminated run's directory under the runtime root, and its
+/// Cloud Hypervisor directory, conservatively: no-follow opens, the run
+/// directory owned by this user, only the runtime's own names unlinked (each
+/// a regular file or a socket) and the worker's `tmp` tree, and any other
+/// entry keeps the directory (a fault build's marker, or anything
+/// unexpected). The hypervisor directory is removed as a tree: once the
+/// run's processes are reaped, what a killed worker left there (its
+/// launchers, the VM's sockets) is the runtime's own.
+public enum RunDirectoryRemover {
+    public static let knownNames = [
+        "plan.json", "bootstrap.json", "reconnect.secret", "events.jsonl", "serial.log", "console.log",
+        "disk.lease", "process.json", "control.sock", "execution.sock", "stream.sock", "sandbox.sb",
+        "worker.stderr",
+    ]
+
+    /// Returns true when the run's directory no longer exists.
+    @discardableResult
+    public static func remove(root: URL, runID: String) -> Bool {
+        guard let layout = try? RuntimeLayout(root: root, runID: runID) else { return false }
+        let rootFD = open(layout.root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rootFD >= 0 else { return false }
+        defer { close(rootFD) }
+        let runFD = openat(rootFD, runID, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard runFD >= 0 else { return errno == ENOENT }
+        var status = stat()
+        guard fstat(runFD, &status) == 0, status.st_uid == geteuid() else {
+            close(runFD); return false
+        }
+        for name in knownNames {
+            var entry = stat()
+            guard fstatat(runFD, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            let type = entry.st_mode & S_IFMT
+            guard type == S_IFREG || type == S_IFSOCK else { continue }
+            _ = unlinkat(runFD, name, 0)
+        }
+        _ = removeTree(runFD, "tmp")  // the worker's TMPDIR
+        close(runFD)
+        let parent = layout.hypervisorDirectory.deletingLastPathComponent()
+        let parentFD = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if parentFD >= 0 {
+            _ = removeTree(parentFD, layout.hypervisorDirectory.lastPathComponent)
+            close(parentFD)
+        }
+        return unlinkat(rootFD, runID, AT_REMOVEDIR) == 0
+    }
+
+    /// Removes `name` under the directory `parentFD` and everything below it,
+    /// never following a link (a link is unlinked itself), entering only
+    /// directories owned by this user, at most `depth` levels down. True when
+    /// `name` no longer exists.
+    @discardableResult
+    static func removeTree(_ parentFD: Int32, _ name: String, depth: Int = 8) -> Bool {
+        var status = stat()
+        guard fstatat(parentFD, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return errno == ENOENT }
+        guard status.st_mode & S_IFMT == S_IFDIR else { return unlinkat(parentFD, name, 0) == 0 }
+        guard depth > 0, status.st_uid == geteuid() else { return false }
+        let directoryFD = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directoryFD >= 0 else { return false }
+        var names: [String] = []
+        if let stream = fdopendir(directoryFD) {
+            while let entry = readdir(stream) {
+                let child = withUnsafePointer(to: entry.pointee.d_name) {
+                    String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+                }
+                if child != "." && child != ".." { names.append(child) }
+            }
+            let childFD = dup(dirfd(stream))
+            closedir(stream)
+            guard childFD >= 0 else { return false }
+            for child in names { _ = removeTree(childFD, child, depth: depth - 1) }
+            close(childFD)
+        } else {
+            close(directoryFD)
+            return false
+        }
+        return unlinkat(parentFD, name, AT_REMOVEDIR) == 0
+    }
+
+    /// Run identifiers that currently have a directory under the runtime root.
+    public static func runIDs(root: URL) -> [String] {
+        RunScratchRemover.runIDs(root: root)
     }
 }
 

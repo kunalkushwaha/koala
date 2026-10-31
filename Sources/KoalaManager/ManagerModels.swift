@@ -169,12 +169,19 @@ public protocol WorkerRuntimeManaging: Sendable {
     /// S04A2A: where a run's worker journal is, to read it after the worker
     /// has ended; nil if this runtime has none.
     func journalLocation(runID: String) async -> URL?
+    /// C18: removes a terminated run's directory (and its hypervisor
+    /// directory); true when it no longer exists.
+    func removeRunDirectory(runID: String) async -> Bool
+    /// C18: the runs that have a directory under the runtime root.
+    func runDirectories() async -> [String]
 }
 
 extension WorkerRuntimeManaging {
     public func releaseRunScratch(runID: String) async {}
     public func reconcileScratch(keeping runIDs: Set<String>) async {}
     public func journalLocation(runID: String) async -> URL? { nil }
+    public func removeRunDirectory(runID: String) async -> Bool { true }
+    public func runDirectories() async -> [String] { [] }
 }
 
 public protocol WorkerControlCommunicating: Sendable {

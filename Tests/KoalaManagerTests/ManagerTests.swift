@@ -80,6 +80,15 @@ private actor FakeRuntime: WorkerRuntimeManaging {
     func releaseRunScratch(runID: String) async { releasedScratch.append(runID) }
     func reconcileScratch(keeping runIDs: Set<String>) async { reconciledKeeping.append(runIDs) }
 
+    /// C18: the run directories present, and those removed.
+    var directories: [String] = []
+    private(set) var removedDirectories: [String] = []
+    func setDirectories(_ value: [String]) { directories = value }
+    func removeRunDirectory(runID: String) async -> Bool {
+        removedDirectories.append(runID); directories.removeAll { $0 == runID }; return true
+    }
+    func runDirectories() async -> [String] { directories }
+
     /// S04A2A: where the ended run's journal is (the fake journal ignores it).
     var journalURL: URL?
     func setJournalURL(_ value: URL?) { journalURL = value }
@@ -943,6 +952,48 @@ private func startWithMutatedShare(
     #expect(await value.runtime.releasedScratch == ["run-scratch"])
     _ = await value.manager.recover()
     #expect(await value.runtime.reconciledKeeping.last == [])
+}
+
+@Test func confirmedTerminationRemovesTheRunDirectoryAfterTheFinalizer() async throws {
+    // C18: the directory goes once the run's console has been drained.
+    let value = try await context("rundir")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    let order = OrderLog()
+    await value.manager.installRunFinalizer { runID in await order.add("finalized \(runID)") }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("rundir"), expectedFilesystemDevice: 7))
+    #expect(await value.runtime.removedDirectories.isEmpty, "a live run keeps its directory")
+    _ = try await value.manager.stop(ManagerStopRequest(
+        vmID: "rundir", runID: "run-rundir", operationID: "stop-rundir"))
+    #expect(await value.runtime.removedDirectories == ["run-rundir"])
+    #expect(await order.entries == ["finalized run-rundir"])
+}
+
+@Test func theStartupSweepRemovesOnlyTerminatedRunsAfterTheirConsoleDrains() async throws {
+    // C18: a terminated run's directory, left by an earlier manager, goes;
+    // a live run's, an unknown run's, and one whose drain fails stay.
+    let value = try await context("sweep")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("sweep"), expectedFilesystemDevice: 7))
+    await value.runtime.setDirectories(["run-sweep", "run-unknown"])
+    let drained = OrderLog()
+    #expect(await value.manager.sweepFinishedRunDirectories { runID in await drained.add(runID); return true } == 0)
+    #expect(await value.runtime.removedDirectories.isEmpty, "live and unknown runs keep their directories")
+    #expect(await drained.entries.isEmpty)
+    _ = try await value.manager.stop(ManagerStopRequest(
+        vmID: "sweep", runID: "run-sweep", operationID: "stop-sweep"))
+    // As if an earlier manager had confirmed the termination and stopped there.
+    await value.runtime.setDirectories(["run-sweep", "run-unknown"])
+    #expect(await value.manager.sweepFinishedRunDirectories { _ in false } == 0, "a failed drain keeps it")
+    #expect(await value.manager.sweepFinishedRunDirectories { runID in await drained.add(runID); return true } == 1)
+    #expect(await drained.entries == ["run-sweep"])
+    #expect(await value.runtime.directories == ["run-unknown"])
+}
+
+private actor OrderLog {
+    private(set) var entries: [String] = []
+    func add(_ value: String) { entries.append(value) }
 }
 
 

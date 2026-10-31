@@ -218,3 +218,63 @@ private func block(_ text: String, opening: String) -> [String] {
     #expect(!RunScratchRemover.remove(root: root, runID: "../outside"))
     #expect(Set(RunScratchRemover.runIDs(root: root)) == ["run-b", "run-c"])
 }
+
+@Test func runDirectoryRemoverDeletesOnlyTheRuntimesFilesItsTmpAndTheHypervisorDirectory() throws {
+    // C18: a terminated run's directory under the runtime root.
+    let fixture = try ProfileFixture(); defer { fixture.remove() }
+    let root = try fixture.directory("koala/run")
+    let outside = try fixture.file("outside/keep.json")
+    for name in RunDirectoryRemover.knownNames where !name.hasSuffix(".sock") {
+        _ = try fixture.file("koala/run/run-a/\(name)")
+    }
+    #if os(Linux)
+    // A real socket among the files (Linux: a short enough temporary path).
+    let socketPath = root.appendingPathComponent("run-a/control.sock").path
+    let listener = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+    var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+        socketPath.utf8CString.withUnsafeBytes { buffer.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0.prefix(buffer.count))) }
+    }
+    let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    close(listener)
+    #expect(bound == 0, "a real socket among the files")
+    #endif
+    let layout = try RuntimeLayout(root: root, runID: "run-a")
+    // The worker's TMPDIR, with nested files and a link out (unlinked, not followed).
+    _ = try fixture.file("koala/run/run-a/tmp/a/b/scratch.bin")
+    try FileManager.default.createSymbolicLink(
+        atPath: root.appendingPathComponent("run-a/tmp/out").path, withDestinationPath: outside.deletingLastPathComponent().path)
+    // A killed worker's hypervisor directory: its launchers and the VM's sockets.
+    try FileManager.default.createDirectory(at: layout.hypervisorDirectory.appendingPathComponent("bin"),
+                                            withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: layout.hypervisorDirectory.appendingPathComponent("bin/cloud-hypervisor").path, contents: Data())
+    try FileManager.default.createDirectory(at: layout.hypervisorDirectory.appendingPathComponent("VM-ID"),
+                                            withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: layout.hypervisorDirectory.appendingPathComponent("VM-ID/api.sock").path, contents: Data())
+    #expect(RunDirectoryRemover.remove(root: root, runID: "run-a"))
+    #expect(!FileManager.default.fileExists(atPath: layout.directory.path))
+    #expect(!FileManager.default.fileExists(atPath: layout.hypervisorDirectory.path), "the hypervisor directory, from the runtime root")
+    // A fault build's marker (or anything unexpected) keeps the directory and
+    // that entry; a known name that is a symlink is not followed.
+    _ = try fixture.file("koala/run/run-b/plan.json")
+    _ = try fixture.file("koala/run/run-b/fault-marker.json")
+    try FileManager.default.createSymbolicLink(
+        atPath: root.appendingPathComponent("run-b/process.json").path, withDestinationPath: outside.path)
+    #expect(!RunDirectoryRemover.remove(root: root, runID: "run-b"))
+    #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("run-b/fault-marker.json").path))
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("run-b/plan.json").path))
+    #expect(FileManager.default.fileExists(atPath: outside.path))
+    #expect(FileManager.default.fileExists(atPath: outside.path), "a link in tmp is not followed")
+    // A run directory that is a symlink is never entered.
+    let elsewhere = try fixture.directory("elsewhere")
+    _ = try fixture.file("elsewhere/plan.json")
+    try FileManager.default.createSymbolicLink(
+        at: root.appendingPathComponent("run-c"), withDestinationURL: elsewhere)
+    #expect(!RunDirectoryRemover.remove(root: root, runID: "run-c"))
+    #expect(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("plan.json").path))
+    #expect(RunDirectoryRemover.remove(root: root, runID: "run-absent"))
+    #expect(!RunDirectoryRemover.remove(root: root, runID: "../outside"))
+    #expect(Set(RunDirectoryRemover.runIDs(root: root)) == ["run-b", "run-c"])
+}

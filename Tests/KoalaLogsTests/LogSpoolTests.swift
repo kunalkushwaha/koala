@@ -171,6 +171,27 @@ private func gaps(_ result: LogReadResult) -> [(Int64, Int64, LogGapReason, Int6
     #expect(merged.count == 1 && merged.last?.byteCount == 2_500_000, "\(merged)")
 }
 
+// C19 (#272): a flush that finds the queue empty because another flush
+// took it still returns only after those bytes are written, so a stream
+// marked terminal after it keeps its output.
+@Test func aFlushReturnsOnlyAfterAConcurrentFlushWroteWhatItTook() async throws {
+    let f = try Fixture(); defer { f.remove() }
+    try await f.run("vm-a", "run-a")
+    let (spool, _) = try await f.open(try policy(),
+                                      testing: LogSpoolTesting(writeStall: .milliseconds(500)))
+    let stream = try await spool.createStream(vmID: "vm-a", runID: "run-a", executionID: nil, channel: .stdout)
+    #expect(spool.offer(streamID: stream.id, bytes: Data("line-0\nlogs-ok\n".utf8), sourceCursor: 1))
+    let taker = Task { await spool.flush() }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(spool.ingress.queuedBytes == 0, "the first flush took the queue")
+    await spool.flush()
+    try await spool.markTerminal(streamID: stream.id)
+    await taker.value
+    let read = try await spool.read(streamID: stream.id, from: 1, maxBytes: 1 << 20)
+    #expect(records(read) == [Data("line-0\nlogs-ok\n".utf8)], "\(read)")
+    #expect(gaps(read).isEmpty && read.complete)
+}
+
 @Test func perRunBoundEvictsOldestWithOneExactGap() async throws {
     let f = try Fixture(); defer { f.remove() }
     try await f.run("vm-a", "run-a")

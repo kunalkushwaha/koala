@@ -90,10 +90,13 @@ public struct LogSpoolTesting: Sendable {
     public var writeErrno: Int32?
     /// Holds each flush before it touches the disk.
     public var flushStall: Duration?
+    /// Holds each flush after it has taken the queue, before it writes it.
+    public var writeStall: Duration?
 
     public init(faultPoint: LogFaultPoint? = nil, writeErrno: Int32? = nil,
-                flushStall: Duration? = nil) {
+                flushStall: Duration? = nil, writeStall: Duration? = nil) {
         self.faultPoint = faultPoint; self.writeErrno = writeErrno; self.flushStall = flushStall
+        self.writeStall = writeStall
     }
 }
 
@@ -142,6 +145,10 @@ public actor LogSpool {
     private var testing: LogSpoolTesting
     private var lastQuotaAudit: Date?
     private var lastDropAudit: Date?
+    /// C19: the newest flush. Flushes run one after another, so a flush
+    /// that finds the queue empty returns only after the bytes an earlier
+    /// one took are written.
+    private var flushTail: Task<Void, Never>?
 
     /// Opens the spool and runs recovery before anything is appended.
     public static func open(
@@ -204,10 +211,23 @@ public actor LogSpool {
         ingress.advance(streamID: streamID, to: cursor)
     }
 
-    /// Writes everything queued. Errors for one stream do not stop others.
+    /// Writes everything queued, after any flush already running.
+    /// Errors for one stream do not stop others.
     public func flush() async {
+        let previous = flushTail
+        let current = Task {
+            await previous?.value
+            await self.writeQueued()
+        }
+        flushTail = current
+        await current.value
+    }
+
+    private func writeQueued() async {
         if let stall = testing.flushStall { try? await Task.sleep(for: stall) }
-        for (streamID, batch) in ingress.drain() {
+        let batches = ingress.drain()
+        if let stall = testing.writeStall, !batches.isEmpty { try? await Task.sleep(for: stall) }
+        for (streamID, batch) in batches {
             do { try await write(streamID: streamID, batch: batch) }
             catch {
                 // The index failed mid-batch. Whatever it did not commit is
@@ -220,7 +240,10 @@ public actor LogSpool {
         }
     }
 
+    /// After every flush already begun: bytes it took keep their place
+    /// before the stream's end.
     public func markTerminal(streamID: String) async throws {
+        await flushTail?.value
         try await index.markLogStreamTerminal(
             id: streamID, at: timestamp(), retainUntil: timestamp(policy.completedRetention))
     }

@@ -68,10 +68,12 @@ cores, and VMs together can have more vCPUs than your Mac has cores.
   ends `Failed`, and the command `failed` with reason `lost` (no exit code
   is made up). In 0.1.0-preview.16 and earlier, such a command never
   ended.
-- A lean VM whose own disk is full doesn't start again yet (`BOOT_FAILED`):
-  the guest can't write its DNS settings at boot. Its named volumes are
-  unaffected. Keep data that matters on a named volume, and watch a VM's
-  disk with `koala stats`.
+- To recover a lean VM whose disk is full, start it (it boots while full)
+  and run a command that frees space, for example
+  `koala exec VM -- rm /path/to/big-file`. That command completes normally.
+  Any other command stops the VM again while the disk stays full. Watch a
+  VM's disk with `koala stats`. In 0.1.0-preview.16 and earlier, a VM whose
+  disk was full didn't start (`BOOT_FAILED`).
 - Before creating disks and starting VMs, the manager checks your Mac's free
   space and keeps a reserve (2 GiB or 2% of the volume, whichever is
   larger). When space runs short, new work is refused

@@ -93,6 +93,8 @@ COMMON='
     echo "raw_exit=$fn problems=$(grep -c -E "\? no$" /tmp/c15-fn.txt)"
     rm -f $copy
   }
+  # C15A: the resolver file as the guest sees it, the hostname, and whether DNS answers.
+  resolv() { cli "$2" exec "$1" -- /bin/sh -c "cat /etc/resolv.conf; echo ---; stat -c \"inode=%i mtime=%Y\" /etc/resolv.conf; if [ -L /etc/resolv.conf ]; then echo kind=link; else echo kind=file; fi; echo hostname=\$(hostname) hostfile=\$(cat /etc/hostname); nslookup -timeout=2 -retry=1 example.com 2>&1 | head -4"; }
   fill_and_exec() {  # VM NAME [next]: fill the VM disk, then (next) a command whose result cannot be written
     # dd leaves part of a block group free; small files take the last blocks.
     # The fill is itself a command whose result cannot be written: preview.16
@@ -161,6 +163,7 @@ lsh_user "$COMMON"'
   cli old-create create old --image "$IMAGE" --mode environment --cpus 1 --memory 512 --disk 1024 --volume oldvol:/data --no-internet --wait
   cli old-start start old --wait --timeout 180
   cli old-mark exec old -- /bin/sh -c "echo made-by-preview16 > /mark && echo vol-by-preview16 > /data/mark && sync"
+  resolv old old-resolv-old
   cli old-stop stop old --wait --timeout 120
   disk old >"$EV/disks/old.path"; volume oldvol >"$EV/disks/oldvol.path"
   /usr/sbin/dumpe2fs -h "$(cat "$EV/disks/old.path")" >"$EV/disks/old-before.dumpe2fs" 2>&1
@@ -181,6 +184,7 @@ lsh_user "$COMMON"'
   "$K" --version >"$EV/version-new.txt" 2>&1
   cli old-start-new start old --wait --timeout 180
   cli old-read exec old -- /bin/sh -c "cat /mark /data/mark && echo after-upgrade > /mark2 && cat /mark2"
+  resolv old old-resolv-new
   cli old-stop-new stop old --wait --timeout 120
   /usr/sbin/dumpe2fs -h "$(cat "$EV/disks/old.path")" >"$EV/disks/old-after.dumpe2fs" 2>&1
 
@@ -198,6 +202,19 @@ lsh_user "$COMMON"'
   stat -c "size=%s blocks=%b" "$(cat "$EV/disks/newvol.path")" >"$EV/disks/newvol-created.stat"
   for vm in fresh fresh2; do
     cli $vm-start start $vm --wait --timeout 180
+    if [ $vm = fresh ]; then
+      # C15A: written at the first boot; an edited file is rewritten in
+      # place at the next; a symlink is replaced by a file.
+      resolv fresh fresh-resolv1
+      cli fresh-edit exec fresh -- /bin/sh -c "echo nameserver 192.0.2.53 > /etc/resolv.conf"
+      cli fresh-stop-a stop fresh --wait --timeout 120
+      cli fresh-start-b start fresh --wait --timeout 180
+      resolv fresh fresh-resolv2
+      cli fresh-link exec fresh -- /bin/sh -c "rm /etc/resolv.conf && ln -s /run/none/resolv.conf /etc/resolv.conf"
+      cli fresh-stop-b stop fresh --wait --timeout 120
+      cli fresh-start-c start fresh --wait --timeout 180
+      resolv fresh fresh-resolv3
+    fi
     cli $vm-stop stop $vm --wait --timeout 120
     disk $vm >"$EV/disks/$vm.path"
   done
@@ -219,14 +236,15 @@ lsh_user "$COMMON"'
   fill_and_exec full full
   for _ in $(seq 60); do case "$(vmstate full)" in running|starting|stopping) sleep 0.5 ;; *) break ;; esac; done
   cli full-state inspect full --json
-  # Started again, with space freed, it runs commands.
+  # C15A: started again while still full, it boots; a command that frees
+  # space completes, and the next one runs.
   cli full-restart start full --wait --timeout 180
   # The run that start made: its worker log and the guest console.
   for f in serial.log worker.stderr; do
     p=$(find ~ "$XDG_RUNTIME_DIR" -name "$f" -newer "$EV/cli/full-state.out" 2>/dev/null | head -1)
     [ -n "$p" ] && tail -c 12000 "$p" >"$EV/full/full-restart-$f"
   done
-  timeout 90 "$K" exec full -- /bin/sh -c "rm -f /fill /fill-*; sync" </dev/null >"$EV/full/full-free.out" 2>&1; echo "exit=$?" >"$EV/full/full-free.txt"
+  timeout 90 "$K" exec full --result-file "$EV/full/full-free-result.json" -- /bin/sh -c "rm -f /fill /fill-*; sync; df -k /" </dev/null >"$EV/full/full-free.out" 2>&1; echo "exit=$?" >"$EV/full/full-free.txt"
   timeout 90 "$K" exec full --result-file "$EV/full/full-after-result.json" -- /bin/sh -c true </dev/null >"$EV/full/full-after.out" 2>&1; echo "exit=$?" >"$EV/full/full-after.txt"
   cli full-stop stop full --wait --timeout 120
   cli full-rm rm full

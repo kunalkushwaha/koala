@@ -47,6 +47,9 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
         let output: GuestExecutionOutputPump
         let mode: ExecutionStreamMode
         var observation: GuestExecutionObservation
+        /// C15: the host killed the wrapper itself (a cancel's last resort, a
+        /// failed stream): its missing result is enforcement's to resolve.
+        var killedByHost = false
     }
 
     private var container: LinuxContainer?
@@ -54,6 +57,8 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
     private var profile: WorkerProfile?
     private var controlFilesystemMounted = false
     private var guestProcesses: [String: GuestProcessRecord] = [:]
+    /// C15: the first execution whose wrapper exited without a readable result.
+    private var unrecordedExecution: String?
     private var streamHub: ExecutionStreamHub?
     /// Environment-mode secrets added to every execution in this VM (W06B2).
     private var secretEnvironment: [(String, String)] = []
@@ -315,6 +320,7 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
         // stays unobserved, so enforcement escalates to a VM stop. (In the
         // full profile this kills the broker client; the broker then sends
         // the wrapper SIGUSR2.)
+        guestProcesses[executionID]?.killedByHost = true
         try await process.kill(.kill)
         for _ in 0..<100 {
             if let observation = guestProcesses[executionID]?.observation,
@@ -371,6 +377,7 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
     public func failStream(executionID: String, reason: String) async {
         guard let process = guestProcesses[executionID]?.process else { return }
         Self.writeDiagnostic("execution stream failed \(executionID): \(reason)")
+        guestProcesses[executionID]?.killedByHost = true
         try? await process.kill(.kill)
     }
 
@@ -586,6 +593,8 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
         return await machine.guestPoweredOff()
     }
 
+    public func unrecordedResult() async -> String? { unrecordedExecution }
+
     public func observedState() async throws -> String {
         guard let virtualMachine else { return "absent" }
         return switch virtualMachine.state {
@@ -606,21 +615,9 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
     }
 
     private func observeExit(executionID: String, process: LinuxProcess) async {
+        let exit: ExitStatus
         do {
-            let exit = try await process.wait()
-            if let output = guestProcesses[executionID]?.output {
-                try? await output.flush()
-            }
-            let result = try await readGuestFile(
-                "/var/lib/koala/executions/\(executionID).result")
-            let observation = try WorkerBackendChecks.parseGuestResult(
-                result, observedAt: Self.timestamp(exit.exitedAt))
-            if var record = guestProcesses[executionID] {
-                record.observation = observation
-                record.process = nil
-                guestProcesses[executionID] = record
-            }
-            try? await process.delete()
+            exit = try await process.wait()
         } catch {
             // Keep the last proven state. Run termination reconciliation owns loss.
             try? await process.delete()
@@ -628,7 +625,41 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
                 record.process = nil
                 guestProcesses[executionID] = record
             }
+            return
         }
+        if let output = guestProcesses[executionID]?.output {
+            try? await output.flush()
+        }
+        let observedAt = Self.timestamp(exit.exitedAt)
+        let observation = await Self.guestResult(observedAt: observedAt) {
+            try await self.readGuestFile("/var/lib/koala/executions/\(executionID).result")
+        }
+        if var record = guestProcesses[executionID] {
+            // C15: without a result the execution stays running here; the
+            // worker stops the VM (unrecordedResult), and the manager then
+            // records it lost, as for any run that ends unexpectedly. After
+            // the host's own kill, enforcement stops the VM instead, as before.
+            if let observation { record.observation = observation }
+            else if !record.killedByHost, unrecordedExecution == nil { unrecordedExecution = executionID }
+            record.process = nil
+            guestProcesses[executionID] = record
+        }
+        try? await process.delete()
+    }
+
+    /// C15: the result of a wrapper that has exited, or nil when it can't be
+    /// read (after a few tries) or isn't valid (the guest's disk is full or
+    /// damaged). The outcome is then unknown; no exit code is made up.
+    static func guestResult(
+        observedAt: String, attempts: Int = 3, read: @Sendable () async throws -> Data
+    ) async -> GuestExecutionObservation? {
+        var data: Data?
+        for attempt in 1...attempts {
+            if let value = try? await read() { data = value; break }
+            if attempt < attempts { try? await Task.sleep(nanoseconds: 200_000_000) }
+        }
+        guard let data else { return nil }
+        return try? WorkerBackendChecks.parseGuestResult(data, observedAt: observedAt)
     }
 
     private static func timestamp(_ date: Date) -> String {

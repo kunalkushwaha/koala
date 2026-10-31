@@ -71,10 +71,14 @@ private actor FakeBackend: VirtualMachineBackend {
     /// L07G3: the hypervisor process dies under the running machine.
     var hypervisorDied = false
     func killHypervisor() { hypervisorDied = true }
+    /// C15: an execution's result the guest couldn't record.
+    var unrecorded: String?
+    func loseResult(_ execution: String) { unrecorded = execution }
 }
 
 extension FakeBackend: MachineExitObserving {
     func machineExited() async -> Bool { hypervisorDied }
+    func unrecordedResult() async -> String? { unrecorded }
 }
 
 private actor RevocationFlag {
@@ -172,6 +176,29 @@ private actor AbsentBackend: VirtualMachineBackend {
     let text = try String(contentsOf: journalURL, encoding: .utf8)
     #expect(text.components(separatedBy: "\"kind\":\"machine-exited\"").count - 1 == 1)
     #expect(text.range(of: "machine-exited")!.lowerBound < text.range(of: "\"kind\":\"stopping\"")!.lowerBound)
+    #expect(text.contains("\"forced\":\"true\""))
+}
+
+/// C15: an execution whose result the guest couldn't record stops the VM
+/// (the manager then records it lost): journalled once with its ID, before
+/// a forced stop; only while ready.
+@Test func aResultTheGuestCouldNotRecordStopsTheVMOnce() async throws {
+    let journalURL = try temporary("result-unrecorded.jsonl")
+    let backend = FakeBackend()
+    let worker = try ProductionVZWorker(
+        bootstrap: bootstrap(), plan: plan(), journalURL: journalURL, backend: backend)
+    #expect(await worker.checkUnrecordedResult() == false, "not before the VM is ready")
+    _ = try await worker.start()
+    #expect(await worker.checkUnrecordedResult() == false, "every result recorded: nothing to do")
+    await backend.loseResult("execution-1")
+    #expect(await worker.checkUnrecordedResult())
+    #expect(await worker.observation().phase == .stopped)
+    #expect(try await backend.observedState() == "stopped")
+    #expect(await worker.checkUnrecordedResult() == false, "reported once: the worker is no longer ready")
+    let text = try String(contentsOf: journalURL, encoding: .utf8)
+    #expect(text.components(separatedBy: "\"kind\":\"execution-result-unrecorded\"").count - 1 == 1)
+    #expect(text.contains("\"executionId\":\"execution-1\""))
+    #expect(text.range(of: "execution-result-unrecorded")!.lowerBound < text.range(of: "\"kind\":\"stopping\"")!.lowerBound)
     #expect(text.contains("\"forced\":\"true\""))
 }
 

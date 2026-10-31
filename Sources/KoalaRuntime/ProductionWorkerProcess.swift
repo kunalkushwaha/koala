@@ -200,17 +200,19 @@ public enum ProductionWorkerProcess {
             await awaitObservedFailure(completion)
             throw error
         }
-        #if os(Linux)
-        // L07G3: Cloud Hypervisor is its own process; if it dies, nothing
-        // else tells the worker (VZ's machine reports its own stop).
         let watchdog = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
+                #if os(Linux)
+                // L07G3: Cloud Hypervisor is its own process; if it dies, nothing
+                // else tells the worker (VZ's machine reports its own stop).
                 if await worker.checkMachineExited() { await completion.resolve(.machineExited); return }
+                #endif
+                // C15: an execution whose result the guest couldn't record.
+                if await worker.checkUnrecordedResult() { await completion.resolve(.resultUnrecorded); return }
             }
         }
         defer { watchdog.cancel() }
-        #endif
         switch await completion.wait() {
         case .signal, .controlFailure:
             _ = await worker.stop(force: false)
@@ -218,6 +220,9 @@ public enum ProductionWorkerProcess {
             break
         case .machineExited:
             throw RuntimeProcessError.process("the virtual machine exited on its own")
+        case .resultUnrecorded:
+            throw RuntimeProcessError.process(
+                "an execution's result could not be recorded in the guest (its disk full or damaged); the VM was stopped")
         }
     }
 
@@ -233,7 +238,7 @@ public enum ProductionWorkerProcess {
         timeout.cancel()
     }
 
-    private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure, machineExited }
+    private enum Completion: Sendable { case signal, stopped, controlFailure, bootFailure, machineExited, resultUnrecorded }
 
     private actor WorkerProcessCompletion {
         private var value: Completion?

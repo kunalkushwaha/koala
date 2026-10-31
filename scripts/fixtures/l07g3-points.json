@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "task": "L07G3",
- "note": "S04A2A's lean cases and S04A1's manager points for start, stop and exec, on Linux, plus ch-kill and manager-kill. A manager point's expect is the state after the relaunch and the retried command. knownGap: as in S04A2A's manifest, C15 (deferred by the user's decision, 2026-10-18): after a worker crash during an execution the lean VM's unjournaled disk can be damaged and a command then never finishes; those checks are reported as KNOWN-GAP, not failures.",
+ "note": "S04A2A's lean cases and S04A1's manager points for start, stop and exec, on Linux, plus ch-kill and manager-kill. A manager point's expect is the state after the relaunch and the retried command.",
  "cases": [
   {
    "point": "worker.lease-held",
@@ -37,12 +37,6 @@
      "state": "failed",
      "reason": "lost"
     }
-   },
-   "knownGap": {
-    "task": "C15",
-    "checks": [
-     "the VM starts again and runs a command"
-    ]
    }
   },
   {
@@ -55,12 +49,6 @@
      "state": "failed",
      "reason": "lost"
     }
-   },
-   "knownGap": {
-    "task": "C15",
-    "checks": [
-     "the VM starts again and runs a command"
-    ]
    }
   },
   {
@@ -74,12 +62,6 @@
      "reason": "exited",
      "exitCode": 0
     }
-   },
-   "knownGap": {
-    "task": "C15",
-    "checks": [
-     "the VM starts again and runs a command"
-    ]
    }
   },
   {

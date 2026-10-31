@@ -5,7 +5,7 @@ import KoalaCore
 
 public actor DiskStorageService {
     public static let builderVersion = "containerization-0.47.0+koala-c05.1"
-    public static let formatVersion = "ext4-blank-v1"
+    public static let formatVersion = "ext4-journal-v2"
     public typealias CheckpointHandler = @Sendable (StorageCheckpoint) -> Void
     public typealias FaultHandler = @Sendable (StorageFaultPoint) throws -> Void
 

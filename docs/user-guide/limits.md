@@ -57,6 +57,21 @@ cores, and VMs together can have more vCPUs than your Mac has cores.
   written.
 - It does not cover named volumes (each has its own size) or writable host
   shares (no limit beyond your Mac's free space).
+- VM disks and named volumes have a journal. After a hard stop (a crash, a
+  power loss, or the VM's process killed), the guest replays it the next
+  time it mounts the disk, so the filesystem stays consistent. Writes the
+  guest hadn't flushed yet can be lost. The journal takes 1/64 of the size,
+  at least 4 MiB and at most 128 MiB. Lean VMs' disks and volumes made by
+  0.1.0-preview.16 or earlier have no journal; recreate them to get one.
+- When a lean VM's disk is full (or damaged), a command can finish without
+  the VM being able to record how it ended. Koala then stops the VM: it
+  ends `Failed`, and the command `failed` with reason `lost` (no exit code
+  is made up). In 0.1.0-preview.16 and earlier, such a command never
+  ended.
+- A lean VM whose own disk is full doesn't start again yet (`BOOT_FAILED`):
+  the guest can't write its DNS settings at boot. Its named volumes are
+  unaffected. Keep data that matters on a named volume, and watch a VM's
+  disk with `koala stats`.
 - Before creating disks and starting VMs, the manager checks your Mac's free
   space and keeps a reserve (2 GiB or 2% of the volume, whichever is
   larger). When space runs short, new work is refused

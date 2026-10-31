@@ -12,7 +12,7 @@ is in [linux-host.md](linux-host.md).
 
 | Part | On Linux now |
 | --- | --- |
-| Storage | Disks and runtime files clone on XFS and btrfs, and are copied (holes kept) on ext4 |
+| Storage | Disks and runtime files clone on XFS and btrfs, and are copied (holes kept) on ext4. New VM disks and volumes are journaled, so a killed worker or hypervisor leaves them clean ([C15](tasks/C15.md), on KVM) |
 | Images | `koala image pull` from registries, through the system trust store or a pinned certificate, and through `HTTPS_PROXY` when set. Images, specs and runtime bundles are the host's own architecture: `linux/amd64` on x86_64 |
 | Secrets | `koala secret` and `koala registry login`: the desktop keyring (Secret Service) where there is one, otherwise AES-GCM-encrypted owner-only files with a separate key |
 | Broker credentials | `koala credential`: the broker's own encrypted files; the broker never uses D-Bus |

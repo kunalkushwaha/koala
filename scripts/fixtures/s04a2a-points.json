@@ -41,12 +41,6 @@
      "state": "failed",
      "reason": "lost"
     }
-   },
-   "knownGap": {
-    "task": "C15",
-    "checks": [
-     "the VM started again and ran a command"
-    ]
    }
   },
   {
@@ -60,12 +54,6 @@
      "state": "failed",
      "reason": "lost"
     }
-   },
-   "knownGap": {
-    "task": "C15",
-    "checks": [
-     "the VM started again and ran a command"
-    ]
    }
   },
   {
@@ -80,12 +68,6 @@
      "reason": "exited",
      "exitCode": 0
     }
-   },
-   "knownGap": {
-    "task": "C15",
-    "checks": [
-     "the VM started again and ran a command"
-    ]
    }
   },
   {

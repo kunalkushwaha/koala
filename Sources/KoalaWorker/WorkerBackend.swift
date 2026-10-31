@@ -40,6 +40,9 @@ public protocol NetworkReattaching: Sendable {
 /// follow the process, so the API socket is asked).
 public protocol MachineExitObserving: Sendable {
     func machineExited() async -> Bool
+    /// C15: an execution whose guest wrapper exited but whose result could
+    /// not be read (the guest's disk full or damaged), or nil.
+    func unrecordedResult() async -> String?
 }
 
 public protocol VirtualMachineBackend: Sendable {

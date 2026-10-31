@@ -719,3 +719,35 @@ private func reopened(_ root: URL) throws -> WorkerJournal {
     #expect(response.status.state == .failed && response.status.reason == .startFailed)
     #expect(response.protocolVersion == WorkerProtocolVersion(major: 1, minor: 2))
 }
+
+// C15: the result of a guest wrapper that has exited is read again before
+// it is given up; an unreadable or invalid result is nil (the worker then
+// stops the VM, and the manager records the execution lost).
+@Test func aWrappersResultIsReadAgainBeforeItIsGivenUp() async throws {
+    let at = "2027-01-01T00:00:02.000Z"
+    actor Reads {
+        var count = 0
+        func next(_ answers: [Result<Data, Error>]) throws -> Data {
+            defer { count += 1 }
+            return try answers[min(count, answers.count - 1)].get()
+        }
+    }
+    let gone = WorkerError.backend("no such file")
+    // Read on the second try.
+    let late = Reads()
+    #expect(await ContainerizationBackend.guestResult(observedAt: at) {
+        try await late.next([.failure(gone), .success(Data("v1 exit 3\n".utf8))])
+    } == .exited(code: 3, observedAt: at))
+    // Never readable: given up after three tries.
+    let never = Reads()
+    #expect(await ContainerizationBackend.guestResult(observedAt: at) {
+        try await never.next([.failure(gone)])
+    } == nil)
+    #expect(await never.count == 3)
+    // Read, but not a result (a damaged file): given up at once.
+    let damaged = Reads()
+    #expect(await ContainerizationBackend.guestResult(observedAt: at) {
+        try await damaged.next([.success(Data("v1 exit\n".utf8))])
+    } == nil)
+    #expect(await damaged.count == 1)
+}

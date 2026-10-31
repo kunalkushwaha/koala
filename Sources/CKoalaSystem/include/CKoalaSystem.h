@@ -211,6 +211,10 @@ int koala_sparse_copy(int input, int output);
 /// punched, the size kept). Returns 0, or -1 with errno set.
 int koala_punch_hole(int descriptor, long long length);
 
+/// C15: releases the blocks of `length` bytes of `descriptor` from `offset`
+/// (a hole punched, the size kept). Returns 0, or -1 with errno set.
+int koala_punch_range(int descriptor, long long offset, long long length);
+
 /// L01B1: the birth time of an open file. Returns 0, 1 when the file system
 /// does not report one, or -1 with errno set.
 int koala_birth_time(int descriptor, long long *seconds, long *nanoseconds);

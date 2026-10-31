@@ -177,17 +177,27 @@ enum DaemonError: Error, CustomStringConvertible {
 
 extension DaemonConfiguration {
     /// The trees no share may overlap (W05B1's Koala roots): state, storage,
-    /// runtime, artifacts and scratch; and (L08F1) on Linux the secret stores,
+    /// runtime, artifacts and scratch; on Linux (L08F1) the secret stores,
     /// their key directories and the directory of this configuration, which
-    /// macOS keeps in the Keychain and its own containers.
+    /// macOS keeps in the Keychain; on macOS (L10G1) the install root's own
+    /// entries beside this configuration.
     func privateRoots(configFile: String) -> [String] {
         var roots = [stateRoot, storageRoot, runtimeRoot, artifactRoot, scratchRoot]
-        #if !canImport(Darwin)
+        let directory = (configFile as NSString).deletingLastPathComponent
+        #if canImport(Darwin)
+        // An install keeps manager.json in its root, beside versions/ (the
+        // manager's own binary, L9), as `InstallLayout` names them. The data
+        // roots are above; the directory itself is not listed, so a share
+        // beside a development configuration stays allowed.
+        roots += [configFile] + ["versions", "downloads", "logs", "install-state.json"].map {
+            (directory as NSString).appendingPathComponent($0)
+        }
+        #else
         if let secrets, secrets.store == .files {
             roots += [secrets.root, secrets.key.map { ($0 as NSString).deletingLastPathComponent }].compactMap { $0 }
         }
         if let brokerCredentials { roots += [brokerCredentials.root, brokerCredentials.keyDirectory] }
-        roots.append((configFile as NSString).deletingLastPathComponent)
+        roots.append(directory)
         #endif
         return roots
     }

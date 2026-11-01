@@ -77,6 +77,9 @@ public actor ExecutionService: LocalWebSocketAttaching {
     /// B01A2b: the run's broker-grant environment, if any.
     private let brokerEnvironment: (@Sendable (String) async -> [String: String])?
     private let dispatches: ExecutionDispatches
+    /// C20: told the error behind every `RESOURCE_EXHAUSTED` this service
+    /// answers for an error it doesn't name (the daemon writes it to its log).
+    private let report: @Sendable (String) -> Void
 
     public init(
         store: StateStore, lifecycle: LifecycleManager,
@@ -85,12 +88,14 @@ public actor ExecutionService: LocalWebSocketAttaching {
         streams: any WorkerStreamConnecting = UnixWorkerStreamClient(),
         enforcer: ExecutionEnforcer? = nil,
         brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil,
-        dispatches: ExecutionDispatches = .shared
+        dispatches: ExecutionDispatches = .shared,
+        report: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.store = store; self.lifecycle = lifecycle
         self.metadata = metadata; self.worker = worker; self.streams = streams
         self.brokerEnvironment = brokerEnvironment
         self.dispatches = dispatches
+        self.report = report
         self.enforcer = enforcer ?? ExecutionEnforcer(
             store: store, lifecycle: lifecycle, worker: worker, dispatches: dispatches)
     }
@@ -184,7 +189,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
             throw ExecutionServiceError.guestUnavailable
         }
         catch is ConfigurationError { throw ExecutionServiceError.invalidArgument }
-        catch { throw ExecutionServiceError.resourceExhausted }
+        catch { throw unexpected(error, "an execution in VM \(vmID)") }
     }
 
     /// The request as the worker would get it: the image's process, the
@@ -242,13 +247,20 @@ public actor ExecutionService: LocalWebSocketAttaching {
         catch StateStoreError.invalidState { throw ExecutionServiceError.invalidState }
         catch StateStoreError.idempotencyConflict {
             throw ExecutionServiceError.idempotencyConflict
-        } catch { throw ExecutionServiceError.resourceExhausted }
+        } catch { throw unexpected(error, "cancelling execution \(id)") }
     }
 
     public func get(id: String) async throws -> ExecutionView {
         do { return Self.view(try await store.execution(id: id)) }
         catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
-        catch { throw ExecutionServiceError.resourceExhausted }
+        catch { throw unexpected(error, "reading execution \(id)") }
+    }
+
+    /// C20: an error the API names only as `RESOURCE_EXHAUSTED`, reported
+    /// first so the cause isn't lost.
+    private func unexpected(_ error: Error, _ request: String) -> ExecutionServiceError {
+        report("\(request) failed with RESOURCE_EXHAUSTED: \(String(reflecting: error))")
+        return .resourceExhausted
     }
 
     public func attach(_ request: APIRequest) async -> LocalWebSocketAttachResult {

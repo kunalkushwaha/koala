@@ -41,6 +41,24 @@ private func allocated(_ url: URL) throws -> Int64 {
     return Int64(value.st_blocks) * 512
 }
 
+/// C22: whether this file system frees a punched range of `length` bytes
+/// of written zeros. APFS returns success but frees nothing for small
+/// ranges (the 4 and 16 MiB journals); the formatter then keeps the zeros,
+/// which costs space only.
+private func punchingFrees(in root: URL, length: Int64) throws -> Bool {
+    let probe = root.appendingPathComponent("probe")
+    try Data(count: Int(length + 2 * 4096)).write(to: probe)
+    defer { try? FileManager.default.removeItem(at: probe) }
+    let descriptor = open(probe.path, O_RDWR)
+    guard descriptor >= 0 else { throw POSIXError(.EIO) }
+    defer { close(descriptor) }
+    _ = fsync(descriptor)
+    let before = try allocated(probe)
+    guard punchHole(descriptor, offset: 4096, length: length) == 0 else { return false }
+    _ = fsync(descriptor)
+    return try allocated(probe) <= before - length / 2
+}
+
 @Test(arguments: [Int64(128) << 20, Int64(1) << 30, Int64(16) << 30])
 func aNewDiskIsJournaledCleanAndExactlyItsCapacity(capacity: Int64) throws {
     let root = try scratch()
@@ -51,8 +69,14 @@ func aNewDiskIsJournaledCleanAndExactlyItsCapacity(capacity: Int64) throws {
     let extent = try journal(disk)
     #expect(extent.blockSize == 4096)
     #expect(extent.count * extent.blockSize == DiskFilesystem.journalBytes(capacity: capacity))
-    // The journal's zeros are holes: far less is allocated than the journal.
-    #expect(try allocated(disk) < extent.count * extent.blockSize / 2 + (4 << 20))
+    let journalBytes = extent.count * extent.blockSize
+    if try punchingFrees(in: root, length: journalBytes - extent.blockSize) {
+        // The journal's zeros are holes: far less is allocated than the journal.
+        #expect(try allocated(disk) < journalBytes / 2 + (4 << 20))
+    } else {
+        // C22: they are kept (APFS, small journals); the rest is still sparse.
+        #expect(try allocated(disk) < journalBytes + (4 << 20))
+    }
     // And they read as zeros.
     #expect(try bytes(disk, at: (extent.block + 1) * 4096, count: 65536).allSatisfy { $0 == 0 })
 }

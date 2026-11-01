@@ -1375,3 +1375,45 @@ private func pendingPrimary(
             idempotencyKey: "kept")
     }
 }
+
+private struct ImageMetadataUnreadable: Error {}
+
+private struct UnreadableImageMetadata: ImageProcessMetadataProviding {
+    func metadata(for spec: KoalaVMSpec) async throws -> ImageProcessMetadata {
+        throw ImageMetadataUnreadable()
+    }
+}
+
+private final class ReportLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    func append(_ line: String) { lock.lock(); values.append(line); lock.unlock() }
+    var lines: [String] { lock.lock(); defer { lock.unlock() }; return values }
+}
+
+@Test func anErrorTheAPICallsResourceExhaustedIsReportedWithItsCause() async throws {
+    let worker = TestExecutions()
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reports = ReportLines()
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: UnreadableImageMetadata(), worker: worker,
+        report: { reports.append($0) })
+    let vmID = (try await fixture.store.run(id: fixture.handle.runID)).vmID
+    await #expect(throws: ExecutionServiceError.resourceExhausted) {
+        try await service.create(
+            vmID: vmID,
+            input: AdditionalExecutionInput(runID: fixture.handle.runID, arguments: ["/bin/true"]),
+            idempotencyKey: nil)
+    }
+    #expect(reports.lines.count == 1)
+    #expect(reports.lines.first?.hasPrefix("an execution in VM \(vmID) failed with RESOURCE_EXHAUSTED: ") == true)
+    #expect(reports.lines.first?.contains("ImageMetadataUnreadable") == true)
+    #expect(await worker.counts().0 == 0)
+    // A named error is the API's own answer and isn't reported.
+    await #expect(throws: ExecutionServiceError.notFound) {
+        try await service.get(id: "99999999-9999-4999-8999-999999999999")
+    }
+    #expect(reports.lines.count == 1)
+}

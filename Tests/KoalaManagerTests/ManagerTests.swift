@@ -222,11 +222,11 @@ private func response(
         phase: phase, lastJournalSequence: highWater, helperStatus: .absent)
 }
 
-private func records(_ kinds: [String]) -> [WorkerEventInput] {
+private func records(_ kinds: [String], metadata: [String: String] = [:]) -> [WorkerEventInput] {
     kinds.enumerated().map { index, kind in
         WorkerEventInput(
             sequence: Int64(index + 1), type: kind,
-            metadata: Data("{}".utf8), receivedAt: fixedTime)
+            metadata: Data((metadata[kind] ?? "{}").utf8), receivedAt: fixedTime)
     }
 }
 
@@ -267,7 +267,8 @@ private struct Context {
 private func context(
     _ id: String, status: WorkerControlPhase = .ready,
     statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"],
-    network: (any RunNetworkSessions)? = nil, afterEnd: [WorkerEventInput] = []
+    network: (any RunNetworkSessions)? = nil, afterEnd: [WorkerEventInput] = [],
+    journalMetadata: [String: String] = [:]
 ) async throws -> Context {
     let root = try temporaryRoot(id)
     let store = try StateStore(root: root)
@@ -286,7 +287,7 @@ private func context(
         store: store, root: root, sampler: FixedSampler(), budget: testBudget())
     let manager = LifecycleManager(
         store: store, admission: admission, runtime: runtime, control: control,
-        journal: FakeJournal(records: records(journalKinds), afterEnd: afterEnd),
+        journal: FakeJournal(records: records(journalKinds, metadata: journalMetadata), afterEnd: afterEnd),
         configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
         network: network)
     return Context(
@@ -1117,6 +1118,25 @@ private func startWithSecrets(
         run: runRequest("teardown"), expectedFilesystemDevice: 7))
     #expect(vm.observedState == .failed)
     #expect(try await value.store.operation(id: "start-teardown").errorCode == "BOOT_FAILED")
+    // C21: a boot that failed without a journaled reason has none.
+    #expect(try await value.store.latestFailure(vmID: "teardown")?.reason == nil)
+}
+
+@Test func aBootFailureTheWorkerExplainedKeepsItsReason() async throws {
+    let reason = "Koala's guest unit koala-network.service failed (exit-code): bind: address in use"
+    let value = try await context(
+        "explained", status: .stopped, statusHighWater: 3,
+        journalKinds: ["starting", "boot-failed", "stopped"],
+        journalMetadata: ["boot-failed": """
+            {"error":"the guest isn't ready: \(reason)","reason":"\(reason)"}
+            """])
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    let vm = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("explained"), expectedFilesystemDevice: 7))
+    #expect(vm.observedState == .failed)
+    let failure = try await value.store.latestFailure(vmID: "explained")
+    #expect(failure?.code == "BOOT_FAILED")
+    #expect(failure?.reason == reason)
 }
 
 private func admitWithoutStart(_ value: Context, _ id: String) async throws {

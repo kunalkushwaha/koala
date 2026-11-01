@@ -10,6 +10,8 @@ public enum WorkerError: Error, Equatable, Sendable, CustomStringConvertible {
     case replayedNonce
     case journalFull
     case backend(String)
+    /// C21: the guest booted but isn't ready, and why.
+    case guestNotReady(String)
 
     public var description: String {
         switch self {
@@ -21,6 +23,7 @@ public enum WorkerError: Error, Equatable, Sendable, CustomStringConvertible {
         case .replayedNonce: "worker control nonce was replayed"
         case .journalFull: "worker journal is full"
         case .backend(let value): "worker backend failed: \(value)"
+        case .guestNotReady(let value): "the guest isn't ready: \(value)"
         }
     }
 }

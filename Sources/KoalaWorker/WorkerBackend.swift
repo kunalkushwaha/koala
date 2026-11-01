@@ -56,6 +56,12 @@ public protocol VirtualMachineBackend: Sendable {
     func observedState() async throws -> String
 }
 
+/// C21: a backend whose last readiness check found the guest ready but
+/// degraded: the failed units that aren't Koala's, or nil.
+public protocol GuestReadinessNoting: Sendable {
+    func readinessNote() async -> String?
+}
+
 /// L01C1: the host's virtual machine backend: VZ on macOS. Linux has none
 /// until the Cloud Hypervisor backend (L07), so there every operation refuses.
 public func defaultVirtualMachineBackend() -> any VirtualMachineBackend {

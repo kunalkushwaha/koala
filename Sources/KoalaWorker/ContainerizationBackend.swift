@@ -40,7 +40,8 @@ public protocol WorkerMachine: Sendable {
 
 public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBackend,
     GuestExecutionStreamBinding, ExecutionStreamControlling, GuestTransferBackend,
-    GuestSecretDelivering, NetworkReattaching, MachineExitObserving, GuestStatisticsReporting {
+    GuestSecretDelivering, NetworkReattaching, MachineExitObserving, GuestStatisticsReporting,
+    GuestReadinessNoting {
     private struct GuestProcessRecord: Sendable {
         var process: LinuxProcess?
         let input: GuestExecutionInput
@@ -56,6 +57,8 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
     private var virtualMachine: (any VirtualMachineInstance)?
     private var profile: WorkerProfile?
     private var controlFilesystemMounted = false
+    /// C21: the failed units that aren't Koala's, from the last full check.
+    private var degradedUnits: String?
     private var guestProcesses: [String: GuestProcessRecord] = [:]
     /// C15: the first execution whose wrapper exited without a readable result.
     private var unrecordedExecution: String?
@@ -525,29 +528,36 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
         case .full:
             arguments = [
                 "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec",
-                "client", "set -e; systemctl is-system-running --wait >/dev/null; " +
-                "test -S /run/docker.sock; mkdir -p /var/lib/koala; " +
-                "test -f /var/lib/koala/runtime-persistence-v1 || " +
-                "printf koala-runtime-persistence-v1 >" +
-                "/var/lib/koala/runtime-persistence-v1; " +
-                "grep -qx koala-runtime-persistence-v1 " +
-                "/var/lib/koala/runtime-persistence-v1; sync",
+                "client", WorkerBackendChecks.fullReadinessScript,
             ]
         }
+        degradedUnits = nil
+        // C21: the full check says why; its output is bounded in the script.
+        let output = BoundedExecutionResultWriter(limit: 2048)
         let process = try await container.exec("ready-\(UUID().uuidString)") { config in
             config.arguments = arguments; config.capabilities = .allCapabilities
+            if profile == .full { config.stdout = output }
         }
         do {
             try await process.start()
             let status = try await process.wait(timeoutInSeconds: Int64(timeoutSeconds))
             try await process.delete()
-            guard status.exitCode == 0 else {
-                throw WorkerError.incompatible("guest readiness exit \(status.exitCode)")
+            if profile == .full {
+                switch WorkerBackendChecks.fullReadiness(exitCode: status.exitCode, output: output.data) {
+                case .ready(let units): degradedUnits = units
+                case .notReady(let reason): throw WorkerError.guestNotReady(reason)
+                }
+            } else {
+                guard status.exitCode == 0 else {
+                    throw WorkerError.incompatible("guest readiness exit \(status.exitCode)")
+                }
             }
         } catch {
             try? await process.delete(); throw error
         }
     }
+
+    public func readinessNote() async -> String? { degradedUnits }
 
     public func gracefulStop(profile: WorkerProfile, timeoutSeconds: Int) async throws {
         guard let container else { throw WorkerError.invalidPhase("backend absent") }

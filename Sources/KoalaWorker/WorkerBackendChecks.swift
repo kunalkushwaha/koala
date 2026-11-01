@@ -270,6 +270,70 @@ public enum WorkerBackendChecks {
     }
 
 
+    /// C21 (#282): the full profile's readiness, run in the guest's systemd
+    /// namespaces. A boot that ended `degraded` is ready unless Koala is
+    /// involved: one of Koala's units failed, or Docker's socket is missing.
+    /// Exit 0 is ready (`degraded: UNITS` names the failed units that aren't
+    /// Koala's); any other exit prints why. Every guest value is bounded here.
+    /// `KOALA_READINESS_ROOT` is for tests only; it is unset in the guest.
+    @_spi(Testing) public static let fullReadinessScript = """
+        R=${KOALA_READINESS_ROOT:-}
+        state=$(systemctl is-system-running --wait 2>/dev/null)
+        case "$state" in
+          running|degraded) ;;
+          *) echo "the guest's system state is $(printf '%s' "${state:-unknown}" | head -c 64)"; exit 3 ;;
+        esac
+        for unit in koala-host-exec.service koala-guest-agent.service koala-network.service; do
+          if systemctl is-failed --quiet "$unit"; then
+            result=$(systemctl show -p Result --value "$unit" 2>/dev/null | head -c 64)
+            lines=$(journalctl -b -u "$unit" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ' | head -c 400)
+            echo "Koala's guest unit $unit failed (${result:-unknown}): $lines"
+            exit 4
+          fi
+        done
+        if ! test -S "$R/run/docker.sock"; then
+          docker=$(systemctl is-active docker.service 2>/dev/null | head -c 32)
+          echo "Docker's socket /run/docker.sock is missing (docker.service ${docker:-unknown})"
+          exit 5
+        fi
+        marker=$R/var/lib/koala/runtime-persistence-v1
+        if ! { mkdir -p "$R/var/lib/koala" && { test -f "$marker" || printf koala-runtime-persistence-v1 >"$marker"; } &&
+               grep -qx koala-runtime-persistence-v1 "$marker" && sync; }; then
+          echo "the guest's persistence marker $marker can't be written or read"
+          exit 6
+        fi
+        if [ "$state" = degraded ]; then
+          units=$(systemctl list-units --failed --plain --no-legend --no-pager 2>/dev/null |
+            awk '{print $1}' | tr '\n' ' ' | head -c 400)
+          echo "degraded: ${units:-unknown}"
+        fi
+        """
+
+    /// C21: what the full readiness check's exit and output mean.
+    @_spi(Testing) public enum FullReadiness: Equatable, Sendable {
+        /// Ready; `degradedUnits` names the failed units that aren't Koala's.
+        case ready(degradedUnits: String?)
+        case notReady(reason: String)
+    }
+
+    @_spi(Testing) public static func fullReadiness(exitCode: Int32, output: Data) -> FullReadiness {
+        let text = String(decoding: output, as: UTF8.self)
+            .unicodeScalars.map { $0.properties.generalCategory == .control ? " " : String($0) }.joined()
+            .trimmingCharacters(in: .whitespaces)
+        var bounded = text
+        while bounded.utf8.count > 900 { bounded.removeLast() }
+        if exitCode == 0 {
+            guard bounded.hasPrefix("degraded:") else { return .ready(degradedUnits: nil) }
+            let units = bounded.dropFirst("degraded:".count).trimmingCharacters(in: .whitespaces)
+            return .ready(degradedUnits: units.isEmpty ? "unknown" : units)
+        }
+        guard bounded.isEmpty else { return .notReady(reason: bounded) }
+        // koala-host-exec's client exits 69 when its socket refuses.
+        return .notReady(reason: exitCode == 69
+            ? "Koala's guest unit koala-host-exec.service isn't answering"
+            : "the guest's readiness check exited \(exitCode) without a reason")
+    }
+
     static func numericUser(_ value: String?) throws -> (uid: UInt32, gid: UInt32) {
         guard let value, !value.isEmpty else { return (0, 0) }
         let fields = value.split(separator: ":", omittingEmptySubsequences: false)

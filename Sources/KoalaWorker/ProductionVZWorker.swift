@@ -131,6 +131,11 @@ public actor ProductionVZWorker {
             }
             try await backend.verifyReadiness(
                 profile: plan.profile, timeoutSeconds: plan.bootTimeoutSeconds)
+            // C21: ready, but with failed units that aren't Koala's.
+            if let noting = backend as? any GuestReadinessNoting,
+               let units = await noting.readinessNote() {
+                try journal.append(kind: "guest-degraded", payload: ["units": units], durable: true)
+            }
             try journal.append(
                 kind: "persistence-probe-ok",
                 payload: ["profile": plan.profile.rawValue], durable: true)
@@ -147,7 +152,10 @@ public actor ProductionVZWorker {
             FaultPoints.hit("worker.ready")
             return observation()
         } catch {
-            _ = try? journal.append(kind: "boot-failed", payload: ["error": "\(error)"], durable: true)
+            var payload = ["error": "\(error)"]
+            // C21: why the guest isn't ready, for the start's failure reason.
+            if case .guestNotReady(let reason)? = error as? WorkerError { payload["reason"] = reason }
+            _ = try? journal.append(kind: "boot-failed", payload: payload, durable: true)
             let evidence = await stop(force: true)
             if !evidence.confirmed { phase = .terminationUnknown }
             throw error

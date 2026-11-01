@@ -2,27 +2,21 @@
 
 @AGENTS.md
 
-## Branches: Linux work stays on `dev/linux`
+## Branches: all work goes to `main`
 
-User decision, 2026-10-20 (ADR 0006, `docs/decisions/0006-linux-host.md` on
-`dev/linux`).
-macOS security testing continues on `main`, so Linux support is kept apart
-until it is proven.
+Since preview.15 (2026-10-26, R02U), Koala is one product for macOS and Linux,
+released from one `main` commit. `dev/linux` was merged into `main` (#204) and
+is frozen; the earlier rule that kept Linux work on `dev/linux` (ADR 0006,
+2026-10-20) no longer applies.
 
-- **All Linux host work goes to `dev/linux`, never to `main`.** That covers
-  ADR 0006, `docs/linux-host.md`, phase L tasks (L01–L09), and
-  any portability, Cloud Hypervisor, Landlock/seccomp, systemd or Linux
-  packaging change.
-- **One branch and one pull request per task,** branched from `dev/linux` and
-  targeting `dev/linux`. Each task still follows the full
+- **Every task, Linux or macOS, branches from `main` and targets `main`:** one
+  branch and one pull request per task. Each task still follows the full
   design → implement → test → verify → review loop in AGENTS.md.
-- **Keep `dev/linux` current:** merge `main` into it regularly (a merge, not a
-  rebase) so macOS fixes reach the Linux work. Resolve conflicts on the
-  `dev/linux` side.
-- **`dev/linux` merges into `main` only after it passes:** the L08 parity gate
-  on a real KVM Linux host, with the macOS suites unchanged. Do not merge
-  earlier, and do not cherry-pick Linux changes onto `main`.
-- **macOS work stays on `main`** as before. A fix needed by both platforms
-  lands on `main` first and reaches `dev/linux` through the regular merge.
+- **The user merges pull requests to `main`.** Don't merge them yourself.
+- **Keep a branch current** by merging `main` into it (a merge, not a rebase,
+  and no force-push) when its pull request conflicts.
+- **A change to shared code needs both platforms:** Linux evidence on a real
+  KVM host, and a Mac check filed as a GitHub issue labelled `mac`.
+- **Don't branch from or push to `dev/linux`.**
 - Never claim Linux VM behavior from unit tests or a Linux CI job without KVM;
   AGENTS.md's evidence rules apply unchanged.

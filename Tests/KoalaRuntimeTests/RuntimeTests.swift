@@ -145,7 +145,7 @@ private func recoveryFixture(
 
 // S04A1: launch makes the run's directory before it spawns anything, so an
 // unbound run without one was never launched. A bound run without its
-// directory (something else removed it) stays uncertain.
+// directory stays uncertain while its worker lives (L17).
 @Test func anUnboundRunWithoutItsDirectoryWasNeverLaunched() async throws {
     let root = try privateDirectory("never")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -166,6 +166,58 @@ private func recoveryFixture(
     let bound = try await recoveryFixture(root: other, runID: "run-bound", pid: 4242, start: "10:20")
     guard case .uncertain = await runtime.locate(bound.1) else {
         Issue.record("a bound run without its directory was taken as absent"); return
+    }
+}
+
+private struct FailingIdentityReader: WorkerProcessIdentityReading {
+    func identity(pid: Int32) throws -> String? { throw RuntimeProcessError.process("identity unreadable") }
+}
+
+// L17: a bound run whose directory is gone (Linux: a logout without linger
+// removed `/run/user/UID`) is absent once no process has its worker's start
+// identity. A live worker, or an identity that cannot be read, stays
+// uncertain; macOS keeps S04A1's rule.
+@Test func aBoundRunWithoutItsDirectoryIsAbsentOnlyOnceItsWorkerIsGone() async throws {
+    let root = try privateDirectory("logout")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bound = try await recoveryFixture(root: root, runID: "run-logout", pid: 4242, start: "10:20")
+    let runtimeRoot = root.appendingPathComponent("runtime")
+    func runtime(_ reader: any WorkerProcessIdentityReading) throws -> ProductionWorkerRuntime {
+        try ProductionWorkerRuntime(
+            configuration: ProductionWorkerRuntimeConfiguration(
+                runtimeRoot: runtimeRoot, executable: URL(fileURLWithPath: "/bin/echo"), codeIdentifier: "test"),
+            resolver: TestPlanResolver(), verifier: TestVerifier(failure: nil),
+            identityReader: reader)
+    }
+    guard case .uncertain = await try runtime(TestIdentityReader(value: "10:20")).locate(bound.1) else {
+        Issue.record("a bound run whose worker lives was taken as absent"); return
+    }
+    guard case .uncertain = await try runtime(FailingIdentityReader()).locate(bound.1) else {
+        Issue.record("an unreadable identity was taken as absent"); return
+    }
+    for reader in [TestIdentityReader(value: nil), TestIdentityReader(value: "99:99")] {
+        let result = await try runtime(reader).locate(bound.1)
+        #if os(Linux)
+        guard case .confirmedAbsent(let evidence) = result else {
+            Issue.record("a bound run with no directory and no worker stayed \(result)"); return
+        }
+        #expect(String(decoding: evidence, as: UTF8.self).contains("run-directory-and-worker-absent"))
+        #else
+        guard case .uncertain = result else {
+            Issue.record("macOS confirmed a bound run without its directory"); return
+        }
+        #endif
+    }
+    // With the directory present the rule does not apply: the spawn record decides.
+    let layout = try RuntimeLayout(root: runtimeRoot, runID: "run-logout")
+    try FileManager.default.createDirectory(
+        at: layout.directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    try privateFile(layout.lease)
+    let lease = open(layout.lease.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+    defer { if lease >= 0 { _ = flock(lease, LOCK_UN); close(lease) } }
+    #expect(flock(lease, LOCK_EX | LOCK_NB) == 0)
+    guard case .uncertain = await try runtime(TestIdentityReader(value: nil)).locate(bound.1) else {
+        Issue.record("a held lease without a spawn record was taken as absent"); return
     }
 }
 

@@ -398,6 +398,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [L10G1](L10G1.md) | L9 (#251), macOS: a VM's share can no longer reach Koala's install root: `manager.json`, `versions/` (the manager's binary; a guest replaced it before the fix), `downloads/`, `logs/`, `install-state.json`. Real VMs 10/10 before and after; 832 tests. Complete | [L08F1](L08F1.md), [L10G](L10G.md) |
 | [L10G2](L10G2.md) | L10 (#251), macOS: `koala system uninstall --purge --yes` also deletes the broker's API keys (`dev.koala.broker-credential.v1`) from the login keychain; the plan line and the guide say so. A test on a temporary keychain fails before and passes after; 833 tests. Complete | [R02D](R02D.md), [L10G](L10G.md) |
 | [L10G3](L10G3.md) | L13 (#251), macOS: can a guest leave setuid files on the Mac through a share? No: on a real VM, `chmod` 4755/2755/6755, a file created 6755 and `chown` to root all end as 0755, owned by the user (VZ drops the bits). Probe kept as the check; no code change. Complete | [L07E2](L07E2.md), [L10G](L10G.md) |
+| [L17](L17.md) | #271 (found by L16): a Linux logout without linger left every VM `TerminationUnknown` (the runtime root went with `/run/user/UID`), refused by `start` and `rm`. A bound run without its directory is now absent once no process has its worker's start identity; its hypervisor is reaped first; a live worker keeps it uncertain; macOS unchanged. KVM: L16's logout campaign passes | [S04A1](S04A1.md), [L07G1](L07G1.md) |
 
 ## Requirement traceability
 

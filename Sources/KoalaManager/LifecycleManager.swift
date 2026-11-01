@@ -569,7 +569,8 @@ public actor LifecycleManager {
                 return try await confirm(
                     run: run, operationID: operationID,
                     evidence: Self.evidence(source: "worker-control", response: response),
-                    disposition: .failed, failureCode: "BOOT_FAILED")
+                    disposition: .failed, failureCode: "BOOT_FAILED",
+                    failureReason: await bootFailureReason(runID: run.id))
             case .degraded:
                 return try await makeUnknown(
                     run: run, operationID: operationID,
@@ -845,6 +846,16 @@ public actor LifecycleManager {
         guard highWater == Int64(response.lastJournalSequence) else {
             throw ManagerError.journal("journal does not reach authenticated high-water")
         }
+    }
+
+    /// C21: why the guest wasn't ready, as its worker journaled it, or nil.
+    private func bootFailureReason(runID: String) async -> String? {
+        guard let metadata = try? await store.latestWorkerEventMetadata(runID: runID, type: "boot-failed"),
+              let object = try? JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any],
+              let reason = object["reason"] as? String, !reason.isEmpty else { return nil }
+        var bounded = reason.replacingOccurrences(of: "\0", with: " ")
+        while bounded.utf8.count > 1024 { bounded.removeLast() }
+        return bounded
     }
 
     private func validate(

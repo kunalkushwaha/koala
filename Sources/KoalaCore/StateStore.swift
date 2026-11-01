@@ -2350,6 +2350,13 @@ public actor StateStore {
     }
 
     @discardableResult
+    /// C21: the metadata of a run's latest ingested worker event of a type.
+    public func latestWorkerEventMetadata(runID: String, type: String) throws -> String? {
+        try database.rows(
+            "SELECT metadata_json FROM worker_events WHERE run_id=? AND type=? ORDER BY sequence DESC LIMIT 1;",
+            [.text(runID), .text(type)]).first?.text("metadata_json")
+    }
+
     public func ingestWorkerEvents(runID: String, events: [WorkerEventInput]) throws -> Int64 {
         let canonical = try events.map { event in
             (event, try CanonicalJSON.objectString(event.metadata))

@@ -177,7 +177,8 @@ struct Manager {
         let enforcer = ExecutionEnforcer(store: state, lifecycle: lifecycle)
         let executions = ExecutionService(
             store: state, lifecycle: lifecycle, metadata: metadata, enforcer: enforcer,
-            brokerEnvironment: { runID in await network.brokerEnvironment(runID: runID) })
+            brokerEnvironment: { runID in await network.brokerEnvironment(runID: runID) },
+            report: { log($0) })
 
         // Jobs and VMs share the artifact steps; resolvers per mode family.
         var status = stat()

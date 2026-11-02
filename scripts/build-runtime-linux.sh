@@ -8,7 +8,9 @@
 # OUTPUT (default .artifacts/runtime-linux/<UTC>-<id>) must not exist. Needs
 # x86_64 Linux, Docker and the network. The steps are L02's recipes
 # (Experiments/L02), as build-runtime.sh uses F02's and F08's:
-#   1. the kernel (build-kernel.sh), checked against its pinned output digest
+#   1. the kernels, each checked against its pinned output digest: the full
+#      profile's (build-kernel.sh) and, since R05B1, the lean profile's own
+#      (build-lean-kernel.sh: Linux 6.18.60, Kata's recipe, an ELF for PVH)
 #   2. vminitd, vmexec and init.ext4 from containerization 0.47.0 (build-initfs.sh)
 #   3. the full root for amd64 (build-full-root.sh, F08's context and RootPack)
 #   4. the lean base (the pinned Alpine, amd64) and writable template (RootPack)
@@ -25,7 +27,8 @@ OUT="${1:-$ROOT/.artifacts/runtime-linux/$(date -u +%Y%m%dT%H%M%SZ)-$(cat /proc/
 SWIFT="swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278"  # 6.3.3-noble
 RUNNER="koala-l02-runner:1"
 ALPINE="ghcr.io/linuxcontainers/alpine@sha256:28a33e0390da2b341d05e53803c6766977039baedfc8a82a4910d5acc4755b66"  # as F02
-KERNEL_OUTPUT_SHA="6771a63fc04e08b7323426e2656bd6fcc9299dc5dfd8e1b94f2978f4aa3ecf91"  # L02B: vmlinuz-x86_64
+KERNEL_OUTPUT_SHA="6771a63fc04e08b7323426e2656bd6fcc9299dc5dfd8e1b94f2978f4aa3ecf91"  # L02B: vmlinuz-x86_64 (full)
+LEAN_KERNEL_OUTPUT_SHA="df890fed072797d2719024b93842ea538b75667638f7d973ffcc43335d8e3e92"  # R05B1: vmlinux-lean-x86_64
 ADAPTER_COMMIT="bc994b88df46207fad7775b0eabc51947e315881"  # containerization 0.47.0 (GuestAdapter.commit)
 NO_CACHE="${KOALA_RUNTIME_NO_CACHE:+--no-cache}"
 
@@ -62,11 +65,14 @@ fi
 # 1-3. L02's recipes, each into this build's work directory.
 export L02_WORK="$WORK" L02_SOURCES_VOLUME="$SOURCES" KOALA_F08_DOCKER_FLAGS="$NO_CACHE"
 step kernel "$L02/build-kernel.sh"
+step lean-kernel "$L02/build-lean-kernel.sh"
 step initfs "$L02/build-initfs.sh"
 step full-root "$L02/build-full-root.sh"
 [[ "$(sha256sum <"$WORK/kernel/vmlinuz-x86_64" | cut -d' ' -f1)" == "$KERNEL_OUTPUT_SHA" ]] \
   || fail "the kernel does not match its pinned digest $KERNEL_OUTPUT_SHA"
-cp "$WORK/kernel/vmlinuz-x86_64" "$OUT/lean/vmlinux.container"
+[[ "$(sha256sum <"$WORK/kernel-lean/vmlinux-lean-x86_64" | cut -d' ' -f1)" == "$LEAN_KERNEL_OUTPUT_SHA" ]] \
+  || fail "the lean kernel does not match its pinned digest $LEAN_KERNEL_OUTPUT_SHA"
+cp "$WORK/kernel-lean/vmlinux-lean-x86_64" "$OUT/lean/vmlinux.container"
 cp "$WORK/kernel/vmlinuz-x86_64" "$OUT/full/vmlinux-x86_64"
 cp "$WORK/initfs/initfs.ext4" "$OUT/lean/init.ext4"
 cp --sparse=always "$WORK/full/root-8192.ext4" "$OUT/full/root-8192.ext4"

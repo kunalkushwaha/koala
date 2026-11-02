@@ -13,6 +13,12 @@ COPY koala-exec-status.c /tmp/koala-exec-status.c
 RUN cc -static -O2 -Wall -Wextra -Werror -o /koala-exec-status /tmp/koala-exec-status.c
 COPY koala-transfer.c /tmp/koala-transfer.c
 RUN cc -static -O2 -Wall -Wextra -Werror -o /koala-transfer /tmp/koala-transfer.c
+# R05B2: the guest's first program (sets the boot disks' readahead, then runs
+# the real init); freestanding (no C library: glibc's static start-up asserts
+# on the lean init file system's relative proc/self/exe link and kills init).
+COPY koala-init.c /tmp/koala-init.c
+RUN cc -static -nostdlib -ffreestanding -fno-stack-protector -O2 -Wall -Wextra -Werror \
+      -o /koala-init /tmp/koala-init.c
 RUN set -eux; \
     /koala-host-exec server & server=$!; \
     for attempt in 1 2 3 4 5; do test -S /run/koala-host-exec.sock && break; sleep 0.1; done; \
@@ -88,6 +94,7 @@ COPY --from=subreaper-builder /koala-subreaper /usr/local/sbin/koala-subreaper
 COPY --from=subreaper-builder /koala-host-exec /usr/local/sbin/koala-host-exec
 COPY --from=subreaper-builder /koala-exec-status /usr/local/sbin/koala-exec-status
 COPY --from=subreaper-builder /koala-transfer /usr/local/sbin/koala-transfer
+COPY --from=subreaper-builder /koala-init /sbin/koala-init
 COPY koala-agent-wrapper /usr/local/sbin/koala-agent-wrapper
 COPY koala-host-exec.service /etc/systemd/system/koala-host-exec.service
 COPY koala-guest-agent.service /etc/systemd/system/koala-guest-agent.service
@@ -100,7 +107,7 @@ COPY daemon.json /etc/docker/daemon.json
 COPY containerd.toml /etc/containerd/config.toml
 
 RUN set -eux; \
-    chmod 0755 /sbin/vminitd /sbin/vmexec /usr/local/sbin/koala-subreaper \
+    chmod 0755 /sbin/vminitd /sbin/vmexec /sbin/koala-init /usr/local/sbin/koala-subreaper \
       /usr/local/sbin/koala-host-exec /usr/local/sbin/koala-exec-status \
       /usr/local/sbin/koala-transfer /usr/local/sbin/koala-agent-wrapper; \
     systemctl enable koala-host-exec.service koala-guest-agent.service koala-network.service \

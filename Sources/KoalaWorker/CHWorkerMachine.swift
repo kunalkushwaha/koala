@@ -74,7 +74,10 @@ public struct CHWorkerMachine: WorkerMachine {
                 // for the guest, so the guest cannot connect to an idle one
                 // (upstream's pool keeps 64 bound for the VM's life).
                 stdioListeners: .perStream),
-            full: plan.profile == .full)
+            full: plan.profile == .full,
+            // R05B2: the runtime's guest protocol says whether it has koala-init.
+            koalaInit: plan.guestProtocolMaximum.major == 1
+                && plan.guestProtocolMaximum.minor >= WorkerBackendChecks.koalaInitProtocolMinor)
     }
 
     /// L07E2: `bin/cloud-hypervisor` and `bin/virtiofsd` in the runtime root,
@@ -354,31 +357,33 @@ private final class NetworkDeviceProcess: @unchecked Sendable {
 private struct CHWorkerVMM: VirtualMachineManager {
     let base: CHVirtualMachineManager
     let full: Bool
+    let koalaInit: Bool
 
     func create(config: some VMCreationConfig) async throws -> any VirtualMachineInstance {
         var configuration = config.configuration
-        configuration.extensions.append(CHWorkerExtension(full: full))
+        configuration.extensions.append(CHWorkerExtension(full: full, koalaInit: koalaInit))
         return try await base.create(config: StandardVMConfig(configuration: configuration))
     }
 }
 
 /// As VZ's WorkerDeviceExtension: a balloon device, and for the full profile
 /// a writable root (containerization's Cloud Hypervisor path attaches it
-/// read-only) and systemd's command line.
+/// read-only) and systemd's command line; with a runtime that has it,
+/// koala-init first (R05B2).
 private struct CHWorkerExtension: CHInstanceExtension {
     let full: Bool
+    let koalaInit: Bool
 
     func configureCH(_ config: inout CloudHypervisor.VmConfig) throws {
         config.balloon = CloudHypervisor.BalloonConfig(size: 0, deflateOnOom: false)
-        guard full else { return }
-        guard let index = config.disks?.firstIndex(where: { $0.id == "rootfs" }) else {
-            throw WorkerError.backend("full profile: no root disk")
+        if full {
+            guard let index = config.disks?.firstIndex(where: { $0.id == "rootfs" }) else {
+                throw WorkerError.backend("full profile: no root disk")
+            }
+            config.disks![index].readonly = false
         }
-        config.disks![index].readonly = false
-        var tokens = (config.payload.cmdline ?? "").split(separator: " ").map(String.init)
-        tokens.removeAll { $0 == "ro" || $0.hasPrefix("init=") }
-        tokens += WorkerBackendChecks.fullKernelArguments
-        config.payload.cmdline = tokens.joined(separator: " ")
+        config.payload.cmdline = WorkerBackendChecks.kernelCommandLine(
+            config.payload.cmdline, full: full, koalaInit: koalaInit)
     }
 }
 

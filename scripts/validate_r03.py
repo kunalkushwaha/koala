@@ -158,9 +158,13 @@ def validate(evidence, budgets_path, write=True):
 
     def within(name, count, limit, label):
         st = s(name)
-        check(st is not None and st["n"] == count and st["p95"] <= limit,
-              f"{label}: p95 <= {limit} ms over {count} (F11 budget)",
-              json.dumps(st) if st else "no samples")
+        # Only successful calls are a measurement: a failed start can be fast
+        # (R05B2's first run "passed" its budgets with every start refused).
+        ok = data["results"].get(name, [])
+        check(st is not None and st["n"] == count and st["p95"] <= limit
+              and len(ok) == count and all(rc == 0 for rc in ok),
+              f"{label}: p95 <= {limit} ms over {count} successful calls (F11 budget)",
+              json.dumps({"stats": st, "failed": sum(1 for rc in ok if rc != 0)}) if st else "no samples")
 
     for line in data["machine"]:
         notes.append("machine " + line)

@@ -16,6 +16,17 @@ The worker initiates a Virtio socket connection to the agent's fixed guest contr
 
 Host sends `Hello` with protocol major/minor, run ID, nonce, supported features and frame limits. Guest returns its supported version range, agent/runtime identity, feature set and nonce. Host requires the selected major, essential features and pinned compatibility manifest before reporting ready. Major mismatch or missing required features fails boot. Minor additions are negotiated; do not silently ignore unknown required fields. Guest-supplied identity/version strings are diagnostic evidence, never authority to increase grants.
 
+**Minor versions a runtime declares** (its signed manifest's
+`koalaGuestProtocol`, minimum 1.0):
+
+| Maximum | What the runtime adds | What Koala does with it |
+| --- | --- | --- |
+| 1.0 | the protocol as above | boots the profile's init directly |
+| 1.1 ([R05B2](tasks/R05B2.md)) | `/sbin/koala-init` in the lean init file system and the full root: it sets every virtio disk's readahead to 128 KB, then runs the init named after `--` | boots `init=/sbin/koala-init` with the real init after `--` (Cloud Hypervisor; Virtualization.framework in #322) |
+
+A Koala that speaks only 1.0 accepts a 1.0–1.1 runtime and boots it as 1.0;
+`koala-init` is then present but unused.
+
 ## Framing and flow control
 
 Every frame has a 4-byte unsigned big-endian length followed by a 1-byte frame kind, a 4-byte unsigned stream ID, and the payload. Length counts all bytes after the prefix, so the minimum is five. Validate length before allocation. Maximum control frame is 1 MiB; data payload is at most 64 KiB; total buffering per logical stream is at most 4 MiB. Compression is disabled.

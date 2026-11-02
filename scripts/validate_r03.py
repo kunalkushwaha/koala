@@ -39,7 +39,8 @@ def stats(values):
 
 def parse(text):
     data = {"samples": defaultdict(list), "results": defaultdict(list), "starts": [], "events": defaultdict(list),
-            "mem": [], "manager": [], "machine": [], "host": [], "parts": None}
+            "mem": [], "manager": [], "machine": [], "host": [], "parts": None,
+            "kernel": defaultdict(list), "analyze": [], "probe": [], "probed": False}
     for line in text.splitlines():
         f = line.split()
         if not f:
@@ -51,6 +52,17 @@ def parse(text):
             data["results"][f[1]].append(int(f[2]) if f[2].lstrip("-").isdigit() else -1)
         elif tag == "startclock" and len(f) == 4:
             data["starts"].append((f[1], f[2], float(f[3])))
+        elif tag == "kernel" and len(f) == 3:  # L18: seconds, to milliseconds
+            try:
+                data["kernel"][f[1]].append(round(float(f[2]) * 1000))
+            except ValueError:
+                pass
+        elif tag == "probe" and len(f) == 4:  # L18: a process's first sight
+            data["probe"].append((float(f[1]), f[2]))
+        elif tag == "probed":
+            data["probed"] = True
+        elif tag == "analyze":
+            data["analyze"].append(line[len("analyze "):])
         elif tag == "parts":
             data["parts"] = set(f[1:])
         elif tag == "mem":
@@ -81,6 +93,29 @@ def audit(text, data):
         if record.get("kind") in ("network.attached", "vm.started") and record.get("runId"):
             at = datetime.fromisoformat(record["recordedAt"].replace("Z", "+00:00")).timestamp()
             data["events"][record["runId"]].append((at, record["kind"]))
+
+
+def probe_phases(data, measure):
+    """L18: per start, the first sight of each kind of process after the
+    CLI began and before `vm.started`, in milliseconds from the CLI's start."""
+    out = defaultdict(list)
+    for m, run, t0 in data["starts"]:
+        if m != measure:
+            continue
+        events = dict((kind, t) for t, kind in data["events"].get(run, []))
+        end = events.get("vm.started")
+        if end is None:
+            continue
+        firsts = {}
+        for t, kind in sorted(data["probe"]):
+            if t0 <= t <= end and kind not in firsts:
+                firsts[kind] = t
+        for kind, t in firsts.items():
+            out[kind].append(round((t - t0) * 1000))
+        if "network.attached" in events:
+            out["network.attached"].append(round((events["network.attached"] - t0) * 1000))
+        out["vm.started"].append(round((end - t0) * 1000))
+    return out
 
 
 def phases(data, measure):
@@ -159,6 +194,48 @@ def validate(evidence, budgets_path, write=True):
             notes.append(f"{measure} phases ms: the CLI to the network attached {json.dumps(stats(ph['toNetwork']))}; "
                          f"that to vm.started {json.dumps(stats(ph['networkToStarted']))}; "
                          f"that to the CLI's return {json.dumps(stats(ph['startedToReturn']))}")
+    # L18: a kernel experiment's functional check (the opt-in "func" part).
+    if "func" in ran:
+        steps = ("create", "start", "exec", "dns", "tcp", "cp-in", "cp-guest-sum", "cp-out", "cp-same", "rm")
+        func = {k: data["results"].get(f"func.{k}") for k in steps}
+        check(all(v == [0] for v in func.values()),
+              "the lean guest's exec, DNS, TCP and 4 MiB transfers both ways work", json.dumps(func))
+    # L18 E5: a (trimmed) full guest still runs a container.
+    if "funcfull" in ran:
+        steps = ("start", "cp", "import", "docker", "stop")
+        ff = {k: data["results"].get(f"funcfull.{k}") for k in steps}
+        check(all(v == [0] for v in ff.values()), "the full guest still runs a Docker container", json.dumps(ff))
+    # L18: the lean guest's memory, three boots, at 30, 60 and 120 s each.
+    if "memsamples" in ran:
+        guest = {m["name"]: round(m["guestKiB"] / 1024) for m in data["mem"]
+                 if m["name"].startswith("mem-r") and not m.get("missing")}
+        koala = [round(m["overheadKiB"] / 1024) for m in data["mem"]
+                 if m["name"].startswith("mem-r") and not m.get("missing")]
+        if guest:
+            notes.append(f"lean guest memory MiB, three boots at 30/60/120 s: {json.dumps(guest)}; "
+                         f"stats {json.dumps(stats(list(guest.values())))}; Koala's {json.dumps(stats(koala))}")
+        check(len(guest) == 9, "the guest's memory was sampled nine times", json.dumps(guest))
+    # L18 E4: the lean guest's host memory after 200 MiB filled and freed.
+    if "fpr" in ran:
+        fpr = {m["name"]: round(m["totalKiB"] / 1024) for m in data["mem"]
+               if m["name"].startswith("fpr-") and not m.get("missing")}
+        notes.append("free-page reporting: the lean VM's memory MiB (guest + Koala), idle, then after "
+                     "200 MiB filled and freed, then after the guest dropped its cache: " + json.dumps(fpr))
+        check(len(fpr) == 7, "the fill's and the cache drop's memory were sampled seven times", json.dumps(fpr))
+    # L18: a diagnostic run's process timeline (each from the CLI's start).
+    if data["probed"]:
+        for measure in ("lean.start.warm", "full.start.warm"):
+            pp = probe_phases(data, measure)
+            order = sorted(pp, key=lambda k: percentile(pp[k], 0.5))
+            if order:
+                notes.append(f"{measure} timeline, p50 ms from the CLI's start: " + "; ".join(
+                    f"{k} {percentile(pp[k], 0.5)} (n {len(pp[k])})" for k in order))
+    # L18 (#308): the guest kernel's own boot time, and the full guest's
+    # systemd-analyze.
+    for measure, values in sorted(data["kernel"].items()):
+        notes.append(f"{measure} kernel boot ms (console, Freeing unused kernel image) {json.dumps(stats(values))}")
+    for line in data["analyze"]:
+        notes.append("systemd-analyze " + line)
     # A blank disk's creation: `create --wait` as a whole, not the clone alone.
     for size in (1024, 8192):
         if s(f"disk.create.{size}"):
@@ -195,7 +272,8 @@ def validate(evidence, budgets_path, write=True):
         json.dump({"samples": {k: v for k, v in data["samples"].items()},
                    "statistics": {k: stats(v) for k, v in data["samples"].items()},
                    "memory": data["mem"], "manager": data["manager"], "machine": data["machine"],
-                   "host": data["host"], "percentileMethod": "nearest-rank"},
+                   "host": data["host"], "percentileMethod": "nearest-rank",
+                   "kernelBootMilliseconds": dict(data["kernel"]), "systemdAnalyze": data["analyze"]},
                   open(os.path.join(evidence, "samples.json"), "w"), indent=2, sort_keys=True)
     for note in notes:
         print("NOTE " + note)
@@ -218,7 +296,8 @@ def self_test():
     expect(percentile(list(range(1, 21)), 0.95) == 19, "nearest rank: p95 of 1..20 is 19")
     expect(percentile(list(range(1, 11)), 0.50) == 5, "nearest rank: p50 of 1..10 is 5")
     d = parse("sample a 10\nsample a x\nresult a 0\nmem lean1 r1 1000 200 800 4\nmem lean2 - missing 0\n"
-              "startclock m r1 100.000\nsample m 2000\nmanager 10 5\nparts lean full\n")
+              "startclock m r1 100.000\nsample m 2000\nmanager 10 5\nparts lean full\n"
+              "kernel lean.start.warm 0.125073\nkernel lean.start.warm x\nanalyze Startup finished in 1s\n")
     audit('2026-11-02T08:44:44 h koala-audit[1]: {"kind":"network.attached","runId":"r1",'
           '"recordedAt":"1970-01-01T00:01:40.500Z"}\n'
           'x koala-audit[1]: {"kind":"vm.started","runId":"r1","recordedAt":"1970-01-01T00:01:41.250Z"}\n'
@@ -229,6 +308,12 @@ def self_test():
            "phases from the audit records and the CLI's sample")
     expect(d["manager"] == [{"pssKiB": 10, "ussKiB": 5}] and d["parts"] == {"lean", "full"},
            "the manager's memory and the parts that ran")
+    expect(d["kernel"]["lean.start.warm"] == [125] and d["analyze"] == ["Startup finished in 1s"],
+           "the kernel's boot time in ms, a bad value ignored, and systemd-analyze lines")
+    d["probe"] = [(100.2, "sandbox"), (100.3, "worker"), (100.6, "hypervisor"), (99.0, "worker"), (100.4, "worker")]
+    expect(dict(probe_phases(d, "m")) == {"sandbox": [200], "worker": [300], "hypervisor": [600],
+                                          "network.attached": [500], "vm.started": [1250]},
+           "the probe's first sight of each kind within a start, from the CLI's start")
     print(f"RESULT {'all passed' if ok else 'failed'}")
     return ok
 

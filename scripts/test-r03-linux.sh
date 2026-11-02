@@ -16,7 +16,10 @@
 #                        runtime release, R03_RUNTIME its runtime build;
 #                        R03_PARTS some of: lean full idle disks, for a
 #                        partial run that the validator then reports as
-#                        incomplete)
+#                        incomplete; L18: "func", opt-in, checks a lean
+#                        guest's exec, network and transfers; R03_PROBE=1 also records when
+#                        each process of a start appears, r03_probe.py, for
+#                        a diagnostic run, not a measurement)
 set -uo pipefail
 . "$(dirname -- "$0")/linux_system_harness.sh"
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -53,10 +56,37 @@ part() { [[ "$PARTS" == *" $1 "* ]]; }
 
 U setup
 host start; M manager
+# L18: the probe polls /proc as root during the lean and full parts.
+[ "${R03_PROBE:-0}" = 1 ] && docker exec -d "$NAME" python3 -I /src/scripts/r03_probe.py /tmp/probe.out /tmp/probe.stop
 part lean && { host lean; U lean; }
 part full && { host full; U full; }
+if [ "${R03_PROBE:-0}" = 1 ]; then
+  docker exec "$NAME" touch /tmp/probe.stop; sleep 1
+  docker exec "$NAME" cat /tmp/probe.out >>"$LOG" 2>&1
+  echo "probed" >>"$LOG"
+fi
 part idle && { host idle; part lean && idle lean1 256; part full && idle full1 1024; }
 part disks && { host disks; U disks; }
+part func && { host func; U func; }  # L18: opt-in, not in the default parts
+part funcfull && { host funcfull; U funcfull; }  # L18 E5: opt-in, needs "full" first
+part balloon && { host balloon; U ensure_lean; U balloon; }  # L18 E4: opt-in
+part meminfo && { host meminfo; U ensure_lean; U meminfo; }  # L18: opt-in
+if part memsamples; then  # L18: opt-in, needs "lean" first: three boots, memory at 30, 60, 120 s each
+  host memsamples; U ensure_lean
+  for r in 1 2 3; do
+    U up lean1; prev=0
+    for t in 30 60 120; do sleep $((t - prev)); prev=$t; M vm 256 "mem-r$r-${t}s=$(runs lean1 | cut -d= -f2)"; done
+    U down lean1
+  done
+fi
+if part fpr; then  # L18 E4: opt-in, needs "lean" first: memory before, after a fill, and as it settles
+  host fpr; U up lean1; sleep 30; M vm 256 "fpr-idle=$(runs lean1 | cut -d= -f2)"
+  U fill lean1; M vm 256 "fpr-0s=$(runs lean1 | cut -d= -f2)"
+  for t in 5 15 30; do sleep $((t == 5 ? 5 : t == 15 ? 10 : 15)); M vm 256 "fpr-${t}s=$(runs lean1 | cut -d= -f2)"; done
+  # Then the guest drops its page cache: is that memory given back too?
+  U dropcache lean1; for t in 5 15; do sleep $((t == 5 ? 5 : 10)); M vm 256 "fpr-drop-${t}s=$(runs lean1 | cut -d= -f2)"; done
+  U down lean1
+fi
 echo "parts$PARTS" >>"$LOG"
 lsh_user 'payload/bin/koala rm lean1 --wait; payload/bin/koala rm full1 --wait' >>"$LOG" 2>&1
 lsh_collect

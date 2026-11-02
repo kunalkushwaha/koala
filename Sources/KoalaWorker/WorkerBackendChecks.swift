@@ -238,6 +238,19 @@ public enum WorkerBackendChecks {
             stdin: stdin, stdout: stdout, stderr: stderr)
     }
 
+    /// C24 (#276): an execution's finish time, never before its start. The
+    /// guest's exit time and the host's start time come from two clocks, and
+    /// a command can exit before the start call returns; the start time then
+    /// stands for both.
+    static func exitTime(exitedAt: Date, startedAt: String?) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let startedAt, let started = formatter.date(from: startedAt), exitedAt < started else {
+            return formatter.string(from: exitedAt)
+        }
+        return startedAt
+    }
+
     static func parseGuestResult(
         _ data: Data, observedAt: String
     ) throws -> GuestExecutionObservation {

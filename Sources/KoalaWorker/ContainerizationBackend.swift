@@ -660,7 +660,9 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
         if let output = guestProcesses[executionID]?.output {
             try? await output.flush()
         }
-        let observedAt = Self.timestamp(exit.exitedAt)
+        var startedAt: String?
+        if case .running(let at)? = guestProcesses[executionID]?.observation { startedAt = at }
+        let observedAt = WorkerBackendChecks.exitTime(exitedAt: exit.exitedAt, startedAt: startedAt)
         let observation = await Self.guestResult(observedAt: observedAt) {
             try await self.readGuestFile("/var/lib/koala/executions/\(executionID).result")
         }

@@ -67,6 +67,11 @@ LINUX = {
     "kernel": {"licenses": ["GPL-2.0-only"],
                "source": "Linux 6.18.5, containerization 0.47.0 config-x86_64 and Koala's fragment "
                          "(Experiments/L02/build-kernel.sh)"},
+    # R05B1: the lean profile's own kernel.
+    "lean-kernel": {"licenses": ["GPL-2.0-only"],
+                    "source": "Linux 6.18.60 (kernel.org), allnoconfig with Kata Containers 3.17.0's config "
+                              "fragments (Apache-2.0, Experiments/L02/kernel/kata-3.17.0) and Koala's "
+                              "kernel-lean-x86_64.fragment (Experiments/L02/build-lean-kernel.sh)"},
     "vminitd": {"licenses": ["Apache-2.0"],
                 "source": "apple/containerization 0.47.0, built from source (Experiments/L02/build-initfs.sh)"},
 }
@@ -131,7 +136,7 @@ def lean_inventory(out, linux=False):
     return {
         "schemaVersion": 1, "profile": "lean",
         "components": {
-            **({"linux-kernel": LINUX["kernel"]} if linux else
+            **({"linux-kernel": LINUX["lean-kernel"]} if linux else
                {"kata-kernel": {"licenses": ["GPL-2.0-only"], "source": "Kata Containers 3.17.0 vmlinux.container"}}),
             "busybox": {"licenses": ["GPL-2.0-only"],
                         "source": f"Ubuntu busybox-static {packages.get('busybox-static')}"},

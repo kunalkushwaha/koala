@@ -147,6 +147,7 @@ def record_linux(out):
     out = Path(out)
     l02 = ROOT / "Experiments" / "L02"
     kernel = assignments(l02 / "build-kernel.sh")
+    lean_kernel = assignments(l02 / "build-lean-kernel.sh")
     initfs = assignments(l02 / "build-initfs.sh")
     build = (ROOT / "scripts" / "build-runtime-linux.sh").read_text()
     pins = dict(re.findall(r'^([A-Z_]+)="([^"$]*)"', build, re.M))
@@ -158,14 +159,23 @@ def record_linux(out):
     lock_entries = [line for line in lock.read_text().splitlines() if line and not line.startswith("#")]
     context_digest, context_files = tree_digest(GUEST)
     rootpack_digest, rootpack_files = tree_digest(l02 / "RootPack", skip=(".build",))
-    recipes = ["build-kernel.sh", "kernel-x86_64.fragment", "build-initfs.sh", "build-full-root.sh"]
+    recipes = ["build-kernel.sh", "kernel-x86_64.fragment", "build-lean-kernel.sh", "kernel-lean-x86_64.fragment",
+               "build-initfs.sh", "build-full-root.sh"]
+    kata_fragments_digest, kata_fragments_files = tree_digest(l02 / "kernel" / "kata-3.17.0")
     inputs = [
         {"name": "kernel-source", "url": kernel["SOURCE_URL"], "sha256": kernel["SOURCE_SHA"]},
         {"name": "kernel-config", "path": "containerization 0.47.0 kernel/config-x86_64", "sha256": kernel["CONFIG_SHA"]},
         {"name": "kernel-build-script", "path": "containerization 0.47.0 kernel/build.sh", "sha256": kernel["BUILD_SHA"]},
         {"name": "kernel-builder-image", "reference": builders["BUILDER"], "sha256": builders["BUILDER"].split("@sha256:")[-1]},
         {"name": "kernel-output", "sha256": pins["KERNEL_OUTPUT_SHA"],
-         "note": "pinned output digest (L02B); the build fails unless the kernel matches it"},
+         "note": "the full profile's kernel: pinned output digest (L02B); the build fails unless it matches"},
+        # R05B1: the lean profile's own kernel.
+        {"name": "lean-kernel-source", "url": lean_kernel["SOURCE_URL"], "sha256": lean_kernel["SOURCE_SHA"]},
+        {"name": "lean-kernel-fragments", "path": "Experiments/L02/kernel/kata-3.17.0 (Kata Containers 3.17.0, "
+         "commit a897bce29f3c79917a1508c958ebf0f57ea8dc2d, Apache-2.0)",
+         "sha256": kata_fragments_digest, "files": kata_fragments_files},
+        {"name": "lean-kernel-output", "sha256": pins["LEAN_KERNEL_OUTPUT_SHA"],
+         "note": "pinned output digest (R05B1); the build fails unless the lean kernel matches it"},
         {"name": "containerization-source", "commit": pins["ADAPTER_COMMIT"],
          "url": "https://github.com/apple/containerization.git (tag 0.47.0)",
          "note": "the guest agent's source (GuestAdapter.commit), cloned into its own volume; "

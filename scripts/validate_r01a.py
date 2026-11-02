@@ -104,13 +104,14 @@ def check_linux(out):
     recorded = provenance["leanRecorded"]
     require(recorded["vminitdSHA256"] == inputs["vminitd-build"]["sha256"]
             and recorded["baseDigest"] == "sha256:" + inputs["lean-base-image"]["sha256"]
-            and recorded["kernelSHA256"] == inputs["kernel-output"]["sha256"],
-            f"the lean build used the recorded vminitd, the pinned base and kernel: {recorded}")
+            and recorded["kernelSHA256"] == inputs["lean-kernel-output"]["sha256"],
+            f"the lean build used the recorded vminitd, the pinned base and its own kernel: {recorded}")
     produced = {item["path"]: item for item in provenance["outputs"]}
     missing = [path for path in LINUX_OUTPUTS + [f"guest-tools/{t}" for t in TOOLS] if path not in produced]
     require(not missing, f"every output exists: missing {missing}")
-    for path in ("lean/vmlinux.container", "full/vmlinux-x86_64"):
-        require(produced[path]["sha256"] == inputs["kernel-output"]["sha256"], f"{path} matches the pinned kernel")
+    # R05B1: each profile's kernel against its own pin.
+    for path, pin in (("lean/vmlinux.container", "lean-kernel-output"), ("full/vmlinux-x86_64", "kernel-output")):
+        require(produced[path]["sha256"] == inputs[pin]["sha256"], f"{path} matches its pinned kernel ({pin})")
     root = packages_and_helpers(out, LINUX_LOCK, produced)
     for binary, key in (("vminitd", "vminitdSHA256"), ("vmexec", "vmexecSHA256")):
         entry = root.get(f"/usr/sbin/{binary}")  # /sbin links to usr/sbin

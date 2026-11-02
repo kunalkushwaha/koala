@@ -300,6 +300,8 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [R04](R04.md) | v0.1 acceptance and release review | [R03](R03.md), [S03](S03.md) |
 | [R05](R05.md) | Source code for the GPL parts of the published runtimes (kernels, busybox, the locked Ubuntu packages). Before v0.1, by the user's decision (2026-10-18). To live in a separate public repository (agreed 2026-10-19); the rest deferred (Brief) | [R01B](R01B.md), [R02T](R02T.md) |
 | [R05A](R05A.md) | The runtime build moves to `kunalkushwaha/koala-runtime` (private), which depends on Koala; Koala builds and tests without it (helpers stay in Koala, suites pull published runtimes). Planned: a stepwise split approved by the user (2026-11-02), Koala first, deletion last; #292 | [R01A](R01A.md), [R05](R05.md) |
+| [R05B](R05B.md) | One new runtime base for both platforms, our own kernel from source at the latest LTS (6.18.60), Kata's recipe (L18). Steps R05B1–R05B4. In progress | [L18](L18.md), [C26](C26.md) |
+| [R05B1](R05B1.md) | The Linux lean kernel, our own: 6.18.60, Kata 3.17.0's fragments in our repository, PVH, PCI hotplug, 22 CPU mitigations (lost silently by Kata's 6.12 names at first) and hardening; reproducible (`df890fed…`). Build-6: lean start 1,098 → 897 ms, S04A2A 367/367. The Mac's arm64 counterpart is #322 | [R05B](R05B.md) |
 | [R06](R06.md) | Ready to make Koala and koala-runtime public: secrets across all history, private data, undisclosed security issues, issues and PRs, licences, settings and links, then the user's go-ahead per repository. Planned; #295 | [R05](R05.md), [R05A](R05A.md) |
 
 ## Agent track (user, 2026-10-09)

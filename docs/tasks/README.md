@@ -412,6 +412,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [MAC03](MAC03.md) | The release tests' TLS helper stops without hanging the suite on macOS: `TLSServer.stop()` waited in `Process.waitUntilExit()` after the server had exited, stopping 3 of 6 full runs; now a bounded wait (`isRunning`, `waitpid` `WNOHANG`). Test code only; 50/50 and 3 full runs. Complete | — |
 | [MAC04](MAC04.md) | W08C's validator expected the job's audit events to be pruned with its logs after the hour; since W08D1 audit rows follow `audit.retentionDays`. Now it checks they are still served (no `event-gap`, same sequences). A real W08C run on `main` `b728041`: 775 checks. Test code only. Complete | [W08C](W08C.md), [W08D1](W08D1.md) |
 | [MAC05](MAC05.md) | C25's `--wait` on macOS (#311): `test-c25-mac.sh` times ten lean `start --wait`/`stop --wait` with release CLIs before and after C25 on one manager. Starts 1.89 → 1.39 s (median), stops 344 → 114 ms, starts at most 124 ms after `vm.started`; `swift test` 868. Test code only. Complete | [C25](C25.md) |
+| [MAC06](MAC06.md) | The Mac runtime rebuilt from `main` `0ecab8a` with C23's packer (#294; R05A step 0): R01A validator 15/15, no `/.dockerenv` (the 2026-10-06 root had it), digests recorded as R05A's baseline. F1: the lean ext4 images aren't reproducible, so bundling it changes the lean digest; signing waits for the user's choice. Complete for the build | [C23](C23.md), [R01A](R01A.md), [R05A](R05A.md) |
 
 ## Requirement traceability
 

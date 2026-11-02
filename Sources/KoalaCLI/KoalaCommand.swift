@@ -822,7 +822,8 @@ struct Runner {
             return receipt["state"] as? String == "failed" ? 1 : 0
         }
         let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
-        var delay = 0.25
+        var delay = OperationWait.first
+        let began = Date()
         while true {
             if interrupt.raised {
                 say("koala: stopped waiting; operation \(TerminalText.escape(operationID)) continues")
@@ -862,7 +863,7 @@ struct Runner {
             }
             let until = Date().addingTimeInterval(delay)
             while Date() < until, !interrupt.raised { try? await Task.sleep(for: .milliseconds(50)) }
-            delay = min(delay * 2, 2)
+            delay = OperationWait.delay(after: delay, elapsed: Date().timeIntervalSince(began))
         }
     }
 }

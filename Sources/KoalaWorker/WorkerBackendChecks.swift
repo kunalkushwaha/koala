@@ -293,6 +293,36 @@ public enum WorkerBackendChecks {
         "systemd.legacy_systemd_cgroup_controller=0", "systemd.getty_auto=0",
     ]
 
+    /// R05B2: the guest protocol minor (of major 1) from which a runtime has
+    /// `/sbin/koala-init`, which sets the boot disks' readahead and then runs
+    /// the real init.
+    static let koalaInitProtocolMinor = 1
+
+    /// The kernel command line for a profile: the full profile's arguments
+    /// (`fullKernelArguments`, after the lean ones less `ro` and `init=`);
+    /// and, when the runtime has `koala-init`, `init=/sbin/koala-init` with
+    /// the real init passed after `--`, last (the kernel gives what follows
+    /// `--` to init as its arguments). A lean line without `koala-init` is
+    /// returned unchanged; a line already holding `--` or no `init=` keeps
+    /// its init.
+    static func kernelCommandLine(_ line: String?, full: Bool, koalaInit: Bool) -> String? {
+        guard full || koalaInit else { return line }
+        var tokens = (line ?? "").split(separator: " ").map(String.init)
+        if full {
+            tokens.removeAll { $0 == "ro" || $0.hasPrefix("init=") }
+            tokens += fullKernelArguments
+        }
+        if koalaInit, !tokens.contains("--"),
+           let index = tokens.lastIndex(where: { $0.hasPrefix("init=") }) {
+            let realInit = String(tokens[index].dropFirst("init=".count))
+            if !realInit.isEmpty, realInit != "/sbin/koala-init" {
+                tokens[index] = "init=/sbin/koala-init"
+                tokens += ["--", realInit]
+            }
+        }
+        return tokens.joined(separator: " ")
+    }
+
     /// C23 (#284): the full profile's stop request. The guest syncs first, as
     /// a guard; systemd's shutdown syncs again.
     static let fullShutdownCommand = "sync; systemctl poweroff"

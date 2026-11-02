@@ -1,0 +1,21 @@
+{
+  "lean": {"count": 32, "minutes": 5},
+  "full": {"count": 8, "minutes": 5},
+  "endurance": {
+    "minutes": 50, "suspendSeconds": 120,
+    "statsEvery": 5, "attachEvery": 10, "replaceEvery": 10, "fullRestartEvery": 15,
+    "faults": [
+      {"kind": "suspend", "at": 6},
+      {"kind": "update", "at": 9, "service": 3},
+      {"kind": "rollback", "at": 12, "service": 3},
+      {"kind": "manager-kill", "at": 16},
+      {"kind": "helper-loss", "at": 21},
+      {"kind": "worker-loss", "at": 26, "service": 5},
+      {"kind": "update", "at": 30, "service": 6},
+      {"kind": "rollback", "at": 33, "service": 6},
+      {"kind": "suspend", "at": 38}
+    ]
+  },
+  "trend": {"first": [0, 15], "last": [35, 50]},
+  "logsTotalMiB": 256
+}

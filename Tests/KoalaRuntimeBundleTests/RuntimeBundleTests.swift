@@ -576,3 +576,137 @@ private func contractInstance(_ relative: String) throws -> Data {
             capabilities: RuntimeHostCapabilities(profileFamily: .lean))
     } == .resourceExhausted)
 }
+
+// C26 (#309): an artifact's verification is remembered while its file is
+// unchanged, and only in a store that asks for it.
+
+private func remembering(_ fixture: BundleFixture, minimumAge: TimeInterval = 0) throws -> RuntimeBundleStore {
+    try RuntimeBundleStore(
+        root: fixture.root, trustStore: fixture.trust, limits: .init(),
+        remembersVerification: true, recordMinimumAge: minimumAge)
+}
+
+private func records(_ fixture: BundleFixture) -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(
+        atPath: fixture.root.appendingPathComponent("verified").path)) ?? []).sorted()
+}
+
+@Test func aVerifiedArtifactIsRememberedUntilItsFileChanges() throws {
+    let fixture = try BundleFixture()
+    let digest = try fixture.makeBundle(character: "d")
+    let store = try remembering(fixture)
+
+    let first = try store.verify(digest: digest)
+    #expect(first.artifacts.allSatisfy { $0.verification == .hashed })
+    #expect(records(fixture).count == first.artifacts.count)
+    let directory = fixture.root.appendingPathComponent("verified")
+    var status = stat()
+    #expect(stat(directory.path, &status) == 0 && (status.st_mode & 0o777) == 0o700)
+    for name in records(fixture) {
+        #expect(stat(directory.appendingPathComponent(name).path, &status) == 0 && (status.st_mode & 0o777) == 0o600)
+    }
+
+    let second = try store.verify(digest: digest)
+    #expect(second.artifacts.allSatisfy { $0.verification == .remembered })
+    #expect(second == first)  // the same files: equal whether hashed or remembered
+    for artifact in second.artifacts { try store.revalidate(artifact: artifact, in: second) }
+
+    // The same bytes written again: a new stamp, so hashed again, and it passes.
+    let artifact = try #require(second.artifacts.first)
+    let bytes = try Data(contentsOf: artifact.url)
+    try fixture.replace(artifact.url, bytes)
+    let third = try store.verify(digest: digest)
+    #expect(third.artifacts.first { $0.descriptor == artifact.descriptor }?.verification == .hashed)
+    #expect(try store.verify(digest: digest).artifacts.allSatisfy { $0.verification == .remembered })
+
+    // Other bytes of the same size: the stamp moved, the hash fails.
+    var corrupt = bytes
+    corrupt[0] ^= 0xff
+    try fixture.replace(artifact.url, corrupt)
+    #expect(runtimeError { _ = try store.verify(digest: digest) } == .corrupt)
+}
+
+@Test func aChangeInPlaceIsNoticedThroughTheStamp() throws {
+    let fixture = try BundleFixture()
+    let digest = try fixture.makeBundle(character: "e")
+    let store = try remembering(fixture)
+    let artifact = try #require(try store.verify(digest: digest).artifacts.first)
+
+    // Written in place, same inode and size: the change time moves (after a
+    // tick of the coarse file clock).
+    Thread.sleep(forTimeInterval: 0.05)
+    let handle = try FileHandle(forWritingTo: artifact.url)
+    try handle.seek(toOffset: 0)
+    try handle.write(contentsOf: Data([0x00]))
+    try handle.close()
+    #expect(runtimeError { _ = try store.verify(digest: digest) } == .corrupt)
+}
+
+@Test func aRecordThatFailsAnyCheckIsIgnoredNotTrusted() throws {
+    let fixture = try BundleFixture()
+    let digest = try fixture.makeBundle(character: "f")
+    let store = try remembering(fixture)
+    _ = try store.verify(digest: digest)
+    let directory = fixture.root.appendingPathComponent("verified")
+    let name = try #require(records(fixture).first)
+    let url = directory.appendingPathComponent(name)
+    let good = try Data(contentsOf: url)
+    let object = try #require(JSONSerialization.jsonObject(with: good) as? [String: Any])
+    func hashedAgain() throws -> Bool {
+        let bundle = try store.verify(digest: digest)
+        return bundle.artifacts.first { name.hasSuffix("." + $0.descriptor.sha256) }?.verification == .hashed
+    }
+
+    // Another SHA-256 named: hashed (and the record written again).
+    var other = object
+    other["sha256"] = String(repeating: "0", count: 64)
+    try fixture.replace(url, try JSONSerialization.data(withJSONObject: other))
+    #expect(try hashedAgain())
+
+    // A wrong stamp.
+    var stamp = try #require(object["stamp"] as? [String: Any])
+    stamp["inode"] = 1
+    var moved = object
+    moved["stamp"] = stamp
+    try fixture.replace(url, try JSONSerialization.data(withJSONObject: moved))
+    #expect(try hashedAgain())
+
+    // Not JSON; group-readable; a link to a good copy.
+    try fixture.replace(url, Data("not json".utf8))
+    #expect(try hashedAgain())
+    try fixture.replace(url, good)
+    #expect(chmod(url.path, 0o640) == 0)
+    #expect(try hashedAgain())
+    let copy = fixture.root.appendingPathComponent("copy")
+    try fixture.file(copy, try Data(contentsOf: url))
+    try FileManager.default.removeItem(at: url)
+    #expect(symlink(copy.path, url.path) == 0)
+    #expect(try hashedAgain())
+}
+
+@Test func withoutARecordDirectoryItStillVerifiesAndOffByDefaultWritesNone() throws {
+    let fixture = try BundleFixture()
+    let digest = try fixture.makeBundle(character: "9")
+    // Off (a release folder): nothing written, every verify hashes.
+    let plain = try fixture.store()
+    _ = try plain.verify(digest: digest)
+    #expect(records(fixture).isEmpty)
+    #expect(try plain.verify(digest: digest).artifacts.allSatisfy { $0.verification == .hashed })
+    #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("verified").path))
+
+    // The directory can't be made (a file in its place): verify still works.
+    try fixture.file(fixture.root.appendingPathComponent("verified"), Data())
+    let store = try remembering(fixture)
+    #expect(try store.verify(digest: digest).artifacts.allSatisfy { $0.verification == .hashed })
+    #expect(try store.verify(digest: digest).artifacts.allSatisfy { $0.verification == .hashed })
+}
+
+@Test func aFileChangedJustBeforeItsHashIsNotRemembered() throws {
+    let fixture = try BundleFixture()
+    let digest = try fixture.makeBundle(character: "8")
+    // Just written, so within the minimum age: hashed, matched, not recorded.
+    let store = try remembering(fixture, minimumAge: 60)
+    #expect(try store.verify(digest: digest).artifacts.allSatisfy { $0.verification == .hashed })
+    #expect(records(fixture).isEmpty)
+    #expect(try store.verify(digest: digest).artifacts.allSatisfy { $0.verification == .hashed })
+}

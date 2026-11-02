@@ -148,7 +148,9 @@ public enum ReleaseImporter {
         }
         // Verify what landed, with the manager's stores, before recording it.
         let trustStore = try RuntimeTrustStore(keys: trust)
-        let store = try RuntimeBundleStore(root: target, trustStore: trustStore)
+        // C26 (#309): the manager's store: this verify is remembered, so the
+        // runtime's first start doesn't hash it again.
+        let store = try RuntimeBundleStore(root: target, trustStore: trustStore, remembersVerification: true)
         for digest in bundles { _ = try store.verify(digest: digest) }
         if let catalog = verified.catalogDigest {
             _ = try CatalogEntryStore(root: target, trustStore: trustStore).verify(digest: catalog)

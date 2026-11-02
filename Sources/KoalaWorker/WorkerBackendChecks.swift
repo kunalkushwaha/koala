@@ -270,6 +270,20 @@ public enum WorkerBackendChecks {
     }
 
 
+    /// The full profile's kernel arguments, after the lean ones less `ro` and
+    /// `init=`: systemd as init on a writable root. C23 (#284): no getty
+    /// generator, whose serial getty waits 90 s for a device this guest's
+    /// systemd, without udev, never sees (it was skipped while the image's
+    /// /.dockerenv made systemd take the guest for a container).
+    static let fullKernelArguments = [
+        "rw", "init=/sbin/init", "systemd.unified_cgroup_hierarchy=1",
+        "systemd.legacy_systemd_cgroup_controller=0", "systemd.getty_auto=0",
+    ]
+
+    /// C23 (#284): the full profile's stop request. The guest syncs first, as
+    /// a guard; systemd's shutdown syncs again.
+    static let fullShutdownCommand = "sync; systemctl poweroff"
+
     /// C21 (#282): the full profile's readiness, run in the guest's systemd
     /// namespaces. A boot that ended `degraded` is ready unless Koala is
     /// involved: one of Koala's units failed, or Docker's socket is missing.
@@ -287,6 +301,10 @@ public enum WorkerBackendChecks {
           if systemctl is-failed --quiet "$unit"; then
             result=$(systemctl show -p Result --value "$unit" 2>/dev/null | head -c 64)
             lines=$(journalctl -b -u "$unit" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ' | head -c 400)
+            # C23: a unit that failed before journald started is logged through
+            # the kernel's log, without the unit field `-u` matches.
+            [ -n "$lines" ] || lines=$(journalctl -b -o cat --no-pager 2>/dev/null | grep -F "$unit" |
+              tail -n 3 | tr '\n' ' ' | head -c 400)
             echo "Koala's guest unit $unit failed (${result:-unknown}): $lines"
             exit 4
           fi
@@ -296,6 +314,9 @@ public enum WorkerBackendChecks {
           echo "Docker's socket /run/docker.sock is missing (docker.service ${docker:-unknown})"
           exit 5
         fi
+        # C23 (#284): an image built by `docker export` holds /.dockerenv, and
+        # systemd then skips its shutdown sync as a container's would.
+        rm -f "$R/.dockerenv"
         marker=$R/var/lib/koala/runtime-persistence-v1
         if ! { mkdir -p "$R/var/lib/koala" && { test -f "$marker" || printf koala-runtime-persistence-v1 >"$marker"; } &&
                grep -qx koala-runtime-persistence-v1 "$marker" && sync; }; then

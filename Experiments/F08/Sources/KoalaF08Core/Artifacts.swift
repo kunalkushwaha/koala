@@ -86,6 +86,9 @@ public enum F08ArtifactBuilder {
       )
       try await formatter.unpack(
         source: rootTar, format: .paxRestricted, compression: .none)
+      // C23 (#284): `docker export` leaves /.dockerenv, and the guest's
+      // systemd then skips its shutdown sync as a container's would.
+      try formatter.unlink(path: FilePath("/.dockerenv"))
       try formatter.close()
       disks.append(
         F08DiskArtifact(diskMiB: diskMiB, file: file, sha256: try F02Hash.sha256(url)))

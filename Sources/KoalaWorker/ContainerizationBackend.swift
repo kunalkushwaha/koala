@@ -565,7 +565,7 @@ public actor ContainerizationBackend: VirtualMachineBackend, GuestExecutionBacke
             let process = try await container.exec("shutdown-\(UUID().uuidString)") { config in
                 config.arguments = [
                     "/bin/busybox", "chroot", "/host", "/usr/local/sbin/koala-host-exec",
-                    "client", "systemctl poweroff",
+                    "client", WorkerBackendChecks.fullShutdownCommand,
                 ]
                 config.capabilities = .allCapabilities
             }

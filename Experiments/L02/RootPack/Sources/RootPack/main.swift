@@ -27,8 +27,12 @@ do {
         guard let mib = UInt64(args[3]) else { fail("MIB must be a number") }
         let formatter = try EXT4.Formatter(FilePath(args[2]), minDiskSize: mib * 1024 * 1024, journal: .default)
         try await formatter.unpack(source: URL(fileURLWithPath: args[1]), format: .paxRestricted, compression: .none)
+        // C23 (#284): `docker export` leaves /.dockerenv, and the guest's
+        // systemd then skips its shutdown sync as a container's would.
+        try formatter.unlink(path: FilePath("/.dockerenv"))
         try formatter.close()
         let reader = try EXT4.EXT4Reader(blockDevice: FilePath(args[2]))
+        if reader.exists(FilePath("/.dockerenv")) { fail("/.dockerenv is still in the root") }
         let lock = try reader.readFile(at: FilePath("/usr/share/koala-package-lock.txt"))
         guard !lock.isEmpty else { fail("empty /usr/share/koala-package-lock.txt") }
         try lock.write(to: URL(fileURLWithPath: args[4]), options: .atomic)

@@ -29,14 +29,20 @@ private struct ReadinessGuest {
               list-units) for u in $STUB_FAILED; do echo "$u loaded failed failed A unit"; done ;;
             esac
             """)
+        // With STUB_EARLY set, the unit failed before journald started: `-u`
+        // finds nothing, and the boot's journal names it.
         try Self.script(bin.appendingPathComponent("journalctl"), """
             #!/bin/sh
-            printf 'Starting the unit\\nbind: address in use\\n'
+            case " $* " in
+              *" -u "*) [ -n "$STUB_EARLY" ] || printf 'Starting the unit\\nbind: address in use\\n' ;;
+              *) printf 'Starting %s\\nan unrelated line\\n%s: Control process exited, status=1/FAILURE\\n' \\
+                   "$STUB_FAILED" "$STUB_FAILED" ;;
+            esac
             """)
         if dockerSocket { try Self.bindSocket(root.appendingPathComponent("run/docker.sock").path) }
     }
 
-    func run(state: String, failed: [String] = []) throws -> (Int32, Data) {
+    func run(state: String, failed: [String] = [], early: Bool = false) throws -> (Int32, Data) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = ["-c", WorkerBackendChecks.fullReadinessScript]
@@ -44,6 +50,7 @@ private struct ReadinessGuest {
             "PATH": root.appendingPathComponent("bin").path + ":/usr/bin:/bin",
             "KOALA_READINESS_ROOT": root.path,
             "STUB_STATE": state, "STUB_FAILED": failed.joined(separator: " "),
+            "STUB_EARLY": early ? "1" : "",
         ]
         let output = Pipe()
         process.standardOutput = output
@@ -53,8 +60,10 @@ private struct ReadinessGuest {
         return (process.terminationStatus, data)
     }
 
-    func readiness(state: String, failed: [String] = []) throws -> WorkerBackendChecks.FullReadiness {
-        let (status, data) = try run(state: state, failed: failed)
+    func readiness(
+        state: String, failed: [String] = [], early: Bool = false
+    ) throws -> WorkerBackendChecks.FullReadiness {
+        let (status, data) = try run(state: state, failed: failed, early: early)
         return WorkerBackendChecks.fullReadiness(exitCode: status, output: data)
     }
 
@@ -96,6 +105,18 @@ private struct ReadinessGuest {
     #expect(try String(contentsOf: guest.marker, encoding: .utf8) == "koala-runtime-persistence-v1")
 }
 
+/// C23 (#284): with /.dockerenv, the guest's systemd skips its shutdown sync.
+@Test func theReadinessCheckRemovesDockerenvAndStaysReady() throws {
+    let guest = try ReadinessGuest()
+    defer { guest.remove() }
+    let dockerenv = guest.root.appendingPathComponent(".dockerenv")
+    try Data().write(to: dockerenv)
+    #expect(try guest.run(state: "running") == (0, Data()))
+    #expect(!FileManager.default.fileExists(atPath: dockerenv.path))
+    // Absent already: still ready.
+    #expect(try guest.run(state: "running") == (0, Data()))
+}
+
 @Test func aDegradedGuestIsReadyWhenNoUnitOfKoalasFailed() throws {
     let guest = try ReadinessGuest()
     defer { guest.remove() }
@@ -110,6 +131,16 @@ private struct ReadinessGuest {
         #expect(try guest.readiness(state: "degraded", failed: ["motd-news.service", unit]) == .notReady(
             reason: "Koala's guest unit \(unit) failed (exit-code): Starting the unit bind: address in use"))
     }
+}
+
+/// C23: a unit that failed before journald started has no `-u` lines; the
+/// boot's journal lines that name it say why.
+@Test func aKoalaUnitThatFailedBeforeTheJournalStillSaysWhy() throws {
+    let guest = try ReadinessGuest()
+    defer { guest.remove() }
+    #expect(try guest.readiness(state: "degraded", failed: ["koala-network.service"], early: true) == .notReady(
+        reason: "Koala's guest unit koala-network.service failed (exit-code): Starting koala-network.service "
+            + "koala-network.service: Control process exited, status=1/FAILURE"))
 }
 
 @Test func aGuestNotRunningOrDegradedFailsTheBoot() throws {

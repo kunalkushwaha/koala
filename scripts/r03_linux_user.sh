@@ -5,8 +5,10 @@
 #   sample MEASURE MILLISECONDS [RUN]   one timed CLI call (RUN: its run ID)
 #   result MEASURE EXIT [DETAIL]        a call's outcome, kept for the checks
 #   run NAME RUN                        a VM's current run, for the sampler
+#   kernel MEASURE SECONDS              (L18) the guest kernel's boot time
+#   analyze LINE                        (L18) the full guest's systemd-analyze
 #
-#   r03_linux_user.sh setup | lean | full | up NAME | down NAME | disks
+#   r03_linux_user.sh setup | lean | full | up NAME | down NAME | disks | func
 set -uo pipefail
 cd ~
 K=payload/bin/koala
@@ -35,7 +37,25 @@ start_timed() {  # MEASURE NAME
   timed "$1" $K start "$2" --wait --timeout 900; rc=$?
   local run; run=$(run_id "$2")
   echo "startclock $1 $run $(python3 -c "print(f'{$t0/1e9:.3f}')")"
+  kernel_time "$1" "$2"
   return $rc
+}
+
+# L18 (#308): the kernel's boot time, from the console's timestamped line
+# (the kernel has PRINTK_TIME), through the CLI: the run's console as
+# `koala logs --serial` prints it (the last boot's line).
+kernel_time() {  # MEASURE NAME
+  local line
+  line=$($K logs "$2" --serial 2>/dev/null | tr -d '\r' | grep -a 'Freeing unused kernel image (initmem)' | tail -n 1)
+  [ -n "$line" ] && echo "kernel $1 $(sed -E 's/^\[ *([0-9.]+)\].*/\1/' <<<"$line")"
+}
+# L18: where a full guest's userspace time goes, once per run.
+analyze() {  # NAME
+  local c
+  for c in "systemd-analyze" "systemd-analyze blame --no-pager | head -20" \
+           "systemd-analyze critical-chain --no-pager"; do
+    $K exec "$1" -- systemd-run --wait --pipe --quiet /bin/sh -c "$c" 2>&1 | sed 's/^/analyze /'
+  done
 }
 
 part_setup() {
@@ -70,10 +90,21 @@ part_full() {
   for i in $(seq 10); do
     start_timed full.start.warm full1
     timed full.exec.single $K exec full1 -- /bin/sh -c true
+    [ "$i" = 10 ] && analyze full1
     timed full.stop $K stop full1 --wait --timeout 300
   done
 }
 
+# L18: where a lean guest's memory goes, from inside (after 60 s idle).
+part_meminfo() {
+  $K start lean1 --wait --timeout 300 >>calls.log 2>&1; echo "result meminfo.start $?"
+  sleep 60
+  $K exec lean1 -- /bin/busybox cat /proc/meminfo 2>>calls.log | sed 's/^/meminfo /'
+  $K exec lean1 -- /bin/sh -c '/bin/busybox cat /proc/cmdline; /bin/busybox dmesg | /bin/busybox grep -iE "Memory:|reserved|crashkernel|swiotlb|hugepage"' 2>>calls.log | sed 's/^/guestlog /'
+  $K stop lean1 --wait >>calls.log 2>&1
+}
+# L18: the lean VM for a part run on its own (memsamples).
+part_ensure_lean() { $K inspect lean1 >/dev/null 2>&1 || $K create lean1 $LEAN --wait >>calls.log 2>&1; echo "result ensure.lean1 $?"; }
 # Idle footprint: start NAME and print its run for the root sampler.
 part_up() { $K start "$1" --wait --timeout 900; echo "result up.$1 $?"; echo "run $1 $(run_id "$1")"; }
 part_down() { $K stop "$1" --wait --timeout 300; echo "result down.$1 $?"; }
@@ -88,5 +119,58 @@ part_disks() {
     done
   done
 }
+
+# L18 (#308): what a kernel experiment must keep working on a lean VM:
+# exec (over vsock), the network (DNS through Koala's gateway, a TCP
+# fetch), and file transfers both ways, byte for byte.
+part_func() {
+  local sum
+  $K create func1 --image "$IMAGE" --cpus 1 --memory 256 --disk 1024 --wait >>calls.log 2>&1; echo "result func.create $?"
+  if ! $K start func1 --wait --timeout 300 >>calls.log 2>&1; then
+    echo "result func.start 1"
+    # Why it didn't boot. (A kernel that doesn't boot is best diagnosed bare:
+    # cloud-hypervisor --kernel ... --console tty, no disk; see L18.)
+    $K inspect func1 2>&1 | sed 's/^/inspect /'
+  else
+    echo "result func.start 0"
+  fi
+  $K exec func1 -- /bin/sh -c true >>calls.log 2>&1; echo "result func.exec $?"
+  $K exec func1 -- /bin/sh -c 'nslookup -timeout=2 -retry=1 example.com' >>calls.log 2>&1; echo "result func.dns $?"
+  $K exec func1 -- /bin/sh -c 'wget -q -T 10 -O /dev/null http://example.com/' >>calls.log 2>&1; echo "result func.tcp $?"
+  head -c 4194304 /dev/urandom >blob.in
+  $K cp blob.in func1:/tmp/blob >>calls.log 2>&1; echo "result func.cp-in $?"
+  # The busybox image has no applet links, only /bin/busybox and /bin/sh.
+  sum=$($K exec func1 -- /bin/busybox sha256sum /tmp/blob 2>>calls.log | cut -d' ' -f1)
+  [ "$sum" = "$(sha256sum <blob.in | cut -d' ' -f1)" ]; echo "result func.cp-guest-sum $?"
+  $K cp func1:/tmp/blob blob.out >>calls.log 2>&1; echo "result func.cp-out $?"
+  cmp -s blob.in blob.out; echo "result func.cp-same $?"
+  $K stop func1 --wait >>calls.log 2>&1; $K rm func1 --wait >>calls.log 2>&1; echo "result func.rm $?"
+}
+
+# L18 E5: a trimmed full guest must still run a container: an image
+# imported from the guest tools' busybox, run with no network.
+part_funcfull() {
+  $K start full1 --wait --timeout 900 >>calls.log 2>&1; echo "result funcfull.start $?"
+  $K cp ~/busybox full1:/tmp/busybox >>calls.log 2>&1; echo "result funcfull.cp $?"
+  $K exec full1 -- /bin/sh -c 'cd /tmp && chmod 755 busybox && tar -c busybox | docker import - l18/bb >/dev/null' >>calls.log 2>&1
+  echo "result funcfull.import $?"
+  $K exec full1 -- docker run --rm --network none l18/bb /busybox true >>calls.log 2>&1; echo "result funcfull.docker $?"
+  $K exec full1 -- systemctl is-system-running 2>>calls.log | sed 's/^/systemstate /'
+  $K stop full1 --wait --timeout 300 >>calls.log 2>&1; echo "result funcfull.stop $?"
+}
+# L18 E4: the guest drops its page cache (and says its boot disk's
+# readahead and cache before and after).
+part_dropcache() {
+  $K exec "$1" -- /bin/sh -c 'echo readahead_kb $(/bin/busybox cat /sys/block/vda/queue/read_ahead_kb); /bin/busybox grep -E "^(Cached|MemFree):" /proc/meminfo; sync; echo 3 > /proc/sys/vm/drop_caches; echo drop $?; /bin/busybox grep -E "^(Cached|MemFree):" /proc/meminfo' 2>>calls.log | sed 's/^/dropcache /'
+}
+# L18 E4: the guest's balloon device and whether it was offered free-page
+# reporting (feature bit 5, VIRTIO_BALLOON_F_REPORTING).
+part_balloon() {
+  $K start lean1 --wait --timeout 300 >>calls.log 2>&1
+  $K exec lean1 -- /bin/sh -c 'for d in /sys/bus/virtio/devices/*; do echo "$d device=$(/bin/busybox cat $d/device) driver=$(/bin/busybox basename $(/bin/busybox readlink $d/driver) 2>/dev/null) features=$(/bin/busybox cat $d/features)"; done; for b in /sys/block/vd*; do echo "$b read_ahead_kb=$(/bin/busybox cat $b/queue/read_ahead_kb) optimal_io_size=$(/bin/busybox cat $b/queue/optimal_io_size) max_sectors_kb=$(/bin/busybox cat $b/queue/max_sectors_kb)"; done' 2>>calls.log | sed 's/^/balloon /'
+  $K stop lean1 --wait >>calls.log 2>&1
+}
+# L18 E4: fill 200 MiB of the lean guest's memory (tmpfs) and free it.
+part_fill() { $K exec "$1" -- /bin/sh -c 'mkdir -p /dev/shm && dd if=/dev/zero of=/dev/shm/l18 bs=1M count=200 2>/dev/null; rm -f /dev/shm/l18; sync' >>calls.log 2>&1; echo "result fill.$1 $?"; }
 
 "part_$1" "${@:2}"

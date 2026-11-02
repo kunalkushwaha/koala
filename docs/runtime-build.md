@@ -222,6 +222,32 @@ its larger kernel. Every item is measured before it is adopted: boot time
 to the first command, and the host's memory per idle VM, against F11's
 budgets.
 
+### Measured on Linux (L18, 2026-11-02)
+
+[L18](tasks/L18.md) measured items 1–4 on KVM ([#308](https://github.com/kunalkushwaha/koala/issues/308)), on top of
+[C25](tasks/C25.md) and [C26](tasks/C26.md), which had taken a lean start from 3.8 to 1.1 s and
+a full one from 7.8 to 1.7 s. The full numbers and every step are in the
+task record; in short:
+
+| # | Result | For R05B |
+| --- | --- | --- |
+| 1 | **Our own kernel (6.18.5, Kata's recipe) equals Kata's binary on start time** (lean 893 vs 894 ms, against 1,098 ms today) and boots faster (81 vs 86 ms). Its guest uses more host memory (178 vs 100 MiB; today's kernel 216) only because **6.18's boot disks read ahead 8 MB** (6.12: 128 KB): page cache, not the kernel | **Adopt:** our own kernel at the latest LTS, booted uncompressed (PVH), plus `read_ahead_kb` = 128 set by our guest init at boot |
+| 2 | Lean: no gain. Full: ~100–200 ms, but nothing on top of item 4; `quiet` hides the kernel's boot lines | **Drop** |
+| 3 | No effect: the guest's memory is shared (virtio-fs), and Cloud Hypervisor doesn't release reported pages of shared memory | **Drop** |
+| 4 | Masking 12 units saves ~200 ms of a full start (1,706 → 1,507 ms); Docker and Koala's checks pass. The floor is then Docker's own start (~650 ms) | **Adopt:** remove those units from the full image |
+
+What building our own kernel needed, beyond Kata's fragments:
+- **PCI and CPU hotplug kept,** only memory hotplug left out: Cloud
+  Hypervisor adds devices to a running guest. Without them the guest booted
+  but never became ready.
+- **`CONFIG_PVH`,** for Cloud Hypervisor to boot the uncompressed ELF (our
+  current kernel lacks it and is a gzip bzImage: ~100 ms to decompress).
+- Kata's fragments are written for 6.12: on 6.18 about 43 requested options
+  no longer exist or changed (mostly legacy iptables); the build lists
+  them for review.
+- Boot a new kernel bare first (no disk): "cannot mount root" proves the
+  kernel itself starts before Koala is involved.
+
 ### Sources
 
 - Kata Containers 3.17.0:

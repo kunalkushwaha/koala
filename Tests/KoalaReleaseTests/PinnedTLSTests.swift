@@ -62,8 +62,19 @@ private final class TLSServer {
         port = value
     }
 
+    /// MAC03: `waitUntilExit()` here sometimes never returned on macOS after the
+    /// server had exited, and the whole suite stopped. The wait is bounded:
+    /// it ends when Foundation sees the exit, or `waitpid` does (or finds the
+    /// child already reaped), or after 10 seconds.
     func stop() {
-        process.terminate(); process.waitUntilExit()
+        process.terminate()
+        let pid = process.processIdentifier
+        for _ in 0..<1000 where process.isRunning {
+            var status: Int32 = 0
+            let reaped = waitpid(pid, &status, WNOHANG)
+            if reaped == pid || (reaped == -1 && errno == ECHILD) { break }
+            usleep(10_000)
+        }
         try? FileManager.default.removeItem(at: root)
     }
 

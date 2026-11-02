@@ -82,7 +82,6 @@ def tree_digest(directory, skip=("debs",)):
 
 def record(out):
     out = Path(out)
-    f02 = assignments(ROOT / "scripts" / "prepare-f02.sh")
     kernel = assignments(ROOT / "scripts" / "prepare-f08-kernel.sh")
     artifacts = (ROOT / "Experiments/F02/Sources/KoalaF02Core/Artifacts.swift").read_text()
     pinned_refs = dict(re.findall(r'default(Vminit|Base) =\s*"([^"]+)"', artifacts))
@@ -91,10 +90,21 @@ def record(out):
     lock = GUEST / "runtime-packages.lock"
     lock_entries = [line for line in lock.read_text().splitlines() if line and not line.startswith("#")]
     context_digest, context_files = tree_digest(GUEST)
+    # R05B1 on the Mac (MAC08): the lean kernel is our own, as on Linux.
+    l02 = ROOT / "Experiments" / "L02"
+    lean_kernel = assignments(l02 / "build-lean-kernel.sh")
+    mac_pins = dict(re.findall(r'^([A-Z_]+)="([^"$]*)"', (ROOT / "scripts" / "build-runtime.sh").read_text(), re.M))
+    kata_fragments_digest, kata_fragments_files = tree_digest(l02 / "kernel" / "kata-3.17.0")
     inputs = [
-        {"name": "lean-kernel-archive", "url": f02["KATA_URL"], "sha256": f02["KATA_SHA256"]},
-        {"name": "lean-kernel", "path": "opt/kata/share/kata-containers/vmlinux.container",
-         "sha256": f02["KERNEL_SHA256"]},
+        {"name": "lean-kernel-source", "url": lean_kernel["SOURCE_URL"], "sha256": lean_kernel["SOURCE_SHA"]},
+        {"name": "lean-kernel-fragments", "path": "Experiments/L02/kernel/kata-3.17.0 (Kata Containers 3.17.0, "
+         "commit a897bce29f3c79917a1508c958ebf0f57ea8dc2d, Apache-2.0)",
+         "sha256": kata_fragments_digest, "files": kata_fragments_files},
+        # The same names as the Linux record (recipe-FILE), so compare is symmetric.
+        *({"name": f"recipe-{name}", "path": f"Experiments/L02/{name}", "sha256": sha256_file(l02 / name)}
+          for name in ["build-lean-kernel.sh", "kernel-lean-arm64.fragment"]),
+        {"name": "lean-kernel-output", "sha256": mac_pins["LEAN_KERNEL_OUTPUT_SHA"],
+         "note": "pinned output digest (R05B1, MAC08); the build fails unless the lean kernel matches it"},
         {"name": "vminit-image", "reference": pinned_refs["Vminit"],
          "sha256": pinned_refs["Vminit"].split("@sha256:")[-1]},
         {"name": "lean-base-image", "reference": pinned_refs["Base"],

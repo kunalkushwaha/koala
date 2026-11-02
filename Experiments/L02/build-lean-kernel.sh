@@ -30,7 +30,7 @@ SOURCE_SHA="3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e"
 # Per architecture, the SHA-256 of `sha256sum common/*.conf ARCH/*.conf` in
 # kernel/kata-3.17.0 (the Mac adds arm64's with Kata's arm64 fragments).
 FRAGMENTS_SHA_x86_64="edf3b563d07738afe4feebe1ad03fe73f6faf8c829aa671098e0f9cd7d159660"
-FRAGMENTS_SHA_arm64=""
+FRAGMENTS_SHA_arm64="b0ad0b4229e163f9ff53948ba9f726a291adb0944ebad4bb432b5002474c9f8e"  # MAC08
 
 pass=0 fail=0
 check() { if [ "$2" = ok ]; then echo "PASS $1"; pass=$((pass + 1)); else echo "FAIL $1${3:+: $3}"; fail=$((fail + 1)); fi; }
@@ -92,11 +92,20 @@ for option in $ARCH_OPTIONS VIRTIO_BLK VIRTIO_NET VIRTIO_CONSOLE VIRTIO_VSOCKETS
 done
 grep -q "^CONFIG_MEMORY_HOTPLUG=y" "$WORK/config.built" && check "no memory hotplug" no || check "no memory hotplug" ok
 # Every mitigation the fragment asks for is on (a renamed option would
-# otherwise drop out silently, as Kata's 6.12 names did).
-off=$(grep -E "^CONFIG_(CPU_MITIGATIONS|MITIGATION_[A-Z0-9_]+)=y" "$HERE/kernel-lean-$KARCH.fragment" | while read -r o; do
-  grep -qx "$o" "$WORK/config.built" || echo "${o%=y}"; done)
-[ -z "$off" ] && check "every CPU mitigation the fragment asks for is on ($(grep -cE "^CONFIG_MITIGATION_[A-Z0-9_]+=y" "$WORK/config.built"))" ok \
-  || check "every CPU mitigation the fragment asks for is on" no "$(echo $off)"
-echo "NOTE $(stat -c %s "$WORK/$OUTPUT") bytes, $(grep -c "=y$" "$WORK/config.built") options =y, $(wc -l <"$WORK/missing.txt") requested options missing (missing.txt)"
+# otherwise drop out silently, as Kata's 6.12 names did). On arm64 (MAC08)
+# the mitigations and hardening have other names, so every option the
+# fragment sets =y must be on.
+if [ "$KARCH" = arm64 ]; then
+  off=$(grep -E "^CONFIG_[A-Z0-9_]+=y" "$HERE/kernel-lean-$KARCH.fragment" | while read -r o; do
+    grep -qx "$o" "$WORK/config.built" || echo "${o%=y}"; done)
+  [ -z "$off" ] && check "every option the arm64 fragment sets is on ($(grep -cE "^CONFIG_[A-Z0-9_]+=y" "$HERE/kernel-lean-$KARCH.fragment"))" ok \
+    || check "every option the arm64 fragment sets is on" no "$(echo $off)"
+else
+  off=$(grep -E "^CONFIG_(CPU_MITIGATIONS|MITIGATION_[A-Z0-9_]+)=y" "$HERE/kernel-lean-$KARCH.fragment" | while read -r o; do
+    grep -qx "$o" "$WORK/config.built" || echo "${o%=y}"; done)
+  [ -z "$off" ] && check "every CPU mitigation the fragment asks for is on ($(grep -cE "^CONFIG_MITIGATION_[A-Z0-9_]+=y" "$WORK/config.built"))" ok \
+    || check "every CPU mitigation the fragment asks for is on" no "$(echo $off)"
+fi
+echo "NOTE $(wc -c <"$WORK/$OUTPUT" | tr -d ' ') bytes, $(grep -c "=y$" "$WORK/config.built") options =y, $(wc -l <"$WORK/missing.txt") requested options missing (missing.txt)"
 echo "NOTE $OUTPUT sha256 $(digest "$WORK/$OUTPUT")"
 finish

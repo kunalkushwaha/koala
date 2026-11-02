@@ -48,15 +48,15 @@ def check(out):
     recorded = provenance["leanRecorded"]
     require(recorded["vminitDigest"] == "sha256:" + inputs["vminit-image"]["sha256"]
             and recorded["baseDigest"] == "sha256:" + inputs["lean-base-image"]["sha256"]
-            and recorded["kernelSHA256"] == inputs["lean-kernel"]["sha256"],
-            f"the lean build used the pinned images and kernel: {recorded}")
+            and recorded["kernelSHA256"] == inputs.get("lean-kernel-output", {}).get("sha256"),
+            f"the lean build used the pinned images and its own kernel: {recorded}")
     produced = {item["path"]: item for item in provenance["outputs"]}
     missing = [path for path in OUTPUTS + [f"guest-tools/{t}" for t in TOOLS] if path not in produced]
     require(not missing, f"every output exists: missing {missing}")
     require(produced["full/vmlinux-arm64"]["sha256"] == inputs["full-kernel-output"]["sha256"],
             "the full kernel matches its pinned digest")
-    require(produced["lean/vmlinux.container"]["sha256"] == inputs["lean-kernel"]["sha256"],
-            "the lean kernel matches its pinned digest")
+    require(produced["lean/vmlinux.container"]["sha256"] == inputs.get("lean-kernel-output", {}).get("sha256"),
+            "the lean kernel matches its pinned digest (R05B1)")
 
     packages_and_helpers(out, LOCK, produced)
     print(f"R01A validation passed: {count} checks ({out.name})")

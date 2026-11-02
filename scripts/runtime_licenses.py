@@ -136,8 +136,12 @@ def lean_inventory(out, linux=False):
     return {
         "schemaVersion": 1, "profile": "lean",
         "components": {
-            **({"linux-kernel": LINUX["lean-kernel"]} if linux else
-               {"kata-kernel": {"licenses": ["GPL-2.0-only"], "source": "Kata Containers 3.17.0 vmlinux.container"}}),
+            # R05B1 (MAC08): our own lean kernel on both platforms.
+            "linux-kernel": LINUX["lean-kernel"] if linux else {
+                "licenses": ["GPL-2.0-only"],
+                "source": "Linux 6.18.60 (kernel.org), allnoconfig with Kata Containers 3.17.0's config "
+                          "fragments (Apache-2.0, Experiments/L02/kernel/kata-3.17.0) and Koala's "
+                          "kernel-lean-arm64.fragment (Experiments/L02/build-lean-kernel.sh arm64)"},
             "busybox": {"licenses": ["GPL-2.0-only"],
                         "source": f"Ubuntu busybox-static {packages.get('busybox-static')}"},
             **static(linux),

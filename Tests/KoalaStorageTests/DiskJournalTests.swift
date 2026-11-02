@@ -70,11 +70,20 @@ func aNewDiskIsJournaledCleanAndExactlyItsCapacity(capacity: Int64) throws {
     #expect(extent.blockSize == 4096)
     #expect(extent.count * extent.blockSize == DiskFilesystem.journalBytes(capacity: capacity))
     let journalBytes = extent.count * extent.blockSize
-    if try punchingFrees(in: root, length: journalBytes - extent.blockSize) {
+    #if os(macOS)
+    // C22A (#262): APFS frees a punched range in an ordinary file but not in
+    // the disk the formatter wrote, while returning success; the zeros are
+    // kept there, which costs space only. The rest is still sparse.
+    let releases = false
+    #else
+    let releases = try punchingFrees(in: root, length: journalBytes - extent.blockSize)
+    #endif
+    if releases {
         // The journal's zeros are holes: far less is allocated than the journal.
         #expect(try allocated(disk) < journalBytes / 2 + (4 << 20))
     } else {
-        // C22: they are kept (APFS, small journals); the rest is still sparse.
+        // C22: they are kept (APFS; a file system that frees nothing); the
+        // rest is still sparse.
         #expect(try allocated(disk) < journalBytes + (4 << 20))
     }
     // And they read as zeros.

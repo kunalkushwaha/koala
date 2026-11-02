@@ -1,6 +1,6 @@
 # MAC06: the Mac runtime rebuilt with C23's packer (R05A step 0)
 
-Status: Complete for the build (2026-11-03); bundling and signing wait for a decision on the lean runtime (below)
+Status: Complete (2026-11-03): built and recorded; not bundled or signed, by the maintainer's choice (F1, below)
 Phase: Mac checks of shared fixes ([#294](https://github.com/kunalkushwaha/koala/issues/294)), and [R05A](R05A.md)'s step 0
 Design gate: Passed — 2026-11-02 (the user: "do it today night", lid kept open)
 Dependencies: [C23](C23.md), [R01A](R01A.md), [R02T](R02T.md)
@@ -109,6 +109,13 @@ Logs: `.artifacts/mac-runtime-rebuild/` in the main checkout.
      testing the upgrade with existing lean VMs (as Linux does for each
      `.N`).
 
+  **The maintainer's choice (2026-11-03, #294):** neither. preview.17's Mac
+  half keeps preview.11's runtime as it is (Mac VMs are protected by C23's
+  Koala-side fixes). R05B replaces the lean kernel for both platforms, so a
+  lean digest made now would be short-lived; R05B also makes the image
+  builds reproducible (fixed UUIDs, hash seeds and times), Linux first, then
+  the Mac's packer. This build is not bundled or signed.
+
   For R05A's baseline this matters too: the lean ext4 digests can't be
   reproduced byte for byte, so step 3 has to compare the lean files'
   content or make the images reproducible.
@@ -118,6 +125,7 @@ Logs: `.artifacts/mac-runtime-rebuild/` in the main checkout.
 
 ## Completion
 
-Complete for the build: the Mac runtime is rebuilt from `main` with C23's
-packer, without `/.dockerenv`, and its digests are recorded as R05A's
-baseline. Signing and publishing wait for the user's choice on F1.
+Complete: the Mac runtime is rebuilt from `main` with C23's packer, without
+`/.dockerenv`, and its digests are recorded as R05A's baseline. It is not
+signed or published: preview.17 keeps preview.11's Mac runtime (the
+maintainer, 2026-11-03).

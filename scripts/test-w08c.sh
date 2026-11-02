@@ -314,8 +314,8 @@ sqlite3 "$EVIDENCE/state-mid.sqlite3" 'PRAGMA journal_mode=DELETE;' >/dev/null
 cp -R "$RUN/roots/state/logs" "$EVIDENCE/logs-mid"
 
 # 6. The real elapsed expiry boundary: one hour after the job, plus a prune.
-# Audit events follow completed retention (1 h): correlate them before the
-# wait; afterwards the expired range must be an explicit event-gap.
+# The job's logs expire after completed retention (1 h); its audit events
+# follow audit.retentionDays (W08D1, MAC04), so they are still served after.
 curl -sN --unix-socket "$SOCK" -H "Last-Event-ID: 0" "http://koala/v1/events?follow=false" >"$EVIDENCE/events-before-expiry.raw"
 # KOALA_W08C_FAST=1 (iteration only) skips the hour; the full mode is the
 # task's evidence.

@@ -408,6 +408,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [MAC01](MAC01.md) | macOS harnesses for the Linux session's shared fixes: `test-c15-mac.sh` (C15/C15A: an upgrade from preview.16, the resolver and hostname at boot, a full disk; 19 checks) and `test-c18-c19-mac.sh` (C18's run directories, C19's 60 short commands; 11 checks), each with a development manager, preview.16 then this build. Complete | [C15](C15.md), [C15A](C15A.md), [C18](C18.md), [C19](C19.md) |
 | [MAC02](MAC02.md) | A macOS harness for C21 and C23 on a full VM (`test-c21-c23-mac.sh`): unsynced writes survive `koala stop` (3 rounds), no `/.dockerenv`; a guest's own failing unit still starts; a failing `koala-network.service` fails `BOOT_FAILED` with the reason. 11/11 on `main` `d15a13a`. Complete | [C21](C21.md), [C23](C23.md), [MAC01](MAC01.md) |
 | [MAC03](MAC03.md) | The release tests' TLS helper stops without hanging the suite on macOS: `TLSServer.stop()` waited in `Process.waitUntilExit()` after the server had exited, stopping 3 of 6 full runs; now a bounded wait (`isRunning`, `waitpid` `WNOHANG`). Test code only; 50/50 and 3 full runs. Complete | — |
+| [MAC04](MAC04.md) | W08C's validator expected the job's audit events to be pruned with its logs after the hour; since W08D1 audit rows follow `audit.retentionDays`. Now it checks they are still served (no `event-gap`, same sequences). A real W08C run on `main` `b728041`: 775 checks. Test code only. Complete | [W08C](W08C.md), [W08D1](W08D1.md) |
 
 ## Requirement traceability
 

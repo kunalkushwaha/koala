@@ -195,14 +195,15 @@ def main():
     job_sequences = [d["sequence"] for k, d in events if d.get("vmId") == job_vm and "sequence" in d]
     checks.require(job_sequences, "the job's events carry sequences")
     if not (evidence / "expiry-skipped.txt").exists():
-        # After the hour the job's audit rows are pruned: the stream must
-        # say so with an explicit gap from the start, never a silent hole.
+        # MAC04: after the hour the job's logs have expired, but its audit
+        # rows are kept: since W08D1 `logs.completedRetentionHours` sets only
+        # log segments, and audit rows follow `audit.retentionDays` (30 days
+        # by default, at least 1). They are served as before the wait.
         after = sse("events.raw")
-        checks.require(after and after[0][0] == "event-gap" and after[0][1]["from"] == 1
-                       and after[0][1]["firstAvailable"] > max(job_sequences),
-                       f"expired audit events are an explicit event-gap: {after[0] if after else None}")
-        checks.require(all(d.get("vmId") != job_vm for k, d in after[1:]),
-                       "no expired job event is served after the gap")
+        checks.require(after and after[0][0] != "event-gap",
+                       f"the audit trail has no gap after the hour: {after[0] if after else None}")
+        kept = [d["sequence"] for k, d in after if d.get("vmId") == job_vm and "sequence" in d]
+        checks.require(kept == job_sequences, "the job's audit events are still served after the hour")
 
     # AC4: canaries.
     canary = canary_file.read_bytes()

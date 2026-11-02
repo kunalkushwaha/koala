@@ -412,6 +412,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [MAC03](MAC03.md) | The release tests' TLS helper stops without hanging the suite on macOS: `TLSServer.stop()` waited in `Process.waitUntilExit()` after the server had exited, stopping 3 of 6 full runs; now a bounded wait (`isRunning`, `waitpid` `WNOHANG`). Test code only; 50/50 and 3 full runs. Complete | — |
 | [MAC04](MAC04.md) | W08C's validator expected the job's audit events to be pruned with its logs after the hour; since W08D1 audit rows follow `audit.retentionDays`. Now it checks they are still served (no `event-gap`, same sequences). A real W08C run on `main` `b728041`: 775 checks. Test code only. Complete | [W08C](W08C.md), [W08D1](W08D1.md) |
 | [MAC05](MAC05.md) | C25's `--wait` on macOS (#311): `test-c25-mac.sh` times ten lean `start --wait`/`stop --wait` with release CLIs before and after C25 on one manager. Starts 1.89 → 1.39 s (median), stops 344 → 114 ms, starts at most 124 ms after `vm.started`; `swift test` 868. Test code only. Complete | [C25](C25.md) |
+| [MAC07](MAC07.md) | C26's remembered runtime verification on macOS (#315): `test-c26-mac.sh`, the old and new manager on one state. Warm starts: full 4.33 → 0.96 s, lean 1.41 → 0.79 s (medians); `verified/` 0700, records 0600; a byte changed in place is refused, restored it starts. `swift test` 873. F1: the refusal's reason is generic. Test code only. Complete | [C26](C26.md), [MAC05](MAC05.md) |
 
 ## Requirement traceability
 

@@ -426,6 +426,15 @@ The worker chooses the helper path by profile (`ProductionVZWorker.swift`):
   volumes), `artifactRoot` (images, runtime bundles, catalog), `runtimeRoot`
   (run directories), `scratchRoot`, and the log spool under
   `<stateRoot>/logs`.
+- **Remembered runtime verification** ([C26](tasks/C26.md)): the manager
+  hashes a runtime's files once, at import or at its first start, and keeps
+  a record per file in `<artifactRoot>/verified/` (owner-only). A start
+  reuses it while the file's device, inode, size and change and
+  modification times are unchanged; any change hashes the file again. A
+  file changed less than 2 s before its hash is not recorded. To force every
+  file to be hashed again (for example after a disk error), stop the
+  manager and remove `<artifactRoot>/verified`. Release folders never get
+  records (their files must match the signed index).
 - **Secrets and registry logins** live in the user's login Keychain
   (services `dev.koala.guest-secret.v1` and `dev.koala.registry.v1`, W06D),
   never in SQLite.

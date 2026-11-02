@@ -81,7 +81,9 @@ struct Manager {
             keys[id] = key
         }
         let trust = try RuntimeTrustStore(keys: keys)
-        let bundles = try RuntimeBundleStore(root: url(c.artifactRoot), trustStore: trust)
+        // C26 (#309): starts reuse a runtime's earlier verification.
+        let bundles = try RuntimeBundleStore(
+            root: url(c.artifactRoot), trustStore: trust, remembersVerification: true)
         let catalogs = try CatalogEntryStore(root: url(c.artifactRoot), trustStore: trust)
         let fullCapabilities = RuntimeHostCapabilities(
             profileFamily: .full,

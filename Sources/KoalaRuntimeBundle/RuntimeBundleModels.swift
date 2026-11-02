@@ -142,19 +142,36 @@ public struct RuntimeFileIdentity: Codable, Equatable, Sendable {
     }
 }
 
+/// C26 (#309): how an artifact's content was established in this verify.
+public enum RuntimeArtifactVerification: String, Sendable {
+    /// Its SHA-256 was computed now.
+    case hashed
+    /// An earlier hash of this same file (the same stamp) was reused.
+    case remembered
+}
+
 public struct VerifiedRuntimeArtifact: Equatable, Sendable {
     public let descriptor: RuntimeArtifactDescriptor
     public let url: URL
     public let identity: RuntimeFileIdentity
+    /// C26: not part of equality; the same file verified twice is the same
+    /// artifact whether it was hashed or remembered.
+    public let verification: RuntimeArtifactVerification
 
     init(
         descriptor: RuntimeArtifactDescriptor,
         url: URL,
-        identity: RuntimeFileIdentity
+        identity: RuntimeFileIdentity,
+        verification: RuntimeArtifactVerification = .hashed
     ) {
         self.descriptor = descriptor
         self.url = url
         self.identity = identity
+        self.verification = verification
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.descriptor == rhs.descriptor && lhs.url == rhs.url && lhs.identity == rhs.identity
     }
 }
 

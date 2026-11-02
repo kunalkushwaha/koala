@@ -6,17 +6,41 @@ public struct RuntimeBundleStore: Sendable {
     public let root: URL
     public let trustStore: RuntimeTrustStore
     public let limits: RuntimeBundleLimits
+    /// C26 (#309): remember each artifact's verification in `ROOT/verified`
+    /// (the manager's own store and an import into it). Off for a release
+    /// folder, whose files must match its signed index exactly.
+    public let remembersVerification: Bool
+    /// C26: a file changed less than this before its hash began is not
+    /// remembered (hashed again next time): the change time ticks coarsely,
+    /// so a change in the same tick as the last one could keep the stamp (as
+    /// Git's "racily clean" files). Tests set it to zero.
+    let recordMinimumAge: TimeInterval
 
     private let bundlesRoot: URL
 
     public init(
         root: URL,
         trustStore: RuntimeTrustStore,
-        limits: RuntimeBundleLimits = .init()
+        limits: RuntimeBundleLimits = .init(),
+        remembersVerification: Bool = false
     ) throws {
+        try self.init(
+            root: root, trustStore: trustStore, limits: limits,
+            remembersVerification: remembersVerification, recordMinimumAge: 2)
+    }
+
+    init(
+        root: URL,
+        trustStore: RuntimeTrustStore,
+        limits: RuntimeBundleLimits,
+        remembersVerification: Bool,
+        recordMinimumAge: TimeInterval
+    ) throws {
+        self.recordMinimumAge = recordMinimumAge
         self.root = root.standardizedFileURL
         self.trustStore = trustStore
         self.limits = limits
+        self.remembersVerification = remembersVerification
         self.bundlesRoot = self.root
             .appendingPathComponent("bundles", isDirectory: true)
             .appendingPathComponent("sha256", isDirectory: true)
@@ -53,18 +77,13 @@ public struct RuntimeBundleStore: Sendable {
 
         var artifacts: [VerifiedRuntimeArtifact] = []
         for descriptor in parsed.manifest.artifacts {
-            let observed = try Self.hashFile(
-                in: hierarchy.blobSHA,
-                name: descriptor.sha256,
-                expectedBytes: descriptor.sizeBytes,
-                maximumBytes: limits.maximumArtifactBytes)
-            guard observed.sha256 == descriptor.sha256 else {
-                throw RuntimeBundleError.corrupt
-            }
+            let observed = try checkArtifact(
+                hierarchy, bundle: String(digest.dropFirst(7)), descriptor: descriptor)
             artifacts.append(VerifiedRuntimeArtifact(
                 descriptor: descriptor,
                 url: hierarchy.blobSHA.url.appendingPathComponent(descriptor.sha256),
-                identity: observed.identity))
+                identity: observed.identity,
+                verification: observed.verification))
         }
 
         return VerifiedRuntimeBundle(
@@ -91,15 +110,52 @@ public struct RuntimeBundleStore: Sendable {
         guard expected.standardizedFileURL == artifact.url.standardizedFileURL else {
             throw RuntimeBundleError.corrupt
         }
-        let observed = try Self.hashFile(
-            in: hierarchy.blobSHA,
-            name: artifact.descriptor.sha256,
-            expectedBytes: artifact.descriptor.sizeBytes,
-            maximumBytes: limits.maximumArtifactBytes)
-        guard observed.identity == artifact.identity,
-              observed.sha256 == artifact.descriptor.sha256 else {
+        let observed = try checkArtifact(
+            hierarchy, bundle: String(bundle.manifest.runtimeDigest.dropFirst(7)),
+            descriptor: artifact.descriptor)
+        guard observed.identity == artifact.identity else {
             throw RuntimeBundleError.corrupt
         }
+    }
+
+    /// C26 (#309): an artifact file's content, hashed, or remembered from an
+    /// earlier hash of this same file. The file is opened and checked as
+    /// before (no-follow, regular, the user's, owner-only, the expected
+    /// size); a record of an earlier match counts only when it names the
+    /// descriptor's SHA-256 and its stamp equals the open file's. A hash
+    /// that matches writes the record, if the file's stamp held throughout.
+    private func checkArtifact(
+        _ hierarchy: (store: (root: OwnedDirectory, bundles: OwnedDirectory, sha256: OwnedDirectory),
+                      bundle: OwnedDirectory, blobs: OwnedDirectory, blobSHA: OwnedDirectory),
+        bundle: String,
+        descriptor: RuntimeArtifactDescriptor
+    ) throws -> (identity: RuntimeFileIdentity, verification: RuntimeArtifactVerification) {
+        let opened = try Self.openRegular(in: hierarchy.blobSHA, name: descriptor.sha256)
+        defer { close(opened.descriptor) }
+        guard descriptor.sizeBytes >= 0,
+              descriptor.sizeBytes <= limits.maximumArtifactBytes,
+              opened.status.st_size == descriptor.sizeBytes else {
+            throw RuntimeBundleError.corrupt
+        }
+        let stamp = VerificationStamp(opened.status)
+        let recordName = bundle + "." + descriptor.sha256
+        if remembersVerification,
+           let record = Self.readRecord(hierarchy.store.root, name: recordName),
+           record.sha256 == descriptor.sha256, record.stamp == stamp {
+            return (Self.identity(opened.status), .remembered)
+        }
+        let began = Date().timeIntervalSince1970
+        let observed = try Self.hash(
+            descriptor: opened.descriptor, expectedBytes: descriptor.sizeBytes)
+        guard observed == descriptor.sha256 else { throw RuntimeBundleError.corrupt }
+        var after = stat()
+        if remembersVerification, fstat(opened.descriptor, &after) == 0, VerificationStamp(after) == stamp,
+           Double(stamp.changeNanoseconds) / 1e9 <= began - recordMinimumAge {
+            Self.writeRecord(
+                hierarchy.store.root, name: recordName,
+                record: VerificationRecord(sha256: observed, stamp: stamp))
+        }
+        return (Self.identity(opened.status), .hashed)
     }
 
     public func availability(
@@ -254,25 +310,13 @@ public struct RuntimeBundleStore: Sendable {
         return (data, identity(opened.status))
     }
 
-    private static func hashFile(
-        in directory: OwnedDirectory,
-        name: String,
-        expectedBytes: Int64,
-        maximumBytes: Int64
-    ) throws -> (sha256: String, identity: RuntimeFileIdentity) {
-        let opened = try openRegular(in: directory, name: name)
-        defer { close(opened.descriptor) }
-        guard expectedBytes >= 0,
-              expectedBytes <= maximumBytes,
-              opened.status.st_size == expectedBytes else {
-            throw RuntimeBundleError.corrupt
-        }
+    private static func hash(descriptor: Int32, expectedBytes: Int64) throws -> String {
         var hasher = SHA256()
         var observed: Int64 = 0
         var buffer = [UInt8](repeating: 0, count: 1_048_576)
         while true {
             let count = buffer.withUnsafeMutableBytes {
-                LibC.read(opened.descriptor, $0.baseAddress, $0.count)
+                LibC.read(descriptor, $0.baseAddress, $0.count)
             }
             if count == 0 { break }
             guard count > 0 else {
@@ -287,9 +331,45 @@ public struct RuntimeBundleStore: Sendable {
             hasher.update(data: Data(buffer[0..<count]))
         }
         guard observed == expectedBytes else { throw RuntimeBundleError.corrupt }
-        return (
-            hasher.finalize().map { String(format: "%02x", $0) }.joined(),
-            identity(opened.status))
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// C26: the directory of remembered verifications, `ROOT/verified`.
+    static let recordsDirectory = "verified"
+    private static let maximumRecordBytes = 4_096
+
+    /// A remembered verification, or nil when there is none or it fails any
+    /// check (then the file is hashed again; a record is never trusted
+    /// otherwise).
+    private static func readRecord(_ root: OwnedDirectory, name: String) -> VerificationRecord? {
+        guard let directory = try? OwnedDirectory(parent: root, name: recordsDirectory),
+              let file = try? readFile(in: directory, name: name, maximumBytes: maximumRecordBytes),
+              let record = try? JSONDecoder().decode(VerificationRecord.self, from: file.data),
+              record.schemaVersion == VerificationRecord.currentSchema else { return nil }
+        return record
+    }
+
+    /// Writes a record under a temporary name and renames it into place.
+    /// A failure leaves no record: the next verify hashes again.
+    private static func writeRecord(_ root: OwnedDirectory, name: String, record: VerificationRecord) {
+        guard validComponent(name),
+              let data = try? JSONEncoder().encode(record) else { return }
+        _ = recordsDirectory.withCString { mkdirat(root.descriptor, $0, 0o700) }
+        guard let directory = try? OwnedDirectory(parent: root, name: recordsDirectory) else { return }
+        let temporary = ".\(name).\(UUID().uuidString.lowercased())"
+        let descriptor = temporary.withCString {
+            openat(directory.descriptor, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        }
+        guard descriptor >= 0 else { return }
+        let written = data.withUnsafeBytes { LibC.write(descriptor, $0.baseAddress, $0.count) }
+        close(descriptor)
+        guard written == data.count,
+              temporary.withCString({ from in
+                  name.withCString { renameat(directory.descriptor, from, directory.descriptor, $0) }
+              }) == 0 else {
+            _ = temporary.withCString { unlinkat(directory.descriptor, $0, 0) }
+            return
+        }
     }
 
     private static func identity(_ status: stat) -> RuntimeFileIdentity {
@@ -371,5 +451,46 @@ private final class OwnedDirectory {
               (status.st_mode & 0o777) == 0o700 else {
             throw RuntimeBundleError.corrupt
         }
+    }
+}
+
+/// C26 (#309): what a remembered verification is tied to: the file's device,
+/// inode, size, and change and modification times in nanoseconds, on both
+/// platforms (`RuntimeFileIdentity` leaves the change time out on Darwin,
+/// L01A, so it isn't reused here). The kernel moves the change time on every
+/// write, truncate, chmod, chown, rename or link.
+struct VerificationStamp: Codable, Equatable {
+    let device: UInt64
+    let inode: UInt64
+    let sizeBytes: Int64
+    let changeNanoseconds: Int64
+    let modificationNanoseconds: Int64
+
+    init(_ status: stat) {
+        device = UInt64(status.st_dev)
+        inode = UInt64(status.st_ino)
+        sizeBytes = Int64(status.st_size)
+        #if canImport(Darwin)
+        changeNanoseconds = Int64(status.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(status.st_ctimespec.tv_nsec)
+        modificationNanoseconds = Int64(status.st_mtimespec.tv_sec) * 1_000_000_000
+            + Int64(status.st_mtimespec.tv_nsec)
+        #else
+        changeNanoseconds = Int64(status.st_ctim.tv_sec) * 1_000_000_000 + Int64(status.st_ctim.tv_nsec)
+        modificationNanoseconds = Int64(status.st_mtim.tv_sec) * 1_000_000_000 + Int64(status.st_mtim.tv_nsec)
+        #endif
+    }
+}
+
+/// C26: `ROOT/verified/BUNDLE.BLOB`, written after a hash matched.
+struct VerificationRecord: Codable, Equatable {
+    static let currentSchema = 1
+    let schemaVersion: Int
+    let sha256: String
+    let stamp: VerificationStamp
+
+    init(sha256: String, stamp: VerificationStamp) {
+        schemaVersion = Self.currentSchema
+        self.sha256 = sha256
+        self.stamp = stamp
     }
 }

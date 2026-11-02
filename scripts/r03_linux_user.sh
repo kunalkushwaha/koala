@@ -156,6 +156,8 @@ part_funcfull() {
   echo "result funcfull.import $?"
   $K exec full1 -- docker run --rm --network none l18/bb /busybox true >>calls.log 2>&1; echo "result funcfull.docker $?"
   $K exec full1 -- systemctl is-system-running 2>>calls.log | sed 's/^/systemstate /'
+  # R05B2: the full guest's disks' readahead (128 with koala-init).
+  $K exec full1 -- systemd-run --wait --pipe --quiet /bin/sh -c 'for b in /sys/block/vd*; do echo "$b read_ahead_kb=$(cat $b/queue/read_ahead_kb)"; done' 2>>calls.log | sed 's/^/fullreadahead /'
   $K stop full1 --wait --timeout 300 >>calls.log 2>&1; echo "result funcfull.stop $?"
 }
 # L18 E4: the guest drops its page cache (and says its boot disk's

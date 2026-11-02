@@ -22,6 +22,8 @@ OUTPUTS = ["lean/vmlinux.container", "lean/init.ext4", "lean/base.ext4", "lean/w
 LINUX_OUTPUTS = ["lean/vmlinux.container", "lean/init.ext4", "lean/base.ext4", "lean/writable.ext4",
                  "lean/manifest.json", "full/vmlinux-x86_64", "full/root-8192.ext4", "full/package-lock.txt"]
 TOOLS = ["busybox", "koala-exec-status", "koala-transfer", "koala-host-exec", "koala-subreaper"]
+# R05B2: Linux's guest tools add koala-init (the Mac's when its VZ path uses it, #322).
+LINUX_TOOLS = TOOLS + ["koala-init"]
 count = 0
 
 
@@ -107,7 +109,7 @@ def check_linux(out):
             and recorded["kernelSHA256"] == inputs["lean-kernel-output"]["sha256"],
             f"the lean build used the recorded vminitd, the pinned base and its own kernel: {recorded}")
     produced = {item["path"]: item for item in provenance["outputs"]}
-    missing = [path for path in LINUX_OUTPUTS + [f"guest-tools/{t}" for t in TOOLS] if path not in produced]
+    missing = [path for path in LINUX_OUTPUTS + [f"guest-tools/{t}" for t in LINUX_TOOLS] if path not in produced]
     require(not missing, f"every output exists: missing {missing}")
     # R05B1: each profile's kernel against its own pin.
     for path, pin in (("lean/vmlinux.container", "lean-kernel-output"), ("full/vmlinux-x86_64", "kernel-output")):
@@ -117,6 +119,14 @@ def check_linux(out):
         entry = root.get(f"/usr/sbin/{binary}")  # /sbin links to usr/sbin
         lean = json.loads((out / "lean" / "manifest.json").read_text())
         require(entry is not None and entry[6] == lean[key], f"the full root's {binary} is the lean init's")
+    # R05B2: a build that says its guest boots koala-init first (protocol
+    # 1.1) has it in the full root, the same binary as its guest tools'.
+    lean_manifest = json.loads((out / "lean" / "manifest.json").read_text())
+    if lean_manifest.get("guestProtocolMaximum") == {"major": 1, "minor": 1}:
+        entry = root.get("/usr/sbin/koala-init")
+        require(lean_manifest.get("koalaInitSHA256") == produced["guest-tools/koala-init"]["sha256"]
+                and entry is not None and entry[6] == lean_manifest["koalaInitSHA256"],
+                "protocol 1.1: koala-init is in the full root and the lean manifest, one binary")
     arches = {row[2] for row in tsv(out / "full" / "package-lock.txt")}
     require(arches <= {"amd64", "all"}, f"every full-root package is amd64 or all: {sorted(arches)}")
     print(f"R01A validation passed: {count} checks ({out.name}, linux/amd64, L05C)")

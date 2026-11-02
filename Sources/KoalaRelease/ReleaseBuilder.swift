@@ -114,9 +114,11 @@ public enum ReleaseBuilder {
             try makeLeanControl(at: leanControl, tools: build.appendingPathComponent("guest-tools"))
         }
 
+        let protocolMaximum = try Self.guestProtocolMaximum(build: build)
         let lean = try publishBundle(
             in: output, family: .lean, builder: ReleaseConstants.leanBuilder,
-            transcript: inputs.leanTranscript, vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
+            transcript: inputs.leanTranscript, protocolMaximum: protocolMaximum,
+            vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
             sources: [
                 ("kernel", build.appendingPathComponent("lean/vmlinux.container")),
                 ("init-filesystem", build.appendingPathComponent("lean/init.ext4")),
@@ -127,7 +129,8 @@ public enum ReleaseBuilder {
         if inputs.includeFull {
             let full = try publishBundle(
                 in: output, family: .full, builder: ReleaseConstants.fullFamily,
-                transcript: inputs.fullTranscript, vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
+                transcript: inputs.fullTranscript, protocolMaximum: protocolMaximum,
+                vminit: vminit, evidence: evidence, key: key, keyID: inputs.keyID,
                 sources: [
                     ("kernel", build.appendingPathComponent("full/vmlinux-\(HostPlatform.hostArchitecture)")),
                     ("root-filesystem", build.appendingPathComponent("full/root-8192.ext4")),
@@ -182,8 +185,28 @@ public enum ReleaseBuilder {
         "sha256:" + ReleaseFiles.sha256(try ReleaseJSON.encode(manifest.withRuntimeDigest(ReleaseConstants.zeroDigest)))
     }
 
+    /// R05B2: the guest protocol maximum a runtime build declares in its lean
+    /// manifest (`guestProtocolMaximum`; 1.1: the runtime boots koala-init
+    /// first), 1.0 when it declares none (every build before R05B2, and the
+    /// Mac's). Major 1, minor 0 or 1 only.
+    static func guestProtocolMaximum(build: URL) throws -> RuntimeProtocolVersion {
+        let url = build.appendingPathComponent("lean/manifest.json")
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = object["guestProtocolMaximum"] else {
+            return .init(major: 1, minor: 0)
+        }
+        guard let fields = value as? [String: Any], fields.count == 2,
+              let major = fields["major"] as? Int, let minor = fields["minor"] as? Int,
+              major == 1, (0...1).contains(minor) else {
+            throw ReleaseError.invalid("lean/manifest.json: guestProtocolMaximum must be {major: 1, minor: 0 or 1}")
+        }
+        return .init(major: Int64(major), minor: Int64(minor))
+    }
+
     private static func publishBundle(
         in output: URL, family: RuntimeProfileFamily, builder: String, transcript: URL,
+        protocolMaximum: RuntimeProtocolVersion,
         vminit: String, evidence: String, key: Curve25519.Signing.PrivateKey, keyID: String,
         sources: [(String, URL)]
     ) throws -> RuntimeManifest {
@@ -195,7 +218,7 @@ public enum ReleaseBuilder {
         let draft = RuntimeManifest(
             runtimeDigest: ReleaseConstants.zeroDigest, profileFamily: family,
             koalaGuestProtocol: RuntimeGuestProtocol(
-                minimum: .init(major: 1, minor: 0), maximum: .init(major: 1, minor: 0),
+                minimum: .init(major: 1, minor: 0), maximum: protocolMaximum,
                 transcriptSHA256: try ReleaseFiles.sha256(transcript)),
             upstreamAdapter: RuntimeUpstreamAdapter(
                 kind: "apple-containerization-v3", service: "com.apple.containerization.sandbox.v3",

@@ -10,6 +10,10 @@
 #                                             (RELEASE: or LSH_RELEASE)
 #   lsh_start                                 the container, until systemd runs
 #   lsh_setup [MANAGER [VERSION]]             user, registry, release, payload
+#                                             (L18: LSH_TRUST, a trust file for a
+#                                             release signed with a test key: it
+#                                             publishes with it, and the payload
+#                                             trusts it too)
 #                                             (LSH_BUILD_DIR, L09F2: the debug
 #                                             build's directory, /build/debug
 #                                             by default; MANAGER: the koala-manager to
@@ -87,7 +91,7 @@ lsh_setup() {
   local extractor="${LSH_EXTRACTOR:-$build/koala-image-extractor}"
   local net="${LSH_NET:-/build/koala-net}" broker="${LSH_BROKER:-$build/koala-broker}"
   docker exec -e KVM_GID="$KVM_GID" -e MANAGER="$manager" -e VERSION="$version" -e EXTRACTOR="$extractor" \
-    -e NO_GATEWAY="${LSH_NO_GATEWAY:-0}" \
+    -e NO_GATEWAY="${LSH_NO_GATEWAY:-0}" -e TRUST="${LSH_TRUST:+/src/$LSH_TRUST}" \
     -e NET="$net" -e BROKER="$broker" -e B="$build" "$NAME" bash -c '
   set -e
   groupadd -g "$KVM_GID" kvm-host 2>/dev/null || true
@@ -108,7 +112,7 @@ lsh_setup() {
   for i in $(seq 100); do [ -f $R/ready.json ] && break; sleep 0.1; done
   REGISTRY=$(python3 -c "import json;print(json.load(open(\"$R/ready.json\"))[\"registry\"])")
   setpriv --reuid "$(stat -c %u /release)" --regid "$(stat -c %g /release)" --clear-groups env HOME=/tmp \
-    $B/koala-runtime publish --release /release --trust /src/packaging/trust/koala-release-2.json \
+    $B/koala-runtime publish --release /release --trust "${TRUST:-/src/packaging/trust/koala-release-2.json}" \
     --repository $REGISTRY/koala/runtime --tag 0.1.0-linux-amd64.1 --username developer --password-stdin \
     --pin-leaf-sha256 $(cat $R/pin) < $R/password > $R/publish.json
   python3 -c "import json;print(json.load(open(\"$R/publish.json\"))[\"reference\"])" > $R/reference
@@ -123,6 +127,8 @@ import hashlib, json, os, sys
 reference = sys.argv[1]
 trust = json.load(open("/src/packaging/trust/koala-release-1.json"))
 trust.update(json.load(open("/src/packaging/trust/koala-release-2.json")))
+if os.environ.get("TRUST"):
+    trust.update(json.load(open(os.environ["TRUST"])))
 files = {}
 for d, _, names in os.walk("."):
     for n in names:

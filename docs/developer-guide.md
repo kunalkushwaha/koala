@@ -333,6 +333,9 @@ codesign --force --sign - --timestamp=none --identifier dev.koala.image-extracto
 inputs into one folder (default `.artifacts/runtime/<UTC>-<id>`) with a
 `provenance.json` and content manifests ([R01A](tasks/R01A.md)). It needs
 Docker and, on the first run, the network. It drives the scripts below.
+How this build differs from Linux's (`scripts/build-runtime-linux.sh`), the
+plan to bring the two together, and what Kata's kernel teaches us:
+[runtime-build.md](runtime-build.md).
 
 | Script | Produces | Inputs |
 | --- | --- | --- |

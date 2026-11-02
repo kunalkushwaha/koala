@@ -19,7 +19,10 @@ helpers, and each VM's processes in their own namespaces](diagrams/linux-archite
   `~/.local/share/koala/versions/V/` and runs a systemd user service.
 - **The runtime** is published, signed with `koala-release-2`:
   `ghcr.io/kunalkushwaha/koala-runtime`, tag `0.1.0-linux-amd64.3`
-  ([L05D2](tasks/L05D2.md)).
+  ([L05D2](tasks/L05D2.md)), which the released packages pin. Tag
+  `0.1.0-linux-amd64.4` (`sha256:11f7e5bd…`, published 2026-11-02,
+  [C23](tasks/C23.md)) drops the full image's `/.dockerenv`; it boots only
+  with C23's Koala, so the next package pins it together with C23.
 - **The Mac's acceptance suites pass on Linux** ([L08](tasks/L08.md)), with the
   recorded differences in [L08F](tasks/L08F.md). The gate was closed on the
   user's decision on 2026-10-26, with the developer-attended session (S01C3)

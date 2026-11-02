@@ -80,7 +80,7 @@ docker export --output "$ROOT_TAR" "$name"; docker rm -f "$name" >/dev/null
 # 4. ext4, as F08 packs it, and the image's package lock read back from it.
 rm -f "$OUT/root-$DISK_MIB.ext4"
 rootpack pack "/out/$(basename "$ROOT_TAR")" "/out/root-$DISK_MIB.ext4" "$DISK_MIB" /out/package-lock.txt \
-  && check "root-$DISK_MIB.ext4 packed (ContainerizationEXT4, as F08)" ok || { check "pack ext4" no; finish; }
+  && check "root-$DISK_MIB.ext4 packed (ContainerizationEXT4, as F08), without /.dockerenv (C23)" ok || { check "pack ext4" no; finish; }
 
 # 5. The image's installed packages against the lock.
 packages="$(python3 -I - "$GUEST/runtime-packages-amd64.lock" "$OUT/package-lock.txt" <<'EOF'

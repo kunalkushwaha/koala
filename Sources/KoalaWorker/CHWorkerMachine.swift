@@ -377,8 +377,7 @@ private struct CHWorkerExtension: CHInstanceExtension {
         config.disks![index].readonly = false
         var tokens = (config.payload.cmdline ?? "").split(separator: " ").map(String.init)
         tokens.removeAll { $0 == "ro" || $0.hasPrefix("init=") }
-        tokens += ["rw", "init=/sbin/init", "systemd.unified_cgroup_hierarchy=1",
-                   "systemd.legacy_systemd_cgroup_controller=0"]
+        tokens += WorkerBackendChecks.fullKernelArguments
         config.payload.cmdline = tokens.joined(separator: " ")
     }
 }

@@ -80,8 +80,7 @@ private struct WorkerDeviceExtension: VZInstanceExtension {
             }
             var tokens = loader.commandLine.split(separator: " ").map(String.init)
             tokens.removeAll { $0 == "ro" || $0.hasPrefix("init=") }
-            tokens += ["rw", "init=/sbin/init", "systemd.unified_cgroup_hierarchy=1",
-                       "systemd.legacy_systemd_cgroup_controller=0"]
+            tokens += WorkerBackendChecks.fullKernelArguments
             loader.commandLine = tokens.joined(separator: " ")
         }
         try config.validate()

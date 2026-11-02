@@ -624,6 +624,11 @@ on `main` ([R02U](tasks/R02U.md)):
    suites against it (`LSH_RELEASE`), then `koala-runtime publish` it to
    `ghcr.io/kunalkushwaha/koala-runtime` (a token with `write:packages` on
    stdin) and pull it back by digest ([L05D2](tasks/L05D2.md)).
+   **A runtime and the Koala it needs ship together:** pin a runtime only in
+   a package whose code boots it. `0.1.0-linux-amd64.4` needs C23
+   (`systemd.getty_auto=0`; without it a full VM's boot times out), so a
+   package that pins it must contain C23 ([C23](tasks/C23.md)). Record each
+   such pairing in the release's `packaging/changes/V.md`.
 2. **The archive and the `.deb`:** in the build image,
    `scripts/package-release-linux.sh --version V --runtime-reference
    ghcr.io/…@sha256:… --vm-tools Experiments/L02/.work --output DIR`. It

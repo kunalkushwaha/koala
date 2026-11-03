@@ -1,6 +1,6 @@
-# Koala @VERSION@ for Linux (preview)
+# Koala @VERSION@ for Linux
 
-**This is a preview of Koala on Linux.** Koala runs Linux VMs for development
+**Koala on Linux.** Koala runs Linux VMs for development
 and CI, each with its own kernel, on KVM with Cloud Hypervisor. How it is
 tested on Linux, and what is still to come:
 
@@ -22,8 +22,6 @@ tested on Linux, and what is still to come:
     tested on a clean Ubuntu 24.04 system in a container, with systemd and
     KVM.
 
-v0.1 is still in development: commands and file formats may change between
-previews.
 @CHANGES@
 ## What's included
 

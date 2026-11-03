@@ -170,7 +170,8 @@ for needle, label in (("Swift standard library, Foundation and Dispatch", "the S
                       ("Go standard library and runtime", "Go"), ("golang.org/x/sys", "koala-net's Go modules")):
     check(needle in notice, f"NOTICE covers {label}")
 notes = read("a/RELEASE_NOTES.md")
-check("(preview)" in notes and "**This is a preview of Koala on Linux.**" in notes, "the notes say it is a preview")
+check(notes.startswith("# Koala ") and "(preview)" not in notes.splitlines()[0] and "**Koala on Linux.**" in notes,
+      "the notes' title and opening say Koala on Linux, not a preview")
 check(digest_a in notes and reference in notes and all(k in notes for k in trust), "the notes give the digest, the runtime and both keys")
 check(not re.search(r"@[A-Z_]+@", notes), "the notes have no placeholder left")
 self_contained = read("package-a.log")

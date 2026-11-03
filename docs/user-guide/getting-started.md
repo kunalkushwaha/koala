@@ -4,7 +4,7 @@
 
 ## Installation
 
-Koala is published as a preview, on the
+Koala is published on the
 [releases page](https://github.com/kunalkushwaha/homebrew-koala/releases)
 and through a Homebrew tap. One release holds the Mac and the Linux files.
 On Linux, install the Debian package: see
@@ -93,7 +93,7 @@ koala system info
 
 ```text
 koala
-  version    0.1.0-preview.16
+  version    0.1.0-rc.1
   install    verified, /path/to/koala-manager
   manager    running, build koala-manager
   events     kept 30 days

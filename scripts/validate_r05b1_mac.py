@@ -110,6 +110,29 @@ def run(evidence):
     for step in ("func.start", "func.exec", "func.dns", "func.tcp", "func.cp-in", "func.cp-guest-sum",
                  "func.cp-out", "func.cp-same", "rm"):
         checks.require(f["results"].get(step) == "0", f"{step} ({f['results'].get(step)})")
+    # MAC09: the full VM's part, when the run had it.
+    if (evidence / "full-starts.tsv").exists():
+        full = [line.split("\t") for line in read(evidence / "full-starts.tsv").splitlines()]
+        ms = [int(r[2]) for r in full]
+        checks.require(f["results"].get("full.create") == "0" and len(full) == 5 and all(r[3] == "0" for r in full),
+                       f"the full VM is created and starts five times, each exit 0 ({len(full)})")
+        print(f"INFO full start ms p50 {pct(ms, .5)} all {sorted(ms)}")
+        info = read(evidence / "full-info.txt")
+        print("INFO full: " + " | ".join(l.strip() for l in info.splitlines()))
+        # The CLI's "execution …" lines surround the state in the saved output.
+        states = {"running", "degraded", "starting", "initializing", "maintenance", "stopping", "offline"}
+        state = next((l.strip() for l in read(evidence / "full-system-state.txt").splitlines()
+                      if l.strip() in states), read(evidence / "full-system-state.txt").strip())
+        checks.require(state == "running", f"the full guest's systemd is running: {state!r}")
+        checks.require(f["results"].get("full.docker") == "0", f"Docker runs a container in the full guest ({f['results'].get('full.docker')})")
+    expect = read(evidence / "expect-koala-init.txt").strip()
+    if expect in ("yes", "no"):
+        lean_ra = set(f["readahead"])
+        want = {"128"} if expect == "yes" else {"8192"}
+        checks.require(lean_ra == want, f"the lean boot disks' readahead is {sorted(want)} KB (koala-init {expect}): {sorted(lean_ra)}")
+        if (evidence / "full-info.txt").exists():
+            full_ra = set(re.findall(r"read_ahead_kb=(\d+)", read(evidence / "full-info.txt")))
+            checks.require(full_ra == want, f"the full boot disks' readahead is {sorted(want)} KB (koala-init {expect}): {sorted(full_ra)}")
     strays = read(evidence / "strays-after.txt").strip()
     checks.require(not strays, "no worker of this run is left after the manager stops")
     return checks.result()
@@ -119,7 +142,7 @@ def compare(kata_dir, ours_dir):
     checks = Checks()
     kata, ours = facts(kata_dir), facts(ours_dir)
     rows = []
-    for name, f in (("Kata 3.17.0 (6.12)", kata), ("ours (6.18.60)", ours)):
+    for name, f in ((kata["label"] or "first", kata), (ours["label"] or "second", ours)):
         ms = [m for m, _, _ in f["starts"]]
         k = [x for _, _, x in f["starts"] if x is not None]
         rows.append((name, f["kernel"], pct(ms, .5), pct(ms, .95), pct(k, .5) if k else None,

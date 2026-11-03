@@ -788,8 +788,12 @@ private final class ArtifactFactory {
         let manifest = RuntimeManifest(
             runtimeDigest: digest,
             profileFamily: profile == .lean ? .lean : .full,
+            // MAC09 (R05B2 on the Mac): KOALA_FIXTURE_GUEST_PROTOCOL_MINOR=1 declares
+            // protocol 1.1 ("has koala-init"), for runtimes whose images carry it.
             koalaGuestProtocol: RuntimeGuestProtocol(
-                minimum: .init(major: 1, minor: 0), maximum: .init(major: 1, minor: 0),
+                minimum: .init(major: 1, minor: 0),
+                maximum: .init(major: 1, minor: ProcessInfo.processInfo
+                    .environment["KOALA_FIXTURE_GUEST_PROTOCOL_MINOR"] == "1" ? 1 : 0),
                 transcriptSHA256: String(repeating: "1", count: 64)),
             upstreamAdapter: RuntimeUpstreamAdapter(
                 kind: "apple-containerization-v3",

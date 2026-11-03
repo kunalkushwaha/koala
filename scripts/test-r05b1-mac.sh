@@ -108,6 +108,7 @@ PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 
 echo "$LABEL" >"$EVIDENCE/label.txt"
+echo "${KOALA_R05B1MAC_EXPECT_KOALA_INIT:-}" >"$EVIDENCE/expect-koala-init.txt"  # MAC09: yes|no
 shasum -a 256 "$F02/vmlinux.container" >"$EVIDENCE/lean-kernel.sha256"
 file -b "$F02/vmlinux.container" >"$EVIDENCE/lean-kernel.file"
 "$MANAGER" --config "$RUN/manager.json" >>"$EVIDENCE/manager.log" 2>&1 &
@@ -150,6 +151,7 @@ for boot in 1 2 3; do
   done
   # 3. Readahead, devices and CPU features, once.
   if [ "$boot" = 1 ]; then
+    K exec lean -- /bin/busybox cat /proc/cmdline >"$EVIDENCE/lean-cmdline.txt" 2>&1
     K exec lean -- /bin/sh -c 'for b in /sys/block/vd*; do echo "$b read_ahead_kb=$(/bin/busybox cat $b/queue/read_ahead_kb) max_sectors_kb=$(/bin/busybox cat $b/queue/max_sectors_kb)"; done; /bin/busybox grep -m1 -i "^Features" /proc/cpuinfo; /bin/busybox uname -r; /bin/busybox cat /sys/devices/system/cpu/vulnerabilities/* 2>/dev/null | /bin/busybox sort | /bin/busybox uniq -c' \
       >"$EVIDENCE/guest-info.txt" 2>&1
     for v in $(K exec lean -- /bin/busybox ls /sys/devices/system/cpu/vulnerabilities 2>/dev/null); do
@@ -172,6 +174,30 @@ K cp --transfer-helper "$RUN/koala-transfer" lean:/tmp/blob "$RUN/blob.out" >"$E
 cmp -s "$RUN/blob.in" "$RUN/blob.out"; result func.cp-same $?
 K stop lean --wait --timeout 120 >/dev/null 2>&1
 K rm lean >/dev/null 2>&1; result rm $?
+
+# 5. MAC09 (KOALA_R05B1MAC_FULL=1): a full VM, as L18's funcfull: five timed
+#    starts, its boot disks' readahead, systemd's state, a container run.
+if [ "${KOALA_R05B1MAC_FULL:-}" = 1 ]; then
+  K create full --catalog fixture-full --mode environment --wait --timeout 300 >"$EVIDENCE/cli/create-full.out" 2>&1; result full.create $?
+  K start full --wait --timeout 600 >"$EVIDENCE/cli/full-warm-start.out" 2>&1; result full.warm-start $?
+  K stop full --wait --timeout 300 >/dev/null 2>&1
+  for n in 1 2 3 4 5; do
+    t0=$(now_ms); K start full --wait --timeout 600 >"$EVIDENCE/cli/full-start-$n.out" 2>&1; code=$?; t1=$(now_ms)
+    printf 'full\t%s\t%s\t%s\n' "$n" "$((t1 - t0))" "$code" >>"$EVIDENCE/full-starts.tsv"
+    if [ "$n" = 5 ]; then
+      K exec full -- /bin/sh -c 'for b in /sys/block/vd*; do echo "$b read_ahead_kb=$(cat $b/queue/read_ahead_kb)"; done; tr " " "\n" </proc/cmdline | grep -E "^(init=|--$|/sbin/)"; free -m | sed -n 2p; grep -E "^(Cached|MemAvailable):" /proc/meminfo' \
+        >"$EVIDENCE/full-info.txt" 2>&1
+      K exec full -- systemctl is-system-running >"$EVIDENCE/full-system-state.txt" 2>&1
+      K cp --transfer-helper "$RUN/koala-transfer" "$TOOLS/busybox" full:/tmp/busybox >/dev/null 2>&1
+      K exec full -- /bin/sh -c 'cd /tmp && chmod 755 busybox && tar -c busybox | docker import - mac09/bb >/dev/null && docker run --rm --network none mac09/bb /busybox true' \
+        >"$EVIDENCE/full-docker.txt" 2>&1; result full.docker $?
+    fi
+    sleep 1
+    K stop full --wait --timeout 300 >/dev/null 2>&1
+    sleep 1
+  done
+  K rm full >/dev/null 2>&1; result full.rm $?
+fi
 set -e
 
 kill "$MANAGER_PID" >/dev/null 2>&1 || true; MANAGER_PID=""

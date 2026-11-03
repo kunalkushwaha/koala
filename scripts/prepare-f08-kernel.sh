@@ -10,9 +10,26 @@ WORK="$KERNEL_ROOT/work"
 SOURCE="$KERNEL_ROOT/source.tar.xz"
 OUTPUT="$KERNEL_ROOT/vmlinux-arm64"
 STAMP="$KERNEL_ROOT/build-input-sha256.txt"
-SOURCE_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.5.tar.xz"
-SOURCE_SHA="189d1f409cef8d0d234210e04595172df392f8cb297e14b447ed95720e2fd940"
-OUTPUT_SHA="e94c7bee84daa6195e88c4e29f3dde51549e80a5f4e7ca71f19358bc7cfd6e9b"
+# R05B3 on the Mac (MAC11): Linux 6.18.60, the lean kernel's release (the
+# same verified source as build-lean-kernel.sh; kernel.org's signed
+# sha256sums.asc), with containerization's config-arm64 and build.sh
+# unchanged and digest-checked. 6.18.5's output was e94c7bee84da….
+SOURCE_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.60.tar.xz"
+SOURCE_SHA="3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e"
+OUTPUT_SHA="d6e8ac1101238970377ef57992b425393c6739706f1a57dbf5c6e192f55e9822"  # MAC11: the 6.18.60 full kernel
+# What the built config must keep (MAC11): every CPU mitigation and
+# hardening option of the 6.18.5 full kernel (its 29, MAC08/#322), and the
+# options Docker and Koala need (as Linux's build-kernel.sh checks). A
+# renamed or dropped option on the way to a new release fails the build.
+REQUIRED_OPTIONS=(CPU_MITIGATIONS UNMAP_KERNEL_AT_EL0 MITIGATE_SPECTRE_BRANCH_HISTORY
+  ARM64_PAN ARM64_EPAN ARM64_E0PD ARM64_PTR_AUTH ARM64_PTR_AUTH_KERNEL ARM64_BTI ARM64_MTE ARM64_GCS
+  ARM64_POE ARM64_USE_LSE_ATOMICS RANDOMIZE_BASE RANDOMIZE_KSTACK_OFFSET RANDOMIZE_MODULE_REGION_FULL
+  STACKPROTECTOR STACKPROTECTOR_STRONG STACKPROTECTOR_PER_TASK FORTIFY_SOURCE SLAB_FREELIST_HARDENED
+  LIST_HARDENED DEBUG_LIST BUG_ON_DATA_CORRUPTION STRICT_KERNEL_RWX VMAP_STACK SECCOMP SECCOMP_FILTER
+  CGROUPS CGROUP_BPF CGROUP_CPUACCT CFS_BANDWIDTH MEMCG CGROUP_PIDS NAMESPACES UTS_NS IPC_NS PID_NS
+  NET_NS VETH BRIDGE BRIDGE_NETFILTER NETFILTER NF_CONNTRACK NF_NAT NF_TABLES NFT_NAT NFT_MASQ
+  IP_NF_IPTABLES OVERLAY_FS EXT4_FS VIRTIO_BLK VIRTIO_NET VSOCKETS VIRTIO_VSOCKETS VIRTIO_BALLOON
+  VIRTIO_FS DEVTMPFS_MOUNT)
 CONFIG_SHA="dedb03de6d686534efbca3a90bac304721e818bd96bc421b4d2213724a4e260b"
 BUILD_SHA="5e0046a7ed1c8050595c8f4b37056bc86c030d073b9a63b5b5ca2b7fc5da4ed3"
 DOCKERFILE_SHA="2671d76eceb0926834559f000582d49f1b78e44c830309e4ed72c3c1c1a9f581"
@@ -33,7 +50,8 @@ check_sha() {
   fi
 }
 
-if [[ ! -f "$SOURCE" ]]; then
+# A missing or other source (an earlier release's) is fetched again.
+if [[ ! -f "$SOURCE" ]] || [[ "$(shasum -a 256 "$SOURCE" | awk '{print $1}')" != "$SOURCE_SHA" ]]; then
   curl --fail --location --output "$SOURCE.tmp" "$SOURCE_URL"
   mv "$SOURCE.tmp" "$SOURCE"
 fi
@@ -83,9 +101,19 @@ docker run --platform linux/arm64 \
   --env KBUILD_BUILD_USER=koala \
   --env KBUILD_BUILD_HOST=builder \
   --workdir /kernel \
-  "$IMAGE" /bin/bash -c ./build.sh
+  "$IMAGE" /bin/bash -c './build.sh && cp /kbuild/.config /kernel/config.built'
 
 test -s "$WORK/vmlinux-arm64"
+missing=()
+for option in "${REQUIRED_OPTIONS[@]}"; do
+  grep -Eq "^CONFIG_${option}=(y|m)$" "$WORK/config.built" || missing+=("$option")
+done
+if (( ${#missing[@]} )); then
+  echo "F08 kernel: options off in the built config: ${missing[*]}" >&2
+  exit 1
+fi
+echo "F08 kernel: all ${#REQUIRED_OPTIONS[@]} required options on ($(grep -m1 '^# Linux/arm64' "$WORK/config.built"))" >&2
+cp "$WORK/config.built" "$KERNEL_ROOT/config.built"
 cp "$WORK/vmlinux-arm64" "$OUTPUT"
 check_sha "$OUTPUT_SHA" "$OUTPUT"
 printf '%s\n' "$INPUT_SHA" > "$STAMP"

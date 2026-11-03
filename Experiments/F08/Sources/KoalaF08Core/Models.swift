@@ -249,12 +249,14 @@ public enum F08Compatibility {
   public static let ubuntuDigest =
     "sha256:a853f94d226358a79c740cfc7bce0c289748f3fe3488d921d038ccd752c61b60"
   public static let adapterCommit = "bc994b88df46207fad7775b0eabc51947e315881"
+  // MAC11 (R05B3 on the Mac): Linux 6.18.60, the lean kernel's release; the
+  // config is containerization's config-arm64, unchanged.
   public static let kernelSourceSHA256 =
-    "189d1f409cef8d0d234210e04595172df392f8cb297e14b447ed95720e2fd940"
+    "3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e"
   public static let kernelConfigSHA256 =
     "dedb03de6d686534efbca3a90bac304721e818bd96bc421b4d2213724a4e260b"
   public static let kernelSHA256 =
-    "e94c7bee84daa6195e88c4e29f3dde51549e80a5f4e7ca71f19358bc7cfd6e9b"
+    "d6e8ac1101238970377ef57992b425393c6739706f1a57dbf5c6e192f55e9822"
 
   public static func validate(
     manifest: F08Manifest,

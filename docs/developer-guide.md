@@ -340,7 +340,7 @@ plan to bring the two together, and what Kata's kernel teaches us:
 | Script | Produces | Inputs |
 | --- | --- | --- |
 | `scripts/prepare-f02.sh` | `.artifacts/f02/runtime`: `vmlinux.container`, `init.ext4`, `base.ext4`, `writable.ext4` | The Kata Containers 3.17.0 arm64 kernel (tarball and kernel SHA-256 pinned), or the kernel `KOALA_F02_KERNEL` names, and `vminit` and `alpine` pulled by digest (the F02 prototype's `prepare`). `build-runtime.sh` passes the lean kernel it builds (R05B1, MAC08: `Experiments/L02/build-lean-kernel.sh arm64`, checked against `LEAN_KERNEL_OUTPUT_SHA`); test harnesses keep Kata's |
-| `scripts/prepare-f08-kernel.sh` | `.artifacts/f08/kernel/vmlinux-arm64` | Linux 6.18.5 with the pinned Containerization kernel config; every input digest is checked |
+| `scripts/prepare-f08-kernel.sh` | `.artifacts/f08/kernel/vmlinux-arm64` | Linux 6.18.60 (MAC11) with the pinned Containerization kernel config; every input digest is checked, the built config must have 58 required options on, and the output matches its pin (a cached 6.18.5 source or kernel is rebuilt) |
 | `scripts/prepare-f08.sh` | `.artifacts/f08/runtime`: the full Ubuntu 24.04 root image (the fixture uses `root-8192.ext4`), `vmlinux.container`, `package-lock.txt` | `docker build` of [Experiments/F08/Guest/Dockerfile](../Experiments/F08/Guest/Dockerfile) from locked packages, exported and converted by the F08 prototype; skipped when the input digest is unchanged (`KOALA_F08_FORCE=1` rebuilds) |
 
 - The fixture's `prepare-manager` turns these into signed runtime bundles:

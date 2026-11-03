@@ -114,9 +114,10 @@ def run(evidence):
     if (evidence / "full-starts.tsv").exists():
         full = [line.split("\t") for line in read(evidence / "full-starts.tsv").splitlines()]
         ms = [int(r[2]) for r in full]
-        checks.require(f["results"].get("full.create") == "0" and len(full) == 5 and all(r[3] == "0" for r in full),
-                       f"the full VM is created and starts five times, each exit 0 ({len(full)})")
-        print(f"INFO full start ms p50 {pct(ms, .5)} all {sorted(ms)}")
+        expected = int(read(evidence / "full-expected.txt").strip() or 5)
+        checks.require(f["results"].get("full.create") == "0" and len(full) == expected and all(r[3] == "0" for r in full),
+                       f"the full VM is created and starts {expected} times, each exit 0 ({len(full)})")
+        print(f"INFO full start ms p50 {pct(ms, .5)} p95 {pct(ms, .95)} all {sorted(ms)}")
         info = read(evidence / "full-info.txt")
         print("INFO full: " + " | ".join(l.strip() for l in info.splitlines()))
         # The CLI's "execution …" lines surround the state in the saved output.

@@ -1,6 +1,6 @@
-# Koala @VERSION@ (preview)
+# Koala @VERSION@
 
-**This is a preview release.** Koala runs Linux VMs for development and CI on
+**Koala on macOS.** Koala runs Linux VMs for development and CI on
 Apple silicon Macs. How it is tested, and what is still to come:
 
 - Tested:
@@ -14,8 +14,6 @@ Apple silicon Macs. How it is tested, and what is still to come:
 - Still to come: endurance, storage and memory pressure, and the density checks
   (S04, R03).
 
-v0.1 is still in development: commands and file formats may change between
-previews.
 @CHANGES@
 ## What's included
 

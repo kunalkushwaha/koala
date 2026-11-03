@@ -23,8 +23,8 @@
 set -uo pipefail
 . "$(dirname -- "$0")/linux_system_harness.sh"
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-lsh_init r03-linux "${R03_RELEASE:-$ROOT_DIR/.artifacts/release-linux/0.1.0-linux-amd64.4}" \
-  "${R03_RUNTIME:-$ROOT_DIR/.artifacts/runtime-linux/build-5}"
+lsh_init r03-linux "${R03_RELEASE:-$ROOT_DIR/.artifacts/release-linux/0.1.0-linux-amd64.5}" \
+  "${R03_RUNTIME:-$ROOT_DIR/.artifacts/runtime-linux/build-10}"
 lsh_start
 lsh_setup
 LOG="$OUT/cli.log"

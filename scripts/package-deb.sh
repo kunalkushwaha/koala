@@ -47,10 +47,10 @@ Depends: $DEPENDS
 Recommends: libsecret-1-0, apparmor
 Section: admin
 Priority: optional
-Homepage: https://github.com/kunalkushwaha/koala
-Description: Linux VMs for development and CI
- Koala runs each workload in its own lightweight VM, with its own kernel,
- on KVM with Cloud Hypervisor. This package installs the koala command;
+Homepage: https://kunalkushwaha.github.io/homebrew-koala/
+Description: Run AI agents and other Linux workloads in lightweight VMs
+ Koala runs AI agents, services, jobs and development environments, each in
+ its own lightweight VM with its own kernel, on KVM with Cloud Hypervisor. This package installs the koala command;
  each user then runs "koala system install" to start Koala as a systemd
  user service.
 EOF

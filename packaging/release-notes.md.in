@@ -1,7 +1,8 @@
 # Koala @VERSION@
 
-**Koala on macOS.** Koala runs Linux VMs for development and CI on
-Apple silicon Macs. How it is tested, and what is still to come:
+**Koala on macOS.** Koala runs AI agents, and other Linux workloads such as
+services, jobs and development environments, each in its own lightweight VM
+on an Apple silicon Mac. How it is tested, and what is still to come:
 
 - Tested:
   - testing against a VM whose root user is hostile (S02);

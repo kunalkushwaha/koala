@@ -1,5 +1,5 @@
 class Koala < Formula
-  desc "Linux VMs for development and CI on Apple silicon"
+  desc "Run AI agents and other Linux workloads in VMs on Apple silicon"
   homepage "@DOCS_URL@"
   url "https://github.com/@RELEASE_REPO@/releases/download/v@VERSION@/koala-@VERSION@-darwin-arm64.tar.gz"
   version "@VERSION@"

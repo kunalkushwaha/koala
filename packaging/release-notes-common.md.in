@@ -1,9 +1,9 @@
-# Koala @VERSION@ (preview)
+# Koala @VERSION@
 
-**This is a preview release, for macOS and Linux.** Koala runs Linux VMs for
-development and CI, each with its own kernel: on Apple silicon Macs with
-Apple's Virtualization framework, and on Linux with KVM and Cloud Hypervisor.
-How it is tested, and what is still to come:
+**Koala on macOS and Linux.** Koala runs Linux VMs for development and CI,
+each with its own kernel: on Apple silicon Macs with Apple's Virtualization
+framework, and on Linux with KVM and Cloud Hypervisor. How it is tested, and
+what is still to come:
 
 - Tested:
   - testing against a VM whose root user is hostile (S02);
@@ -19,8 +19,6 @@ How it is tested, and what is still to come:
   (S04, R03); on Linux, the developer-attended network session on a bare
   host (VPN, Wi-Fi, sleep) and a desktop login on a real machine.
 
-v0.1 is still in development: commands and file formats may change between
-previews.
 @CHANGES@
 ## macOS
 

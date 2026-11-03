@@ -51,8 +51,8 @@ identity="$(docker run --rm --device /dev/kvm "$RUNNER" setpriv --reuid 1000 --r
 
 out="$(guest uname -srm 2>"$WORK/boot-1.stderr")"; status=$?
 echo "guest uname: $out"
-[ $status -eq 0 ] && [[ "$out" == "Linux 6.18.5"*"x86_64"* ]] && check "VM boots; guest kernel is Linux 6.18.5 x86_64" ok \
-  || check "VM boots; guest kernel is Linux 6.18.5 x86_64" no "status $status, see $WORK/boot-1.stderr"
+[ $status -eq 0 ] && [[ "$out" == "Linux 6.18.60"*"x86_64"* ]] && check "VM boots; guest kernel is Linux 6.18.60 x86_64" ok \
+  || check "VM boots; guest kernel is Linux 6.18.60 x86_64" no "status $status, see $WORK/boot-1.stderr"
 
 out="$(guest cat /proc/cmdline 2>"$WORK/boot-2.stderr")"; status=$?
 echo "guest cmdline: $out"

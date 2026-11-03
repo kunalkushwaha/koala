@@ -8,3 +8,6 @@ CONFIG_HYPERVISOR_GUEST=y
 CONFIG_PARAVIRT=y
 CONFIG_KVM_GUEST=y
 CONFIG_X86_X2APIC=y
+# R05B3: Cloud Hypervisor boots the uncompressed ELF through PVH, without the
+# bzImage's self-decompression (~100 ms; L18's K1).
+CONFIG_PVH=y

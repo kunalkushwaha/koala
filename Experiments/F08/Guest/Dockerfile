@@ -106,6 +106,11 @@ COPY resolv.conf /etc/koala/resolv.conf
 COPY daemon.json /etc/docker/daemon.json
 COPY containerd.toml /etc/containerd/config.toml
 
+# R05B3: the second mask list is L18's E5a, boot work a VM doesn't need
+# (~200 ms of a start); journald stays (readiness reads the boot journal, kept
+# in /run). The sed makes the root the same whichever day it is built: the
+# accounts the packages made record the build day as their last password
+# change; one fixed day instead (2026-01-01, day 20454).
 RUN set -eux; \
     chmod 0755 /sbin/vminitd /sbin/vmexec /sbin/koala-init /usr/local/sbin/koala-subreaper \
       /usr/local/sbin/koala-host-exec /usr/local/sbin/koala-exec-status \
@@ -117,6 +122,12 @@ RUN set -eux; \
     systemctl mask systemd-networkd.service systemd-networkd.socket \
       systemd-networkd-wait-online.service apt-daily.service apt-daily.timer \
       apt-daily-upgrade.service apt-daily-upgrade.timer; \
+    systemctl mask systemd-random-seed.service systemd-update-utmp.service \
+      systemd-timesyncd.service systemd-journal-flush.service e2scrub_reap.service \
+      modprobe@dm_mod.service modprobe@loop.service modprobe@drm.service \
+      modprobe@efi_pstore.service modprobe@configfs.service \
+      sys-kernel-debug.mount dev-hugepages.mount; \
+    for f in /etc/shadow /etc/shadow-; do [ ! -f "$f" ] || sed -i -E 's/^([^:]*:[^:]*:)[0-9]+:/\120454:/' "$f"; done; \
     test -s /etc/koala/resolv.conf
 
 STOPSIGNAL SIGRTMIN+3

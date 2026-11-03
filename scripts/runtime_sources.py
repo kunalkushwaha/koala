@@ -84,6 +84,11 @@ PLATFORMS = {
         "recipe": ["Experiments/L02/build-lean-kernel.sh", "Experiments/L02/kernel-lean-arm64.fragment",
                    "scripts/prepare-f08-kernel.sh", "scripts/prepare-f02.sh", "scripts/prepare-f08.sh",
                    "scripts/build-runtime.sh"],
+        # prepare-f08-kernel.sh reads containerization's kernel/ from F02's
+        # SwiftPM checkout, which a tree that never built F02 lacks (R05C's
+        # first Mac run): clone the pinned commit for it (the script checks
+        # each file's digest).
+        "containerizationCheckout": True,
         # Apple's vminit image: vminitd and vmexec only, Apache-2.0, static on
         # musl (MIT); nothing under the GPL, so listed, not copied.
         "notCopied": [{"component": "lean/init.ext4: /sbin/vminitd, /sbin/vmexec", "licenses": ["Apache-2.0"],
@@ -160,6 +165,16 @@ def kernels(build, out, provenance, skip, platform):
     work = tempfile.mkdtemp(prefix="r05-kernels-", dir=out)
     # A fresh work folder for both builds: nothing comes from a cache.
     env = dict(os.environ, L02_WORK=work, KOALA_F08_OUT=os.path.join(work, "f08"))
+    if platform.get("containerizationCheckout") and not skip:
+        commit = re.search(r'^ADAPTER_COMMIT="([0-9a-f]{40})"',
+                           open(os.path.join(ROOT, "scripts/build-runtime-linux.sh")).read(), re.M).group(1)
+        checkout = os.path.join(work, "containerization")
+        cloned = run(["git", "clone", "-q", "--branch", "0.47.0", "--depth", "1",
+                      "https://github.com/apple/containerization.git", checkout])
+        head = run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip() if cloned.returncode == 0 else ""
+        check(head == commit, f"containerization 0.47.0 cloned at the pinned commit ({commit[:12]}…)",
+              head or (cloned.stdout + cloned.stderr)[-200:])
+        env["KOALA_CONTAINERIZATION_CHECKOUT"] = checkout
     entries = []
     for path, command, built, config in platform["kernels"]:
         label = "full" if path.startswith("full") else "lean"

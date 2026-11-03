@@ -96,6 +96,29 @@ manifest["guestProtocolMaximum"] = {"major": 1, "minor": 1}
 open(path, "w").write(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 PY
 
+# R05B4A on the Mac (MAC10), as build-runtime-linux.sh: every ext4 image's
+# bytes depend only on its content (a fixed UUID, hash seed and times;
+# ext4_normalize.py), after the last write to each; the lean manifest's
+# digests are the normalized images'. e2fsprogs 1.47 from the pinned Ubuntu
+# image (Linux uses its runner image; the script takes either).
+UBUNTU_RUNNER="$(sed -n 's/^ARG UBUNTU_IMAGE=//p' "$ROOT/Experiments/F08/Guest/Dockerfile")"
+for image in lean/init.ext4:lean-init lean/base.ext4:lean-base lean/writable.ext4:lean-writable \
+             full/root-8192.ext4:full-root; do
+  python3 -I "$SCRIPT_DIR/ext4_normalize.py" "$OUT/${image%%:*}" "${image#*:}" --runner "$UBUNTU_RUNNER" \
+    >"$OUT/logs/normalize-${image#*:}.txt" 2>&1 \
+    || { echo "build-runtime: normalizing ${image%%:*} failed; see $OUT/logs/normalize-${image#*:}.txt" >&2; exit 1; }
+done
+python3 -I - "$OUT" <<'PY'
+import hashlib, json, sys
+out = sys.argv[1]
+path = f"{out}/lean/manifest.json"
+manifest = json.load(open(path))
+sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+for key, file in (("initSHA256", "init"), ("baseSHA256", "base"), ("writableSHA256", "writable")):
+    manifest[key] = sha(f"{out}/lean/{file}.ext4")
+open(path, "w").write(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+PY
+
 # 5. Base image packages (for lock coverage) and provenance.
 docker run --rm --platform linux/arm64 "$(sed -n 's/^ARG UBUNTU_IMAGE=//p' "$ROOT/Experiments/F08/Guest/Dockerfile")" \
   dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | LC_ALL=C sort >"$OUT/content/base-packages.tsv"

@@ -289,7 +289,7 @@ Decided on 2026-11-02 (#292). The detail is in [R05A](tasks/R05A.md).
 
 | Step | Where | What |
 | --- | --- | --- |
-| 0 | Koala | preview.17 as it is; the Mac runtime rebuilt from `main`, which becomes the Mac baseline |
+| 0 | Koala | 0.1.0-rc.1 (planned as preview.17) as it is; the Mac runtime rebuilt from `main`, which becomes the Mac baseline |
 | 1 | Koala | the guest helpers move to their own folder, with their own builder; F03–F07 and F09 are retired |
 | 2 | Koala | a shim pulls a published runtime by digest and lays it out where `prepare-f02.sh` and `prepare-f08.sh` put it, so about 100 harnesses stay unchanged |
 | 3 | koala-runtime | the first commit, after a secret scan and a review of every file, with `LICENSE` and `NOTICE`; Linux must match build-5's digests and the Mac step 0's |

@@ -30,7 +30,11 @@ struct VZWorkerMachine: WorkerMachine {
 
     func manager(plan: WorkerLaunchPlan, initialFilesystem: Containerization.Mount) throws -> any VirtualMachineManager {
         WorkerVMM(kernel: URL(fileURLWithPath: plan.kernelPath), initialFilesystem: initialFilesystem,
-                  full: plan.profile == .full)
+                  full: plan.profile == .full,
+                  // R05B2 on the Mac (MAC09): the runtime's guest protocol says
+                  // whether it has koala-init, as CHWorkerMachine reads it.
+                  koalaInit: plan.guestProtocolMaximum.major == 1
+                      && plan.guestProtocolMaximum.minor >= WorkerBackendChecks.koalaInitProtocolMinor)
     }
 
     func bootLog(serialOutput: FileHandle) throws -> BootLog { .fileHandle(serialOutput) }
@@ -65,8 +69,12 @@ struct VZWorkerMachine: WorkerMachine {
     func guestPoweredOff() async -> Bool { false }
 }
 
+/// A balloon device; for the full profile systemd's command line; with a
+/// runtime that has it, koala-init first (R05B2, MAC09). The command line is
+/// WorkerBackendChecks.kernelCommandLine's, shared with Cloud Hypervisor.
 private struct WorkerDeviceExtension: VZInstanceExtension {
     let full: Bool
+    let koalaInit: Bool
 
     func configureVZ(
         _ config: inout VZVirtualMachineConfiguration,
@@ -74,14 +82,12 @@ private struct WorkerDeviceExtension: VZInstanceExtension {
         mountsByID: [String: [Containerization.Mount]]
     ) throws {
         config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
-        if full {
+        if full || koalaInit {
             guard let loader = config.bootLoader as? VZLinuxBootLoader else {
                 throw WorkerError.backend("expected Linux direct boot")
             }
-            var tokens = loader.commandLine.split(separator: " ").map(String.init)
-            tokens.removeAll { $0 == "ro" || $0.hasPrefix("init=") }
-            tokens += WorkerBackendChecks.fullKernelArguments
-            loader.commandLine = tokens.joined(separator: " ")
+            loader.commandLine = WorkerBackendChecks.kernelCommandLine(
+                loader.commandLine, full: full, koalaInit: koalaInit) ?? loader.commandLine
         }
         try config.validate()
     }
@@ -90,17 +96,19 @@ private struct WorkerDeviceExtension: VZInstanceExtension {
 private struct WorkerVMM: VirtualMachineManager {
     let base: VZVirtualMachineManager
     let full: Bool
+    let koalaInit: Bool
 
-    init(kernel: URL, initialFilesystem: Containerization.Mount, full: Bool) {
+    init(kernel: URL, initialFilesystem: Containerization.Mount, full: Bool, koalaInit: Bool) {
         base = VZVirtualMachineManager(
             kernel: Kernel(path: kernel, platform: .linuxArm),
             initialFilesystem: initialFilesystem)
         self.full = full
+        self.koalaInit = koalaInit
     }
 
     func create(config: some VMCreationConfig) async throws -> any VirtualMachineInstance {
         var configuration = config.configuration
-        configuration.extensions.append(WorkerDeviceExtension(full: full))
+        configuration.extensions.append(WorkerDeviceExtension(full: full, koalaInit: koalaInit))
         return try base.create(config: StandardVMConfig(configuration: configuration))
     }
 }

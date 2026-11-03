@@ -53,14 +53,27 @@ def check(out):
             and recorded["kernelSHA256"] == inputs.get("lean-kernel-output", {}).get("sha256"),
             f"the lean build used the pinned images and its own kernel: {recorded}")
     produced = {item["path"]: item for item in provenance["outputs"]}
-    missing = [path for path in OUTPUTS + [f"guest-tools/{t}" for t in TOOLS] if path not in produced]
+    # R05B2 on the Mac (MAC09): its guest tools add koala-init too.
+    missing = [path for path in OUTPUTS + [f"guest-tools/{t}" for t in LINUX_TOOLS] if path not in produced]
     require(not missing, f"every output exists: missing {missing}")
     require(produced["full/vmlinux-arm64"]["sha256"] == inputs["full-kernel-output"]["sha256"],
             "the full kernel matches its pinned digest")
     require(produced["lean/vmlinux.container"]["sha256"] == inputs.get("lean-kernel-output", {}).get("sha256"),
             "the lean kernel matches its pinned digest (R05B1)")
 
-    packages_and_helpers(out, LOCK, produced)
+    root = packages_and_helpers(out, LOCK, produced)
+    # R05B2 (MAC09), as on Linux: a build that says its guest boots koala-init
+    # first (protocol 1.1) has it in the full root and the lean init, one
+    # binary, and its manifest names the init file system it ships.
+    lean_manifest = json.loads((out / "lean" / "manifest.json").read_text())
+    require(lean_manifest.get("guestProtocolMaximum") == {"major": 1, "minor": 1},
+            f"the Mac's lean manifest declares guest protocol 1.1: {lean_manifest.get('guestProtocolMaximum')}")
+    entry = root.get("/usr/sbin/koala-init")
+    require(lean_manifest.get("koalaInitSHA256") == produced["guest-tools/koala-init"]["sha256"]
+            and entry is not None and entry[6] == lean_manifest["koalaInitSHA256"],
+            "protocol 1.1: koala-init is in the full root and the lean manifest, one binary")
+    require(lean_manifest.get("initSHA256") == produced["lean/init.ext4"]["sha256"],
+            "the lean manifest names the init file system the build ships (koala-init in it)")
     print(f"R01A validation passed: {count} checks ({out.name})")
 
 

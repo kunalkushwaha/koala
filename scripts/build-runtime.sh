@@ -67,13 +67,34 @@ TAG="koala-runtime-tools:$(basename "$OUT")"
 docker build $NO_CACHE --platform linux/arm64 --provenance=false --target subreaper-builder \
   --tag "$TAG" "$ROOT/Experiments/F08/Guest" >"$OUT/logs/guest-tools.txt" 2>&1
 CONTAINER="$(docker create "$TAG")"
-for tool in busybox koala-exec-status koala-transfer koala-host-exec koala-subreaper; do
+for tool in busybox koala-exec-status koala-transfer koala-host-exec koala-subreaper koala-init; do
   docker cp -q "$CONTAINER:/$tool" "$OUT/guest-tools/$tool"
 done
 docker rm "$CONTAINER" >/dev/null
 docker run --rm "$TAG" dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' busybox-static gcc-13 libc6-dev \
   >"$OUT/content/guest-tools-packages.tsv"
 docker rmi "$TAG" >/dev/null
+
+# R05B2 on the Mac (MAC09), as build-runtime-linux.sh: koala-init in the lean
+# init file system, root's and 0755, where the kernel runs it first
+# (init=/sbin/koala-init); the runtime then says so with guest protocol 1.1,
+# and the manifest's init digest is the new image's. debugfs from the pinned
+# Ubuntu image (e2fsprogs is in its base).
+docker run --rm --platform linux/arm64 -v "$OUT:/out" "$(sed -n 's/^ARG UBUNTU_IMAGE=//p' "$ROOT/Experiments/F08/Guest/Dockerfile")" sh -c '
+  debugfs -w -R "write /out/guest-tools/koala-init /sbin/koala-init" /out/lean/init.ext4 &&
+  for field in "mode 0100755" "uid 0" "gid 0"; do debugfs -w -R "set_inode_field /sbin/koala-init $field" /out/lean/init.ext4; done &&
+  debugfs -R "stat /sbin/koala-init" /out/lean/init.ext4' >"$OUT/logs/lean-koala-init.txt" 2>&1 \
+  || { echo "build-runtime: koala-init into the lean init failed; see $OUT/logs/lean-koala-init.txt" >&2; exit 1; }
+python3 -I - "$OUT" <<'PY'
+import hashlib, json, sys
+out = sys.argv[1]
+path = f"{out}/lean/manifest.json"
+manifest = json.load(open(path))
+manifest["initSHA256"] = hashlib.sha256(open(f"{out}/lean/init.ext4", "rb").read()).hexdigest()
+manifest["koalaInitSHA256"] = hashlib.sha256(open(f"{out}/guest-tools/koala-init", "rb").read()).hexdigest()
+manifest["guestProtocolMaximum"] = {"major": 1, "minor": 1}
+open(path, "w").write(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+PY
 
 # 5. Base image packages (for lock coverage) and provenance.
 docker run --rm --platform linux/arm64 "$(sed -n 's/^ARG UBUNTU_IMAGE=//p' "$ROOT/Experiments/F08/Guest/Dockerfile")" \

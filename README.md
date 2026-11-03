@@ -251,6 +251,25 @@ It merged into `main` on 2026-10-26 (#204), after the Linux parity gate, for
 the first release of both platforms. macOS fixes reach it through regular
 merges from `main`.
 
+## Credits
+
+Koala is built on others' work:
+- **[Apple's containerization](https://github.com/apple/containerization)**
+  (Apache-2.0): the VM machinery on macOS, `vminitd` and `vmexec` inside
+  every VM, and the full kernel's base configuration.
+- **[Kata Containers](https://github.com/kata-containers/kata-containers)**
+  (Apache-2.0): the lean kernel's configuration starts from Kata 3.17.0's
+  kernel config fragments, and its approach to small, fast VM kernels guided
+  ours.
+- **[Cloud Hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor)**
+  and **[virtiofsd](https://gitlab.com/virtio-fs/virtiofsd)**, which run
+  the VMs on Linux and ship in the Linux package.
+- **[The Linux kernel](https://kernel.org)**, **[Ubuntu](https://ubuntu.com)**,
+  **[Alpine Linux](https://alpinelinux.org)** and
+  **[busybox](https://busybox.net)**, whose software the runtimes contain.
+  Their source code is in
+  [koala-runtime](https://github.com/kunalkushwaha/koala-runtime).
+
 ## License
 
 Koala is licensed under the [Apache License 2.0](LICENSE).

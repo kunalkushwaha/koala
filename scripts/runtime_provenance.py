@@ -209,6 +209,9 @@ def record_linux(out):
         {"name": "rootpack-source", "path": "Experiments/L02/RootPack", "sha256": rootpack_digest, "files": rootpack_files},
         {"name": "swift-image", "reference": pins["SWIFT"], "sha256": pins["SWIFT"].split("@sha256:")[-1]},
         *({"name": f"recipe-{name}", "path": f"Experiments/L02/{name}", "sha256": sha256_file(l02 / name)} for name in recipes),
+        # R05B4A: the images' normalizer is part of the recipe.
+        {"name": "recipe-ext4_normalize.py", "path": "scripts/ext4_normalize.py",
+         "sha256": sha256_file(ROOT / "scripts" / "ext4_normalize.py")},
         {"name": "dependency-pins", "path": "config/dependencies.lock.json",
          "sha256": sha256_file(ROOT / "config" / "dependencies.lock.json")},
     ]

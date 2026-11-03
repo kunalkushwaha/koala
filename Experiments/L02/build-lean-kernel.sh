@@ -91,21 +91,14 @@ for option in $ARCH_OPTIONS VIRTIO_BLK VIRTIO_NET VIRTIO_CONSOLE VIRTIO_VSOCKETS
   grep -qx "CONFIG_$option=y" "$WORK/config.built" && check "CONFIG_$option=y" ok || check "CONFIG_$option=y" no
 done
 grep -q "^CONFIG_MEMORY_HOTPLUG=y" "$WORK/config.built" && check "no memory hotplug" no || check "no memory hotplug" ok
-# Every mitigation the fragment asks for is on (a renamed option would
-# otherwise drop out silently, as Kata's 6.12 names did). On arm64 (MAC08)
-# the mitigations and hardening have other names, so every option the
-# fragment sets =y must be on.
-if [ "$KARCH" = arm64 ]; then
-  off=$(grep -E "^CONFIG_[A-Z0-9_]+=y" "$HERE/kernel-lean-$KARCH.fragment" | while read -r o; do
-    grep -qx "$o" "$WORK/config.built" || echo "${o%=y}"; done)
-  [ -z "$off" ] && check "every option the arm64 fragment sets is on ($(grep -cE "^CONFIG_[A-Z0-9_]+=y" "$HERE/kernel-lean-$KARCH.fragment"))" ok \
-    || check "every option the arm64 fragment sets is on" no "$(echo $off)"
-else
-  off=$(grep -E "^CONFIG_(CPU_MITIGATIONS|MITIGATION_[A-Z0-9_]+)=y" "$HERE/kernel-lean-$KARCH.fragment" | while read -r o; do
-    grep -qx "$o" "$WORK/config.built" || echo "${o%=y}"; done)
-  [ -z "$off" ] && check "every CPU mitigation the fragment asks for is on ($(grep -cE "^CONFIG_MITIGATION_[A-Z0-9_]+=y" "$WORK/config.built"))" ok \
-    || check "every CPU mitigation the fragment asks for is on" no "$(echo $off)"
-fi
+# Every option the fragment sets =y is on in the build, on both
+# architectures (MAC08's rule, adopted for x86_64 in R05B4A): a renamed or
+# unmet option would otherwise drop out silently, as Kata's 6.12 mitigation
+# names did.
+off=$(grep -E "^CONFIG_[A-Z0-9_]+=y" "$HERE/kernel-lean-$KARCH.fragment" | while read -r o; do
+  grep -qx "$o" "$WORK/config.built" || echo "${o%=y}"; done)
+[ -z "$off" ] && check "every option the $KARCH fragment sets is on ($(grep -cE "^CONFIG_[A-Z0-9_]+=y" "$HERE/kernel-lean-$KARCH.fragment"); mitigations $(grep -cE "^CONFIG_MITIGATION_[A-Z0-9_]+=y" "$WORK/config.built"))" ok \
+  || check "every option the $KARCH fragment sets is on" no "$(echo $off)"
 echo "NOTE $(wc -c <"$WORK/$OUTPUT" | tr -d ' ') bytes, $(grep -c "=y$" "$WORK/config.built") options =y, $(wc -l <"$WORK/missing.txt") requested options missing (missing.txt)"
 echo "NOTE $OUTPUT sha256 $(digest "$WORK/$OUTPUT")"
 finish

@@ -103,7 +103,7 @@ def full_inventory(out, tar_path, linux=False):
             packages.append(entry)
     provenance = json.loads((out / "provenance.json").read_text())
     alpine = next(item for item in provenance["inputs"] if item["name"] == "lean-base-image")["reference"]
-    kernel = LINUX["kernel"] if linux else {"licenses": ["GPL-2.0-only"], "source": "Linux 6.18.5 (scripts/prepare-f08-kernel.sh)"}
+    kernel = LINUX["kernel"] if linux else {"licenses": ["GPL-2.0-only"], "source": "Linux 6.18.60 (kernel.org), containerization 0.47.0 config-arm64 (scripts/prepare-f08-kernel.sh)"}
     return {
         "schemaVersion": 1, "profile": "full",
         "packages": packages,

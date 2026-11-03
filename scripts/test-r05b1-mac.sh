@@ -175,16 +175,19 @@ cmp -s "$RUN/blob.in" "$RUN/blob.out"; result func.cp-same $?
 K stop lean --wait --timeout 120 >/dev/null 2>&1
 K rm lean >/dev/null 2>&1; result rm $?
 
-# 5. MAC09 (KOALA_R05B1MAC_FULL=1): a full VM, as L18's funcfull: five timed
+# 5. MAC09 (KOALA_R05B1MAC_FULL=1): a full VM, as L18's funcfull: five (or
+#    KOALA_R05B1MAC_FULL_STARTS) timed
 #    starts, its boot disks' readahead, systemd's state, a container run.
 if [ "${KOALA_R05B1MAC_FULL:-}" = 1 ]; then
   K create full --catalog fixture-full --mode environment --wait --timeout 300 >"$EVIDENCE/cli/create-full.out" 2>&1; result full.create $?
   K start full --wait --timeout 600 >"$EVIDENCE/cli/full-warm-start.out" 2>&1; result full.warm-start $?
   K stop full --wait --timeout 300 >/dev/null 2>&1
-  for n in 1 2 3 4 5; do
+  FULL_STARTS="${KOALA_R05B1MAC_FULL_STARTS:-5}"  # MAC11: ten for the kernel comparison
+  echo "$FULL_STARTS" >"$EVIDENCE/full-expected.txt"
+  for n in $(seq 1 "$FULL_STARTS"); do
     t0=$(now_ms); K start full --wait --timeout 600 >"$EVIDENCE/cli/full-start-$n.out" 2>&1; code=$?; t1=$(now_ms)
     printf 'full\t%s\t%s\t%s\n' "$n" "$((t1 - t0))" "$code" >>"$EVIDENCE/full-starts.tsv"
-    if [ "$n" = 5 ]; then
+    if [ "$n" = "$FULL_STARTS" ]; then
       K exec full -- /bin/sh -c 'for b in /sys/block/vd*; do echo "$b read_ahead_kb=$(cat $b/queue/read_ahead_kb)"; done; tr " " "\n" </proc/cmdline | grep -E "^(init=|--$|/sbin/)"; free -m | sed -n 2p; grep -E "^(Cached|MemAvailable):" /proc/meminfo' \
         >"$EVIDENCE/full-info.txt" 2>&1
       K exec full -- systemctl is-system-running >"$EVIDENCE/full-system-state.txt" 2>&1

@@ -95,7 +95,7 @@ def main() -> None:
     require(storage["engineOutsideControlOverlay"], "engine data is outside control overlay", checks)
     require(storage["fillReachedENOSPC"], "guest fill reached disk boundary", checks)
     require(storage["recoveredAfterFill"], "engine recovered after fill cleanup", checks)
-    require(report["kernelRelease"].startswith("6.18.5-koala-f08-"),
+    require(report["kernelRelease"].startswith("6.18.60-koala-f08-"),
             "pinned full-profile kernel release recorded", checks)
     required_features = {
         "CONFIG_CGROUPS", "CONFIG_CGROUP_BPF", "CONFIG_CGROUP_CPUACCT",

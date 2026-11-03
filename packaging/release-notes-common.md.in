@@ -1,8 +1,9 @@
 # Koala @VERSION@
 
-**Koala on macOS and Linux.** Koala runs Linux VMs for development and CI,
-each with its own kernel: on Apple silicon Macs with Apple's Virtualization
-framework, and on Linux with KVM and Cloud Hypervisor. How it is tested, and
+**Koala on macOS and Linux.** Koala runs AI agents, and other Linux
+workloads such as services, jobs and development environments, each in its
+own lightweight VM with its own kernel: on Apple silicon Macs with Apple's
+Virtualization framework, and on Linux with KVM and Cloud Hypervisor. How it is tested, and
 what is still to come:
 
 - Tested:

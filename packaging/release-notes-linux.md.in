@@ -1,7 +1,8 @@
 # Koala @VERSION@ for Linux
 
-**Koala on Linux.** Koala runs Linux VMs for development
-and CI, each with its own kernel, on KVM with Cloud Hypervisor. How it is
+**Koala on Linux.** Koala runs AI agents, and other Linux workloads such as
+services, jobs and development environments, each in its own lightweight VM
+with its own kernel, on KVM with Cloud Hypervisor. How it is
 tested on Linux, and what is still to come:
 
 - Tested:

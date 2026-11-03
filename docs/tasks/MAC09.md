@@ -150,7 +150,9 @@ at `main` `66493ff` plus this change; Docker quit for the VM runs.
   without it would not boot (kernel: no init), so the fixture's switch is
   for tests only.
 - **The start-time grouping** is recorded, not resolved, as agreed on #322.
-- **Test code and the build;** the Linux path is unchanged.
+- **Product code: `VZWorkerMachine` only** (its kernel command line, the same
+  as a 1.0 runtime gets today); the rest is the Mac's build, its validator
+  and test code. The Linux path is unchanged.
 - **Next (#322):** R05B4A's ext4 normalization on the Mac's images (PR
   #327), and R05B3's full kernel at 6.18.60 for arm64.
 

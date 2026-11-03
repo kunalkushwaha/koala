@@ -103,6 +103,9 @@ def record(out):
         # The same names as the Linux record (recipe-FILE), so compare is symmetric.
         *({"name": f"recipe-{name}", "path": f"Experiments/L02/{name}", "sha256": sha256_file(l02 / name)}
           for name in ["build-lean-kernel.sh", "kernel-lean-arm64.fragment"]),
+        # R05B4A (MAC10): the images' normalizer is part of the recipe, as on Linux.
+        {"name": "recipe-ext4_normalize.py", "path": "scripts/ext4_normalize.py",
+         "sha256": sha256_file(ROOT / "scripts" / "ext4_normalize.py")},
         {"name": "lean-kernel-output", "sha256": mac_pins["LEAN_KERNEL_OUTPUT_SHA"],
          "note": "pinned output digest (R05B1, MAC08); the build fails unless the lean kernel matches it"},
         {"name": "vminit-image", "reference": pinned_refs["Vminit"],

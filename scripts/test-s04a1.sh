@@ -98,7 +98,13 @@ if python3 -c 'import json,sys;sys.exit(0 if any(c.get("scenario","").startswith
   LEAN_SBIN="$RUN/agents/koala-transfer"
 fi
 docker rm -f "koala-s04a1-$TAG" >/dev/null
-"$SCRIPT_DIR/prepare-f08.sh" >"$EVIDENCE/prepare-f08.txt" 2>&1
+# MAC13: a full runtime given in KOALA_F08_ARTIFACTS is used as it is; only
+# without one is F08's built here (it rebuilds a whole root, ~1.6 GB).
+if [[ -z "${KOALA_F08_ARTIFACTS:-}" ]]; then
+  "$SCRIPT_DIR/prepare-f08.sh" >"$EVIDENCE/prepare-f08.txt" 2>&1
+else
+  echo "KOALA_F08_ARTIFACTS=$F08: not rebuilt" >"$EVIDENCE/prepare-f08.txt"
+fi
 swiftc -O -o "$RUN/identity" "$SCRIPT_DIR/fixtures/s04a1-identity.swift" 2>>"$EVIDENCE/build.txt"
 
 # --- S04A2B1: the offline registry, if the manifest asks for it.

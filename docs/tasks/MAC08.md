@@ -165,6 +165,12 @@ macOS 26.4.1, Apple silicon, on AC power, Docker Desktop 29.9.2 (arm64),
   and the lean manifest's `kernelSHA256` are `d3e12c72…`. The lean licence
   inventory names Linux 6.18.60 and our fragment. Negative: the MAC06 build
   (Kata's lean kernel) now fails the validator with a FAIL line.
+  - **Again after merging `main` `e0f8e63` (R05B2):** R01A 15/15
+    (`20261102T235806Z-71f8b028`, the build kept as evidence). The full root
+    has 6,053 entries, one more: R05B2's `/sbin/koala-init`, which compiles
+    for arm64. The Mac doesn't use it yet; that's the Mac's R05B2 step. The
+    first build's directory (`…235102Z-4cdfcb8c`) was removed for disk
+    space after this one passed.
 - **Runs that didn't count**, kept with the evidence:
   - run 1: `koala cp` failed on both kernels (`TRANSFER_AGENT_LOST`): the
     harness hadn't put the guest's `koala-transfer` in the fixture's lean

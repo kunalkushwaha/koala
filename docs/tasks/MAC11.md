@@ -104,6 +104,22 @@ worktree `koala-mac11` at `main` `bb4cb56` plus this change.
 
   The medians are 17 ms apart, under `--wait`'s 100 ms poll; the p95's
   difference is one start of ten above 1 s.
+- **After merging `main` (MAC10's normalization, #329):** a runtime build of
+  the merged branch passes R01A 18/18 (`20261103T041512Z-4f7a1d2d`). Every
+  file but the full kernel is byte-identical to MAC10's build B: the full
+  root `755ee6f0…`, the lean `init`/`base`/`writable`, kernel and manifest.
+  So the two changes compose, and the full kernel is the only difference.
+- **Finding F1, the build depends on the caller's umask:** an earlier build
+  of the merged branch ran in a shell where I had set `umask 077` (for the
+  temporary git credentials file). Its full root (`c79dc555…`) differed from
+  MAC10's in file modes only: the files the Dockerfile copies from the
+  build context (`/etc/docker/daemon.json`, `/etc/containerd/config.toml`,
+  `/etc/koala/resolv.conf`, Koala's systemd units, …) were `0600`, not
+  `0644`. The build copies the context with the caller's umask, and
+  Docker's `COPY` keeps those modes. A root like that would hide those
+  files from non-root guest processes. Rebuilt with umask 022: identical to
+  MAC10's (above). The fix belongs in both builds (set their own umask), in
+  MAC12 with the shared `debugfs` check (#322).
 - **Runs that didn't count:**
   - the first runtime build stopped at F08's kernel identity pin (fixed
     above);

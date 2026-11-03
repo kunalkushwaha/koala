@@ -53,7 +53,7 @@ Both need Docker and the network. Every input is pinned by digest or commit.
 
 | Part | Mac | Linux |
 | --- | --- | --- |
-| Lean kernel | **Downloaded:** Kata Containers 3.17.0's prebuilt arm64 `vmlinux.container`, checked against its digest (`prepare-f02.sh`) | **Built from source:** the full profile's kernel; one kernel serves both profiles |
+| Lean kernel | **Built from source since R05B1 (MAC08):** `build-lean-kernel.sh arm64`, Linux 6.18.60, Kata's fragments plus `kernel-lean-arm64.fragment`, the `Image`, pinned (`d3e12c72…`). Before: Kata 3.17.0's prebuilt binary, which test harnesses still use through `prepare-f02.sh` | **Built from source since R05B1:** `build-lean-kernel.sh x86_64`, the same recipe, an ELF for PVH, pinned |
 | Lean init (`vminitd`, `vmexec`) | **Pulled:** Apple's published `vminit` image, by digest (`F02ArtifactPreparer.defaultVminit`) | **Built from source:** containerization 0.47.0 at a checked commit (`build-initfs.sh`). Apple publishes the image for arm64 only |
 | Full kernel | Built in Docker: Linux 6.18.5 with containerization's `config-arm64`, unchanged (`prepare-f08-kernel.sh`) | Built: Linux 6.18.5 with containerization's `config-x86_64` plus Koala's `kernel-x86_64.fragment`; checked against a pinned output digest (`build-kernel.sh`) |
 | Full root disk | `docker build`, `docker export`, then F08's Swift packer writes `root-8192.ext4` (`prepare-f08.sh`) | The same steps for amd64, packed by RootPack (the same ext4 code) in a pinned Swift container (`build-full-root.sh`) |

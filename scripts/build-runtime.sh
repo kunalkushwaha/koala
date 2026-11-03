@@ -17,6 +17,11 @@ ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 OUT="${1:-$ROOT/.artifacts/runtime/$(date -u +%Y%m%dT%H%M%SZ)-$(uuidgen | cut -c1-8 | tr 'A-Z' 'a-z')}"
 F08="$ROOT/.artifacts/f08"
 NO_CACHE="${KOALA_RUNTIME_NO_CACHE:+--no-cache}"
+# R05B1 on the Mac (MAC08): the lean profile's kernel is Koala's own, Linux
+# 6.18.60 built Kata's way (Experiments/L02/build-lean-kernel.sh arm64), no
+# longer Kata's prebuilt binary. Reproducible; the build fails unless it
+# matches this pin.
+LEAN_KERNEL_OUTPUT_SHA="d3e12c7273eb564e7e5c0ccaee34f6dd2bb1ca70bce39738a58d8ec967c3c0d0"  # Image-lean-arm64
 
 [[ "$(uname -s)/$(uname -m)" == Darwin/arm64 ]] || { echo "build-runtime: needs macOS on Apple silicon" >&2; exit 1; }
 docker version >/dev/null 2>&1 || { echo "build-runtime: Docker is not running" >&2; exit 1; }
@@ -27,11 +32,17 @@ echo "build-runtime: $OUT" >&2
 # Every locked package, verified, into the Docker context.
 python3 "$SCRIPT_DIR/runtime_packages.py" fetch "$ROOT/Experiments/F08/Guest/debs" | tee "$OUT/logs/packages.txt" >&2
 
-# 1. Lean: Kata kernel (pinned), vminit and alpine (by digest).
+# 1. Lean: our kernel (built and checked against its pin), vminit and alpine
+#    (by digest).
+"$ROOT/Experiments/L02/build-lean-kernel.sh" arm64 >"$OUT/logs/lean-kernel.txt" 2>&1 \
+  || { echo "build-runtime: the lean kernel build failed; see $OUT/logs/lean-kernel.txt" >&2; exit 1; }
+LEAN_KERNEL="$ROOT/Experiments/L02/.work/kernel-lean-arm64/Image-lean-arm64"
+[[ "$(shasum -a 256 "$LEAN_KERNEL" | cut -d' ' -f1)" == "$LEAN_KERNEL_OUTPUT_SHA" ]] \
+  || { echo "build-runtime: the lean kernel does not match its pinned digest $LEAN_KERNEL_OUTPUT_SHA" >&2; exit 1; }
 # Registry pulls can drop the connection; a failed attempt leaves nothing behind.
 for attempt in 1 2 3; do
   rm -rf "$OUT/lean"
-  "$SCRIPT_DIR/prepare-f02.sh" "$OUT/lean" >>"$OUT/logs/lean.txt" 2>&1 && break
+  KOALA_F02_KERNEL="$LEAN_KERNEL" "$SCRIPT_DIR/prepare-f02.sh" "$OUT/lean" >>"$OUT/logs/lean.txt" 2>&1 && break
   [[ "$attempt" == 3 ]] && { echo "build-runtime: lean step failed; see $OUT/logs/lean.txt" >&2; exit 1; }
   echo "build-runtime: lean step attempt $attempt failed; retrying" >&2; sleep 10
 done

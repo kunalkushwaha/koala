@@ -24,6 +24,9 @@
 #                             and a PASS or FAIL line per kind of operation)
 #   test-l16.sh --scenarios N (#279: N cycles of a full-VM restart and one
 #                             of the campaign's faults, in rotation)
+# L16_UPGRADE (R05B4B): the release the setup upgrades to, a folder in
+# .artifacts/release-linux (default 0.1.0-linux-amd64.2); L16_UPGRADE_TRUST:
+# its trust file, relative to the repository, for one signed with a test key.
 set -uo pipefail
 . "$(dirname -- "$0")/linux_system_harness.sh"
 RESTARTS=""; PHASE=restarts
@@ -35,18 +38,20 @@ SCHEDULE="${1:-scripts/fixtures/l16-full.json}"
 lsh_init l16 "" ""
 cp "$ROOT/$SCHEDULE" "$OUT/schedule.json"
 {
-  echo "schedule: $SCHEDULE"; date -u +%FT%TZ; uname -a; nproc; free -m; df -h /
+  echo "schedule: $SCHEDULE; upgrade: ${L16_UPGRADE:-0.1.0-linux-amd64.2}"; date -u +%FT%TZ; uname -a; nproc; free -m; df -h /
   echo "load: $(cat /proc/loadavg)"
   echo "containers:"; docker ps --format '{{.Names}} {{.Image}} {{.Status}}'
 } >"$OUT/host.txt" 2>&1
 lsh_start
 lsh_setup
-lsh_publish /releases/0.1.0-linux-amd64.2 0.1.0-linux-amd64.2 /src/packaging/trust/koala-release-2.json
-lsh_payload 0.0.2-l16 0.1.0-linux-amd64.2
-docker exec "$NAME" bash -c 'python3 - <<PY
-import json
+UPGRADE="${L16_UPGRADE:-0.1.0-linux-amd64.2}"
+UPGRADE_TRUST="${L16_UPGRADE_TRUST:+/src/$L16_UPGRADE_TRUST}"
+lsh_publish "/releases/$UPGRADE" "$UPGRADE" "${UPGRADE_TRUST:-/src/packaging/trust/koala-release-2.json}"
+lsh_payload 0.0.2-l16 "$UPGRADE" "$UPGRADE_TRUST"
+docker exec -e UPGRADE="$UPGRADE" "$NAME" bash -c 'python3 - <<PY
+import json, os
 digest = lambda r: json.load(open(f"/releases/{r}/release.json"))["runtimes"]["lean"]["digest"]
-json.dump({"lean1": digest("0.1.0-linux-amd64.1"), "lean2": digest("0.1.0-linux-amd64.2")},
+json.dump({"lean1": digest("0.1.0-linux-amd64.1"), "lean2": digest(os.environ["UPGRADE"])},
           open("/home/koala-test/lean-digests.json", "w"))
 PY
 chown koala-test /home/koala-test/lean-digests.json; cat /home/koala-test/lean-digests.json' >"$OUT/lean-digests.json" 2>>"$OUT/setup.log" \

@@ -22,7 +22,11 @@ helpers, and each VM's processes in their own namespaces](diagrams/linux-archite
   ([L05D2](tasks/L05D2.md)), which the released packages pin. Tag
   `0.1.0-linux-amd64.4` (`sha256:11f7e5bd…`, published 2026-11-02,
   [C23](tasks/C23.md)) drops the full image's `/.dockerenv`; it boots only
-  with C23's Koala, so the next package pins it together with C23.
+  with C23's Koala, so the next package pins it together with C23. Tag
+  `0.1.0-linux-amd64.5` (`sha256:4b9073ee…`, published 2026-11-03,
+  [R05B4B](tasks/R05B4B.md)) is R05B's runtime: our own 6.18.60 kernels,
+  `koala-init` (guest protocol 1.1), the trimmed full image and reproducible
+  images.
 - **The Mac's acceptance suites pass on Linux** ([L08](tasks/L08.md)), with the
   recorded differences in [L08F](tasks/L08F.md). The gate was closed on the
   user's decision on 2026-10-26, with the developer-attended session (S01C3)

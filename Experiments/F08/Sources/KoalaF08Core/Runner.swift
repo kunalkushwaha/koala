@@ -612,7 +612,7 @@
     private static func readKernelRelease(_ guest: F08Guest) async throws -> String {
       let result = try await guest.executeHost("uname -r")
       let release = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard result.exitCode == 0, release.hasPrefix("6.18.5-koala-f08-") else {
+      guard result.exitCode == 0, release.hasPrefix("6.18.60-koala-f08-") else {
         throw F08Error.assertion("unexpected full-profile kernel release: \(release)")
       }
       return release

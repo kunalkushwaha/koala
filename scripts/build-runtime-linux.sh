@@ -27,7 +27,7 @@ OUT="${1:-$ROOT/.artifacts/runtime-linux/$(date -u +%Y%m%dT%H%M%SZ)-$(cat /proc/
 SWIFT="swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278"  # 6.3.3-noble
 RUNNER="koala-l02-runner:1"
 ALPINE="ghcr.io/linuxcontainers/alpine@sha256:28a33e0390da2b341d05e53803c6766977039baedfc8a82a4910d5acc4755b66"  # as F02
-KERNEL_OUTPUT_SHA="6771a63fc04e08b7323426e2656bd6fcc9299dc5dfd8e1b94f2978f4aa3ecf91"  # L02B: vmlinuz-x86_64 (full)
+KERNEL_OUTPUT_SHA="742a3334c7d13ac8fbfcf861f3fdc6bc47ed139f1c22c48b31547585b84951de"  # R05B3: vmlinux-x86_64 (full; 6.18.60, an ELF for PVH)
 LEAN_KERNEL_OUTPUT_SHA="df890fed072797d2719024b93842ea538b75667638f7d973ffcc43335d8e3e92"  # R05B1: vmlinux-lean-x86_64
 ADAPTER_COMMIT="bc994b88df46207fad7775b0eabc51947e315881"  # containerization 0.47.0 (GuestAdapter.commit)
 NO_CACHE="${KOALA_RUNTIME_NO_CACHE:+--no-cache}"
@@ -68,12 +68,12 @@ step kernel "$L02/build-kernel.sh"
 step lean-kernel "$L02/build-lean-kernel.sh"
 step initfs "$L02/build-initfs.sh"
 step full-root "$L02/build-full-root.sh"
-[[ "$(sha256sum <"$WORK/kernel/vmlinuz-x86_64" | cut -d' ' -f1)" == "$KERNEL_OUTPUT_SHA" ]] \
+[[ "$(sha256sum <"$WORK/kernel/vmlinux-x86_64" | cut -d' ' -f1)" == "$KERNEL_OUTPUT_SHA" ]] \
   || fail "the kernel does not match its pinned digest $KERNEL_OUTPUT_SHA"
 [[ "$(sha256sum <"$WORK/kernel-lean/vmlinux-lean-x86_64" | cut -d' ' -f1)" == "$LEAN_KERNEL_OUTPUT_SHA" ]] \
   || fail "the lean kernel does not match its pinned digest $LEAN_KERNEL_OUTPUT_SHA"
 cp "$WORK/kernel-lean/vmlinux-lean-x86_64" "$OUT/lean/vmlinux.container"
-cp "$WORK/kernel/vmlinuz-x86_64" "$OUT/full/vmlinux-x86_64"
+cp "$WORK/kernel/vmlinux-x86_64" "$OUT/full/vmlinux-x86_64"
 cp "$WORK/initfs/initfs.ext4" "$OUT/lean/init.ext4"
 cp --sparse=always "$WORK/full/root-8192.ext4" "$OUT/full/root-8192.ext4"
 cp "$WORK/full/package-lock.txt" "$OUT/full/package-lock.txt"

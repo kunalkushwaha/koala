@@ -65,7 +65,7 @@ def dep5_licenses(text):
 LINUX = {
     "arch": "amd64",
     "kernel": {"licenses": ["GPL-2.0-only"],
-               "source": "Linux 6.18.5, containerization 0.47.0 config-x86_64 and Koala's fragment "
+               "source": "Linux 6.18.60, containerization 0.47.0 config-x86_64 and Koala's fragment "
                          "(Experiments/L02/build-kernel.sh)"},
     # R05B1: the lean profile's own kernel.
     "lean-kernel": {"licenses": ["GPL-2.0-only"],

@@ -156,6 +156,8 @@ part_funcfull() {
   echo "result funcfull.import $?"
   $K exec full1 -- docker run --rm --network none l18/bb /busybox true >>calls.log 2>&1; echo "result funcfull.docker $?"
   $K exec full1 -- systemctl is-system-running 2>>calls.log | sed 's/^/systemstate /'
+  # R05B3: the units the image masks are inactive.
+  $K exec full1 -- systemd-run --wait --pipe --quiet /bin/sh -c 'for u in systemd-random-seed.service systemd-update-utmp.service systemd-timesyncd.service systemd-journal-flush.service e2scrub_reap.service modprobe@dm_mod.service modprobe@loop.service modprobe@drm.service modprobe@efi_pstore.service modprobe@configfs.service sys-kernel-debug.mount dev-hugepages.mount; do echo "$u $(systemctl is-enabled $u 2>/dev/null) $(systemctl is-active $u 2>/dev/null)"; done' 2>>calls.log | sed 's/^/unitstate /'
   # R05B2: the full guest's disks' readahead (128 with koala-init).
   $K exec full1 -- systemd-run --wait --pipe --quiet /bin/sh -c 'for b in /sys/block/vd*; do echo "$b read_ahead_kb=$(cat $b/queue/read_ahead_kb)"; done' 2>>calls.log | sed 's/^/fullreadahead /'
   $K stop full1 --wait --timeout 300 >>calls.log 2>&1; echo "result funcfull.stop $?"

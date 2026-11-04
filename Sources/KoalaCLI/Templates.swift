@@ -47,10 +47,13 @@ extension Runner {
             throw TemplateFailure(message: "policy \(request.name): no policy template \(request.template); "
                                   + "see koala policy templates")
         }
+        // C27: a server on this computer takes no key, so a template's default
+        // credential name isn't asked for.
+        let local = PolicyTemplate.isLocalServer(request.origin ?? template.defaultOrigin)
         do {
             let document = try template.render(.init(
-                name: request.name, credential: request.credential, origin: request.origin, tlsPin: request.tlsPin,
-                groups: request.groups, models: request.models))
+                name: request.name, credential: local ? nil : request.credential, origin: request.origin,
+                tlsPin: request.tlsPin, groups: request.groups, models: request.models))
             return PlannedPolicy(request: request, document: document, policy: try BrokerPolicy.parse(document),
                                  template: template)
         } catch let error as PolicyError {
@@ -183,7 +186,7 @@ extension Runner {
                 ", models " + $0.sorted().joined(separator: ", ")
             } ?? ""
             let what = "\(planned.template.name) v\(planned.template.version), \(planned.policy.origin.text)\(models)"
-                + (planned.policy.credentialName.map { ", key \($0)" } ?? "")
+                + (planned.policy.credentialName.map { ", key \($0)" } ?? ", no key")
             lines.append("  policy \(TerminalText.escape(planned.request.name)): "
                          + (planned.reuse ? "the stored one, which is the same (\(TerminalText.escape(what)))"
                                           : TerminalText.escape(what)))

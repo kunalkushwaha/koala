@@ -50,8 +50,12 @@ limits, but it can't steal the key.
    - `--allow chat,models,embeddings` picks other groups of requests from
      the template.
    - `--origin https://api.mistral.ai` uses another service with the same
-     API under `/v1`. For one under another path, such as Groq, see
-     [Write your own policy](#write-your-own-policy).
+     API under `/v1`. One whose API is under a longer path takes that path
+     in the origin: `--origin https://openrouter.ai/api` (OpenRouter, whose
+     API is at `/api/v1`) or `--origin https://api.groq.com/openai` (Groq).
+   - `--origin http://127.0.0.1:11434` uses a model server on this computer,
+     such as Ollama or LM Studio. It takes no key: the policy is made
+     without one, and nothing is asked. A key is never sent over `http://`.
    - `--credential NAME` uses a key you already stored, by its name.
 
    `koala policy inspect openai-main` shows what the policy allows, and
@@ -101,19 +105,6 @@ koala policy add -f my-api.json
 
 A policy you edit this way keeps its `template` record. `koala policy
 upgrade` would replace your edits, and shows them first.
-
-**For example, Groq.** Its API has the OpenAI shape, but under
-`/openai/v1`, not `/v1`. Print the `openai` template's policy for it, and
-change `/v1` to `/openai/v1`: in the three rules, and in the VM's
-`OPENAI_BASE_URL`:
-
-```sh
-koala policy create groq --template openai --origin https://api.groq.com \
-  --model llama-3.3-70b-versatile --print | sed 's#/v1#/openai/v1#g' > groq.json
-koala policy validate -f groq.json
-koala credential set groq
-koala policy add -f groq.json
-```
 
 ### Learn from refusals
 
@@ -306,11 +297,15 @@ refuses others before GitHub sees them.
 
 ## What a policy controls
 
-- **One service,** in `upstream.origin`. HTTPS only, except `http://` to a
-  model server on your own Mac (`127.0.0.1`, `localhost`). The broker never
-  follows redirects.
-- **The key,** in `auth`, with the credential's name. It is sent in one of
-  these ways:
+- **One service,** in `upstream.origin`: `https://host[:port]`, with an
+  optional fixed path such as `/api`, which goes before every allowed path
+  (the rules match the VM's own path, `/v1/...`; the service is sent
+  `/api/v1/...`). The path has at most 8 segments of `A-Z a-z 0-9 . _ ~ -`.
+  HTTPS only, except `http://` to a model server on this computer
+  (`127.0.0.1`, `localhost` or `::1`). The broker never follows redirects.
+- **The key,** in `auth`, with the credential's name, or `"scheme": "none"`
+  for a service that takes no key. A key is never sent over `http://`. It is
+  sent in one of these ways:
   - `bearer`;
   - a named `header` (such as `x-api-key`);
   - `basic`;

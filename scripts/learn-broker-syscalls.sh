@@ -5,8 +5,10 @@
 # `strace -f` in the pinned Swift image as a non-root user. Writes the list
 # (less getcpu, the canary; plus the Swift runtime's dispatch-thread calls,
 # below) into Sources/KoalaNetwork/BrokerProfile.swift.
-# Review the diff. The run includes a credential round trip (L06D3a) and a
-# relayed request to a pinned local HTTPS upstream (L06D3b).
+# Review the diff. The run includes a credential round trip (L06D3a), a
+# relayed request to a pinned local HTTPS upstream (L06D3b), and (C27) a POST
+# with a body to a plain-HTTP server on this computer, which writes with
+# writev where TLS doesn't.
 set -euo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 IMAGE="swift@sha256:c2f3ac2eb806ce43f68859c3d52bd3bb1cfc88672fb3a948b76e136d98e39278"  # 6.3.3-noble
@@ -20,9 +22,10 @@ docker run --rm -v "$ROOT":/src:ro -v koala-linux-build:/build -v "$OUT":/out "$
   useradd -m learner 2>/dev/null; chown -R learner /work /build
   su learner -c "cd /work && swift build --build-path /build --build-tests >/out/build.log 2>&1 && \
     L04B4_LEARN_SYSCALLS=1 strace -f -qq -o /out/trace swift test --build-path /build --skip-build \
-      --filter theRealBrokerRunsConfinedAndTheSupervisorAcceptsIt >/out/test.log 2>&1"
+      --filter \"theRealBrokerRunsConfinedAndTheSupervisorAcceptsIt|theConfinedBrokerPostsToAServerOnThisComputer\" \
+      >/out/test.log 2>&1"
 '
-grep -q "passed" "$OUT/test.log" || { tail -20 "$OUT/test.log"; echo "learning run failed"; exit 1; }
+grep -q "Test run with 2 tests.* passed" "$OUT/test.log" || { tail -20 "$OUT/test.log"; echo "learning run failed"; exit 1; }
 # getcpu: the canary the broker's own check calls; the filter answers it before the list.
 # The Swift runtime's libdispatch worker threads: this short run starts none,
 # but a longer one may, and without these the broker spins on EPERM and

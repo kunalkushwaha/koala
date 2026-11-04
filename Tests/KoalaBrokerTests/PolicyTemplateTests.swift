@@ -75,23 +75,22 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(anthropic.scheme == .header("x-api-key") && anthropic.rules.count == 3)
 }
 
-@Test func theGuidesGroqRecipeMovesEveryPathUnderOpenAIV1() throws {
-    // D08: docs/user-guide/broker.md prints the openai template's policy for Groq and
-    // pipes it through `sed 's#/v1#/openai/v1#g'`.
+@Test func theGuidesGroqAndOpenRouterOriginsCarryTheirPath() throws {
+    // C27 (was D08's sed recipe): docs/user-guide/broker.md uses
+    // `--origin https://api.groq.com/openai` and `--origin https://openrouter.ai/api`.
     let openai = try #require(PolicyTemplate.builtIn["openai"])
-    let printed = String(decoding: try openai.render(.init(
-        name: "groq", origin: "https://api.groq.com", models: ["llama-3.3-70b-versatile"])), as: UTF8.self)
-    let edited = printed.replacingOccurrences(of: "/v1", with: "/openai/v1")
-    #expect(edited.components(separatedBy: "/openai/v1").count - 1 == 4, "three rules and the base URL, nothing else")
-    let policy = try BrokerPolicy.parse(Data(edited.utf8))
-    #expect(policy.origin.text == "https://api.groq.com" && policy.credentialName == "groq")
-    #expect(policy.rules.map { "\($0.method) \($0.path)" }
-        == ["POST /openai/v1/chat/completions", "GET /openai/v1/models", "GET /openai/v1/models/{model}"])
-    #expect(policy.guestEnvironment["OPENAI_BASE_URL"] == "http://{grant}.broker.koala.internal/openai/v1")
-    #expect(policy.fieldAllow == ["model": ["llama-3.3-70b-versatile"]])
-    let matched = try policy.match(method: "POST", target: "/openai/v1/chat/completions", headers: [])
-    #expect(matched.upstreamPath(key: nil) == "/openai/v1/chat/completions", "the path reaches Groq unchanged")
-    #expect(throws: Refusal.self) { _ = try policy.match(method: "POST", target: "/v1/chat/completions", headers: []) }
+    for (origin, prefix) in [("https://api.groq.com/openai", "/openai"), ("https://openrouter.ai/api", "/api")] {
+        let policy = try BrokerPolicy.parse(try openai.render(.init(
+            name: "p", origin: origin, models: ["llama-3.3-70b-versatile"])))
+        #expect(policy.origin.text == origin && policy.origin.path == prefix && policy.credentialName == "p")
+        // The VM keeps the template's /v1 paths and base URL; the prefix is the broker's.
+        #expect(policy.rules.map { "\($0.method) \($0.path)" }
+            == ["POST /v1/chat/completions", "GET /v1/models", "GET /v1/models/{model}"])
+        #expect(policy.guestEnvironment["OPENAI_BASE_URL"] == "http://{grant}.broker.koala.internal/v1")
+        let matched = try policy.match(method: "POST", target: "/v1/chat/completions", headers: [])
+        #expect(policy.origin.path + matched.upstreamPath(key: nil)! == prefix + "/v1/chat/completions")
+        #expect(throws: Refusal.self) { _ = try policy.match(method: "POST", target: prefix + "/v1/chat/completions", headers: []) }
+    }
 }
 
 @Test func renderingIsCanonicalAndDeterministic() throws {
@@ -117,7 +116,9 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
         (.init(name: "p", groups: ["chat", "chat"]), "groups"),
         (.init(name: ".bad"), "policy name"),
         (.init(name: "p", origin: "http://evil.example"), "upstream.origin"),
-        (.init(name: "p", origin: "https://h.example/path"), "upstream.origin"),
+        (.init(name: "p", origin: "https://h.example/v1/../admin"), "upstream.origin"),
+        (.init(name: "p", origin: "https://h.example/path?x=1"), "upstream.origin"),
+        (.init(name: "p", credential: "c", origin: "http://127.0.0.1:11434"), "takes no key"),
         (.init(name: "p", tlsPin: "AB"), "tlsPinSHA256"),
         (.init(name: "p", credential: "a/b"), "auth.credential"),
         (.init(name: "p", models: [String(repeating: "m", count: 300)]), "fieldAllow"),
@@ -130,6 +131,34 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     let open = try PolicyTemplate.parse(templateJSON(editPolicy { $0["auth"] = ["scheme": "none"] }))
     #expect(message { _ = try open.render(.init(name: "p", credential: "c")) }?.contains("uses no credential") == true)
     #expect(try BrokerPolicy.parse(try open.render(.init(name: "p"))).credentialName == nil)
+}
+
+@Test func aServerOnThisComputerGetsAPolicyWithNoKey() throws {
+    // C27: Ollama or LM Studio through the openai template.
+    let openai = try #require(PolicyTemplate.builtIn["openai"])
+    let local = try BrokerPolicy.parse(try openai.render(.init(name: "ollama", origin: "http://127.0.0.1:11434",
+                                                               models: ["gemma4:31b-cloud"])))
+    #expect(local.scheme == .none && local.credentialName == nil)
+    #expect(local.origin.text == "http://127.0.0.1:11434")
+    #expect(local.fieldAllow["model"] == ["gemma4:31b-cloud"])
+    for origin in ["http://localhost:1234", "http://[::1]:8080", "HTTP://127.0.0.1:11434"] {
+        #expect(try BrokerPolicy.parse(try openai.render(.init(name: "p", origin: origin, models: ["m"]))).scheme == .none,
+                "\(origin)")
+    }
+    // A key is never put in a policy for http, and a non-loopback http origin stays refused.
+    #expect(message { _ = try openai.render(.init(name: "p", credential: "k", origin: "http://127.0.0.1:11434")) }?
+        .contains("takes no key") == true)
+    #expect(message { _ = try openai.render(.init(name: "p", origin: "http://api.example.com", models: ["m"])) }?
+        .contains("upstream.origin") == true)
+    // The key in the URL path (Telegram) can't be dropped: still refused over http.
+    let telegram = try #require(PolicyTemplate.builtIn["telegram"])
+    #expect(message { _ = try telegram.render(.init(name: "t", origin: "http://127.0.0.1:8081")) }?
+        .contains("https origin") == true)
+    // https keeps its key, with or without a path prefix.
+    let router = try BrokerPolicy.parse(try openai.render(.init(name: "or", origin: "https://openrouter.ai/api",
+                                                                models: ["m"])))
+    #expect(router.scheme == .bearer && router.credentialName == "or")
+    #expect(router.origin.text == "https://openrouter.ai/api")
 }
 
 @Test func templateParsingIsStrict() {

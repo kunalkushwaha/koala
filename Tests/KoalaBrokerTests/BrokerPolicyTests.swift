@@ -46,8 +46,8 @@ private func refusal(_ body: () throws -> Void) -> String? {
 }
 
 @Test func policyRefusesOriginsThatAreNotHTTPSOrLoopback() {
-    for origin in ["http://api.example.com", "https://api.example.com/v1", "https://user@api.example.com",
-                   "https://api.example.com?x=1", "ftp://api.example.com", "https://"] {
+    for origin in ["http://api.example.com", "https://user@api.example.com",
+                   "https://api.example.com?x=1", "https://api.example.com#x", "ftp://api.example.com", "https://"] {
         #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": origin] }) } != nil, "\(origin)")
     }
     // Plain http only for loopback, and then without credentials.
@@ -58,6 +58,40 @@ private func refusal(_ body: () throws -> Void) -> String? {
         })
     }
     #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": "https://a.example", "tlsPinSHA256": "AB"] }) } != nil)
+}
+
+@Test func anOriginMayCarryAFixedPathPrefix() throws {
+    // C27: OpenRouter's API is under /api/v1, Groq's under /openai/v1.
+    for (origin, path, text) in [("https://openrouter.ai/api", "/api", "https://openrouter.ai/api"),
+                                 ("https://openrouter.ai/api/", "/api", "https://openrouter.ai/api"),
+                                 ("https://API.groq.com/openai", "/openai", "https://api.groq.com/openai"),
+                                 ("https://h.example:8443/a/b-c/d_e.f~g", "/a/b-c/d_e.f~g", "https://h.example:8443/a/b-c/d_e.f~g"),
+                                 ("https://api.example.com/", "", "https://api.example.com"),
+                                 ("http://127.0.0.1:1234/llm", "/llm", "http://127.0.0.1:1234/llm"),
+                                 ("http://[::1]:8080", "", "http://[::1]:8080"),
+                                 ("https://[2001:db8::1]/api", "/api", "https://[2001:db8::1]/api")] {
+        let policy = try BrokerPolicy.parse(policyJSON {
+            $0["upstream"] = ["origin": origin]
+            if origin.hasPrefix("http:") { $0["auth"] = ["scheme": "none"] }
+        })
+        #expect(policy.origin.path == path, "\(origin)")
+        #expect(policy.origin.text == text, "\(origin)")
+    }
+}
+
+@Test func anOriginPathThatCouldEscapeOrSmuggleIsRefused() {
+    for origin in ["https://a.example/..", "https://a.example/v1/../admin", "https://a.example/./v1",
+                   "https://a.example//v1", "https://a.example/v1//x", "https://a.example/%2e%2e",
+                   "https://a.example/a%2fb", "https://a.example/a b", "https://a.example/a;b",
+                   "https://a.example/a:b", "https://a.example/a@b", "https://a.example/a\\b",
+                   "https://a.example/1/2/3/4/5/6/7/8/9", "https://a.example/" + String(repeating: "a", count: 128)] {
+        let message = refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": origin] }) }
+        #expect(message?.contains("upstream.origin") == true, "\(origin): \(message ?? "accepted")")
+    }
+    // Eight segments are the most.
+    #expect(throws: Never.self) {
+        _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": "https://a.example/1/2/3/4/5/6/7/8"] })
+    }
 }
 
 @Test func pathNormalizationRefusesAmbiguity() throws {

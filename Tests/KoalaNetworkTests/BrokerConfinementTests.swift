@@ -106,6 +106,35 @@ struct BrokerConfinementTests {
         await restarted.stop()
     }
 
+    /// C27: a model server on this computer: plain HTTP, no key, and a POST
+    /// with a body. Plain HTTP writes the head and body with writev, which TLS
+    /// never does, so the HTTPS run above never taught the profile it.
+    @Test func theConfinedBrokerPostsToAServerOnThisComputer() async throws {
+        let rig = try BrokerRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        let upstream = try TestHTTPServer(plain: true)
+        defer { upstream.close() }
+        upstream.serve { request in .data(200, ["Content-Type": "application/json"], request.body) }
+        try writePolicy(rig, "local", origin: "http://127.0.0.1:\(upstream.port)/api", auth: ["scheme": "none"],
+                        rules: [["method": "POST", "path": "/v1/chat/completions"]])
+        let learning = ProcessInfo.processInfo.environment["L04B4_LEARN_SYSCALLS"] == "1"
+        let supervisor = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
+                                          confineSpawn: true, spawnSyscalls: learning ? allSyscallNames() : nil)
+        let attachment = try await supervisor.attach(vmID: "vm-c27", runID: "run-1", grants: [
+            NetworkBrokerGrant(name: "local", dnsName: "local.koala.internal", guestAddress: "10.0.2.3", policy: "local",
+                               limits: [:]),
+        ])
+        let body = "{\"model\":\"m\",\"messages\":[]}"
+        let response = try guestRequest(through: attachment.helperEnd, grant: "local",
+                                        "POST /v1/chat/completions HTTP/1.1\r\nHost: local.koala.internal\r\n"
+                                        + "content-type: application/json\r\ncontent-length: \(body.utf8.count)\r\n\r\n" + body)
+        #expect(response.hasPrefix("HTTP/1.1 200 ") && response.hasSuffix(body), "\(response) \(rig.diagnostics)")
+        #expect(upstream.requests.map(\.path) == ["/api/v1/chat/completions"])
+        #expect(upstream.requests.first?.body == Data(body.utf8))
+        close(attachment.helperEnd)
+        await supervisor.stop()
+    }
+
     /// L06D3a: without brokerCredentials, credential calls refuse and say why.
     @Test func withoutACredentialStoreCredentialCallsRefuse() async throws {
         let rig = try BrokerRig(credentials: false)
@@ -290,13 +319,14 @@ private func guestRequest(through channel: Int32, grant: String, _ request: Stri
 }
 
 private func writePolicy(_ rig: BrokerRig, _ name: String, origin: String,
-                         auth: [String: Any] = ["scheme": "bearer", "credential": "key"], pin: String? = nil) throws {
+                         auth: [String: Any] = ["scheme": "bearer", "credential": "key"], pin: String? = nil,
+                         rules: [[String: Any]] = [["method": "GET", "path": "/v1/models"]]) throws {
     var upstream: [String: Any] = ["origin": origin]
     if let pin { upstream["tlsPinSHA256"] = pin }
     let policy: [String: Any] = [
         "version": 1, "name": name, "upstream": upstream, "auth": auth,
-        "rules": [["method": "GET", "path": "/v1/models"]],
-        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
+        "rules": rules,
+        "requestHeaders": ["accept", "content-type"], "responseHeaders": ["content-type"],
         "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
         "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
     ]

@@ -28,10 +28,10 @@ private func error(_ body: () throws -> Void) -> String? {
 @Test func pathSchemeParsesStrictly() throws {
     let telegram = try policy(auth: pathAuth, rules: telegramRules)
     #expect(telegram.scheme == .path && telegram.credentialName == "tg")
-    #expect(telegram.rules[0].segments == [.credential(prefix: "bot"), .literal("getMe")])
-    #expect(telegram.rules[1].segments == [.literal("file"), .credential(prefix: "bot"), .parameter("folder"), .parameter("file")])
+    #expect(telegram.rules[0].segments == [.credential(prefix: "bot", key: "main"), .literal("getMe")])
+    #expect(telegram.rules[1].segments == [.literal("file"), .credential(prefix: "bot", key: "main"), .parameter("folder"), .parameter("file")])
     #expect(try policy(auth: pathAuth, rules: [["method": "POST", "path": "/api/webhooks/{id}/{credential}"]])
-        .rules[0].segments.last == .credential(prefix: ""))
+        .rules[0].segments.last == .credential(prefix: "", key: "main"))
     let refused: [(auth: [String: Any], rules: [[String: Any]], says: String)] = [
         (pathAuth, [["method": "POST", "path": "/bot{credential}/getMe"], ["method": "GET", "path": "/v1/models"]],
          "needs one {credential} segment"),

@@ -10,10 +10,14 @@ extension BrokerPolicy {
         } else {
             entries.append(("template", ["none (written by hand)"]))
         }
-        entries.append(("service", [origin.text + (pinSHA256 == nil ? "" : ", only with its pinned certificate")]))
+        entries.append(("service", [origin.text + (pinSHA256 == nil ? "" : ", only with its pinned certificate")
+                                    + (plainHTTP ? ", plain HTTP (no key)" : "")]))
         let key: String
         switch scheme {
         case .none: key = "none"
+        case .configured:
+            // C28A: a v2 policy's keys; where they go is in "adds".
+            key = keys.keys.sorted().map { "\($0): credential \(keys[$0]!)" }.joined(separator: "; ")
         case .bearer: key = "credential \(credentialName ?? "-"), sent as a bearer token"
         case .header(let header): key = "credential \(credentialName ?? "-"), sent in the \(header) header"
         case .basic: key = "credential \(credentialName ?? "-"), sent as basic authentication"
@@ -25,6 +29,19 @@ extension BrokerPolicy {
                 + "app \(app.appId), installation \(app.installationId)"
         }
         entries.append(("key", [key]))
+        if version == 2, !additions.isEmpty {
+            entries.append(("adds", additions.map { addition in
+                let value = addition.value.map {
+                    switch $0 {
+                    case .literal(let text): text
+                    case .key(let name): "<key \(name)>"
+                    case .keyBase64(let name): "<key \(name), base64>"
+                    }
+                }.joined()
+                return addition.placeDescription + ": " + value
+            }))
+        }
+        if !warnings.isEmpty { entries.append(("warnings", warnings)) }
         if case .githubApp(let app) = scheme {
             entries.append(("repos", [app.repositories?.joined(separator: ", ") ?? "all of the installation's"]))
             entries.append(("token can", [app.permissions.map { $0.keys.sorted().map { "\($0): \(app.permissions![$0]!)" }

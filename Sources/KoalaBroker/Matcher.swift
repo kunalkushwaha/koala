@@ -18,11 +18,16 @@ extension MatchedRequest {
     /// segment, that segment becomes the prefix and the key, percent-encoded
     /// where needed; the guest's placeholder is never sent. Nil if the rule
     /// needs a key and there is none.
-    public func upstreamPath(key: [UInt8]?) -> String? {
+    public func upstreamPath(key: [UInt8]?) -> String? { upstreamPath(keys: key.map { ["main": $0] } ?? [:]) }
+
+    /// C28A: the segment's key by its name (v1's `{credential}` is `main`).
+    public func upstreamPath(keys: [String: [UInt8]]) -> String? {
         guard let slot = rule.segments.firstIndex(where: { if case .credential = $0 { true } else { false } }) else {
             return path
         }
-        guard let key, !key.isEmpty, case .credential(let prefix) = rule.segments[slot] else { return nil }
+        guard case .credential(let prefix, let name) = rule.segments[slot], let key = keys[name], !key.isEmpty else {
+            return nil
+        }
         var parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard slot < parts.count else { return nil }
         parts[slot] = prefix + String(decoding: percentEncoded(key, keeping: pathKeySafe), as: UTF8.self)
@@ -126,7 +131,7 @@ extension BrokerPolicy {
             case .parameter(let name):
                 if !validSegment(actual) { return false }
                 if checkValues, let allowed = rule.params[name], !allowed.contains(actual) { return false }
-            case .credential(let prefix):
+            case .credential(let prefix, _):
                 // B01B2: the guest's placeholder after the prefix is checked, then discarded.
                 guard actual.hasPrefix(prefix) else { return false }
                 let placeholder = actual.utf8.dropFirst(prefix.utf8.count)

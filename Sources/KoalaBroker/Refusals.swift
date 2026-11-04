@@ -60,15 +60,15 @@ public final class RefusalLog: @unchecked Sendable {
     /// Records one refusal of `policy`'s request. `field` is the pinned
     /// field and its value (nil if not a string), for `field_not_allowed`.
     func record(policy: String, rules: [BrokerPolicy.Rule], method: String, target: String, code: String,
-                field: (name: String, value: String?)?, now: Date = Date()) {
+                field: (name: String, value: String?)?, version: Int = 1, now: Date = Date()) {
         guard Self.recordedCodes.contains(code) else { return }
         let parts = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         var segments = String(parts[0]).dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         // The key's place: a segment where a rule takes PREFIX{credential}.
         for rule in rules {
             for (index, segment) in rule.segments.enumerated() {
-                if case .credential(let prefix) = segment, index < segments.count, segments[index].hasPrefix(prefix) {
-                    segments[index] = prefix + "{credential}"
+                if case .credential(let prefix, let key) = segment, index < segments.count, segments[index].hasPrefix(prefix) {
+                    segments[index] = prefix + (version == 1 ? "{credential}" : "{key:\(key)}")
                 }
             }
         }

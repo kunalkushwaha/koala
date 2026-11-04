@@ -336,6 +336,72 @@ refuses others before GitHub sees them.
 - **Environment** for the VM, in `guestEnvironment`. `{grant}` is replaced by
   the grant's name.
 
+## Version 2 policies
+
+In a version 2 policy, the file decides where keys go, what the broker adds,
+which headers pass, and whether plain HTTP is used. A version 1 file keeps
+working as it is, and `koala policy convert NAME` (or `-f FILE`) prints it
+as version 2, enforcing exactly the same thing.
+
+```json
+{
+  "version": 2,
+  "name": "azure-chat",
+  "upstream": {"origin": "https://acme.openai.azure.com/openai"},
+  "keys": {"main": "azure-key"},
+  "add": [
+    {"header": "api-key", "value": "{key:main}"},
+    {"query": "api-version", "value": "2024-10-21"}
+  ],
+  "rules": [{"method": "POST", "path": "/deployments/{deployment}/chat/completions",
+             "params": {"deployment": ["gpt-4-1-mini"]}}],
+  "requestHeaders": ["content-type", "accept"],
+  "responseHeaders": ["content-type", "x-request-id"],
+  "body": {"maxKiB": 4096, "contentTypes": ["application/json"]},
+  "perVM": {"requestsPerMinute": 60, "concurrency": 4, "responseMiB": 64,
+            "timeoutSeconds": 600, "idleSeconds": 120}
+}
+```
+
+- **`keys`** names the credentials the policy uses, up to 8, each by a name
+  of its own (`main` here). Store each with `koala credential set NAME`;
+  `koala policy add` says which are missing.
+- **`add`** lists what the broker adds to every request, up to 16: a
+  `header` or a `query` parameter, and its `value`. A value is text with
+  `{key:NAME}` where a key goes, or `{key:NAME|base64}` (as Basic
+  authentication needs for `user:password`). A value with no key is a fixed
+  value the broker sets, such as `api-version`. Examples:
+  - a bearer token: `{"header": "authorization", "value": "Bearer {key:main}"}`;
+  - two keys at once: one in a header, another in the query;
+  - an attribution header, as OpenRouter asks for:
+    `{"header": "x-title", "value": "my-agent"}`.
+- **A key in the path** goes in a rule's segment: `/bot{key:bot}/sendMessage`.
+- **`requestHeaders` and `responseHeaders`** are a list of the headers that
+  pass, or `{"allow": [...], "deny": [...]}`. A list keeps the default deny
+  list: `authorization`, `cookie`, `forwarded`, `proxy-*` and
+  `x-forwarded-*` sent, and `set-cookie`, `www-authenticate`,
+  `proxy-authenticate` and `location` returned. Your own `deny` replaces it,
+  so `"deny": []` lets you allow cookies.
+- **Plain HTTP:** `http://` to this computer needs nothing more. To another
+  host, such as a GPU machine on your network, add `"plainHTTP": true` to
+  `upstream`, and use no keys.
+- **Limits** above the usual ranges (more than 64 requests at a time, or
+  more than an hour a request) are allowed and shown as warnings by
+  `validate`, `add` and `inspect`. Values stay within sane bounds (a week, at
+  most 4,096 at a time).
+
+Three rules hold whatever the file says:
+1. **A key goes only where the policy puts it.** The VM can't send a
+   header or query parameter that `add` sets, and never receives a key.
+2. **A key is never sent in cleartext over a network:** with plain HTTP, only
+   to this computer.
+3. **A response that contains a key is cut off** (any of the policy's keys,
+   in any of the forms above), and redirects are never followed.
+
+HTTP's own framing headers (`host`, `content-length`, `transfer-encoding`,
+`connection`, `upgrade` and the like) are always the broker's, and can't be
+allowed or added. A GitHub App policy stays version 1 for now.
+
 ## Day to day
 
 ```sh

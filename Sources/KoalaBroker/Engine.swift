@@ -49,7 +49,8 @@ public final class BrokerAudit: @unchecked Sendable {
 final class PolicyStore: @unchecked Sendable {
     struct Entry {
         let policy: BrokerPolicy
-        let credential: BrokerCredential?
+        /// C28A: every key the policy names, by its local name.
+        let credentials: [String: BrokerCredential]
     }
 
     /// The policy directory (host tests), or nil when the manager pushes
@@ -97,8 +98,11 @@ final class PolicyStore: @unchecked Sendable {
         func add(_ name: String, _ load: () throws -> BrokerPolicy) {
             do {
                 let policy = try load()
-                let credential = try policy.credentialName.map { try reader.credential($0, deadline: deadline).get() }
-                next[name] = Entry(policy: policy, credential: credential)
+                var credentials: [String: BrokerCredential] = [:]
+                for (local, credential) in policy.keys.sorted(by: { $0.key < $1.key }) {
+                    credentials[local] = try reader.credential(credential, deadline: deadline).get()
+                }
+                next[name] = Entry(policy: policy, credentials: credentials)
             } catch {
                 errors.append("\(name): \(error)")
                 reasons[name] = "\(error)"
@@ -122,7 +126,7 @@ final class PolicyStore: @unchecked Sendable {
             let changed = entries.keys.filter { name in
                 guard let new = next[name] else { return true }
                 let old = entries[name]!
-                return new.policy != old.policy || new.credential?.raw != old.credential?.raw
+                return new.policy != old.policy || new.credentials.mapValues(\.raw) != old.credentials.mapValues(\.raw)
             }
             entries = next
             failures = reasons
@@ -584,7 +588,8 @@ public final class BrokerEngine: @unchecked Sendable {
         } catch let refusal as Refusal {
             refusals.record(policy: state.policy, rules: policy.rules, method: request.method, target: request.target,
                             code: refusal.code,
-                            field: refusal.code == "field_not_allowed" ? policy.refusedPinnedField(request.body) : nil)
+                            field: refusal.code == "field_not_allowed" ? policy.refusedPinnedField(request.body) : nil,
+                            version: policy.version)
             return refuse(refusal, method: request.method, bytes: requestBytes)
         } catch { return refuse(Refusal(400, "bad_request")) }
         // Rate, then concurrency, both owned by this run's grant.
@@ -603,9 +608,9 @@ public final class BrokerEngine: @unchecked Sendable {
         defer { attached.lock.withLock { state.active -= 1 } }
 
         // B01C1: a GitHub App policy sends a minted installation token, never its key.
-        var credential = entry.credential
+        var credentials = entry.credentials
         if case .githubApp(let app) = policy.scheme {
-            guard let key = entry.credential else {
+            guard let key = entry.credentials["main"] else {
                 return refuse(Refusal(503, "credential_unavailable"), method: request.method, rule: matched.rule.path,
                               bytes: requestBytes)
             }
@@ -618,14 +623,14 @@ public final class BrokerEngine: @unchecked Sendable {
                                   "lifetimeSeconds": Int(token.expiresAt - token.mintedAt),
                                   "repositories": app.repositories.map { $0.count as Any } ?? NSNull()])
                 }
-                credential = token.credential
+                credentials["main"] = token.credential
             } catch {
                 let failure = error as? MintFailure ?? MintFailure(status: 0, reason: "upstream_error")
                 audit.record(["event": "mint", "policy": state.policy, "status": failure.status, "outcome": failure.reason])
                 return refuse(Refusal(502, "mint_failed"), method: request.method, rule: matched.rule.path, bytes: requestBytes)
             }
         }
-        let relay = UpstreamRelay(connection: connection, policy: policy, credential: credential,
+        let relay = UpstreamRelay(connection: connection, policy: policy, credentials: credentials,
                                   limits: state.limits, matched: matched, request: request)
         let result = relay.run()
         // A token GitHub no longer accepts is not used again.
@@ -655,7 +660,8 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
     private let connection: Connection
     private let policy: BrokerPolicy
-    private let credential: BrokerCredential?
+    /// C28A: the policy's keys by local name (a GitHub App's: the minted token as `main`).
+    private let credentials: [String: BrokerCredential]
     private let limits: BrokerPolicy.Limits
     private let matched: MatchedRequest
     private let request: GuestRequest
@@ -674,12 +680,22 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var startedAt = now()
     private var firstByteAt: Double?
 
-    init(connection: Connection, policy: BrokerPolicy, credential: BrokerCredential?, limits: BrokerPolicy.Limits,
+    init(connection: Connection, policy: BrokerPolicy, credentials: [String: BrokerCredential], limits: BrokerPolicy.Limits,
          matched: MatchedRequest, request: GuestRequest) {
-        self.connection = connection; self.policy = policy; self.credential = credential
+        self.connection = connection; self.policy = policy; self.credentials = credentials
         self.limits = limits; self.matched = matched; self.request = request
-        guardian = EchoGuard(credential)
+        guardian = EchoGuard(Array(credentials.values))
     }
+
+    /// A v1 policy's one key, as `main`.
+    convenience init(connection: Connection, policy: BrokerPolicy, credential: BrokerCredential?, limits: BrokerPolicy.Limits,
+                     matched: MatchedRequest, request: GuestRequest) {
+        self.init(connection: connection, policy: policy, credentials: credential.map { ["main": $0] } ?? [:],
+                  limits: limits, matched: matched, request: request)
+    }
+
+    /// Whether any of the policy's keys appears in `bytes` (rule 3).
+    private func reflects(_ bytes: [UInt8]) -> Bool { credentials.values.contains { $0.appears(in: bytes) } }
 
     /// The upstream request, before either transport sends it.
     private struct Prepared {
@@ -689,42 +705,48 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         let body: [UInt8]?
     }
 
-    private func prepare() -> Prepared? {
-        guard var components = URLComponents(string: policy.origin.text) else { return nil }
+    private enum Preparation {
+        case ready(Prepared)
+        /// A key the request needs isn't loaded.
+        case missingKey
+        case invalid
+    }
+
+    /// C28A: the request with what the policy adds, in order: the path's key
+    /// segment, query values after the VM's, headers replacing the same name.
+    private func prepare() -> Preparation {
+        guard var components = URLComponents(string: policy.origin.text) else { return .invalid }
+        let keys = credentials.mapValues(\.raw)
         // B01B2: a path policy's key goes in the path; never the guest's placeholder.
-        guard let path = matched.upstreamPath(key: credential?.raw) else { return nil }
+        guard let path = matched.upstreamPath(keys: keys) else { return .missingKey }
         // C27: the rules matched the guest's path; the origin's fixed prefix goes before it.
         components.percentEncodedPath = policy.origin.path + path
         var items = matched.query.map { "\($0.0)=\($0.1)" }
-        if case .query(let name) = policy.scheme, let credential {
-            items.append("\(name)=" + String(decoding: percentEncoded(credential.raw, keeping: isAlnum), as: UTF8.self))
-        }
-        if !items.isEmpty { components.percentEncodedQuery = items.joined(separator: "&") }
-        guard let url = components.url else { return nil }
         var headers = matched.headers.map { ($0.0, $0.1) }
-        if let credential {
-            let secret = String(decoding: credential.raw, as: UTF8.self)
-            switch policy.scheme {
-            case .bearer: headers.append(("Authorization", "Bearer " + secret))
-            case .header(let name): headers.append((name, secret))
-            case .basic: headers.append(("Authorization", "Basic " + Data(credential.raw).base64EncodedString()))
-            case .authorization(let type): headers.append(("Authorization", type + " " + secret))
-            case .githubApp: headers.append(("Authorization", "Bearer " + secret))
-            case .none, .query, .path: break
+        for addition in policy.additions {
+            guard let value = addition.render(keys) else { return .missingKey }
+            switch addition.place {
+            case .query(let name):
+                items.append("\(name)=" + String(decoding: percentEncoded(value, keeping: isAlnum), as: UTF8.self))
+            case .header(let name):
+                headers.removeAll { $0.0.lowercased() == name.lowercased() }
+                headers.append((name, String(decoding: value, as: UTF8.self)))
             }
         }
+        if !items.isEmpty { components.percentEncodedQuery = items.joined(separator: "&") }
+        guard let url = components.url else { return .invalid }
         let body = !request.body.isEmpty || ["POST", "PUT", "PATCH"].contains(request.method) ? request.body : nil
-        return Prepared(url: url, headers: headers, body: body)
+        return .ready(Prepared(url: url, headers: headers, body: body))
     }
 
     func run() -> Result {
-        guard let prepared = prepare() else {
-            // B01B2: a path policy without its key is a missing credential
-            // (after the origin itself, as before L06D3b).
-            if URLComponents(string: policy.origin.text) != nil, matched.upstreamPath(key: credential?.raw) == nil {
-                return Result(status: 503, outcome: "credential_unavailable",
-                              bytes: write(errorResponse(503, "credential_unavailable")), upstreamMs: nil)
-            }
+        let prepared: Prepared
+        switch prepare() {
+        case .ready(let ready): prepared = ready
+        case .missingKey:
+            return Result(status: 503, outcome: "credential_unavailable",
+                          bytes: write(errorResponse(503, "credential_unavailable")), upstreamMs: nil)
+        case .invalid:
             return Result(status: 502, outcome: "upstream_error", bytes: write(errorResponse(502, "upstream_error")), upstreamMs: nil)
         }
         #if canImport(Darwin)
@@ -887,7 +909,7 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     @discardableResult
     private func startStreaming(_ upstream: Head) -> Bool {
         let bytes = head(upstream, framing: "Transfer-Encoding: chunked\r\n")
-        if let credential, credential.appears(in: bytes) { fail(502, "credential_reflected"); return false }
+        if reflects(bytes) { fail(502, "credential_reflected"); return false }
         finalStatus = upstream.status
         headersSent = true
         _ = write(bytes)
@@ -937,7 +959,7 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         }
         if let body = buffered, let upstream = upstreamHead {
             let bytes = head(upstream, framing: "Content-Length: \(body.count)\r\n")
-            if let credential, credential.appears(in: bytes) || credential.appears(in: body) {
+            if reflects(bytes) || reflects(body) {
                 fail(502, "credential_reflected"); return
             }
             finalStatus = upstreamStatus

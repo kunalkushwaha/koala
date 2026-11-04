@@ -35,15 +35,17 @@ private struct Relayed {
 /// guest received. `during` runs on another thread while the relay works.
 private func relay(_ policy: BrokerPolicy, method: String = "GET", target: String = "/v1/models",
                    headers: [(String, String)] = [("accept", "application/json")], body: [UInt8] = [],
-                   credential: String? = secret, during: (@Sendable (Connection) -> Void)? = nil) throws -> Relayed {
+                   credential: String? = secret, credentials: [String: String]? = nil,
+                   during: (@Sendable (Connection) -> Void)? = nil) throws -> Relayed {
     var pair: [Int32] = [-1, -1]
     #expect(socketpair(AF_UNIX, LibC.streamSocket, 0, &pair) == 0)
     let (brokerSide, guestSide) = (pair[0], pair[1])
     let matched = try policy.match(method: method, target: target, headers: headers)
     let request = GuestRequest(method: method, target: target, headers: headers, body: body)
     let connection = Connection(fd: brokerSide, policy: "p")
-    let relay = UpstreamRelay(connection: connection, policy: policy,
-                              credential: try credential.map { try BrokerCredential(Array($0.utf8)) },
+    // C28A: a v2 policy's keys by local name; a v1 policy's one key is `main`.
+    let keys = try (credentials ?? credential.map { ["main": $0] } ?? [:]).mapValues { try BrokerCredential(Array($0.utf8)) }
+    let relay = UpstreamRelay(connection: connection, policy: policy, credentials: keys,
                               limits: policy.perVM, matched: matched, request: request)
     // The guest reads concurrently, as a real guest would.
     let received = Received()
@@ -152,6 +154,56 @@ private func server(plain: Bool = false, _ handler: @escaping TestHTTPServer.Han
     #expect(relayed.result.status == 200, "\(relayed.result)")
     #expect(upstream.requests.first?.body == Data(body))
     #expect(relayed.guest.hasSuffix("{\"model\":\"m\"}"))
+}
+
+/// C28A: a version 2 policy for a loopback upstream with two keys: one in a
+/// header, one in the query, and fixed values in both.
+private func v2RelayPolicy(port: Int) throws -> BrokerPolicy {
+    try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
+        "version": 2, "name": "p", "upstream": ["origin": "http://127.0.0.1:\(port)/api"],
+        "keys": ["a": "key-a", "b": "key-b"],
+        "add": [["header": "x-api-key", "value": "{key:a}"], ["header": "x-title", "value": "koala"],
+                ["query": "sig", "value": "{key:b}"], ["query": "api-version", "value": "2024-10-21"]],
+        "rules": [["method": "GET", "path": "/v1/models", "query": ["page"]]],
+        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
+        "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
+        "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
+    ] as [String: Any]))
+}
+
+private let keyA = "relay-key-a-c28a-0123456789", keyB = "relay-key-b-c28a-9876543210"
+
+@Test func aVersion2PolicysAdditionsReachTheUpstreamInOrder() throws {
+    let upstream = try server(plain: true) { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+    defer { upstream.close() }
+    let policy = try v2RelayPolicy(port: upstream.port)
+    // The VM's own x-title (not allowed) and accept (allowed).
+    let relayed = try relay(policy, target: "/v1/models?page=2",
+                            headers: [("accept", "application/json"), ("x-title", "spoofed")],
+                            credentials: ["a": keyA, "b": keyB])
+    #expect(relayed.result.status == 200, "\(relayed.result)")
+    let seen = try #require(upstream.requests.first)
+    #expect(seen.path == "/api/v1/models")
+    #expect(seen.headers["x-api-key"] == keyA && seen.headers["x-title"] == "koala" && seen.headers["accept"] == "application/json")
+    #expect(seen.query == ["page": "2", "sig": keyB, "api-version": "2024-10-21"])
+    #expect(!relayed.guest.contains(keyA) && !relayed.guest.contains(keyB))
+}
+
+@Test func aVersion2PolicyWithoutOneOfItsKeysSendsNothing() throws {
+    let upstream = try server(plain: true) { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+    defer { upstream.close() }
+    let relayed = try relay(try v2RelayPolicy(port: upstream.port), credentials: ["a": keyA])
+    #expect(relayed.result.status == 503 && relayed.result.outcome == "credential_unavailable", "\(relayed.result)")
+    #expect(upstream.requests.isEmpty)
+}
+
+@Test func theEchoGuardWatchesEveryKeyOfAPolicy() throws {
+    // The second key, echoed in the body, is caught as the first would be.
+    let upstream = try server(plain: true) { _ in .data(200, ["Content-Type": "application/json"], Data("{\"echo\":\"\(keyB)\"}".utf8)) }
+    defer { upstream.close() }
+    let relayed = try relay(try v2RelayPolicy(port: upstream.port), credentials: ["a": keyA, "b": keyB])
+    #expect(relayed.result.status == 502 && relayed.result.outcome == "credential_reflected", "\(relayed.result)")
+    #expect(!relayed.guest.contains(keyB))
 }
 
 @Test func theOriginsPathPrefixGoesBeforeTheMatchedPath() throws {

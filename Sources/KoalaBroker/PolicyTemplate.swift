@@ -40,6 +40,13 @@ public struct PolicyTemplate: Sendable {
         }
     }
 
+    /// C27: the key schemes that put the key in a header or the query; a template
+    /// with one of these renders with no key for a server on this computer.
+    static let headerSchemes: Set<String> = ["bearer", "header", "basic", "query", "authorization"]
+
+    /// C27: an `http://` origin, which a policy allows only for a loopback host.
+    public static func isLocalServer(_ origin: String) -> Bool { origin.lowercased().hasPrefix("http://") }
+
     /// The templates compiled into this binary (`BuiltInTemplates.swift`).
     public static let builtIn: [String: PolicyTemplate] = BuiltInTemplates.json.compactMapValues {
         try? parse(Data($0.utf8))
@@ -120,8 +127,15 @@ public struct PolicyTemplate: Sendable {
         else { throw PolicyError("template: unreadable") }
         guard validName(parameters.name) else { throw PolicyError("policy name: 1-64 of A-Z a-z 0-9 . _ -") }
         policy["name"] = parameters.name
+        let origin = parameters.origin ?? defaultOrigin
         if scheme == "none" {
             if parameters.credential != nil { throw PolicyError("template \(name) uses no credential") }
+        } else if Self.isLocalServer(origin) && Self.headerSchemes.contains(scheme) {
+            // C27: a model server on this computer takes no key; a key is never sent over http.
+            if parameters.credential != nil {
+                throw PolicyError("a server on this computer (\(origin)) takes no key: leave out the credential")
+            }
+            auth = ["scheme": "none"]
         } else {
             auth["credential"] = parameters.credential ?? parameters.name
         }

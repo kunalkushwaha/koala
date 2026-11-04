@@ -84,6 +84,12 @@ koala create hermes --template hermes --set model=gpt-4.1
 # Another OpenAI-compatible provider
 koala create hermes --template hermes --set origin=https://api.mistral.ai --set model=mistral-small-latest
 
+# One whose API is under a longer path (OpenRouter's is at /api/v1)
+koala create hermes --template hermes --set origin=https://openrouter.ai/api --set model=openai/gpt-4.1-mini
+
+# A model server on this computer, such as Ollama: no key, none is asked for
+koala create hermes --template hermes --set origin=http://127.0.0.1:11434 --set model=gemma4:31b-cloud
+
 # A second Hermes, on another port
 koala create hermes-2 --template hermes --set port=8643
 ```

@@ -34,7 +34,17 @@ public struct BrokerPolicy: Equatable, Sendable {
         public let scheme: String  // "https", or "http" for loopback hosts only
         public let host: String
         public let port: Int?
-        public var text: String { "\(scheme)://\(host.contains(":") ? "[\(host)]" : host)" + (port.map { ":\($0)" } ?? "") }
+        /// C27: "" or a fixed prefix such as "/api", put before every matched path.
+        public let path: String
+        public init(scheme: String, host: String, port: Int?, path: String = "") {
+            self.scheme = scheme
+            self.host = host
+            self.port = port
+            self.path = path
+        }
+        public var text: String {
+            "\(scheme)://\(host.contains(":") ? "[\(host)]" : host)" + (port.map { ":\($0)" } ?? "") + path
+        }
     }
 
     public struct Rule: Equatable, Sendable {
@@ -368,10 +378,13 @@ extension BrokerPolicy {
 
     static func parseOrigin(_ value: Any?) throws -> Origin {
         guard let text = value as? String, text.count <= 256, let components = URLComponents(string: text),
-              let scheme = components.scheme?.lowercased(), let host = components.host?.lowercased(), !host.isEmpty,
-              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
-              components.path.isEmpty
-        else { throw PolicyError("upstream.origin: scheme://host[:port] with no path, query or user") }
+              let scheme = components.scheme?.lowercased(), var host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil
+        else { throw PolicyError("upstream.origin: scheme://host[:port], with an optional path such as /api, and no query or user") }
+        // C27: Linux's Foundation keeps an IPv6 host's brackets ("[::1]"); `text` adds them back.
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        guard !host.isEmpty else { throw PolicyError("upstream.origin: invalid host") }
+        let path = try parseOriginPath(components.percentEncodedPath)
         let loopback = ["127.0.0.1", "localhost", "::1"].contains(host)
         guard scheme == "https" || (scheme == "http" && loopback) else {
             throw PolicyError("upstream.origin: https, or http for a loopback host")
@@ -380,7 +393,26 @@ extension BrokerPolicy {
             throw PolicyError("upstream.origin: invalid host")
         }
         if let port = components.port, !(1...65535).contains(port) { throw PolicyError("upstream.origin: invalid port") }
-        return Origin(scheme: scheme, host: host, port: components.port)
+        return Origin(scheme: scheme, host: host, port: components.port, path: path)
+    }
+
+    /// C27: an origin's path prefix: "" or "/seg[/seg…]" of A-Z a-z 0-9 . _ ~ -,
+    /// no "." or ".." segment, at most 8 segments and 128 characters; one
+    /// trailing "/" is dropped.
+    static func parseOriginPath(_ raw: String) throws -> String {
+        var path = raw
+        if path.hasSuffix("/") { path.removeLast() }
+        if path.isEmpty { return "" }
+        let refused = PolicyError("upstream.origin: its path must be like /api: segments of A-Z a-z 0-9 . _ ~ -, at most 8")
+        guard path.hasPrefix("/"), path.utf8.count <= 128 else { throw refused }
+        let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count <= 8 else { throw refused }
+        for segment in segments {
+            guard !segment.isEmpty, segment != ".", segment != "..",
+                  segment.utf8.allSatisfy({ isAlnum($0) || $0 == 0x2e || $0 == 0x5f || $0 == 0x7e || $0 == 0x2d })
+            else { throw refused }
+        }
+        return path
     }
 
     static func parseRule(_ item: [String: Any]) throws -> Rule {

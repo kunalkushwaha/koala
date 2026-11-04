@@ -141,6 +141,31 @@ private func server(plain: Bool = false, _ handler: @escaping TestHTTPServer.Han
     #expect(relayed.result.status == 200 && relayed.guest.hasSuffix("{}"), "\(relayed.result)")
 }
 
+@Test func aLoopbackHTTPUpstreamTakesAPostBody() throws {
+    // C27: a model server on this computer is sent chat completions, which are POSTs.
+    let upstream = try server(plain: true) { request in .data(200, ["Content-Type": "application/json"], request.body) }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)", auth: ["scheme": "none"])
+    let body = Array("{\"model\":\"m\"}".utf8)
+    let relayed = try relay(policy, method: "POST", target: "/v1/chat",
+                            headers: [("content-type", "application/json")], body: body, credential: nil)
+    #expect(relayed.result.status == 200, "\(relayed.result)")
+    #expect(upstream.requests.first?.body == Data(body))
+    #expect(relayed.guest.hasSuffix("{\"model\":\"m\"}"))
+}
+
+@Test func theOriginsPathPrefixGoesBeforeTheMatchedPath() throws {
+    // C27: the rules match the guest's /v1/models; the upstream sees /api/v1/models.
+    let upstream = try server(plain: true) { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+    defer { upstream.close() }
+    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)/api", auth: ["scheme": "none"])
+    let relayed = try relay(policy, target: "/v1/models", credential: nil)
+    #expect(relayed.result.status == 200, "\(relayed.result)")
+    #expect(upstream.requests.map(\.path) == ["/api/v1/models"])
+    // The guest can't name the prefixed path itself: it isn't one of the rules.
+    #expect(throws: (any Error).self) { _ = try policy.match(method: "GET", target: "/api/v1/models", headers: []) }
+}
+
 @Test func anEventStreamIsRelayedAsItArrives() throws {
     let events = (1...5).map { Data("data: {\"n\":\($0)}\n\n".utf8) }
     let upstream = try server { _ in .chunks(200, ["Content-Type": "text/event-stream"], events, delayMs: 20) }

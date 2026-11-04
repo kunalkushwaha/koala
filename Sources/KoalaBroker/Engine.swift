@@ -693,7 +693,8 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         guard var components = URLComponents(string: policy.origin.text) else { return nil }
         // B01B2: a path policy's key goes in the path; never the guest's placeholder.
         guard let path = matched.upstreamPath(key: credential?.raw) else { return nil }
-        components.percentEncodedPath = path
+        // C27: the rules matched the guest's path; the origin's fixed prefix goes before it.
+        components.percentEncodedPath = policy.origin.path + path
         var items = matched.query.map { "\($0.0)=\($0.1)" }
         if case .query(let name) = policy.scheme, let credential {
             items.append("\(name)=" + String(decoding: percentEncoded(credential.raw, keeping: isAlnum), as: UTF8.self))

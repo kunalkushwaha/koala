@@ -83,6 +83,7 @@ enum BrokerProfile {
         "timerfd_settime",
         "unlinkat",
         "write",
+        "writev",
     ]
 
     /// `credentials` (L06D3a): the broker's credential root and key

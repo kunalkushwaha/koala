@@ -18,6 +18,63 @@ public struct BrokerPolicy: Equatable, Sendable {
         /// B01C1: the credential is a GitHub App's private key; requests carry
         /// `Authorization: Bearer` and an installation token minted from it.
         case githubApp(GitHubApp)
+        /// C28A: a v2 policy with keys; `additions` says where they go.
+        case configured
+    }
+
+    /// C28A: one part of an added value.
+    public enum ValuePart: Equatable, Sendable {
+        case literal(String)
+        case key(String)
+        /// `{key:NAME|base64}` (Basic authentication's `user:password`).
+        case keyBase64(String)
+    }
+
+    /// C28A: a header or query parameter the broker adds to every request.
+    public struct Addition: Equatable, Sendable {
+        public enum Place: Equatable, Sendable {
+            case header(String)
+            case query(String)
+        }
+        public let place: Place
+        public let value: [ValuePart]
+
+        public var keyNames: [String] {
+            value.compactMap {
+                switch $0 {
+                case .key(let name), .keyBase64(let name): name
+                case .literal: nil
+                }
+            }
+        }
+
+        /// The value with the keys filled in; nil if one is missing.
+        public func render(_ keys: [String: [UInt8]]) -> [UInt8]? {
+            var result: [UInt8] = []
+            for part in value {
+                switch part {
+                case .literal(let text): result += Array(text.utf8)
+                case .key(let name):
+                    guard let key = keys[name] else { return nil }
+                    result += key
+                case .keyBase64(let name):
+                    guard let key = keys[name] else { return nil }
+                    result += Array(Data(key).base64EncodedString().utf8)
+                }
+            }
+            return result
+        }
+
+        /// As written in a v2 file.
+        public var template: String {
+            value.map {
+                switch $0 {
+                case .literal(let text): text
+                case .key(let name): "{key:\(name)}"
+                case .keyBase64(let name): "{key:\(name)|base64}"
+                }
+            }.joined()
+        }
     }
 
     /// B01C1: the App and installation a `github-app` policy mints tokens for.
@@ -45,6 +102,8 @@ public struct BrokerPolicy: Equatable, Sendable {
         public var text: String {
             "\(scheme)://\(host.contains(":") ? "[\(host)]" : host)" + (port.map { ":\($0)" } ?? "") + path
         }
+        /// This computer: the only place a key may go over plain http.
+        public var isLoopback: Bool { ["127.0.0.1", "localhost", "::1"].contains(host) }
     }
 
     public struct Rule: Equatable, Sendable {
@@ -58,8 +117,9 @@ public struct BrokerPolicy: Equatable, Sendable {
     public enum Segment: Equatable, Sendable {
         case literal(String)
         case parameter(String)
-        /// B01B2: `PREFIX{credential}`, where a `path` policy puts the key.
-        case credential(prefix: String)
+        /// B01B2: `PREFIX{credential}` (v1, the key `main`) or C28A's
+        /// `PREFIX{key:NAME}`: where the key goes in the path.
+        case credential(prefix: String, key: String)
         /// B01C1: `{name*}`, the last segment: one or more segments.
         case tail(String)
     }
@@ -114,11 +174,24 @@ public struct BrokerPolicy: Equatable, Sendable {
         }
     }
 
+    /// 1 or 2, as the file says; both give the same enforcement model.
+    public let version: Int
     public let name: String
     public let origin: Origin
     public let pinSHA256: [UInt8]?
+    /// C28A: a keyless http:// origin that isn't this computer needs it.
+    public let plainHTTP: Bool
     public let scheme: Scheme
-    public let credentialName: String?
+    /// C28A: local key names → credential names (v1: `main`).
+    public let keys: [String: String]
+    /// C28A: what the broker adds to every request, in order.
+    public let additions: [Addition]
+    /// C28A: limits above v1's ranges (v2 only), shown, not refused.
+    public let warnings: [String]
+    /// The credential, when the policy uses exactly one.
+    public var credentialName: String? { credentialNames.count == 1 ? credentialNames[0] : nil }
+    /// Every credential the policy uses, sorted.
+    public var credentialNames: [String] { Array(Set(keys.values)).sorted() }
     public let rules: [Rule]
     public let requestHeaders: Set<String>
     public let responseHeaders: Set<String>
@@ -188,6 +261,33 @@ public let forbiddenResponseHeaders: Set<String> = [
     "content-length", "content-encoding", "keep-alive", "trailer", "upgrade", "location",
 ]
 
+/// C28A: HTTP's framing, which the broker writes itself: never forwarded,
+/// never added, in any version.
+public let framingRequestHeaders: Set<String> = [
+    "host", "content-length", "transfer-encoding", "connection", "te", "trailer", "keep-alive", "expect", "upgrade",
+    "proxy-connection",
+]
+public let framingResponseHeaders: Set<String> = [
+    "connection", "transfer-encoding", "content-length", "content-encoding", "keep-alive", "trailer", "upgrade",
+]
+/// C28A: v2's default deny lists (v1's lists less the framing); a policy's own `deny` replaces them.
+public let defaultDeniedRequestHeaders = ["authorization", "cookie", "forwarded", "proxy-*", "x-forwarded-*"]
+public let defaultDeniedResponseHeaders = ["set-cookie", "www-authenticate", "proxy-authenticate", "location"]
+
+/// `pattern` is a name, or `PREFIX-*`.
+func headerMatches(_ name: String, _ pattern: String) -> Bool {
+    pattern.hasSuffix("*") ? name.hasPrefix(String(pattern.dropLast())) : name == pattern
+}
+
+extension BrokerPolicy.Addition {
+    var placeDescription: String {
+        switch place {
+        case .header(let name): "header \(name)"
+        case .query(let name): "query parameter \(name)"
+        }
+    }
+}
+
 func requestHeaderForbidden(_ name: String) -> Bool {
     forbiddenRequestHeaders.contains(name) || name.hasPrefix("proxy-") || name.hasPrefix("x-forwarded-")
 }
@@ -214,9 +314,16 @@ extension BrokerPolicy {
         guard let root = try? BrokerJSON.object(data) as? [String: Any] else {
             throw PolicyError("policy: not a JSON object")
         }
+        switch jsonInteger(root["version"]) {
+        case 1: return try parseV1(root)
+        case 2: return try parseV2(root)
+        default: throw PolicyError("version: 1 or 2")
+        }
+    }
+
+    static func parseV1(_ root: [String: Any]) throws -> BrokerPolicy {
         try exactKeys(root, required: ["version", "name", "upstream", "auth", "rules", "requestHeaders",
                                        "responseHeaders", "body", "perVM"], optional: ["guestEnvironment", "template"], "policy")
-        guard jsonInteger(root["version"]) == 1 else { throw PolicyError("version: must be 1") }
         guard let name = root["name"] as? String, validName(name) else { throw PolicyError("name: 1-64 of A-Z a-z 0-9 . _ -") }
 
         guard let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("upstream: an object") }
@@ -294,7 +401,7 @@ extension BrokerPolicy {
                 throw PolicyError("rules: \(rule.method) \(rule.path) needs one {credential} segment (the path scheme)")
             }
             if scheme != .path, slots != 0 {
-                throw PolicyError("rules: {credential} in \(rule.path) needs the path auth scheme")
+                throw PolicyError("rules: \(credentialSlot) in \(rule.path) needs the path auth scheme")
             }
             if case .githubApp = scheme, case .literal(let first) = rule.segments.first,
                githubAppOwnPaths.contains(first.lowercased()) {
@@ -314,7 +421,217 @@ extension BrokerPolicy {
             forbiddenResponseHeaders.contains($0)
         }
 
-        guard let body = root["body"] as? [String: Any] else { throw PolicyError("body: an object") }
+        let (maxKiB, types, fieldAllow) = try parseBody(root["body"])
+        var unused: [String] = []
+        let perVM = try parseLimits(root["perVM"], bounds: Limits.ranges, warnings: &unused)
+        return BrokerPolicy(
+            version: 1, name: name, origin: origin, pinSHA256: pin, plainHTTP: false, scheme: scheme,
+            keys: credential.map { ["main": $0] } ?? [:], additions: v1Additions(scheme), warnings: [],
+            rules: rules, requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
+            contentTypes: Set(types), fieldAllow: fieldAllow, perVM: perVM,
+            guestEnvironment: try parseEnvironment(root["guestEnvironment"]), template: try parseTemplateRef(root["template"]))
+    }
+
+    /// C28A: v1's ranges become warnings; these bounds only keep values sane.
+    static let v2Bounds: [String: ClosedRange<Int>] = [
+        "requestsPerMinute": 1...1_000_000, "concurrency": 1...4096, "responseMiB": 1...65536,
+        "timeoutSeconds": 1...604_800, "idleSeconds": 1...604_800,
+    ]
+
+    /// C28A: a version 2 policy. What is allowed is the file's: its keys and
+    /// where they go (`add`), the headers (allow and deny), plain http by flag.
+    /// The code keeps three rules: a key only where `add` or a rule segment
+    /// puts it, never one the VM can set; a key over http only to this
+    /// computer; HTTP's framing headers are the broker's.
+    static func parseV2(_ root: [String: Any]) throws -> BrokerPolicy {
+        try exactKeys(root, required: ["version", "name", "upstream", "rules", "requestHeaders", "responseHeaders",
+                                       "body", "perVM"],
+                      optional: ["keys", "add", "guestEnvironment", "template"], "policy")
+        guard let name = root["name"] as? String, validName(name) else { throw PolicyError("name: 1-64 of A-Z a-z 0-9 . _ -") }
+
+        guard let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("upstream: an object") }
+        try exactKeys(upstream, required: ["origin"], optional: ["tlsPinSHA256", "plainHTTP"], "upstream")
+        var plainHTTP = false
+        if let raw = upstream["plainHTTP"] {
+            guard let number = raw as? NSNumber, isBooleanNumber(number) else {
+                throw PolicyError("upstream.plainHTTP: true or false")
+            }
+            plainHTTP = number.boolValue
+        }
+        let origin = try parseOrigin(upstream["origin"], plainHTTP: plainHTTP)
+        if plainHTTP, origin.scheme != "http" { throw PolicyError("upstream.plainHTTP: only for an http:// origin") }
+        var pin: [UInt8]?
+        if let raw = upstream["tlsPinSHA256"], !(raw is NSNull) {
+            guard let text = raw as? String, text.count == 64, let bytes = hexBytes(text) else {
+                throw PolicyError("upstream.tlsPinSHA256: 64 lowercase hex characters")
+            }
+            guard origin.scheme == "https" else { throw PolicyError("upstream.tlsPinSHA256: only for https") }
+            pin = bytes
+        }
+
+        var keys: [String: String] = [:]
+        if let raw = root["keys"] {
+            guard let fields = raw as? [String: Any], fields.count <= 8 else { throw PolicyError("keys: up to 8, name: credential") }
+            for (local, value) in fields.sorted(by: { $0.key < $1.key }) {
+                guard validName(local), let credential = value as? String, validName(credential, max: 128) else {
+                    throw PolicyError("keys.\(local): a key name and a credential name")
+                }
+                keys[local] = credential
+            }
+        }
+        // Rule 2: a key never goes over a network in cleartext.
+        if !keys.isEmpty, origin.scheme == "http", !origin.isLoopback {
+            throw PolicyError("keys: a key is never sent over plain http to \(origin.host); use https, or no keys")
+        }
+
+        var additions: [Addition] = []
+        if let raw = root["add"] {
+            guard let list = raw as? [[String: Any]], list.count <= 16 else { throw PolicyError("add: up to 16 objects") }
+            for (index, item) in list.enumerated() {
+                let addition = try parseAddition(item, index)
+                for key in addition.keyNames where keys[key] == nil {
+                    throw PolicyError("add[\(index)]: {key:\(key)} is not in keys")
+                }
+                guard !additions.contains(where: { $0.place == addition.place }) else {
+                    throw PolicyError("add[\(index)]: adds the same \(addition.placeDescription) twice")
+                }
+                additions.append(addition)
+            }
+        }
+        let addedHeaders = Set(additions.compactMap { if case .header(let name) = $0.place { name } else { nil } })
+        let addedQuery = Set(additions.compactMap { if case .query(let name) = $0.place { name } else { nil } })
+
+        guard let ruleList = root["rules"] as? [[String: Any]], (1...128).contains(ruleList.count) else {
+            throw PolicyError("rules: 1-128 objects")
+        }
+        var rules: [Rule] = []
+        var pathKeys = Set<String>()
+        for item in ruleList {
+            let rule = try parseRule(item, version: 2)
+            for case .credential(_, let key) in rule.segments {
+                guard keys[key] != nil else { throw PolicyError("rules: {key:\(key)} in \(rule.path) is not in keys") }
+                pathKeys.insert(key)
+            }
+            // Rule 1: the VM can't set a query parameter the broker adds.
+            if let name = rule.query.intersection(addedQuery).sorted().first {
+                throw PolicyError("rules: \(rule.method) \(rule.path) lets the VM set \(name), which add sets")
+            }
+            guard !rules.contains(where: { $0.method == rule.method && $0.path == rule.path }) else {
+                throw PolicyError("rules: duplicate \(rule.method) \(rule.path)")
+            }
+            rules.append(rule)
+        }
+        let used = Set(additions.flatMap(\.keyNames)).union(pathKeys)
+        if let unused = Set(keys.keys).subtracting(used).sorted().first {
+            throw PolicyError("keys.\(unused): not used by add or a rule")
+        }
+
+        let requestHeaders = try v2HeaderList(root["requestHeaders"], "requestHeaders", framing: framingRequestHeaders,
+                                              defaultDeny: defaultDeniedRequestHeaders, added: addedHeaders)
+        let responseHeaders = try v2HeaderList(root["responseHeaders"], "responseHeaders", framing: framingResponseHeaders,
+                                               defaultDeny: defaultDeniedResponseHeaders, added: [])
+
+        let (maxKiB, types, fieldAllow) = try parseBody(root["body"])
+        var warnings: [String] = []
+        let perVM = try parseLimits(root["perVM"], bounds: v2Bounds, warnings: &warnings)
+        return BrokerPolicy(
+            version: 2, name: name, origin: origin, pinSHA256: pin, plainHTTP: plainHTTP,
+            scheme: keys.isEmpty ? .none : .configured, keys: keys, additions: additions, warnings: warnings,
+            rules: rules, requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
+            contentTypes: Set(types), fieldAllow: fieldAllow, perVM: perVM,
+            guestEnvironment: try parseEnvironment(root["guestEnvironment"]), template: try parseTemplateRef(root["template"]))
+    }
+
+    /// `{"header": NAME, "value": TEMPLATE}` or `{"query": NAME, "value": TEMPLATE}`.
+    static func parseAddition(_ item: [String: Any], _ index: Int) throws -> Addition {
+        let what = "add[\(index)]"
+        let place: Addition.Place
+        if item["header"] != nil {
+            try exactKeys(item, required: ["header", "value"], what)
+            guard let header = item["header"] as? String, validHeaderName(header),
+                  !framingRequestHeaders.contains(header), !strippedRequestHeaders.contains(header)
+            else { throw PolicyError("\(what).header: a lowercase header name that isn't HTTP's framing") }
+            place = .header(header)
+        } else if item["query"] != nil {
+            try exactKeys(item, required: ["query", "value"], what)
+            guard let query = item["query"] as? String, validName(query) else { throw PolicyError("\(what).query: a parameter name") }
+            place = .query(query)
+        } else {
+            throw PolicyError("\(what): a header or a query parameter, with a value")
+        }
+        guard let text = item["value"] as? String, (1...512).contains(text.utf8.count),
+              text.utf8.allSatisfy({ (0x20...0x7e).contains($0) })
+        else { throw PolicyError("\(what).value: 1-512 printable ASCII characters") }
+        return Addition(place: place, value: try parseValue(text, what + ".value"))
+    }
+
+    /// Text with `{key:NAME}` and `{key:NAME|base64}`; any other `{` or `}` is refused.
+    static func parseValue(_ text: String, _ what: String) throws -> [ValuePart] {
+        var parts: [ValuePart] = []
+        var rest = Substring(text)
+        while !rest.isEmpty {
+            guard let open = rest.firstIndex(where: { $0 == "{" || $0 == "}" }) else {
+                parts.append(.literal(String(rest))); break
+            }
+            if open > rest.startIndex { parts.append(.literal(String(rest[..<open]))) }
+            guard rest[open] == "{", let close = rest[open...].firstIndex(of: "}") else {
+                throw PolicyError("\(what): a stray brace; only {key:NAME} and {key:NAME|base64}")
+            }
+            let inner = rest[rest.index(after: open)..<close]
+            guard inner.hasPrefix("key:") else { throw PolicyError("\(what): unknown {\(inner)}; only {key:NAME}") }
+            var name = String(inner.dropFirst(4))
+            var base64 = false
+            if name.hasSuffix("|base64") { name.removeLast(7); base64 = true }
+            guard validName(name) else { throw PolicyError("\(what): {key:\(name)} is not a key name") }
+            parts.append(base64 ? .keyBase64(name) : .key(name))
+            rest = rest[rest.index(after: close)...]
+        }
+        return parts
+    }
+
+    /// A list (allowed; the default deny) or `{"allow": [...], "deny": [...]}`.
+    /// What is forwarded: allow, which may hold neither a denied nor a framing
+    /// header, nor (rule 1) one the broker adds.
+    static func v2HeaderList(_ value: Any?, _ what: String, framing: Set<String>, defaultDeny: [String],
+                             added: Set<String>) throws -> Set<String> {
+        var allowValue: Any? = value
+        var deny = defaultDeny
+        if let fields = value as? [String: Any] {
+            try exactKeys(fields, required: ["allow"], optional: ["deny"], what)
+            allowValue = fields["allow"]
+            if let raw = fields["deny"] {
+                // A name, or PREFIX-* for every name that starts with PREFIX-.
+                guard let list = raw as? [String], list.count <= 32,
+                      list.allSatisfy({ validHeaderName($0.hasSuffix("-*") ? String($0.dropLast(2)) : $0) })
+                else { throw PolicyError("\(what).deny: up to 32 lowercase header names (or PREFIX-*)") }
+                deny = list
+            }
+        }
+        let allow = try headerList(allowValue, what + (value is [String: Any] ? ".allow" : "")) { framing.contains($0) }
+        for name in allow.sorted() {
+            if let pattern = deny.first(where: { headerMatches(name, $0) }) {
+                throw PolicyError("\(what): \(name) is denied (\(pattern)); remove it from deny to allow it")
+            }
+            if added.contains(name) { throw PolicyError("\(what): \(name) is set by add, so the VM can't send it") }
+        }
+        return allow
+    }
+    /// A GitHub App's minted token takes `main`'s place when sent.
+    static func v1Additions(_ scheme: Scheme) -> [Addition] {
+        // `Authorization` as v1 has always sent it: the requests stay byte-identical.
+        let authorization = Addition.Place.header("Authorization")
+        switch scheme {
+        case .bearer, .githubApp: return [Addition(place: authorization, value: [.literal("Bearer "), .key("main")])]
+        case .header(let name): return [Addition(place: .header(name), value: [.key("main")])]
+        case .basic: return [Addition(place: authorization, value: [.literal("Basic "), .keyBase64("main")])]
+        case .query(let name): return [Addition(place: .query(name), value: [.key("main")])]
+        case .authorization(let type): return [Addition(place: authorization, value: [.literal(type + " "), .key("main")])]
+        case .none, .path, .configured: return []
+        }
+    }
+
+    static func parseBody(_ value: Any?) throws -> (Int, [String], [String: Set<String>]) {
+        guard let body = value as? [String: Any] else { throw PolicyError("body: an object") }
         try exactKeys(body, required: ["maxKiB", "contentTypes"], optional: ["fieldAllow"], "body")
         guard let maxKiB = jsonInteger(body["maxKiB"]), (1...16384).contains(maxKiB) else {
             throw PolicyError("body.maxKiB: 1-16384")
@@ -332,51 +649,58 @@ extension BrokerPolicy {
                 fieldAllow[field] = Set(list)
             }
         }
+        return (maxKiB, types, fieldAllow)
+    }
 
-        guard let perVMObject = root["perVM"] as? [String: Any] else { throw PolicyError("perVM: an object") }
+    /// `bounds` refuse; values above v1's ranges (when `bounds` are wider) are warnings.
+    static func parseLimits(_ value: Any?, bounds: [String: ClosedRange<Int>], warnings: inout [String]) throws -> Limits {
+        guard let perVMObject = value as? [String: Any] else { throw PolicyError("perVM: an object") }
         try exactKeys(perVMObject, required: Limits.keys, "perVM")
         var perVM = Limits(requestsPerMinute: 0, concurrency: 0, responseMiB: 0, timeoutSeconds: 0, idleSeconds: 0)
-        for key in Limits.keys {
-            guard let number = jsonInteger(perVMObject[key]), Limits.ranges[key]!.contains(number) else {
-                throw PolicyError("perVM.\(key): out of range")
+        for key in Limits.keys.sorted() {
+            guard let number = jsonInteger(perVMObject[key]), bounds[key]!.contains(number) else {
+                throw PolicyError("perVM.\(key): out of range (\(bounds[key]!.lowerBound)-\(bounds[key]!.upperBound))")
+            }
+            if number > Limits.ranges[key]!.upperBound {
+                warnings.append("perVM.\(key) \(number) is above the usual \(Limits.ranges[key]!.upperBound)")
             }
             perVM.set(key, number)
         }
-
-        var environment: [String: String] = [:]
-        if let raw = root["guestEnvironment"] {
-            guard let fields = raw as? [String: Any], fields.count <= 16 else { throw PolicyError("guestEnvironment: an object") }
-            for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
-                guard (1...64).contains(key.utf8.count), key.utf8.allSatisfy({ isAlnum($0) || $0 == 0x5f }),
-                      key.utf8.first.map({ !(0x30...0x39).contains($0) }) == true,
-                      let text = value as? String, text.utf8.count <= 512, !text.contains("\0")
-                else { throw PolicyError("guestEnvironment.\(key): a variable name and a string") }
-                environment[key] = text
-            }
-        }
-        var template: TemplateRef?
-        if let raw = root["template"] {
-            guard let fields = raw as? [String: Any] else { throw PolicyError("template: an object") }
-            try exactKeys(fields, required: ["name", "version", "groups"], "template")
-            guard let templateName = fields["name"] as? String, validName(templateName) else {
-                throw PolicyError("template.name: a template name")
-            }
-            guard let version = jsonInteger(fields["version"]), (1...10000).contains(version) else {
-                throw PolicyError("template.version: 1-10000")
-            }
-            guard let groups = fields["groups"] as? [String], (1...16).contains(groups.count),
-                  groups.allSatisfy({ validName($0) }), Set(groups).count == groups.count
-            else { throw PolicyError("template.groups: 1-16 distinct group names") }
-            template = TemplateRef(name: templateName, version: version, groups: groups)
-        }
-        return BrokerPolicy(
-            name: name, origin: origin, pinSHA256: pin, scheme: scheme, credentialName: credential, rules: rules,
-            requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
-            contentTypes: Set(types), fieldAllow: fieldAllow, perVM: perVM, guestEnvironment: environment,
-            template: template)
+        return perVM
     }
 
-    static func parseOrigin(_ value: Any?) throws -> Origin {
+    static func parseEnvironment(_ value: Any?) throws -> [String: String] {
+        var environment: [String: String] = [:]
+        guard let raw = value else { return environment }
+        guard let fields = raw as? [String: Any], fields.count <= 16 else { throw PolicyError("guestEnvironment: an object") }
+        for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+            guard (1...64).contains(key.utf8.count), key.utf8.allSatisfy({ isAlnum($0) || $0 == 0x5f }),
+                  key.utf8.first.map({ !(0x30...0x39).contains($0) }) == true,
+                  let text = value as? String, text.utf8.count <= 512, !text.contains("\0")
+            else { throw PolicyError("guestEnvironment.\(key): a variable name and a string") }
+            environment[key] = text
+        }
+        return environment
+    }
+
+    static func parseTemplateRef(_ value: Any?) throws -> TemplateRef? {
+        guard let raw = value else { return nil }
+        guard let fields = raw as? [String: Any] else { throw PolicyError("template: an object") }
+        try exactKeys(fields, required: ["name", "version", "groups"], "template")
+        guard let templateName = fields["name"] as? String, validName(templateName) else {
+            throw PolicyError("template.name: a template name")
+        }
+        guard let version = jsonInteger(fields["version"]), (1...10000).contains(version) else {
+            throw PolicyError("template.version: 1-10000")
+        }
+        guard let groups = fields["groups"] as? [String], (1...16).contains(groups.count),
+              groups.allSatisfy({ validName($0) }), Set(groups).count == groups.count
+        else { throw PolicyError("template.groups: 1-16 distinct group names") }
+        return TemplateRef(name: templateName, version: version, groups: groups)
+    }
+
+    /// `plainHTTP` (C28A, v2's flag): http:// to a host that isn't this computer.
+    static func parseOrigin(_ value: Any?, plainHTTP: Bool = false) throws -> Origin {
         guard let text = value as? String, text.count <= 256, let components = URLComponents(string: text),
               let scheme = components.scheme?.lowercased(), var host = components.host?.lowercased(), !host.isEmpty,
               components.user == nil, components.password == nil, components.query == nil, components.fragment == nil
@@ -386,8 +710,10 @@ extension BrokerPolicy {
         guard !host.isEmpty else { throw PolicyError("upstream.origin: invalid host") }
         let path = try parseOriginPath(components.percentEncodedPath)
         let loopback = ["127.0.0.1", "localhost", "::1"].contains(host)
-        guard scheme == "https" || (scheme == "http" && loopback) else {
-            throw PolicyError("upstream.origin: https, or http for a loopback host")
+        guard scheme == "https" || (scheme == "http" && (loopback || plainHTTP)) else {
+            throw PolicyError(scheme == "http"
+                ? "upstream.origin: http to \(host), which isn't this computer, needs \"plainHTTP\": true (a version 2 policy)"
+                : "upstream.origin: https, or http for a loopback host")
         }
         guard host.utf8.allSatisfy({ isAlnum($0) || $0 == 0x2d || $0 == 0x2e || $0 == 0x3a }) else {
             throw PolicyError("upstream.origin: invalid host")
@@ -415,7 +741,14 @@ extension BrokerPolicy {
         return path
     }
 
-    static func parseRule(_ item: [String: Any]) throws -> Rule {
+    /// C28A: `PREFIX{key:NAME}`, a v2 rule's key segment: (PREFIX, NAME).
+    static func keySlot(_ text: String) -> (String, String)? {
+        guard text.hasSuffix("}"), let open = text.range(of: "{key:", options: .backwards) else { return nil }
+        let name = String(text[open.upperBound..<text.index(before: text.endIndex)])
+        return validName(name) ? (String(text[..<open.lowerBound]), name) : nil
+    }
+
+    static func parseRule(_ item: [String: Any], version: Int = 1) throws -> Rule {
         try exactKeys(item, required: ["method", "path"], optional: ["params", "query"], "rule")
         guard let method = item["method"] as? String, ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) else {
             throw PolicyError("rule.method: GET, POST, PUT, PATCH or DELETE")
@@ -435,13 +768,18 @@ extension BrokerPolicy {
                     throw PolicyError("rule.path: bad parameter {\(name)*}")
                 }
                 segments.append(.tail(name))
-            } else if text.hasSuffix(credentialSlot) {
-                // B01B2: where a path policy puts the key; one per rule.
-                let prefix = String(text.dropLast(credentialSlot.count))
+            } else if text.hasSuffix(credentialSlot) || (version == 2 && keySlot(text) != nil) {
+                // B01B2: where a path policy puts the key; one per rule. v1's
+                // `{credential}` is the key `main`; v2 names it (C28A).
+                guard version == 1 || !text.hasSuffix(credentialSlot) else {
+                    throw PolicyError("rule.path: \(text): a version 2 policy names its key, PREFIX{key:NAME}")
+                }
+                let (prefix, key) = version == 1 ? (String(text.dropLast(credentialSlot.count)), "main") : keySlot(text)!
+                let slot = version == 1 ? "PREFIX{credential}" : "PREFIX{key:NAME}"
                 guard prefix.utf8.count <= 64, prefix.utf8.allSatisfy({ isAlnum($0) || [0x2d, 0x2e, 0x5f, 0x7e].contains($0) }),
                       !segments.contains(where: { if case .credential = $0 { true } else { false } })
-                else { throw PolicyError("rule.path: one PREFIX{credential} segment, with PREFIX of A-Z a-z 0-9 - . _ ~") }
-                segments.append(.credential(prefix: prefix))
+                else { throw PolicyError("rule.path: one \(slot) segment, with PREFIX of A-Z a-z 0-9 - . _ ~") }
+                segments.append(.credential(prefix: prefix, key: key))
             } else if text.hasPrefix("{") && text.hasSuffix("}") {
                 let name = String(text.dropFirst().dropLast())
                 guard validName(name), names.insert(name).inserted else { throw PolicyError("rule.path: bad parameter {\(name)}") }

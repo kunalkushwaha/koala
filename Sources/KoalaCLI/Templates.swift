@@ -288,8 +288,9 @@ extension Runner {
         }
         var credentials: [String: Bool] = [:]  // name → exists
         for planned in policies {
-            guard let credential = planned.policy.credentialName, credentials[credential] == nil else { continue }
-            credentials[credential] = try await credentialExists(credential)
+            for credential in planned.policy.credentialNames where credentials[credential] == nil {
+                credentials[credential] = try await credentialExists(credential)
+            }
         }
         let missing = credentials.filter { !$0.value }.keys.sorted()
         if command.valueStdin {

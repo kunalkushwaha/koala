@@ -65,7 +65,7 @@ private func brokerVerdict(_ policy: BrokerPolicy, _ method: String, _ target: S
                     switch segment {
                     case .literal(let text): text
                     case .parameter, .tail: fill
-                    case .credential(let prefix): prefix + "placeholder"
+                    case .credential(let prefix, _): prefix + "placeholder"
                     }
                 }.joined(separator: "/")
                 targets += ["/" + path, "/" + path + "?limit=5", "/" + path + "?" + (rule.query.first ?? "q") + "=1"]

@@ -115,19 +115,21 @@ func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
 /// Scans a byte stream for the credential's forms without ever releasing a
 /// byte that could complete a match: it holds back `longest - 1` bytes.
 public struct EchoGuard {
-    private let credential: BrokerCredential?
+    /// C28A: every key of the policy; a form of any one trips the guard.
+    private let credentials: [BrokerCredential]
     private var pending: [UInt8] = []
     public private(set) var tripped = false
 
-    public init(_ credential: BrokerCredential?) { self.credential = credential }
+    public init(_ credentials: [BrokerCredential]) { self.credentials = credentials }
+    public init(_ credential: BrokerCredential?) { self.init(credential.map { [$0] } ?? []) }
 
     /// Returns the bytes safe to send, or nil once a form has been seen.
     public mutating func feed(_ chunk: [UInt8]) -> [UInt8]? {
         guard !tripped else { return nil }
-        guard let credential else { return chunk }
+        guard !credentials.isEmpty else { return chunk }
         pending += chunk
-        if credential.appears(in: pending) { tripped = true; pending.removeAll(); return nil }
-        let keep = credential.longest - 1
+        if credentials.contains(where: { $0.appears(in: pending) }) { tripped = true; pending.removeAll(); return nil }
+        let keep = (credentials.map(\.longest).max() ?? 1) - 1
         guard pending.count > keep else { return [] }
         let ready = Array(pending[0..<(pending.count - keep)])
         pending.removeFirst(pending.count - keep)

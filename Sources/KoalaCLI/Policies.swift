@@ -16,10 +16,37 @@ extension Runner {
     func policyValidate() throws -> Int32 {
         do {
             let (policy, _) = try readPolicyFile()
-            if command.json { emit(jsonText(["valid": true, "name": policy.name])) } else { emit("valid policy \(policy.name)") }
+            if command.json {
+                emit(jsonText(["valid": true, "name": policy.name, "warnings": policy.warnings]))
+            } else {
+                emit("valid policy \(policy.name)")
+                policy.warnings.forEach { say("warning: \(TerminalText.escape($0))") }
+            }
             return 0
         } catch let error as PolicyError {
             say("koala: invalid policy: \(TerminalText.escape(error.description))")
+            return 1
+        }
+    }
+
+    /// C28A: `koala policy convert (NAME | -f FILE)`: the policy as version 2,
+    /// on stdout; it enforces exactly what the original does.
+    func policyConvert() async throws -> Int32 {
+        do {
+            let policy: BrokerPolicy
+            if command.file != nil {
+                (policy, _) = try readPolicyFile()
+            } else {
+                policy = try BrokerPolicy.parse(try await client.policy(name: command.arguments[0]))
+            }
+            let document = try policy.v2Document()
+            guard try BrokerPolicy.parse(document).enforcesSameAs(policy) else {
+                throw PolicyError("the converted policy would enforce something else; nothing was printed")
+            }
+            FileHandle.standardOutput.write(document)
+            return 0
+        } catch let error as PolicyError {
+            say("koala: cannot convert: \(TerminalText.escape(error.description))")
             return 1
         }
     }
@@ -37,6 +64,11 @@ extension Runner {
                 .forEach(say)
         } else {
             say("policy \(TerminalText.escape(policy.name)) stored" + ((reply["disabled"] as? Bool == true) ? " (disabled)" : ""))
+        }
+        policy.warnings.forEach { say("warning: \(TerminalText.escape($0))") }
+        // C28A: a policy may use several keys; name each one not stored yet.
+        for credential in policy.credentialNames where !(try await credentialExists(credential)) {
+            say("credential \(TerminalText.escape(credential)) is not stored: koala credential set \(TerminalText.escape(credential))")
         }
         return 0
     }

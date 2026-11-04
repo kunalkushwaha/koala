@@ -4,15 +4,34 @@ import Foundation
 /// changes no enforcement (`enforcesSameAs`), only how the file says it.
 extension BrokerPolicy {
     public func v2Document() throws -> Data {
-        if case .githubApp = scheme {
-            throw PolicyError("a GitHub App policy stays version 1 until token minting moves into the file (C28B)")
-        }
         var root: [String: Any] = ["version": 2, "name": name]
         var upstream: [String: Any] = ["origin": origin.text]
         if let pinSHA256 { upstream["tlsPinSHA256"] = pinSHA256.map { String(format: "%02x", $0) }.joined() }
         if plainHTTP { upstream["plainHTTP"] = true }
         root["upstream"] = upstream
         if !keys.isEmpty { root["keys"] = keys }
+        if !mints.isEmpty {
+            root["mint"] = mints.mapValues { minter -> [String: Any] in
+                var item: [String: Any] = ["key": minter.key, "reserved": minter.reserved,
+                                           "answer": ["status": minter.status, "token": minter.tokenField,
+                                                      "expiresAt": minter.expiresField]]
+                var request: [String: Any] = ["method": minter.method, "path": minter.path]
+                if !minter.headers.isEmpty { request["headers"] = minter.headers }
+                switch minter.kind {
+                case .githubApp(let app):
+                    item["kind"] = "github-app"
+                    item["appId"] = app.appId
+                    item["installationId"] = app.installationId
+                    if let repositories = app.repositories { item["repositories"] = repositories }
+                    if let permissions = app.permissions { item["permissions"] = permissions }
+                    // The template form: the installation in the path is the field's.
+                    request["path"] = minter.path.replacingOccurrences(of: "/\(app.installationId)/",
+                                                                         with: "/{installationId}/")
+                }
+                item["request"] = request
+                return item
+            }
+        }
         if !additions.isEmpty {
             root["add"] = additions.map { addition -> [String: Any] in
                 switch addition.place {
@@ -49,7 +68,7 @@ extension BrokerPolicy {
             }
         }
         return name == other.name && origin == other.origin && pinSHA256 == other.pinSHA256 && plainHTTP == other.plainHTTP
-            && keys == other.keys && normalized(additions) == normalized(other.additions)
+            && keys == other.keys && mints == other.mints && normalized(additions) == normalized(other.additions)
             && rules.map(\.enforced) == other.rules.map(\.enforced)
             && requestHeaders == other.requestHeaders && responseHeaders == other.responseHeaders
             && maxBodyBytes == other.maxBodyBytes && contentTypes == other.contentTypes && fieldAllow == other.fieldAllow

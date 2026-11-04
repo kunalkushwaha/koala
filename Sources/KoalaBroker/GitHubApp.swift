@@ -154,26 +154,29 @@ public struct MintFailure: Error, Equatable {
     public let reason: String
 }
 
-/// One token per policy. Requests for a policy that is minting wait for that
-/// mint. A discard (policy change, disable, upstream 401) bumps the policy's
-/// generation, so a mint that started before it is used once and not kept.
+/// One token per policy and minter. Requests for a token that is being
+/// minted wait for that mint. A discard (policy change, disable, upstream 401)
+/// drops the policy's tokens and bumps its generation, so a mint that started
+/// before it is used once and not kept.
 final class TokenCache: @unchecked Sendable {
     private let lock = NSLock()
-    private var tokens: [String: MintedToken] = [:]
+    private var tokens: [String: [String: MintedToken]] = [:]
     private var gates: [String: NSLock] = [:]
     private var generations: [String: Int] = [:]
 
-    func token(policy: String, now: () -> Double, mint: () throws -> MintedToken) throws -> (token: MintedToken, minted: Bool) {
+    func token(policy: String, minter: String = "main", now: () -> Double,
+               mint: () throws -> MintedToken) throws -> (token: MintedToken, minted: Bool) {
         let gate = lock.withLock { () -> NSLock in
-            if let gate = gates[policy] { return gate }
-            let gate = NSLock(); gates[policy] = gate; return gate
+            let id = policy + "\u{0}" + minter
+            if let gate = gates[id] { return gate }
+            let gate = NSLock(); gates[id] = gate; return gate
         }
         gate.lock()
         defer { gate.unlock() }
-        let (cached, generation) = lock.withLock { (tokens[policy], generations[policy, default: 0]) }
+        let (cached, generation) = lock.withLock { (tokens[policy]?[minter], generations[policy, default: 0]) }
         if let cached, cached.fresh(at: now()) { return (cached, false) }
         let token = try mint()
-        lock.withLock { if generations[policy, default: 0] == generation { tokens[policy] = token } }
+        lock.withLock { if generations[policy, default: 0] == generation { tokens[policy, default: [:]][minter] = token } }
         return (token, true)
     }
 
@@ -182,42 +185,52 @@ final class TokenCache: @unchecked Sendable {
     }
 }
 
-/// `POST /app/installations/{id}/access_tokens` on the policy's origin, with
-/// its pin, no redirects, a 10-second limit and a 64 KiB answer at most.
-enum GitHubAppMinter {
-    static func mint(policy: BrokerPolicy, app: BrokerPolicy.GitHubApp, key: BrokerCredential, now: Double) throws -> MintedToken {
-        let jwt: String
-        do {
-            jwt = try GitHubAppJWT.make(appId: app.appId, key: try GitHubAppKey.privateKey(stored: key.raw), now: now)
-        } catch { throw MintFailure(status: 0, reason: "bad_key") }
-        guard let url = URL(string: policy.origin.text + "/app/installations/\(app.installationId)/access_tokens") else {
+/// C28B: a minter's token request, as its policy configures it, on the
+/// policy's origin (with its path prefix and pin), no redirects, a 10-second
+/// limit and a 64 KiB answer at most. The kind supplies the signature.
+enum Minting {
+    static func mint(policy: BrokerPolicy, minter: BrokerPolicy.Minter, key: BrokerCredential, now: Double) throws -> MintedToken {
+        guard let url = URL(string: policy.origin.text + minter.path) else {
             throw MintFailure(status: 0, reason: "bad_origin")
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10)
-        request.httpMethod = "POST"
+        request.httpMethod = minter.method
         request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + jwt, forHTTPHeaderField: "Authorization")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        for (name, value) in minter.headers.sorted(by: { $0.key < $1.key }) { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue("koala-broker", forHTTPHeaderField: "User-Agent")
-        var scope: [String: Any] = [:]
-        if let repositories = app.repositories { scope["repositories"] = repositories }
-        if let permissions = app.permissions { scope["permissions"] = permissions }
-        if !scope.isEmpty {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: scope, options: [.sortedKeys])
+        switch minter.kind {
+        case .githubApp(let app):
+            let jwt: String
+            do {
+                jwt = try GitHubAppJWT.make(appId: app.appId, key: try GitHubAppKey.privateKey(stored: key.raw), now: now)
+            } catch { throw MintFailure(status: 0, reason: "bad_key") }
+            request.setValue("Bearer " + jwt, forHTTPHeaderField: "Authorization")
+            var scope: [String: Any] = [:]
+            if let repositories = app.repositories { scope["repositories"] = repositories }
+            if let permissions = app.permissions { scope["permissions"] = permissions }
+            if !scope.isEmpty {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try? JSONSerialization.data(withJSONObject: scope, options: [.sortedKeys])
+            }
         }
         let fetch = PinnedFetch(pin: policy.pinSHA256, limit: 64 * 1024)
         let (status, body) = fetch.run(request)
-        guard status == 201 else { throw MintFailure(status: status, reason: status == 0 ? "upstream_error" : "refused") }
+        guard status == minter.status else { throw MintFailure(status: status, reason: status == 0 ? "upstream_error" : "refused") }
         guard let object = try? BrokerJSON.object(Data(body)) as? [String: Any],
-              let token = object["token"] as? String, (8...512).contains(token.utf8.count),
-              let expiry = object["expires_at"] as? String,
+              let token = object[minter.tokenField] as? String, (8...4096).contains(token.utf8.count),
+              let expiry = object[minter.expiresField] as? String,
               let expires = ISO8601DateFormatter().date(from: expiry)?.timeIntervalSince1970,
-              expires - now >= 60, expires - now <= 7200,
+              expires - now >= 60, expires - now <= maxTokenLifetime(minter),
               let credential = try? BrokerCredential(Array(token.utf8))
         else { throw MintFailure(status: status, reason: "bad_answer") }
         return MintedToken(credential: credential, mintedAt: now, expiresAt: expires)
+    }
+
+    /// B01C1's two hours for GitHub (its tokens last one); a day at most.
+    static func maxTokenLifetime(_ minter: BrokerPolicy.Minter) -> Double {
+        switch minter.kind {
+        case .githubApp: 7200
+        }
     }
 }
 

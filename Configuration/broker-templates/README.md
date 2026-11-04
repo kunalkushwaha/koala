@@ -25,7 +25,8 @@ koala policy create openai-main --template openai --print   # the policy, withou
 - `github.json`: the GitHub REST API, with tokens minted from a GitHub App's
   key ([B01C1](../../docs/tasks/B01C1.md)). It needs `--app-id` and
   `--installation-id`. `--repo OWNER/NAME` limits both the token and the
-  rules' `{owner}` and `{repo}`.
+  rules' `{owner}` and `{repo}`. Format 2 ([C28B](../../docs/tasks/C28B.md)):
+  its `options` say where those go.
 
 ## Format
 
@@ -53,6 +54,28 @@ koala policy create openai-main --template openai --print   # the policy, withou
 - **`policy`** is a policy without `name`, `rules` and `auth.credential`.
   Rendering fills those in, applies `--origin` and `--tls-pin`, and adds
   `"template": {"name", "version", "groups"}`.
+
+### Format 2
+
+`"format": 2` renders a [version 2 policy](../../docs/user-guide/broker.md#version-2-policies)
+([C28B](../../docs/tasks/C28B.md)). Its `policy` is a v2 policy without
+`name`, `rules` and `template`; its one key, if any, is written
+`"keys": {"NAME": "{credential}"}` and filled from `--credential` (default:
+the policy's name). **`options`** says where `--app-id`, `--installation-id`
+and `--repo` go, by JSON pointer into the policy:
+
+```json
+"options": {"app-id": {"type": "string", "required": true, "set": ["/mint/github/appId"]},
+            "installation-id": {"type": "integer", "required": true, "set": ["/mint/github/installationId"]},
+            "repo": {"type": "owner/name", "set": ["/mint/github/repositories"],
+                     "params": {"owner": "owner", "repo": "name"}}}
+```
+
+`set` lists where the value goes (for `--repo`, the names). `params` limits
+every rule whose path has all the listed `{param}`s: each gets the owners or
+the names. `groupPermissions` adds to the `permissions` of the template's
+`github-app` minter. A format 1 `github-app` template means the same, with
+`auth` in place of the minter.
 
 A template is valid only if its rendering passes the policy parser.
 `swift test` checks both, and that the compiled-in copies equal these files.

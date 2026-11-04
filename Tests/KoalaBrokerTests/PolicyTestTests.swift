@@ -107,7 +107,7 @@ private func brokerVerdict(_ policy: BrokerPolicy, _ method: String, _ target: S
     let form = try policy { $0["body"] = ["maxKiB": 64, "contentTypes": ["application/x-www-form-urlencoded"]] }
     #expect(form.test(method: "POST", target: "/v1/chat", fields: [("a", "b")]).reason
             == "the policy accepts only application/x-www-form-urlencoded bodies; --field and --model send application/json")
-    let github = try #require(try templatePolicies().first { if case .githubApp = $0.scheme { true } else { false } })
+    let github = try #require(try templatePolicies().first { !$0.mints.isEmpty })
     #expect(github.test(method: "POST", target: "/app/installations/1/access_tokens", fields: []).reason
             == "a GitHub App's own endpoints (/app, /installation) are never allowed to a VM")
 }

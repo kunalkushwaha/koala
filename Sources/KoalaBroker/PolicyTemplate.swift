@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 
 /// B01B1: a broker policy template (`Configuration/broker-templates/NAME.json`).
 /// A template is a policy without `name`, `rules` and `auth.credential`, plus
@@ -15,6 +16,11 @@ public struct PolicyTemplate: Sendable {
     public let modelField: String?
     public let scheme: String
     public let defaultOrigin: String
+    /// C28B: 1 renders a v1 policy; 2 renders a v2 policy, and its `options`
+    /// say where `--app-id`, `--installation-id` and `--repo` go.
+    public let format: Int
+    /// C28B: the rule parameter `--repo`'s owners fill (format 1: `owner`).
+    public let ownerParameter: String?
     let source: Data
 
     public struct Parameters: Sendable {
@@ -56,9 +62,12 @@ public struct PolicyTemplate: Sendable {
         guard data.count <= 64 * 1024, let root = try? BrokerJSON.object(data) as? [String: Any] else {
             throw PolicyError("template: a JSON object of at most 64 KiB")
         }
+        guard let format = jsonInteger(root["format"]), [1, 2].contains(format) else {
+            throw PolicyError("template.format: 1 or 2")
+        }
         try exactKeys(root, required: ["format", "name", "version", "description", "groups", "defaultGroups", "policy"],
-                      optional: ["modelField", "groupPermissions"], "template")
-        guard jsonInteger(root["format"]) == 1 else { throw PolicyError("template.format: must be 1") }
+                      optional: format == 2 ? ["modelField", "groupPermissions", "options"] : ["modelField", "groupPermissions"],
+                      "template")
         guard let name = root["name"] as? String, validName(name) else { throw PolicyError("template.name: 1-64 of A-Z a-z 0-9 . _ -") }
         guard let version = jsonInteger(root["version"]), (1...10000).contains(version) else {
             throw PolicyError("template.version: 1-10000")
@@ -75,7 +84,7 @@ public struct PolicyTemplate: Sendable {
             guard validName(group), let rules = value as? [[String: Any]], (1...32).contains(rules.count) else {
                 throw PolicyError("template.groups.\(group): 1-32 rules")
             }
-            for rule in rules { _ = try BrokerPolicy.parseRule(rule) }
+            for rule in rules { _ = try BrokerPolicy.parseRule(rule, version: format) }
         }
         guard let defaults = root["defaultGroups"] as? [String], !defaults.isEmpty, Set(defaults).count == defaults.count,
               defaults.allSatisfy({ groupObject[$0] != nil })
@@ -89,9 +98,26 @@ public struct PolicyTemplate: Sendable {
         for key in ["name", "rules", "template"] where policy[key] != nil {
             throw PolicyError("template.policy: \(key) is filled in when rendering")
         }
-        guard let auth = policy["auth"] as? [String: Any], let scheme = auth["scheme"] as? String,
-              auth["credential"] == nil
-        else { throw PolicyError("template.policy.auth: a scheme, and no credential") }
+        let scheme: String
+        var ownerParameter: String?
+        if format == 1 {
+            guard let auth = policy["auth"] as? [String: Any], let named = auth["scheme"] as? String,
+                  auth["credential"] == nil
+            else { throw PolicyError("template.policy.auth: a scheme, and no credential") }
+            scheme = named
+            if scheme == "github-app" { ownerParameter = "owner" }
+        } else {
+            // C28B: a v2 policy whose one key's credential is "{credential}".
+            guard jsonInteger(policy["version"]) == 2 else { throw PolicyError("template.policy.version: 2 (format 2)") }
+            let keys = policy["keys"] as? [String: Any] ?? [:]
+            guard keys.count <= 1, keys.values.allSatisfy({ $0 as? String == "{credential}" }) else {
+                throw PolicyError("template.policy.keys: at most one, whose credential is {credential}")
+            }
+            let kinds = (policy["mint"] as? [String: Any] ?? [:]).values.compactMap { ($0 as? [String: Any])?["kind"] as? String }
+            scheme = kinds == ["github-app"] ? "github-app" : keys.isEmpty ? "none" : "configured"
+            let options = try Self.parseOptions(root["options"])
+            ownerParameter = options["repo"]?.params.first { $0.value == "owner" }?.key
+        }
         guard let origin = (policy["upstream"] as? [String: Any])?["origin"] as? String else {
             throw PolicyError("template.policy.upstream: an origin")
         }
@@ -108,7 +134,8 @@ public struct PolicyTemplate: Sendable {
         }
         let template = PolicyTemplate(name: name, version: version, description: description,
                                       groups: groupObject.keys.sorted(), defaultGroups: defaults,
-                                      modelField: modelField, scheme: scheme, defaultOrigin: origin, source: data)
+                                      modelField: modelField, scheme: scheme, defaultOrigin: origin, format: format,
+                                      ownerParameter: ownerParameter, source: data)
         // Valid only if it renders to a valid policy, with every group and a model.
         let app = scheme == "github-app"
         _ = try template.render(Parameters(name: name, groups: template.groups,
@@ -120,6 +147,7 @@ public struct PolicyTemplate: Sendable {
 
     /// The policy for `parameters`, as canonical JSON (`canonical`).
     public func render(_ parameters: Parameters) throws -> Data {
+        if format == 2 { return try renderV2(parameters) }
         guard let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
               let groupRules = root["groups"] as? [String: [[String: Any]]],
               var policy = root["policy"] as? [String: Any], var auth = policy["auth"] as? [String: Any],
@@ -156,39 +184,20 @@ public struct PolicyTemplate: Sendable {
             }
         }
         if scheme == "github-app" {
-            guard let appId = parameters.appId, let installationId = parameters.installationId else {
-                throw PolicyError("template \(name) needs --app-id and --installation-id")
-            }
-            auth["appId"] = appId
-            auth["installationId"] = installationId
+            try Self.apply(Self.format1GitHubOptions, template: name, parameters, to: &policy, rules: &rules)
             // The chosen groups' permissions; the higher level wins.
-            var permissions = auth["permissions"] as? [String: String] ?? [:]
-            let byGroup = root["groupPermissions"] as? [String: [String: String]] ?? [:]
-            for group in chosen.sorted() {
-                for (permission, level) in byGroup[group] ?? [:]
-                where permissionRank[level] ?? 0 > permissionRank[permissions[permission] ?? ""] ?? 0 {
-                    permissions[permission] = level
+            if var auth = policy["auth"] as? [String: Any] {
+                var permissions = auth["permissions"] as? [String: String] ?? [:]
+                let byGroup = root["groupPermissions"] as? [String: [String: String]] ?? [:]
+                for group in chosen.sorted() {
+                    for (permission, level) in byGroup[group] ?? [:]
+                    where permissionRank[level] ?? 0 > permissionRank[permissions[permission] ?? ""] ?? 0 {
+                        permissions[permission] = level
+                    }
                 }
+                if !permissions.isEmpty { auth["permissions"] = permissions }
+                policy["auth"] = auth
             }
-            if !permissions.isEmpty { auth["permissions"] = permissions }
-            if !parameters.repositories.isEmpty {
-                guard !parameters.owners.isEmpty else { throw PolicyError("--repo takes OWNER/NAME") }
-                var names: [String] = [], owners: [String] = []
-                for item in parameters.repositories where !names.contains(item) { names.append(item) }
-                for item in parameters.owners where !owners.contains(item) { owners.append(item) }
-                auth["repositories"] = names
-                // Two layers: the token's repositories, and the rules' {owner} and {repo}.
-                rules = rules.map { rule in
-                    guard let path = rule["path"] as? String, path.contains("/{owner}/"), path.contains("/{repo}") else { return rule }
-                    var limited = rule
-                    var params = rule["params"] as? [String: Any] ?? [:]
-                    params["owner"] = owners
-                    params["repo"] = names
-                    limited["params"] = params
-                    return limited
-                }
-            }
-            policy["auth"] = auth
         } else if parameters.appId != nil || parameters.installationId != nil || !parameters.repositories.isEmpty {
             throw PolicyError("template \(name) is not a GitHub App template: --app-id, --installation-id and --repo don't apply")
         }
@@ -206,6 +215,165 @@ public struct PolicyTemplate: Sendable {
         let data = try Self.canonical(object: policy)
         _ = try BrokerPolicy.parse(data)
         return data
+    }
+
+    /// C28B: a format 2 template's option: what it holds, whether it must be
+    /// given, the JSON pointers it sets, and (for `--repo`) the rule
+    /// parameters its owners and names fill.
+    struct Option {
+        let required: Bool
+        let set: [[String]]
+        let params: [String: String]
+    }
+
+    /// The options `koala` has, and their types.
+    static let optionTypes: [String: String] = ["app-id": "string", "installation-id": "integer", "repo": "owner/name"]
+
+    static func parseOptions(_ value: Any?) throws -> [String: Option] {
+        guard let value else { return [:] }
+        guard let fields = value as? [String: Any] else { throw PolicyError("template.options: an object") }
+        var options: [String: Option] = [:]
+        for (name, raw) in fields.sorted(by: { $0.key < $1.key }) {
+            let what = "template.options.\(name)"
+            guard let type = optionTypes[name] else {
+                throw PolicyError("\(what): not an option koala has (app-id, installation-id, repo)")
+            }
+            guard let item = raw as? [String: Any] else { throw PolicyError("\(what): an object") }
+            try exactKeys(item, required: ["type", "set"], optional: type == "owner/name" ? ["required", "params"] : ["required"], what)
+            guard item["type"] as? String == type else { throw PolicyError("\(what).type: \(type)") }
+            var required = false
+            if let flag = item["required"] {
+                guard let number = flag as? NSNumber, isBooleanNumber(number) else { throw PolicyError("\(what).required: true or false") }
+                required = number.boolValue
+            }
+            guard let pointers = item["set"] as? [String], (1...8).contains(pointers.count),
+                  pointers.allSatisfy({ $0.hasPrefix("/") && $0.count > 1 })
+            else { throw PolicyError("\(what).set: 1-8 JSON pointers into the policy") }
+            var params: [String: String] = [:]
+            if let raw = item["params"] {
+                guard let map = raw as? [String: String], !map.isEmpty,
+                      map.allSatisfy({ validName($0.key) && ["owner", "name"].contains($0.value) })
+                else { throw PolicyError("\(what).params: rule parameters, each owner or name") }
+                params = map
+            }
+            options[name] = Option(required: required, set: pointers.map { $0.dropFirst().split(separator: "/").map(String.init) },
+                                   params: params)
+        }
+        return options
+    }
+
+    /// C28B: format 2: a v2 policy. Nothing here knows a service: the
+    /// template's options say where their values go.
+    func renderV2(_ parameters: Parameters) throws -> Data {
+        guard let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
+              let groupRules = root["groups"] as? [String: [[String: Any]]],
+              var policy = root["policy"] as? [String: Any], var upstream = policy["upstream"] as? [String: Any],
+              var body = policy["body"] as? [String: Any]
+        else { throw PolicyError("template: unreadable") }
+        let options = try Self.parseOptions(root["options"])
+        guard validName(parameters.name) else { throw PolicyError("policy name: 1-64 of A-Z a-z 0-9 . _ -") }
+        policy["name"] = parameters.name
+        if let keys = policy["keys"] as? [String: Any], let local = keys.keys.first {
+            policy["keys"] = [local: parameters.credential ?? parameters.name]
+        } else if parameters.credential != nil {
+            throw PolicyError("template \(name) uses no credential")
+        }
+        if let origin = parameters.origin { upstream["origin"] = origin }
+        if let pin = parameters.tlsPin { upstream["tlsPinSHA256"] = pin }
+        policy["upstream"] = upstream
+        let chosen = (parameters.groups ?? defaultGroups)
+        guard !chosen.isEmpty, Set(chosen).count == chosen.count else { throw PolicyError("groups: distinct names") }
+        if let unknown = chosen.first(where: { groupRules[$0] == nil }) {
+            throw PolicyError("template \(name) has no group \(unknown) (groups: \(groups.joined(separator: ", ")))")
+        }
+        var rules: [[String: Any]] = []
+        var seen = Set<String>()
+        for group in chosen.sorted() {
+            for rule in groupRules[group] ?? [] where seen.insert("\(rule["method"] ?? "") \(rule["path"] ?? "")").inserted {
+                rules.append(rule)
+            }
+        }
+
+        try Self.apply(options, template: name, parameters, to: &policy, rules: &rules)
+        // The chosen groups' permissions, on the template's GitHub App minter; the higher level wins.
+        if let byGroup = root["groupPermissions"] as? [String: [String: String]], var mint = policy["mint"] as? [String: Any],
+           let minterName = mint.keys.sorted().first(where: { (mint[$0] as? [String: Any])?["kind"] as? String == "github-app" }),
+           var minter = mint[minterName] as? [String: Any] {
+            var permissions = minter["permissions"] as? [String: String] ?? [:]
+            for group in chosen.sorted() {
+                for (permission, level) in byGroup[group] ?? [:]
+                where permissionRank[level] ?? 0 > permissionRank[permissions[permission] ?? ""] ?? 0 {
+                    permissions[permission] = level
+                }
+            }
+            if !permissions.isEmpty { minter["permissions"] = permissions }
+            mint[minterName] = minter
+            policy["mint"] = mint
+        }
+        policy["rules"] = rules
+        if !parameters.models.isEmpty {
+            guard let modelField else { throw PolicyError("template \(name) has no model to pin") }
+            var fieldAllow = body["fieldAllow"] as? [String: Any] ?? [:]
+            fieldAllow[modelField] = Self.unique(parameters.models)
+            body["fieldAllow"] = fieldAllow
+            policy["body"] = body
+        }
+        policy["template"] = ["name": name, "version": version, "groups": chosen.sorted()] as [String: Any]
+        let data = try Self.canonical(object: policy)
+        _ = try BrokerPolicy.parse(data)
+        return data
+    }
+
+    /// Format 1's meaning for a `github-app` template: the App's options go
+    /// to `auth`, and `--repo` limits the rules' `{owner}` and `{repo}`.
+    static let format1GitHubOptions: [String: Option] = [
+        "app-id": Option(required: true, set: [["auth", "appId"]], params: [:]),
+        "installation-id": Option(required: true, set: [["auth", "installationId"]], params: [:]),
+        "repo": Option(required: false, set: [["auth", "repositories"]], params: ["owner": "owner", "repo": "name"]),
+    ]
+
+    static func unique(_ list: [String]) -> [String] { list.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+
+    /// C28B: the given options, each where `options` says; `--repo`'s owners
+    /// and names also limit every rule that has all of its `params`.
+    static func apply(_ options: [String: Option], template: String, _ parameters: Parameters,
+                      to policy: inout [String: Any], rules: inout [[String: Any]]) throws {
+        let given: [String: Any?] = [
+            "app-id": parameters.appId, "installation-id": parameters.installationId,
+            "repo": parameters.repositories.isEmpty ? nil : unique(parameters.repositories),
+        ]
+        for flag in ["app-id", "installation-id", "repo"] {
+            guard let value = given[flag] ?? nil else {
+                if options[flag]?.required == true { throw PolicyError("template \(template) needs --\(flag)") }
+                continue
+            }
+            guard let option = options[flag] else { throw PolicyError("template \(template) has no --\(flag)") }
+            for pointer in option.set { try set(&policy, pointer, value) }
+            guard flag == "repo" else { continue }
+            guard !parameters.owners.isEmpty else { throw PolicyError("--repo takes OWNER/NAME") }
+            let values = ["owner": unique(parameters.owners), "name": unique(parameters.repositories)]
+            rules = rules.map { rule in
+                guard let path = rule["path"] as? String, option.params.keys.allSatisfy({ path.contains("{\($0)}") }) else {
+                    return rule
+                }
+                var limited = rule
+                var params = rule["params"] as? [String: Any] ?? [:]
+                for (param, source) in option.params { params[param] = values[source] }
+                limited["params"] = params
+                return limited
+            }
+        }
+    }
+
+    /// Sets `value` at `pointer` in `object`; every object on the way must exist.
+    static func set(_ object: inout [String: Any], _ pointer: [String], _ value: Any) throws {
+        guard let first = pointer.first else { return }
+        if pointer.count == 1 { object[first] = value; return }
+        guard var child = object[first] as? [String: Any] else {
+            throw PolicyError("template.options: /\(pointer.joined(separator: "/")) is not in the policy")
+        }
+        try set(&child, Array(pointer.dropFirst()), value)
+        object[first] = child
     }
 
     /// Pretty-printed JSON with sorted keys and a final newline, so equal
@@ -252,12 +420,13 @@ public enum PolicyUpgrade: Equatable, Sendable {
               let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("policy: unreadable") }
         let fieldAllow = (root["body"] as? [String: Any])?["fieldAllow"] as? [String: Any]
         let models = template.modelField.flatMap { fieldAllow?[$0] as? [String] } ?? []
-        // B01C1: a GitHub App policy keeps its App, installation and --repo limits.
+        // B01C1, C28B: a GitHub App policy keeps its App, installation and --repo limits.
         var app: BrokerPolicy.GitHubApp?
-        if case .githubApp(let stored) = policy.scheme { app = stored }
+        for name in policy.mints.keys.sorted() { if case .githubApp(let stored) = policy.mints[name]!.kind { app = stored; break } }
         // In the stored order, so an unchanged policy renders byte-equal.
+        let ownerParameter = template.ownerParameter ?? "owner"
         let owners = (root["rules"] as? [[String: Any]] ?? []).lazy
-            .compactMap { ($0["params"] as? [String: Any])?["owner"] as? [String] }.first ?? []
+            .compactMap { ($0["params"] as? [String: Any])?[ownerParameter] as? [String] }.first ?? []
         let rendered = try template.render(.init(
             name: policy.name, credential: policy.credentialName, origin: upstream["origin"] as? String,
             tlsPin: upstream["tlsPinSHA256"] as? String, groups: reference.groups, models: models,

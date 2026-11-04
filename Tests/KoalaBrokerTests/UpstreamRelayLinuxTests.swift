@@ -331,11 +331,11 @@ private let keyA = "relay-key-a-c28a-0123456789", keyB = "relay-key-b-c28a-98765
 
 // MARK: GitHub App minting
 
-private func appPolicy(_ upstream: TestHTTPServer, pin: String) throws -> (BrokerPolicy, BrokerPolicy.GitHubApp) {
+private func appPolicy(_ upstream: TestHTTPServer, pin: String) throws -> (BrokerPolicy, BrokerPolicy.Minter) {
     let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: pin,
                                  auth: ["scheme": "github-app", "credential": "gh", "appId": "123456", "installationId": 789])
-    guard case .githubApp(let app) = policy.scheme else { throw PolicyError("not a github-app policy") }
-    return (policy, app)
+    let minter = try #require(policy.mints["main"])
+    return (policy, minter)
 }
 
 private func appKey() throws -> BrokerCredential {
@@ -351,7 +351,7 @@ private func appKey() throws -> BrokerCredential {
     }
     defer { upstream.close() }
     let (policy, app) = try appPolicy(upstream, pin: upstream.leafSHA256)
-    let token = try GitHubAppMinter.mint(policy: policy, app: app, key: try appKey(), now: now)
+    let token = try Minting.mint(policy: policy, minter: app, key: try appKey(), now: now)
     #expect(String(decoding: token.credential.raw, as: UTF8.self) == "ghs_l06d3bMintedToken")
     let seen = try #require(upstream.requests.first)
     #expect(seen.method == "POST" && seen.path == "/app/installations/789/access_tokens")
@@ -359,16 +359,59 @@ private func appKey() throws -> BrokerCredential {
     #expect(seen.headers["x-github-api-version"] == "2022-11-28" && seen.headers["user-agent"] == "koala-broker")
 }
 
+/// C28B: a v2 policy's minter, as its file says: the origin's path prefix,
+/// its own path, headers and answer fields; the token goes where add puts it,
+/// and the key it signs with never reaches the upstream.
+@Test func aVersion2MinterMintsAsConfiguredAndTheTokenGoesWhereAddSaysIt() throws {
+    let now = Date().timeIntervalSince1970
+    let expires = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: now + 3600))
+    let upstream = try server { request in
+        request.path == "/api/v3/mint/789"
+            ? .data(200, ["Content-Type": "application/json"], Data("{\"access\":\"c28b-minted-token-0123\",\"until\":\"\(expires)\"}".utf8))
+            : .data(200, ["Content-Type": "application/json"], Data("{}".utf8))
+    }
+    defer { upstream.close() }
+    let policy = try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
+        "version": 2, "name": "p",
+        "upstream": ["origin": "https://localhost:\(upstream.port)/api/v3", "tlsPinSHA256": upstream.leafSHA256],
+        "keys": ["app": "gh-app-key"],
+        "mint": ["gh": ["kind": "github-app", "key": "app", "appId": "123456", "installationId": 789,
+                        "request": ["method": "POST", "path": "/mint/{installationId}", "headers": ["x-mint-version": "7"]],
+                        "answer": ["status": 200, "token": "access", "expiresAt": "until"], "reserved": ["/mint"]]],
+        "add": [["header": "authorization", "value": "token {mint:gh}"]],
+        "rules": [["method": "GET", "path": "/v1/models"]],
+        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
+        "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
+        "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
+    ] as [String: Any]))
+    let key = try appKey()
+    let token = try Minting.mint(policy: policy, minter: try #require(policy.mints["gh"]), key: key, now: now)
+    #expect(String(decoding: token.credential.raw, as: UTF8.self) == "c28b-minted-token-0123")
+    let minted = try #require(upstream.requests.first)
+    #expect(minted.method == "POST" && minted.path == "/api/v3/mint/789")
+    #expect(minted.authorization?.hasPrefix("Bearer ey") == true, "the kind's JWT")
+    #expect(minted.headers["x-mint-version"] == "7" && minted.headers["user-agent"] == "koala-broker")
+    #expect(minted.headers["x-github-api-version"] == nil, "only the policy's headers")
+
+    let relayed = try relay(policy, credentials: ["app": String(decoding: key.raw, as: UTF8.self),
+                                                  mintedKey("gh"): "c28b-minted-token-0123"])
+    #expect(relayed.result.status == 200, "\(relayed.result)")
+    let sent = try #require(upstream.requests.last)
+    #expect(sent.path == "/api/v3/v1/models" && sent.authorization == "token c28b-minted-token-0123")
+    let keyText = String(decoding: key.raw.prefix(40), as: UTF8.self)
+    #expect(!sent.headers.values.contains { $0.contains(keyText) } && sent.body.isEmpty, "the App's key never leaves the broker")
+}
+
 @Test func mintingFailsClosed() throws {
     let refusing = try server { _ in .data(401, [:], Data("{\"message\":\"Bad credentials\"}".utf8)) }
     defer { refusing.close() }
     let (refused, app) = try appPolicy(refusing, pin: refusing.leafSHA256)
     #expect(throws: MintFailure(status: 401, reason: "refused")) {
-        _ = try GitHubAppMinter.mint(policy: refused, app: app, key: try appKey(), now: Date().timeIntervalSince1970)
+        _ = try Minting.mint(policy: refused, minter: app, key: try appKey(), now: Date().timeIntervalSince1970)
     }
     let (wrongPin, _) = try appPolicy(refusing, pin: String(repeating: "0", count: 64))
     #expect(throws: MintFailure(status: 0, reason: "upstream_error")) {
-        _ = try GitHubAppMinter.mint(policy: wrongPin, app: app, key: try appKey(), now: Date().timeIntervalSince1970)
+        _ = try Minting.mint(policy: wrongPin, minter: app, key: try appKey(), now: Date().timeIntervalSince1970)
     }
     #expect(refusing.requests.count == 1, "the wrong pin sent nothing")
 }

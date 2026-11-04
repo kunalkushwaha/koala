@@ -138,8 +138,8 @@ extension BrokerPolicy {
     }
 
     private func explainNotAllowed(method: String, path: String, segments: [String]) -> String {
-        if case .githubApp = scheme, let first = segments.first, githubAppOwnPaths.contains(first.lowercased()) {
-            return "a GitHub App's own endpoints (/app, /installation) are never allowed to a VM"
+        if reservesPath(segments) {
+            return reservedDescription + " are never allowed to a VM"
         }
         // The path is allowed, with another method.
         let others = rules.filter { $0.method != method && Self.matches($0, segments) }.map(\.method)

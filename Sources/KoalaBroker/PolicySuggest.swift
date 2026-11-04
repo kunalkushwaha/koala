@@ -105,8 +105,8 @@ extension BrokerPolicy {
             return ("allow query \(names.joined(separator: ", ")) in \(rules[index].method) \(rules[index].path)",
                     .addQuery(rule: index, names: names))
         case "not_allowed":
-            if case .githubApp = scheme, let first = segments.first, githubAppOwnPaths.contains(first.lowercased()) {
-                return ("none: a GitHub App's own endpoints are never allowed", nil)
+            if reservesPath(segments) {
+                return ("none: \(reservedDescription) are never allowed", nil)
             }
             // A {param} value outside a rule's list.
             for (index, rule) in rules.enumerated() where rule.method == request.method

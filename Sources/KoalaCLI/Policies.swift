@@ -301,7 +301,7 @@ extension Runner {
                     return interrupt.raised ? 130 : 2
                 }
                 defer { SecretInput.wipe(&value) }
-                if case .githubApp = policy.scheme {
+                if policy.mints.values.contains(where: { if case .githubApp = $0.kind { true } else { false } }) {
                     // B01C1: the App's PEM key, stored in the broker's form.
                     do { let stored = try GitHubAppKey.normalize(value); SecretInput.wipe(&value); value = stored } catch let error as PolicyError {
                         say("koala: \(TerminalText.escape(error.description)); nothing was stored")

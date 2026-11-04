@@ -607,26 +607,34 @@ public final class BrokerEngine: @unchecked Sendable {
         if let admission { return refuse(admission, method: request.method, rule: matched.rule.path, bytes: requestBytes) }
         defer { attached.lock.withLock { state.active -= 1 } }
 
-        // B01C1: a GitHub App policy sends a minted installation token, never its key.
+        // B01C1, C28B: a minter's token is sent, never the key it signs with.
         var credentials = entry.credentials
-        if case .githubApp(let app) = policy.scheme {
-            guard let key = entry.credentials["main"] else {
+        for name in policy.mints.keys.sorted() {
+            let minter = policy.mints[name]!
+            guard let key = entry.credentials[minter.key] else {
                 return refuse(Refusal(503, "credential_unavailable"), method: request.method, rule: matched.rule.path,
                               bytes: requestBytes)
             }
             do {
-                let (token, minted) = try store.tokens.token(policy: state.policy, now: now) {
-                    try GitHubAppMinter.mint(policy: policy, app: app, key: key, now: now())
+                let (token, minted) = try store.tokens.token(policy: state.policy, minter: name, now: now) {
+                    try Minting.mint(policy: policy, minter: minter, key: key, now: now())
                 }
                 if minted {
-                    audit.record(["event": "mint", "policy": state.policy, "status": 201, "outcome": "ok",
-                                  "lifetimeSeconds": Int(token.expiresAt - token.mintedAt),
-                                  "repositories": app.repositories.map { $0.count as Any } ?? NSNull()])
+                    var event: [String: Any] = ["event": "mint", "policy": state.policy, "status": minter.status, "outcome": "ok",
+                                                "lifetimeSeconds": Int(token.expiresAt - token.mintedAt)]
+                    if policy.mints.count > 1 { event["minter"] = name }
+                    if case .githubApp(let app) = minter.kind {
+                        event["repositories"] = app.repositories.map { $0.count as Any } ?? NSNull()
+                    }
+                    audit.record(event)
                 }
-                credentials["main"] = token.credential
+                credentials[mintedKey(name)] = token.credential
             } catch {
                 let failure = error as? MintFailure ?? MintFailure(status: 0, reason: "upstream_error")
-                audit.record(["event": "mint", "policy": state.policy, "status": failure.status, "outcome": failure.reason])
+                var event: [String: Any] = ["event": "mint", "policy": state.policy, "status": failure.status,
+                                            "outcome": failure.reason]
+                if policy.mints.count > 1 { event["minter"] = name }
+                audit.record(event)
                 return refuse(Refusal(502, "mint_failed"), method: request.method, rule: matched.rule.path, bytes: requestBytes)
             }
         }
@@ -634,7 +642,7 @@ public final class BrokerEngine: @unchecked Sendable {
                                   limits: state.limits, matched: matched, request: request)
         let result = relay.run()
         // A token GitHub no longer accepts is not used again.
-        if case .githubApp = policy.scheme, result.status == 401 { store.tokens.discard(state.policy) }
+        if !policy.mints.isEmpty, result.status == 401 { store.tokens.discard(state.policy) }
         record(attached, state, method: request.method, rule: matched.rule.path, status: result.status, outcome: result.outcome,
                requestBytes: requestBytes, responseBytes: result.bytes, upstreamMs: result.upstreamMs, started: started)
     }

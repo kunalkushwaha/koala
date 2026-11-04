@@ -28,6 +28,29 @@ public struct BrokerPolicy: Equatable, Sendable {
         case key(String)
         /// `{key:NAME|base64}` (Basic authentication's `user:password`).
         case keyBase64(String)
+        /// C28B: `{mint:NAME}`, that minter's current token.
+        case mint(String)
+    }
+
+    /// C28B: a token minter. Its kind's code signs and speaks the protocol's
+    /// fixed shape; the policy gives the endpoint, headers and answer fields.
+    public struct Minter: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            case githubApp(GitHubApp)
+        }
+        public let kind: Kind
+        /// The key it signs with, a name in `keys`; never sent.
+        public let key: String
+        public let method: String
+        /// After the origin's path prefix, with the placeholders filled.
+        public let path: String
+        /// Fixed values, lowercase names.
+        public let headers: [String: String]
+        public let status: Int
+        public let tokenField: String
+        public let expiresField: String
+        /// Path prefixes ("/app") a VM's request may never start with.
+        public let reserved: [String]
     }
 
     /// C28A: a header or query parameter the broker adds to every request.
@@ -43,9 +66,14 @@ public struct BrokerPolicy: Equatable, Sendable {
             value.compactMap {
                 switch $0 {
                 case .key(let name), .keyBase64(let name): name
-                case .literal: nil
+                case .literal, .mint: nil
                 }
             }
+        }
+
+        /// C28B: the minters whose tokens this value sends.
+        public var mintNames: [String] {
+            value.compactMap { if case .mint(let name) = $0 { name } else { nil } }
         }
 
         /// The value with the keys filled in; nil if one is missing.
@@ -60,6 +88,9 @@ public struct BrokerPolicy: Equatable, Sendable {
                 case .keyBase64(let name):
                     guard let key = keys[name] else { return nil }
                     result += Array(Data(key).base64EncodedString().utf8)
+                case .mint(let name):
+                    guard let token = keys[mintedKey(name)] else { return nil }
+                    result += token
                 }
             }
             return result
@@ -72,6 +103,7 @@ public struct BrokerPolicy: Equatable, Sendable {
                 case .literal(let text): text
                 case .key(let name): "{key:\(name)}"
                 case .keyBase64(let name): "{key:\(name)|base64}"
+                case .mint(let name): "{mint:\(name)}"
                 }
             }.joined()
         }
@@ -188,6 +220,13 @@ public struct BrokerPolicy: Equatable, Sendable {
     public let additions: [Addition]
     /// C28A: limits above v1's ranges (v2 only), shown, not refused.
     public let warnings: [String]
+    /// C28B: token minters by name (v1 `github-app`: `main`).
+    public let mints: [String: Minter]
+    /// C28B: every minter's reserved path prefixes and token path, lowercased, as segments.
+    public var reservedPaths: [[String]] {
+        mints.keys.sorted().flatMap { mints[$0]!.reserved + [mints[$0]!.path] }
+            .map { $0.lowercased().split(separator: "/").map(String.init) }
+    }
     /// The credential, when the policy uses exactly one.
     public var credentialName: String? { credentialNames.count == 1 ? credentialNames[0] : nil }
     /// Every credential the policy uses, sorted.
@@ -403,10 +442,7 @@ extension BrokerPolicy {
             if scheme != .path, slots != 0 {
                 throw PolicyError("rules: \(credentialSlot) in \(rule.path) needs the path auth scheme")
             }
-            if case .githubApp = scheme, case .literal(let first) = rule.segments.first,
-               githubAppOwnPaths.contains(first.lowercased()) {
-                throw PolicyError("rules: \(rule.path) is the GitHub App's own endpoint, never a VM's")
-            }
+            if let problem = minterConflict(rule, v1Mints(scheme)) { throw PolicyError("rules: " + problem) }
             guard !rules.contains(where: { $0.method == rule.method && $0.path == rule.path }) else {
                 throw PolicyError("rules: duplicate \(rule.method) \(rule.path)")
             }
@@ -427,7 +463,7 @@ extension BrokerPolicy {
         return BrokerPolicy(
             version: 1, name: name, origin: origin, pinSHA256: pin, plainHTTP: false, scheme: scheme,
             keys: credential.map { ["main": $0] } ?? [:], additions: v1Additions(scheme), warnings: [],
-            rules: rules, requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
+            mints: v1Mints(scheme), rules: rules, requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
             contentTypes: Set(types), fieldAllow: fieldAllow, perVM: perVM,
             guestEnvironment: try parseEnvironment(root["guestEnvironment"]), template: try parseTemplateRef(root["template"]))
     }
@@ -446,7 +482,7 @@ extension BrokerPolicy {
     static func parseV2(_ root: [String: Any]) throws -> BrokerPolicy {
         try exactKeys(root, required: ["version", "name", "upstream", "rules", "requestHeaders", "responseHeaders",
                                        "body", "perVM"],
-                      optional: ["keys", "add", "guestEnvironment", "template"], "policy")
+                      optional: ["keys", "add", "mint", "guestEnvironment", "template"], "policy")
         guard let name = root["name"] as? String, validName(name) else { throw PolicyError("name: 1-64 of A-Z a-z 0-9 . _ -") }
 
         guard let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("upstream: an object") }
@@ -484,6 +520,22 @@ extension BrokerPolicy {
             throw PolicyError("keys: a key is never sent over plain http to \(origin.host); use https, or no keys")
         }
 
+        var mints: [String: Minter] = [:]
+        if let raw = root["mint"] {
+            guard let fields = raw as? [String: Any], (1...4).contains(fields.count) else {
+                throw PolicyError("mint: 1-4 minters, name: minter")
+            }
+            for (local, value) in fields.sorted(by: { $0.key < $1.key }) {
+                guard validName(local), let item = value as? [String: Any] else { throw PolicyError("mint.\(local): an object") }
+                let minter = try parseMinter(item, "mint.\(local)")
+                guard keys[minter.key] != nil else { throw PolicyError("mint.\(local).key: \(minter.key) is not in keys") }
+                mints[local] = minter
+            }
+            // Minting signs with a key: only over TLS.
+            guard origin.scheme == "https" else { throw PolicyError("mint: needs an https origin") }
+        }
+        let mintKeys = Set(mints.values.map(\.key))
+
         var additions: [Addition] = []
         if let raw = root["add"] {
             guard let list = raw as? [[String: Any]], list.count <= 16 else { throw PolicyError("add: up to 16 objects") }
@@ -491,6 +543,13 @@ extension BrokerPolicy {
                 let addition = try parseAddition(item, index)
                 for key in addition.keyNames where keys[key] == nil {
                     throw PolicyError("add[\(index)]: {key:\(key)} is not in keys")
+                }
+                // Rule 1: a minter's key is never sent.
+                if let key = addition.keyNames.first(where: mintKeys.contains) {
+                    throw PolicyError("add[\(index)]: {key:\(key)} signs a minter's requests and is never sent; use {mint:NAME}")
+                }
+                for minter in addition.mintNames where mints[minter] == nil {
+                    throw PolicyError("add[\(index)]: {mint:\(minter)} is not in mint")
                 }
                 guard !additions.contains(where: { $0.place == addition.place }) else {
                     throw PolicyError("add[\(index)]: adds the same \(addition.placeDescription) twice")
@@ -510,8 +569,12 @@ extension BrokerPolicy {
             let rule = try parseRule(item, version: 2)
             for case .credential(_, let key) in rule.segments {
                 guard keys[key] != nil else { throw PolicyError("rules: {key:\(key)} in \(rule.path) is not in keys") }
+                guard !mintKeys.contains(key) else {
+                    throw PolicyError("rules: {key:\(key)} in \(rule.path) signs a minter's requests and is never sent")
+                }
                 pathKeys.insert(key)
             }
+            if let problem = minterConflict(rule, mints) { throw PolicyError("rules: " + problem) }
             // Rule 1: the VM can't set a query parameter the broker adds.
             if let name = rule.query.intersection(addedQuery).sorted().first {
                 throw PolicyError("rules: \(rule.method) \(rule.path) lets the VM set \(name), which add sets")
@@ -521,9 +584,12 @@ extension BrokerPolicy {
             }
             rules.append(rule)
         }
-        let used = Set(additions.flatMap(\.keyNames)).union(pathKeys)
+        let used = Set(additions.flatMap(\.keyNames)).union(pathKeys).union(mintKeys)
         if let unused = Set(keys.keys).subtracting(used).sorted().first {
-            throw PolicyError("keys.\(unused): not used by add or a rule")
+            throw PolicyError("keys.\(unused): not used by add, a rule or a minter")
+        }
+        if let unused = Set(mints.keys).subtracting(additions.flatMap(\.mintNames)).sorted().first {
+            throw PolicyError("mint.\(unused): not used by add")
         }
 
         let requestHeaders = try v2HeaderList(root["requestHeaders"], "requestHeaders", framing: framingRequestHeaders,
@@ -537,9 +603,71 @@ extension BrokerPolicy {
         return BrokerPolicy(
             version: 2, name: name, origin: origin, pinSHA256: pin, plainHTTP: plainHTTP,
             scheme: keys.isEmpty ? .none : .configured, keys: keys, additions: additions, warnings: warnings,
-            rules: rules, requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
+            mints: mints, rules: rules, requestHeaders: requestHeaders, responseHeaders: responseHeaders, maxBodyBytes: maxKiB * 1024,
             contentTypes: Set(types), fieldAllow: fieldAllow, perVM: perVM,
             guestEnvironment: try parseEnvironment(root["guestEnvironment"]), template: try parseTemplateRef(root["template"]))
+    }
+
+    /// C28B: one minter. `kind` picks the code that signs; the rest is the
+    /// policy's: the request, the answer's fields and the reserved paths.
+    static func parseMinter(_ item: [String: Any], _ what: String) throws -> Minter {
+        guard let kind = item["kind"] as? String else { throw PolicyError("\(what).kind: github-app") }
+        guard kind == "github-app" else { throw PolicyError("\(what).kind: \(kind) is not a kind this koala has (github-app)") }
+        try exactKeys(item, required: ["kind", "key", "appId", "installationId", "request", "answer"],
+                      optional: ["repositories", "permissions", "reserved"], what)
+        guard let key = item["key"] as? String, validName(key) else { throw PolicyError("\(what).key: a name in keys") }
+        let app: GitHubApp
+        do { app = try parseGitHubApp(item) } catch let error as PolicyError {
+            throw PolicyError(error.description.replacingOccurrences(of: "auth.", with: what + "."))
+        }
+
+        guard let request = item["request"] as? [String: Any] else { throw PolicyError("\(what).request: an object") }
+        try exactKeys(request, required: ["method", "path"], optional: ["headers"], what + ".request")
+        guard let method = request["method"] as? String, ["GET", "POST", "PUT", "PATCH"].contains(method) else {
+            throw PolicyError("\(what).request.method: GET, POST, PUT or PATCH")
+        }
+        guard let template = request["path"] as? String, template.hasPrefix("/"), (2...256).contains(template.utf8.count)
+        else { throw PolicyError("\(what).request.path: an absolute path") }
+        let path = template.replacingOccurrences(of: "{installationId}", with: String(app.installationId))
+            .replacingOccurrences(of: "{appId}", with: app.appId)
+        let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.allSatisfy(pathByteAllowed) }) else {
+            throw PolicyError("\(what).request.path: segments of A-Z a-z 0-9 - . _ ~; only {installationId} and {appId}")
+        }
+        var headers: [String: String] = [:]
+        if let raw = request["headers"] {
+            guard let fields = raw as? [String: Any], fields.count <= 16 else {
+                throw PolicyError("\(what).request.headers: up to 16, name: value")
+            }
+            for (name, value) in fields.sorted(by: { $0.key < $1.key }) {
+                guard validHeaderName(name), !framingRequestHeaders.contains(name),
+                      !["authorization", "user-agent", "content-type", "cookie"].contains(name)
+                else { throw PolicyError("\(what).request.headers.\(name): a lowercase name the minter doesn't set itself") }
+                guard let text = value as? String, (1...512).contains(text.utf8.count),
+                      text.utf8.allSatisfy({ (0x20...0x7e).contains($0) })
+                else { throw PolicyError("\(what).request.headers.\(name): 1-512 printable ASCII characters") }
+                headers[name] = text
+            }
+        }
+
+        guard let answer = item["answer"] as? [String: Any] else { throw PolicyError("\(what).answer: an object") }
+        try exactKeys(answer, required: ["status", "token", "expiresAt"], what + ".answer")
+        guard let status = jsonInteger(answer["status"]), (200...299).contains(status) else {
+            throw PolicyError("\(what).answer.status: 200-299")
+        }
+        guard let token = answer["token"] as? String, validName(token), let expires = answer["expiresAt"] as? String,
+              validName(expires) else { throw PolicyError("\(what).answer: token and expiresAt, field names") }
+
+        var reserved: [String] = []
+        if let raw = item["reserved"] {
+            guard let list = raw as? [String], list.count <= 16, list.allSatisfy({ prefix in
+                prefix.hasPrefix("/") && prefix.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                    .allSatisfy { !$0.isEmpty && $0.utf8.allSatisfy(pathByteAllowed) }
+            }) else { throw PolicyError("\(what).reserved: up to 16 path prefixes (/app)") }
+            reserved = list
+        }
+        return Minter(kind: .githubApp(app), key: key, method: method, path: path, headers: headers, status: status,
+                      tokenField: token, expiresField: expires, reserved: reserved)
     }
 
     /// `{"header": NAME, "value": TEMPLATE}` or `{"query": NAME, "value": TEMPLATE}`.
@@ -575,10 +703,19 @@ extension BrokerPolicy {
             }
             if open > rest.startIndex { parts.append(.literal(String(rest[..<open]))) }
             guard rest[open] == "{", let close = rest[open...].firstIndex(of: "}") else {
-                throw PolicyError("\(what): a stray brace; only {key:NAME} and {key:NAME|base64}")
+                throw PolicyError("\(what): a stray brace; only {key:NAME}, {key:NAME|base64} and {mint:NAME}")
             }
             let inner = rest[rest.index(after: open)..<close]
-            guard inner.hasPrefix("key:") else { throw PolicyError("\(what): unknown {\(inner)}; only {key:NAME}") }
+            if inner.hasPrefix("mint:") {
+                let name = String(inner.dropFirst(5))
+                guard validName(name) else { throw PolicyError("\(what): {mint:\(name)} is not a minter name") }
+                parts.append(.mint(name))
+                rest = rest[rest.index(after: close)...]
+                continue
+            }
+            guard inner.hasPrefix("key:") else {
+                throw PolicyError("\(what): unknown {\(inner)}; only {key:NAME} and {mint:NAME}")
+            }
             var name = String(inner.dropFirst(4))
             var base64 = false
             if name.hasSuffix("|base64") { name.removeLast(7); base64 = true }
@@ -616,18 +753,29 @@ extension BrokerPolicy {
         }
         return allow
     }
-    /// A GitHub App's minted token takes `main`'s place when sent.
     static func v1Additions(_ scheme: Scheme) -> [Addition] {
         // `Authorization` as v1 has always sent it: the requests stay byte-identical.
         let authorization = Addition.Place.header("Authorization")
         switch scheme {
-        case .bearer, .githubApp: return [Addition(place: authorization, value: [.literal("Bearer "), .key("main")])]
+        case .bearer: return [Addition(place: authorization, value: [.literal("Bearer "), .key("main")])]
+        case .githubApp: return [Addition(place: authorization, value: [.literal("Bearer "), .mint("main")])]
         case .header(let name): return [Addition(place: .header(name), value: [.key("main")])]
         case .basic: return [Addition(place: authorization, value: [.literal("Basic "), .keyBase64("main")])]
         case .query(let name): return [Addition(place: .query(name), value: [.key("main")])]
         case .authorization(let type): return [Addition(place: authorization, value: [.literal(type + " "), .key("main")])]
         case .none, .path, .configured: return []
         }
+    }
+
+    /// C28B: what a v1 `github-app` policy means: GitHub's token request, as
+    /// B01C1 always sent it, signed with `main`.
+    static func v1Mints(_ scheme: Scheme) -> [String: Minter] {
+        guard case .githubApp(let app) = scheme else { return [:] }
+        return ["main": Minter(kind: .githubApp(app), key: "main", method: "POST",
+                               path: "/app/installations/\(app.installationId)/access_tokens",
+                               headers: ["accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"],
+                               status: 201, tokenField: "token", expiresField: "expires_at",
+                               reserved: ["/app", "/installation"])]
     }
 
     static func parseBody(_ value: Any?) throws -> (Int, [String], [String: Set<String>]) {
@@ -837,8 +985,43 @@ func validLiteral(_ text: String) -> Bool {
 /// B01B2: the rule segment suffix that marks the key's place in a path policy.
 let credentialSlot = "{credential}"
 
-/// B01C1: a GitHub App's own endpoints (minting and revoking tokens), never a VM's.
-let githubAppOwnPaths: Set<String> = ["app", "installation"]
+/// C28B: where a minted token is kept among the keys while a request is prepared.
+func mintedKey(_ name: String) -> String { "mint:" + name }
+
+extension BrokerPolicy {
+    /// C28B, rule 1: the VM can't mint. Why `rule` could reach a minter's
+    /// token request or one of its reserved paths, or nil.
+    static func minterConflict(_ rule: Rule, _ mints: [String: Minter]) -> String? {
+        for name in mints.keys.sorted() {
+            let minter = mints[name]!
+            let tokenSegments = minter.path.split(separator: "/").count
+            let reaches = (couldStart(rule, with: minter.path) && rule.segments.count == tokenSegments)
+                || minter.reserved.contains { couldStart(rule, with: $0) }
+            guard reaches else { continue }
+            if case .githubApp = minter.kind { return "\(rule.path) is the GitHub App's own endpoint, never a VM's" }
+            return "\(rule.path) reaches the minter \(name)'s own endpoints, never a VM's"
+        }
+        return nil
+    }
+
+    /// Whether the rule's literal segments, or its parameters' allowed
+    /// values, name `prefix` (compared without case). A parameter with any
+    /// value isn't refused here, as v1 never did; the matcher refuses its
+    /// requests to these paths.
+    static func couldStart(_ rule: Rule, with prefix: String) -> Bool {
+        let wanted = prefix.lowercased().split(separator: "/").map(String.init)
+        for (index, part) in wanted.enumerated() {
+            guard index < rule.segments.count else { return false }
+            switch rule.segments[index] {
+            case .literal(let text): if text.lowercased() != part { return false }
+            case .parameter(let name):
+                guard let allowed = rule.params[name], allowed.contains(where: { $0.lowercased() == part }) else { return false }
+            case .tail, .credential: return false
+            }
+        }
+        return true
+    }
+}
 
 extension BrokerPolicy {
     static func parseGitHubApp(_ auth: [String: Any]) throws -> GitHubApp {
@@ -872,6 +1055,11 @@ extension BrokerPolicy {
         }
         return GitHubApp(appId: appId, installationId: installation, repositories: repositories, permissions: permissions)
     }
+}
+
+/// C28B: unreserved URL characters (RFC 3986), for a minter's fixed paths.
+func pathByteAllowed(_ byte: UInt8) -> Bool {
+    isAlnum(byte) || byte == 0x2d || byte == 0x2e || byte == 0x5f || byte == 0x7e
 }
 
 func hexBytes(_ text: String) -> [UInt8]? {

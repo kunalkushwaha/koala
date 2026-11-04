@@ -243,7 +243,7 @@ private func row(_ method: String, _ path: String, query: [String] = [], field: 
         .init(name: "gh", appId: "123456", installationId: 789)))
     let data = try #require(PolicyTemplate.builtIn["github"]).render(.init(name: "gh", appId: "123456", installationId: 789))
     let suggestions = github.suggestions(for: [row("POST", "/app/installations/789/access_tokens")], document: data)
-    #expect(suggestions.map(\.change) == ["none: a GitHub App's own endpoints are never allowed"])
+    #expect(suggestions.map(\.change) == ["none: a GitHub App's own endpoints (/app, /installation) are never allowed"])
     #expect(BrokerPolicy.looksLikeID("12345") && BrokerPolicy.looksLikeID("0123456789abcdef")
             && BrokerPolicy.looksLikeID("0f8fad5b-d9cb-469f-a165-70867728950e"))
     #expect(!BrokerPolicy.looksLikeID("v1") && !BrokerPolicy.looksLikeID("completions") && !BrokerPolicy.looksLikeID("abc"))

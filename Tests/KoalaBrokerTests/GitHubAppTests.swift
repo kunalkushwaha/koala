@@ -216,12 +216,20 @@ private func base64url(_ text: Substring) -> Data? {
     #expect(throws: MintFailure.self) { _ = try cache.token(policy: "bad", now: { clock }) { throw MintFailure(status: 401, reason: "refused") } }
 }
 
+/// C28B: the policy's GitHub App, from its minter (v1 and v2 alike).
+private func gitHubApp(_ policy: BrokerPolicy) -> BrokerPolicy.GitHubApp? {
+    for minter in policy.mints.values { if case .githubApp(let app) = minter.kind { return app } }
+    return nil
+}
+
 @Test func theGitHubTemplateSetsTokenPermissionsAndRepositoryLimits() throws {
     let github = try #require(PolicyTemplate.builtIn["github"])
     #expect(github.scheme == "github-app" && github.defaultGroups == ["read"] && github.defaultOrigin == "https://api.github.com")
-    #expect(failure { _ = try github.render(.init(name: "gh")) }?.contains("--app-id and --installation-id") == true)
+    #expect(failure { _ = try github.render(.init(name: "gh")) }?.contains("template github needs --app-id") == true)
+    #expect(failure { _ = try github.render(.init(name: "gh", appId: "1")) }?.contains("needs --installation-id") == true)
     let read = try BrokerPolicy.parse(try github.render(.init(name: "gh", appId: "123456", installationId: 789)))
-    guard case .githubApp(let app) = read.scheme else { Issue.record("scheme"); return }
+    #expect(read.version == 2, "C28B: format 2 renders version 2")
+    let app = try #require(gitHubApp(read))
     #expect(app.permissions == ["metadata": "read", "contents": "read", "issues": "read", "pull_requests": "read"])
     #expect(app.repositories == nil && read.rules.count == 11 && read.rules.allSatisfy { $0.method == "GET" })
     #expect(read.guestEnvironment == ["GITHUB_API_URL": "http://{grant}.broker.koala.internal"])
@@ -229,7 +237,7 @@ private func base64url(_ text: Substring) -> Data? {
     let write = try BrokerPolicy.parse(try github.render(.init(
         name: "gh", groups: ["read", "issues-write"], appId: "123456", installationId: 789,
         owners: ["acme", "acme"], repositories: ["app", "docs"])))
-    guard case .githubApp(let scoped) = write.scheme else { Issue.record("scheme"); return }
+    let scoped = try #require(gitHubApp(write))
     #expect(scoped.permissions?["issues"] == "write" && scoped.permissions?["pull_requests"] == "read")
     #expect(scoped.repositories == ["app", "docs"] && write.rules.count == 14)
     #expect(write.rules.allSatisfy { $0.params["owner"] == ["acme"] && $0.params["repo"] == ["app", "docs"] })
@@ -242,20 +250,23 @@ private func base64url(_ text: Substring) -> Data? {
     #expect(failure { _ = try write.match(method: "DELETE", target: "/repos/acme/app", headers: []) } == "not_allowed")
     let pulls = try BrokerPolicy.parse(try github.render(.init(name: "gh", groups: ["read", "pulls-write"], appId: "1",
                                                                installationId: 2)))
-    guard case .githubApp(let pr) = pulls.scheme else { Issue.record("scheme"); return }
+    let pr = try #require(gitHubApp(pulls))
     #expect(pr.permissions?["pull_requests"] == "write" && pr.permissions?["issues"] == "read")
 
     // An unchanged policy upgrades to itself, its App, installation and limits kept.
     let document = try github.render(.init(name: "gh", groups: ["read", "issues-write"], appId: "123456", installationId: 789,
                                            owners: ["zeta", "acme"], repositories: ["app"]))
-    #expect(try PolicyUpgrade.plan(stored: document, templates: ["github": github]) == .upToDate(template: "github", version: 1))
+    #expect(try PolicyUpgrade.plan(stored: document, templates: ["github": github]) == .upToDate(template: "github", version: 2))
     // Only github-app templates take the App's parameters.
     let openai = try #require(PolicyTemplate.builtIn["openai"])
     #expect(failure { _ = try openai.render(.init(name: "x", appId: "1", installationId: 2)) }?
         .contains("not a GitHub App template") == true)
 
     let lines = Dictionary(uniqueKeysWithValues: write.describe().map { ($0.label, $0.lines) })
-    #expect(lines["key"] == ["credential gh, a GitHub App key: requests carry a 1-hour token minted for app 123456, installation 789"])
+    #expect(lines["key"] == ["app: credential gh"])
+    #expect(lines["adds"] == ["header authorization: Bearer <token from github>"])
+    #expect(lines["mints"] == ["github: a GitHub App token for app 123456, installation 789",
+                               "signed with key app, from POST /app/installations/789/access_tokens"])
     #expect(lines["repos"] == ["app, docs"])
     // Every built-in's description fits the 10-character label column.
     for template in PolicyTemplate.builtIn.values {
@@ -266,6 +277,33 @@ private func base64url(_ text: Substring) -> Data? {
         #expect(described.allSatisfy { $0.label.count <= 10 }, "\(template.name): \(described.map(\.label))")
     }
     #expect(lines["token can"] == ["contents: read, issues: write, metadata: read, pull_requests: read"])
+}
+
+/// C28B: a GitHub policy made from the v1 template upgrades to the format 2
+/// template's v2 policy, its App, installation, repositories and owners kept,
+/// and enforces the same as before but for the file's form.
+@Test func aVersion1GitHubPolicyUpgradesToVersion2KeepingItsApp() throws {
+    let github = try #require(PolicyTemplate.builtIn["github"])
+    let stored = try JSONSerialization.data(withJSONObject: [
+        "version": 1, "name": "gh", "upstream": ["origin": "https://api.github.com"],
+        "auth": ["scheme": "github-app", "credential": "gh-key", "appId": "123456", "installationId": 789,
+                 "repositories": ["app"], "permissions": ["metadata": "read", "contents": "read", "issues": "read",
+                                                          "pull_requests": "read"]],
+        "rules": [["method": "GET", "path": "/repos/{owner}/{repo}", "params": ["owner": ["acme"], "repo": ["app"]]]],
+        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
+        "body": ["maxKiB": 1024, "contentTypes": ["application/json"]],
+        "perVM": ["requestsPerMinute": 300, "concurrency": 4, "responseMiB": 16, "timeoutSeconds": 60, "idleSeconds": 30],
+        "template": ["name": "github", "version": 1, "groups": ["read"]],
+    ] as [String: Any])
+    guard case .change(_, let from, let to, let document, let diff) = try PolicyUpgrade.plan(stored: stored, templates: ["github": github])
+    else { Issue.record("no change"); return }
+    #expect(from == 1 && to == 2 && diff.contains { $0.hasPrefix("+ ") && $0.contains("{mint:github}") })
+    let upgraded = try BrokerPolicy.parse(document)
+    #expect(upgraded.version == 2 && upgraded.credentialNames == ["gh-key"])
+    #expect(gitHubApp(upgraded) == gitHubApp(try BrokerPolicy.parse(stored)))
+    #expect(upgraded.rules.allSatisfy { $0.params["owner"] == ["acme"] && $0.params["repo"] == ["app"] })
+    #expect(upgraded.mints["github"]?.path == "/app/installations/789/access_tokens")
+    #expect(try PolicyUpgrade.plan(stored: document, templates: ["github": github]) == .upToDate(template: "github", version: 2))
 }
 
 @Test func groupPermissionsAreForGitHubAppTemplatesOnly() throws {

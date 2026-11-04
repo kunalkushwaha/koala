@@ -57,10 +57,8 @@ extension BrokerPolicy {
         }
         let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { throw Refusal(400, "bad_target") }
-        // B01C1: a GitHub App's own endpoints, whatever the rules say.
-        if case .githubApp = scheme, let first = segments.first, githubAppOwnPaths.contains(first.lowercased()) {
-            throw Refusal(403, "not_allowed")
-        }
+        // B01C1, C28B: a minter's reserved paths, whatever the rules say.
+        if reservesPath(segments) { throw Refusal(403, "not_allowed") }
         guard let rule = rules.first(where: { $0.method == method && Self.matches($0, segments) }) else {
             throw Refusal(403, "not_allowed")
         }
@@ -110,6 +108,20 @@ extension BrokerPolicy {
             }
         }
         return true
+    }
+
+    /// C28B: whether `segments` start with one of the minters' reserved prefixes.
+    func reservesPath(_ segments: [String]) -> Bool {
+        let lowered = segments.map { $0.lowercased() }
+        return reservedPaths.contains { lowered.starts(with: $0) }
+    }
+
+    /// C28B: "a GitHub App's own endpoints (/app, /installation)", for explanations.
+    var reservedDescription: String {
+        let prefixes = mints.keys.sorted().flatMap { mints[$0]!.reserved }
+        let github = mints.values.allSatisfy { if case .githubApp = $0.kind { true } else { false } }
+        return (github ? "a GitHub App's own endpoints" : "a minter's own endpoints")
+            + " (" + prefixes.joined(separator: ", ") + ")"
     }
 
     /// `checkValues: false` (B01F1, explanations only) ignores a rule's

@@ -87,8 +87,8 @@ private func refusal(_ data: Data) -> String? {
         (v2 { $0["responseHeaders"] = ["set-cookie"] }, "set-cookie is denied"),
         // v1's spelling of a path key is refused in v2.
         (v2 { $0["rules"] = [["method": "GET", "path": "/bot{credential}/getMe"]] }, "PREFIX{key:NAME}"),
-        // Not in this step (C28B-D): unknown fields, refused whole.
-        (v2 { $0["mint"] = [:] }, "unknown field mint"),
+        // Not in this step (C28C-D): unknown fields, refused whole.
+        (v2 { $0["mint"] = [:] }, "mint: 1-4 minters"),
         (v2 { $0["rules"] = [["method": "GET", "path": "/x", "protocol": "websocket"]] }, "unknown field protocol"),
         (v2 { $0["version"] = 3 }, "version: 1 or 2"),
     ]
@@ -176,13 +176,6 @@ private func refusal(_ data: Data) -> String? {
     }
     let telegram = try #require(policies.first { $0.rules.contains { $0.path.contains("{credential}") } })
     #expect(try BrokerPolicy.parse(try telegram.v2Document()).rules.contains { $0.path.contains("{key:main}") })
-}
-
-@Test func aGitHubAppPolicyStaysVersion1ForNow() throws {
-    let github = try #require(PolicyTemplate.builtIn["github"])
-    let policy = try BrokerPolicy.parse(try github.render(.init(name: "gh", appId: "1", installationId: 2,
-                                                                owners: ["acme"], repositories: ["web"])))
-    #expect(throws: PolicyError.self) { _ = try policy.v2Document() }
 }
 
 @Test func theDescriptionShowsWhatIsAddedNeverAKey() throws {

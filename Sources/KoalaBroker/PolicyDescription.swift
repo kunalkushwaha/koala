@@ -36,13 +36,24 @@ extension BrokerPolicy {
                     case .literal(let text): text
                     case .key(let name): "<key \(name)>"
                     case .keyBase64(let name): "<key \(name), base64>"
+                    case .mint(let name): "<token from \(name)>"
                     }
                 }.joined()
                 return addition.placeDescription + ": " + value
             }))
         }
         if !warnings.isEmpty { entries.append(("warnings", warnings)) }
-        if case .githubApp(let app) = scheme {
+        if version == 2 {
+            // C28B: each minter, and the request it makes.
+            for name in mints.keys.sorted() {
+                let minter = mints[name]!
+                guard case .githubApp(let app) = minter.kind else { continue }
+                entries.append(("mints", ["\(name): a GitHub App token for app \(app.appId), installation \(app.installationId)",
+                                          "signed with key \(minter.key), from \(minter.method) \(minter.path)"]))
+            }
+        }
+        for name in mints.keys.sorted() {
+            guard case .githubApp(let app) = mints[name]!.kind else { continue }
             entries.append(("repos", [app.repositories?.joined(separator: ", ") ?? "all of the installation's"]))
             entries.append(("token can", [app.permissions.map { $0.keys.sorted().map { "\($0): \(app.permissions![$0]!)" }
                 .joined(separator: ", ") } ?? "all the installation's permissions"]))

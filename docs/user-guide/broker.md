@@ -293,7 +293,15 @@ refuses others before GitHub sees them.
   and need a token in the VM. For now, use a [secret](secrets.md) for them.
 - **Page with `?page=`.** GitHub's `Link` header names `api.github.com`,
   which a client following it can't reach through the broker.
-- **GitHub Enterprise Server** isn't supported yet.
+- **GitHub Enterprise Server:** add `--origin https://HOST/api/v3`. Tokens
+  are minted there too, since the origin's path goes before the token
+  request's path. (Tested against a local stand-in, not a real Enterprise
+  server.)
+- **The policy is version 2** (since the `github` template's version 2): its
+  token request is written in the file, under `mint`. See
+  [Version 2 policies](#version-2-policies). `koala policy upgrade NAME`
+  moves a policy made from version 1 of the template, keeping its App,
+  installation and repositories.
 
 ## What a policy controls
 
@@ -385,6 +393,35 @@ as version 2, enforcing exactly the same thing.
 - **Plain HTTP:** `http://` to this computer needs nothing more. To another
   host, such as a GPU machine on your network, add `"plainHTTP": true` to
   `upstream`, and use no keys.
+- **`mint`** makes short-lived tokens from a key, up to 4 minters. `kind`
+  picks the code that signs; for now, `github-app`. `{mint:NAME}` in an
+  `add` value puts that minter's current token there. Everything else is in
+  the file:
+
+  ```json
+  "keys": {"app": "gh-app-key"},
+  "mint": {"github": {"kind": "github-app", "key": "app",
+                      "appId": "123456", "installationId": 7890123,
+                      "repositories": ["app"], "permissions": {"contents": "read"},
+                      "request": {"method": "POST",
+                                  "path": "/app/installations/{installationId}/access_tokens",
+                                  "headers": {"accept": "application/vnd.github+json",
+                                              "x-github-api-version": "2022-11-28"}},
+                      "answer": {"status": 201, "token": "token", "expiresAt": "expires_at"},
+                      "reserved": ["/app", "/installation"]}},
+  "add": [{"header": "authorization", "value": "Bearer {mint:github}"}]
+  ```
+
+  - `key` is the key it signs with, which is never sent anywhere else.
+  - `request` is the token request, on the policy's own origin (after its
+    path, with its pinned certificate). `{installationId}` and `{appId}` are
+    filled in. The kind adds the signature (`authorization`), `user-agent`
+    and, for `github-app`, a JSON body of `repositories` and `permissions`.
+  - `answer` gives the success status and the names of the token's and the
+    expiry's fields (an ISO 8601 time, at most two hours away for
+    `github-app`).
+  - `reserved` lists path prefixes a VM can never reach, whatever the
+    rules say. The token request's own path is always reserved.
 - **Limits** above the usual ranges (more than 64 requests at a time, or
   more than an hour a request) are allowed and shown as warnings by
   `validate`, `add` and `inspect`. Values stay within sane bounds (a week, at
@@ -392,7 +429,9 @@ as version 2, enforcing exactly the same thing.
 
 Three rules hold whatever the file says:
 1. **A key goes only where the policy puts it.** The VM can't send a
-   header or query parameter that `add` sets, and never receives a key.
+   header or query parameter that `add` sets, and never receives a key. A
+   minter's key is never sent at all, and no rule may reach a minter's
+   token request or reserved paths.
 2. **A key is never sent in cleartext over a network:** with plain HTTP, only
    to this computer.
 3. **A response that contains a key is cut off** (any of the policy's keys,
@@ -400,7 +439,7 @@ Three rules hold whatever the file says:
 
 HTTP's own framing headers (`host`, `content-length`, `transfer-encoding`,
 `connection`, `upgrade` and the like) are always the broker's, and can't be
-allowed or added. A GitHub App policy stays version 1 for now.
+allowed or added. Minting needs `https`.
 
 ## Day to day
 

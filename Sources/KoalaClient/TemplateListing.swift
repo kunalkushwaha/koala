@@ -22,15 +22,18 @@ public enum TemplateListing {
         public let downloaded: Bool
         public let description: String
         public let origin: String
-        public let scheme: String
+        /// C28F: where the key goes, in words (`PolicyTemplate.key`).
+        public let key: String
+        /// C28F: the template's options as typed, `--repo OWNER/NAME`; optional ones in brackets.
+        public let options: [String]
         public let groups: [String]
         public let defaultGroups: [String]
         public let modelField: String?
 
-        public init(name: String, version: Int, downloaded: Bool, description: String, origin: String, scheme: String,
-                    groups: [String], defaultGroups: [String], modelField: String?) {
+        public init(name: String, version: Int, downloaded: Bool, description: String, origin: String, key: String,
+                    options: [String] = [], groups: [String], defaultGroups: [String], modelField: String?) {
             self.name = name; self.version = version; self.downloaded = downloaded; self.description = description
-            self.origin = origin; self.scheme = scheme; self.groups = groups; self.defaultGroups = defaultGroups
+            self.origin = origin; self.key = key; self.options = options; self.groups = groups; self.defaultGroups = defaultGroups
             self.modelField = modelField
         }
     }
@@ -42,25 +45,26 @@ public enum TemplateListing {
 
     public static func policyTable(_ rows: [PolicyRow]) -> [String] {
         table(["NAME", "VERSION", "SERVICE", "KEY", "DEFAULT GROUPS"], rows.map {
-            [$0.name, version($0.version, $0.downloaded), host($0.origin), keyShort($0.scheme),
+            [$0.name, version($0.version, $0.downloaded), host($0.origin), $0.key,
              $0.defaultGroups.joined(separator: ", ")]
         }) + ["", "Details: koala policy templates NAME"]
     }
 
     /// `koala policy templates NAME`.
     public static func policyDetails(_ row: PolicyRow) -> [String] {
-        var use = "koala policy create NAME --template \(row.name)"
-        if row.modelField != nil { use += " --model M" }
-        if row.scheme == "github-app" { use += " --app-id ID --installation-id ID --repo OWNER/NAME" }
+        // Words, and each option whole (`[--repo OWNER/NAME]` never splits).
+        var use = "koala policy create NAME --template \(row.name)".split(separator: " ").map(String.init)
+        if row.modelField != nil { use.append("--model M") }
+        use += row.options
         let others = row.groups.filter { !row.defaultGroups.contains($0) }.sorted()
         var entries: [InspectRenderer.Entry] = [
             ("about", wrap(row.description, width - 13)),
             ("service", [row.origin]),
-            ("key", [keyLong(row.scheme)]),
+            ("key", [row.key]),
         ]
         if let field = row.modelField { entries.append(("--model", ["pins the \"\(field)\" field"])) }
         entries.append(("groups", [(row.defaultGroups.map { $0 + " (default)" } + others).joined(separator: ", ")]))
-        entries.append(("use", [use]))
+        entries.append(("use", wrap(units: use, width - 13)))
         return InspectRenderer.labeled(title: "\(row.name) v\(row.version) (\(row.downloaded ? "downloaded" : "built in"))",
                                        entries)
     }
@@ -88,17 +92,6 @@ public enum TemplateListing {
         return url.port.map { "\(host):\($0)" } ?? host
     }
 
-    static func keyShort(_ scheme: String) -> String {
-        ["none": "none", "bearer": "bearer token", "header": "header", "basic": "basic auth", "query": "query",
-         "path": "URL path", "authorization": "Authorization", "github-app": "GitHub App"][scheme] ?? scheme
-    }
-
-    static func keyLong(_ scheme: String) -> String {
-        ["none": "none", "bearer": "a bearer token", "header": "in a header", "basic": "basic authentication",
-         "query": "in the query", "path": "in the URL path", "authorization": "in the Authorization header",
-         "github-app": "a GitHub App key, sent as 1-hour tokens it mints"][scheme] ?? scheme
-    }
-
     /// Columns two spaces apart; the last column isn't padded. With
     /// `wrapLast`, the last column wraps under itself within `width`.
     static func table(_ header: [String], _ rows: [[String]], wrapLast: Bool = false) -> [String] {
@@ -119,8 +112,13 @@ public enum TemplateListing {
     /// Words joined into lines of at most `width` characters (a longer word
     /// stays whole).
     static func wrap(_ text: String, _ width: Int) -> [String] {
+        wrap(units: text.split(separator: " ").map(String.init), width)
+    }
+
+    /// As `wrap`, with each unit (which may hold spaces) kept on one line.
+    static func wrap(units: [String], _ width: Int) -> [String] {
         var lines: [String] = [], line = ""
-        for word in text.split(separator: " ") {
+        for word in units {
             if line.isEmpty { line = String(word) }
             else if line.count + 1 + word.count <= width { line += " " + word }
             else { lines.append(line); line = String(word) }

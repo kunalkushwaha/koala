@@ -7,13 +7,14 @@ import Testing
 
 private func templateJSON(version: Int = 1, _ edit: (inout [String: Any]) -> Void = { _ in }) -> Data {
     var root: [String: Any] = [
-        "format": 1, "name": "svc", "version": version, "description": "A test service",
+        "format": 2, "name": "svc", "version": version, "description": "A test service",
         "groups": ["chat": [["method": "POST", "path": "/v1/chat"]],
                    "models": [["method": "GET", "path": "/v1/models"], ["method": "GET", "path": "/v1/models/{model}"]]],
         "defaultGroups": ["chat"],
         "modelField": "model",
         "policy": [
-            "version": 1, "upstream": ["origin": "https://api.example.com"], "auth": ["scheme": "bearer"],
+            "version": 2, "upstream": ["origin": "https://api.example.com"], "keys": ["api": "{credential}"],
+            "add": [["header": "authorization", "value": "Bearer {key:api}"]],
             "requestHeaders": ["content-type"], "responseHeaders": ["content-type"],
             "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
             "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
@@ -45,9 +46,10 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
         #expect(BuiltInTemplates.json[String(file.dropLast(5))] == text, "\(file) is embedded byte for byte")
     }
     for template in PolicyTemplate.builtIn.values {
-        let app = template.scheme == "github-app"
+        let options = Set(template.options.map(\.name))
         let policy = try BrokerPolicy.parse(try template.render(.init(
-            name: "check", models: template.modelField == nil ? [] : ["m"], appId: app ? "1" : nil, installationId: app ? 1 : nil)))
+            name: "check", models: template.modelField == nil ? [] : ["m"],
+            appId: options.contains("app-id") ? "1" : nil, installationId: options.contains("installation-id") ? 1 : nil)))
         #expect(policy.template == .init(name: template.name, version: template.version, groups: template.defaultGroups.sorted()))
         #expect(policy.credentialName == "check")
     }
@@ -59,7 +61,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(policy.name == "hermes-openai" && policy.credentialName == "hermes-openai")
     #expect(policy.rules.map { "\($0.method) \($0.path)" } == ["POST /v1/chat/completions", "GET /v1/models", "GET /v1/models/{model}"])
     #expect(policy.fieldAllow == ["model": ["gpt-a", "gpt-b"]])
-    #expect(policy.template == .init(name: "openai", version: 1, groups: ["chat", "models"]))
+    #expect(policy.template == .init(name: "openai", version: 2, groups: ["chat", "models"]))
     #expect(policy.origin.text == "https://api.openai.com" && policy.pinSHA256 == nil)
 
     let pin = String(repeating: "ab", count: 32)
@@ -72,7 +74,8 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(custom.fieldAllow.isEmpty && custom.template?.groups == ["embeddings", "responses"])
 
     let anthropic = try BrokerPolicy.parse(try #require(PolicyTemplate.builtIn["anthropic"]).render(.init(name: "claude")))
-    #expect(anthropic.scheme == .header("x-api-key") && anthropic.rules.count == 3)
+    #expect(anthropic.additions.map(\.template) == ["{key:api}"] && anthropic.additions[0].place == .header("x-api-key"))
+    #expect(anthropic.rules.count == 3)
 }
 
 @Test func theGuidesGroqAndOpenRouterOriginsCarryTheirPath() throws {
@@ -88,7 +91,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
             == ["POST /v1/chat/completions", "GET /v1/models", "GET /v1/models/{model}"])
         #expect(policy.guestEnvironment["OPENAI_BASE_URL"] == "http://{grant}.broker.koala.internal/v1")
         let matched = try policy.match(method: "POST", target: "/v1/chat/completions", headers: [])
-        #expect(policy.origin.path + matched.upstreamPath(key: nil)! == prefix + "/v1/chat/completions")
+        #expect(policy.origin.path + matched.upstreamPath(keys: [:])! == prefix + "/v1/chat/completions")
         #expect(throws: Refusal.self) { _ = try policy.match(method: "POST", target: prefix + "/v1/chat/completions", headers: []) }
     }
 }
@@ -120,7 +123,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
         (.init(name: "p", origin: "https://h.example/path?x=1"), "upstream.origin"),
         (.init(name: "p", credential: "c", origin: "http://127.0.0.1:11434"), "takes no key"),
         (.init(name: "p", tlsPin: "AB"), "tlsPinSHA256"),
-        (.init(name: "p", credential: "a/b"), "auth.credential"),
+        (.init(name: "p", credential: "a/b"), "keys.api"),
         (.init(name: "p", models: [String(repeating: "m", count: 300)]), "fieldAllow"),
     ]
     for (parameters, expected) in cases {
@@ -128,7 +131,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     }
     let noModel = try PolicyTemplate.parse(templateJSON { $0.removeValue(forKey: "modelField") })
     #expect(message { _ = try noModel.render(.init(name: "p", models: ["m"])) }?.contains("no model") == true)
-    let open = try PolicyTemplate.parse(templateJSON(editPolicy { $0["auth"] = ["scheme": "none"] }))
+    let open = try PolicyTemplate.parse(templateJSON(editPolicy { $0["keys"] = nil; $0["add"] = nil }))
     #expect(message { _ = try open.render(.init(name: "p", credential: "c")) }?.contains("uses no credential") == true)
     #expect(try BrokerPolicy.parse(try open.render(.init(name: "p"))).credentialName == nil)
 }
@@ -138,11 +141,11 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     let openai = try #require(PolicyTemplate.builtIn["openai"])
     let local = try BrokerPolicy.parse(try openai.render(.init(name: "ollama", origin: "http://127.0.0.1:11434",
                                                                models: ["gemma4:31b-cloud"])))
-    #expect(local.scheme == .none && local.credentialName == nil)
+    #expect(local.keys.isEmpty && local.additions.isEmpty && local.credentialName == nil)
     #expect(local.origin.text == "http://127.0.0.1:11434")
     #expect(local.fieldAllow["model"] == ["gemma4:31b-cloud"])
     for origin in ["http://localhost:1234", "http://[::1]:8080", "HTTP://127.0.0.1:11434"] {
-        #expect(try BrokerPolicy.parse(try openai.render(.init(name: "p", origin: origin, models: ["m"]))).scheme == .none,
+        #expect(try BrokerPolicy.parse(try openai.render(.init(name: "p", origin: origin, models: ["m"]))).keys.isEmpty,
                 "\(origin)")
     }
     // A key is never put in a policy for http, and a non-loopback http origin stays refused.
@@ -150,21 +153,29 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
         .contains("takes no key") == true)
     #expect(message { _ = try openai.render(.init(name: "p", origin: "http://api.example.com", models: ["m"])) }?
         .contains("upstream.origin") == true)
-    // The key in the URL path (Telegram) can't be dropped: still refused over http.
+    // C28F: a key the rules put in the URL path (Telegram) can't be dropped; a key may
+    // go to this computer over http (C28A's rule 2), so a local Bot API server keeps it.
     let telegram = try #require(PolicyTemplate.builtIn["telegram"])
-    #expect(message { _ = try telegram.render(.init(name: "t", origin: "http://127.0.0.1:8081")) }?
-        .contains("https origin") == true)
+    let localBot = try BrokerPolicy.parse(try telegram.render(.init(name: "t", origin: "http://127.0.0.1:8081")))
+    #expect(localBot.keys == ["bot": "t"] && localBot.origin.isLoopback)
+    // A template that only adds its key, with other additions: those stay.
+    let titled = try PolicyTemplate.parse(templateJSON(editPolicy {
+        $0["add"] = [["header": "authorization", "value": "Bearer {key:api}"], ["header": "x-title", "value": "koala"]]
+    }))
+    let localTitled = try BrokerPolicy.parse(try titled.render(.init(name: "p", origin: "http://127.0.0.1:1")))
+    #expect(localTitled.keys.isEmpty && localTitled.additions.map(\.template) == ["koala"])
     // https keeps its key, with or without a path prefix.
     let router = try BrokerPolicy.parse(try openai.render(.init(name: "or", origin: "https://openrouter.ai/api",
                                                                 models: ["m"])))
-    #expect(router.scheme == .bearer && router.credentialName == "or")
+    #expect(router.additions.map(\.template) == ["Bearer {key:api}"] && router.credentialName == "or")
     #expect(router.origin.text == "https://openrouter.ai/api")
 }
 
 @Test func templateParsingIsStrict() {
     let bad: [(Data, String)] = [
         (templateJSON { $0["extra"] = 1 }, "unknown field extra"),
-        (templateJSON { $0["format"] = 2 }, "format"),
+        (templateJSON { $0["format"] = 1 }, "template.format: 2"),
+        (templateJSON(editPolicy { $0["version"] = 1 }), "template.policy.version: 2"),
         (templateJSON(version: 0), "version"),
         (templateJSON(version: 10001), "version"),
         (templateJSON { $0["name"] = "../x" }, "template.name"),
@@ -181,8 +192,9 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
         (templateJSON(editPolicy { $0["name"] = "x" }), "name is filled in"),
         (templateJSON(editPolicy { $0["rules"] = [] }), "rules is filled in"),
         (templateJSON(editPolicy { $0["template"] = [:] }), "template is filled in"),
-        (templateJSON(editPolicy { $0["auth"] = ["scheme": "bearer", "credential": "baked-in"] }), "no credential"),
-        (templateJSON(editPolicy { $0["requestHeaders"] = ["authorization"] }), "can never be listed"),
+        (templateJSON(editPolicy { $0["keys"] = ["api": "baked-in"] }), "credential is {credential}"),
+        (templateJSON(editPolicy { $0["keys"] = ["api": "{credential}", "b": "{credential}"] }), "at most one"),
+        (templateJSON(editPolicy { $0["requestHeaders"] = ["authorization"] }), "authorization is denied"),
         (templateJSON(editPolicy { $0["proxy"] = true }), "unknown field proxy"),
         (Data("[]".utf8), "JSON object"),
     ]
@@ -201,7 +213,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     let with = try parse { _ in }
     let without = try parse { $0.removeValue(forKey: "template") }
     #expect(with.template == .init(name: "svc", version: 1, groups: ["chat"]) && without.template == nil)
-    #expect(with.rules == without.rules && with.origin == without.origin && with.scheme == without.scheme
+    #expect(with.rules == without.rules && with.origin == without.origin && with.additions == without.additions
             && with.requestHeaders == without.requestHeaders && with.fieldAllow == without.fieldAllow
             && with.perVM == without.perVM && with.guestEnvironment == without.guestEnvironment)
     let bad: [([String: Any], String)] = [
@@ -244,6 +256,36 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(editDiff.contains("-     \"requestsPerMinute\" : 7,") && editDiff.contains("+     \"requestsPerMinute\" : 60,"))
 }
 
+/// C28F: a version 1 policy made from a template, as an earlier Koala stored
+/// it, upgrades to the template's version 2 policy, keeping its credential,
+/// service, pin, groups and models; the result is what `create` makes today.
+@Test func aVersion1PolicyFromATemplateUpgradesToVersion2() throws {
+    let openai = try #require(PolicyTemplate.builtIn["openai"])
+    let pin = String(repeating: "0d", count: 32)
+    let stored = try JSONSerialization.data(withJSONObject: [
+        "version": 1, "name": "fs-openai",
+        "upstream": ["origin": "https://127.0.0.1:4443", "tlsPinSHA256": pin],
+        "auth": ["scheme": "bearer", "credential": "fs-key"],
+        "rules": [["method": "POST", "path": "/v1/chat/completions"]],
+        "requestHeaders": ["content-type"], "responseHeaders": ["content-type"],
+        "body": ["maxKiB": 4096, "contentTypes": ["application/json"], "fieldAllow": ["model": ["hermes-cpu"]]],
+        "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 64, "timeoutSeconds": 600, "idleSeconds": 120],
+        "template": ["name": "openai", "version": 1, "groups": ["chat", "models"]],
+    ] as [String: Any])
+    guard case .change(let name, 1, 2, let document, let diff) = try PolicyUpgrade.plan(stored: stored, templates: ["openai": openai])
+    else { Issue.record("expected a change"); return }
+    #expect(name == "openai" && diff.contains { $0.hasPrefix("- ") && $0.contains("\"scheme\" : \"bearer\"") })
+    #expect(document == (try openai.render(.init(name: "fs-openai", credential: "fs-key", origin: "https://127.0.0.1:4443",
+                                                 tlsPin: pin, groups: ["chat", "models"], models: ["hermes-cpu"]))))
+    let upgraded = try BrokerPolicy.parse(document)
+    #expect(upgraded.keys == ["api": "fs-key"] && upgraded.fieldAllow == ["model": ["hermes-cpu"]])
+    #expect(try PolicyUpgrade.plan(stored: document, templates: ["openai": openai]) == .upToDate(template: "openai", version: 2))
+    // Without a template record there is nothing to render from.
+    var hand = object(stored); hand.removeValue(forKey: "template")
+    #expect(message { _ = try PolicyUpgrade.plan(stored: try JSONSerialization.data(withJSONObject: hand),
+                                                  templates: ["openai": openai]) } == "fs-openai was not made from a template")
+}
+
 @Test func upgradeRefusesWhatItCannotRenderFaithfully() throws {
     let v1 = try PolicyTemplate.parse(templateJSON(version: 1))
     let v2 = try PolicyTemplate.parse(templateJSON(version: 2))
@@ -278,18 +320,19 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     let text = entries.flatMap { entry in entry.lines.enumerated().map { "  \($0.offset == 0 ? entry.label : "")\t\($0.element)" } }
     print("hermes-openai\n" + text.joined(separator: "\n"))
     let byLabel = Dictionary(uniqueKeysWithValues: entries.map { ($0.label, $0.lines) })
-    #expect(byLabel["template"] == ["openai v1 (groups: chat, models)"])
+    #expect(byLabel["template"] == ["openai v2 (groups: chat, models)"])
     #expect(byLabel["service"] == ["https://api.openai.com"])
-    #expect(byLabel["key"] == ["credential hermes-openai, sent as a bearer token"])
+    #expect(byLabel["key"] == ["api: credential hermes-openai"])
+    #expect(byLabel["adds"] == ["header authorization: Bearer <key api>"])
     #expect(byLabel["allows"] == ["POST /v1/chat/completions", "GET  /v1/models", "GET  /v1/models/{model}"])
     #expect(byLabel["models"] == ["gpt-4.1-mini"])
     #expect(byLabel["per VM"]?.first == "60 requests a minute, 4 at a time")
     #expect(byLabel["in the VM"] == ["OPENAI_API_KEY=koala-brokered", "OPENAI_BASE_URL=http://{grant}.broker.koala.internal/v1"])
     #expect(byLabel["headers"]?.allSatisfy { $0.count <= 66 } == true)
-    // A hand-written policy with a header scheme, path parameters, a query and a pin.
+    // A hand-written policy with a key in a header, path parameters, a query and a pin.
     let hand = try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
-        "version": 1, "name": "gh", "upstream": ["origin": "https://api.github.com", "tlsPinSHA256": String(repeating: "a", count: 64)],
-        "auth": ["scheme": "header", "header": "x-token", "credential": "gh"],
+        "version": 2, "name": "gh", "upstream": ["origin": "https://api.github.com", "tlsPinSHA256": String(repeating: "a", count: 64)],
+        "keys": ["token": "gh"], "add": [["header": "x-token", "value": "{key:token}"]],
         "rules": [["method": "GET", "path": "/repos/{owner}/{repo}", "params": ["owner": ["acme", "zeta"]], "query": ["page", "per_page"]]],
         "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
         "body": ["maxKiB": 1, "contentTypes": ["application/json"], "fieldAllow": ["tier": ["free"]]],
@@ -298,7 +341,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     let handLabels = Dictionary(uniqueKeysWithValues: hand.describe().map { ($0.label, $0.lines) })
     #expect(handLabels["template"] == ["none (written by hand)"])
     #expect(handLabels["service"] == ["https://api.github.com, only with its pinned certificate"])
-    #expect(handLabels["key"] == ["credential gh, sent in the x-token header"])
+    #expect(handLabels["key"] == ["token: credential gh"] && handLabels["adds"] == ["header x-token: <key token>"])
     #expect(handLabels["allows"] == ["GET /repos/{owner}/{repo}  ({owner}: acme, zeta)  ?page&per_page"])
     #expect(handLabels["tier only"] == ["free"] && handLabels["in the VM"] == nil)
 }

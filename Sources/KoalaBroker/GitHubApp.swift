@@ -15,7 +15,7 @@ import _CryptoExtras
 public typealias GitHubAppSigningKey = _RSA.Signing.PrivateKey
 #endif
 
-// B01C1: the `github-app` scheme. The broker holds a GitHub App's private
+// B01C1, C28B: the `github-app` minter kind. The broker holds a GitHub App's private
 // key, signs a short JWT with it, mints one-hour installation tokens limited
 // to the policy's repositories and permissions, and adds them to requests.
 // Tokens stay in the broker's memory.

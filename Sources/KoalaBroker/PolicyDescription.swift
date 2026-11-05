@@ -12,24 +12,10 @@ extension BrokerPolicy {
         }
         entries.append(("service", [origin.text + (pinSHA256 == nil ? "" : ", only with its pinned certificate")
                                     + (plainHTTP ? ", plain HTTP (no key)" : "")]))
-        let key: String
-        switch scheme {
-        case .none: key = "none"
-        case .configured:
-            // C28A: a v2 policy's keys; where they go is in "adds".
-            key = keys.keys.sorted().map { "\($0): credential \(keys[$0]!)" }.joined(separator: "; ")
-        case .bearer: key = "credential \(credentialName ?? "-"), sent as a bearer token"
-        case .header(let header): key = "credential \(credentialName ?? "-"), sent in the \(header) header"
-        case .basic: key = "credential \(credentialName ?? "-"), sent as basic authentication"
-        case .query(let parameter): key = "credential \(credentialName ?? "-"), sent as the \(parameter) query parameter"
-        case .path: key = "credential \(credentialName ?? "-"), sent in the URL path, at {credential}"
-        case .authorization(let type): key = "credential \(credentialName ?? "-"), sent as Authorization: \(type) …"
-        case .githubApp(let app):
-            key = "credential \(credentialName ?? "-"), a GitHub App key: requests carry a 1-hour token minted for "
-                + "app \(app.appId), installation \(app.installationId)"
-        }
-        entries.append(("key", [key]))
-        if version == 2, !additions.isEmpty {
+        // C28A: the keys; where they go is in "adds".
+        entries.append(("key", [keys.isEmpty ? "none"
+                                : keys.keys.sorted().map { "\($0): credential \(keys[$0]!)" }.joined(separator: "; ")]))
+        if !additions.isEmpty {
             entries.append(("adds", additions.map { addition in
                 let value = addition.value.map {
                     switch $0 {
@@ -43,14 +29,12 @@ extension BrokerPolicy {
             }))
         }
         if !warnings.isEmpty { entries.append(("warnings", warnings)) }
-        if version == 2 {
-            // C28B: each minter, and the request it makes.
-            for name in mints.keys.sorted() {
-                let minter = mints[name]!
-                guard case .githubApp(let app) = minter.kind else { continue }
-                entries.append(("mints", ["\(name): a GitHub App token for app \(app.appId), installation \(app.installationId)",
-                                          "signed with key \(minter.key), from \(minter.method) \(minter.path)"]))
-            }
+        // C28B: each minter, and the request it makes.
+        for name in mints.keys.sorted() {
+            let minter = mints[name]!
+            guard case .githubApp(let app) = minter.kind else { continue }
+            entries.append(("mints", ["\(name): a GitHub App token for app \(app.appId), installation \(app.installationId)",
+                                      "signed with key \(minter.key), from \(minter.method) \(minter.path)"]))
         }
         for name in mints.keys.sorted() {
             guard case .githubApp(let app) = mints[name]!.kind else { continue }

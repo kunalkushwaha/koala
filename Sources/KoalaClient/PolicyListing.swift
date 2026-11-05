@@ -58,6 +58,6 @@ public enum PolicyListing {
 
     /// Whether any policy uses a credential (only those can need approval).
     public static func usesCredentials(_ policies: [[String: Any]]) -> Bool {
-        policies.contains { $0["credential"] is String }
+        policies.contains { $0["credential"] is String || !(($0["credentials"] as? [String]) ?? []).isEmpty }
     }
 }

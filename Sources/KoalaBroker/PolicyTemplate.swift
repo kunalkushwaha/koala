@@ -2,10 +2,11 @@ import Foundation
 import KoalaSystem
 
 /// B01B1: a broker policy template (`Configuration/broker-templates/NAME.json`).
-/// A template is a policy without `name`, `rules` and `auth.credential`, plus
-/// named groups of rules and an optional model field. Rendering fills those in
-/// and records the template in the policy's `template` key; the result must
-/// pass `BrokerPolicy.parse`. Parsed strictly from JSON; unknown fields fail.
+/// A template is a policy without `name`, `rules` and `template`, plus named
+/// groups of rules, an optional model field and the options it takes
+/// (format 2, the only format since C28F). Rendering fills those in and
+/// records the template in the policy's `template` key; the result must pass
+/// `BrokerPolicy.parse`. Parsed strictly from JSON; unknown fields fail.
 public struct PolicyTemplate: Sendable {
     public let name: String
     public let version: Int
@@ -14,12 +15,13 @@ public struct PolicyTemplate: Sendable {
     public let groups: [String]
     public let defaultGroups: [String]
     public let modelField: String?
-    public let scheme: String
     public let defaultOrigin: String
-    /// C28B: 1 renders a v1 policy; 2 renders a v2 policy, and its `options`
-    /// say where `--app-id`, `--installation-id` and `--repo` go.
-    public let format: Int
-    /// C28B: the rule parameter `--repo`'s owners fill (format 1: `owner`).
+    /// C28F: where the key goes, in words, read from the rendered policy
+    /// (`header x-api-key`, `Authorization: Bearer`, `URL path`, …).
+    public let key: String
+    /// C28F: the options this template takes, in `optionOrder`, and which must be given.
+    public let options: [(name: String, required: Bool)]
+    /// C28B: the rule parameter `--repo`'s owners fill.
     public let ownerParameter: String?
     let source: Data
 
@@ -30,8 +32,8 @@ public struct PolicyTemplate: Sendable {
         public var tlsPin: String?
         public var groups: [String]?
         public var models: [String]
-        /// B01C1, `github-app` templates: the App, its installation, and
-        /// `--repo OWNER/NAME` split into owners and names.
+        /// B01C1: the App, its installation, and `--repo OWNER/NAME` split
+        /// into owners and names; the template's `options` say where they go.
         public var appId: String?
         public var installationId: Int?
         public var owners: [String]
@@ -46,10 +48,6 @@ public struct PolicyTemplate: Sendable {
         }
     }
 
-    /// C27: the key schemes that put the key in a header or the query; a template
-    /// with one of these renders with no key for a server on this computer.
-    static let headerSchemes: Set<String> = ["bearer", "header", "basic", "query", "authorization"]
-
     /// C27: an `http://` origin, which a policy allows only for a loopback host.
     public static func isLocalServer(_ origin: String) -> Bool { origin.lowercased().hasPrefix("http://") }
 
@@ -62,12 +60,9 @@ public struct PolicyTemplate: Sendable {
         guard data.count <= 64 * 1024, let root = try? BrokerJSON.object(data) as? [String: Any] else {
             throw PolicyError("template: a JSON object of at most 64 KiB")
         }
-        guard let format = jsonInteger(root["format"]), [1, 2].contains(format) else {
-            throw PolicyError("template.format: 1 or 2")
-        }
+        guard jsonInteger(root["format"]) == 2 else { throw PolicyError("template.format: 2") }
         try exactKeys(root, required: ["format", "name", "version", "description", "groups", "defaultGroups", "policy"],
-                      optional: format == 2 ? ["modelField", "groupPermissions", "options"] : ["modelField", "groupPermissions"],
-                      "template")
+                      optional: ["modelField", "groupPermissions", "options"], "template")
         guard let name = root["name"] as? String, validName(name) else { throw PolicyError("template.name: 1-64 of A-Z a-z 0-9 . _ -") }
         guard let version = jsonInteger(root["version"]), (1...10000).contains(version) else {
             throw PolicyError("template.version: 1-10000")
@@ -84,7 +79,7 @@ public struct PolicyTemplate: Sendable {
             guard validName(group), let rules = value as? [[String: Any]], (1...32).contains(rules.count) else {
                 throw PolicyError("template.groups.\(group): 1-32 rules")
             }
-            for rule in rules { _ = try BrokerPolicy.parseRule(rule, version: format) }
+            for rule in rules { _ = try BrokerPolicy.parseRule(rule) }
         }
         guard let defaults = root["defaultGroups"] as? [String], !defaults.isEmpty, Set(defaults).count == defaults.count,
               defaults.allSatisfy({ groupObject[$0] != nil })
@@ -98,33 +93,21 @@ public struct PolicyTemplate: Sendable {
         for key in ["name", "rules", "template"] where policy[key] != nil {
             throw PolicyError("template.policy: \(key) is filled in when rendering")
         }
-        let scheme: String
-        var ownerParameter: String?
-        if format == 1 {
-            guard let auth = policy["auth"] as? [String: Any], let named = auth["scheme"] as? String,
-                  auth["credential"] == nil
-            else { throw PolicyError("template.policy.auth: a scheme, and no credential") }
-            scheme = named
-            if scheme == "github-app" { ownerParameter = "owner" }
-        } else {
-            // C28B: a v2 policy whose one key's credential is "{credential}".
-            guard jsonInteger(policy["version"]) == 2 else { throw PolicyError("template.policy.version: 2 (format 2)") }
-            let keys = policy["keys"] as? [String: Any] ?? [:]
-            guard keys.count <= 1, keys.values.allSatisfy({ $0 as? String == "{credential}" }) else {
-                throw PolicyError("template.policy.keys: at most one, whose credential is {credential}")
-            }
-            let kinds = (policy["mint"] as? [String: Any] ?? [:]).values.compactMap { ($0 as? [String: Any])?["kind"] as? String }
-            scheme = kinds == ["github-app"] ? "github-app" : keys.isEmpty ? "none" : "configured"
-            let options = try Self.parseOptions(root["options"])
-            ownerParameter = options["repo"]?.params.first { $0.value == "owner" }?.key
+        // C28B: a v2 policy whose one key's credential is "{credential}".
+        guard jsonInteger(policy["version"]) == 2 else { throw PolicyError("template.policy.version: 2") }
+        let keys = policy["keys"] as? [String: Any] ?? [:]
+        guard keys.count <= 1, keys.values.allSatisfy({ $0 as? String == "{credential}" }) else {
+            throw PolicyError("template.policy.keys: at most one, whose credential is {credential}")
         }
+        let options = try Self.parseOptions(root["options"])
         guard let origin = (policy["upstream"] as? [String: Any])?["origin"] as? String else {
             throw PolicyError("template.policy.upstream: an origin")
         }
         if let raw = root["groupPermissions"] {
-            // B01C1: the token permissions each group needs (github-app templates).
-            guard scheme == "github-app", let fields = raw as? [String: Any] else {
-                throw PolicyError("template.groupPermissions: an object, for github-app templates only")
+            // B01C1: the token permissions each group needs (templates with a github-app minter).
+            let kinds = (policy["mint"] as? [String: Any] ?? [:]).values.compactMap { ($0 as? [String: Any])?["kind"] as? String }
+            guard kinds.contains("github-app"), let fields = raw as? [String: Any] else {
+                throw PolicyError("template.groupPermissions: an object, for templates with a github-app minter only")
             }
             for (group, value) in fields.sorted(by: { $0.key < $1.key }) {
                 guard groupObject[group] != nil, let permissions = value as? [String: String], !permissions.isEmpty,
@@ -132,92 +115,51 @@ public struct PolicyTemplate: Sendable {
                 else { throw PolicyError("template.groupPermissions.\(group): a group's permissions, read, write or admin") }
             }
         }
-        let template = PolicyTemplate(name: name, version: version, description: description,
-                                      groups: groupObject.keys.sorted(), defaultGroups: defaults,
-                                      modelField: modelField, scheme: scheme, defaultOrigin: origin, format: format,
-                                      ownerParameter: ownerParameter, source: data)
-        // Valid only if it renders to a valid policy, with every group and a model.
-        let app = scheme == "github-app"
-        _ = try template.render(Parameters(name: name, groups: template.groups,
-                                           models: modelField == nil ? [] : ["template-check"],
-                                           appId: app ? "1" : nil, installationId: app ? 1 : nil,
-                                           owners: app ? ["template-check"] : [], repositories: app ? ["template-check"] : []))
-        return template
+        // Valid only if it renders to a valid policy, with every group, a model and every option.
+        let check = Parameters(name: name, groups: groupObject.keys.sorted(),
+                               models: modelField == nil ? [] : ["template-check"],
+                               appId: options["app-id"] == nil ? nil : "1",
+                               installationId: options["installation-id"] == nil ? nil : 1,
+                               owners: options["repo"] == nil ? [] : ["template-check"],
+                               repositories: options["repo"] == nil ? [] : ["template-check"])
+        let rendered = try BrokerPolicy.parse(try render(source: data, name: name, version: version, defaultGroups: defaults,
+                                                         modelField: modelField, check))
+        return PolicyTemplate(name: name, version: version, description: description,
+                              groups: groupObject.keys.sorted(), defaultGroups: defaults,
+                              modelField: modelField, defaultOrigin: origin, key: Self.keyDescription(rendered),
+                              options: optionOrder.compactMap { flag in options[flag].map { (flag, $0.required) } },
+                              ownerParameter: options["repo"]?.params.first { $0.value == "owner" }?.key, source: data)
+    }
+
+    /// C28F: where a policy puts its key, in words, from its `add` and `mint`.
+    static func keyDescription(_ policy: BrokerPolicy) -> String {
+        if let minter = policy.mints.keys.sorted().first.map({ policy.mints[$0]! }) {
+            switch minter.kind { case .githubApp: return "minted (github-app)" }
+        }
+        if policy.rules.contains(where: { $0.segments.contains { if case .credential = $0 { true } else { false } } }) {
+            return "URL path"
+        }
+        for addition in policy.additions where !addition.keyNames.isEmpty {
+            switch addition.place {
+            case .query(let name): return "query \(name)"
+            case .header("authorization"):
+                if case .literal(let text) = addition.value.first, text.hasSuffix(" ") {
+                    return "Authorization: " + text.dropLast()
+                }
+                return "header authorization"
+            case .header(let name): return "header \(name)"
+            }
+        }
+        return "none"
     }
 
     /// The policy for `parameters`, as canonical JSON (`canonical`).
     public func render(_ parameters: Parameters) throws -> Data {
-        if format == 2 { return try renderV2(parameters) }
-        guard let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
-              let groupRules = root["groups"] as? [String: [[String: Any]]],
-              var policy = root["policy"] as? [String: Any], var auth = policy["auth"] as? [String: Any],
-              var upstream = policy["upstream"] as? [String: Any], var body = policy["body"] as? [String: Any]
-        else { throw PolicyError("template: unreadable") }
-        guard validName(parameters.name) else { throw PolicyError("policy name: 1-64 of A-Z a-z 0-9 . _ -") }
-        policy["name"] = parameters.name
-        let origin = parameters.origin ?? defaultOrigin
-        if scheme == "none" {
-            if parameters.credential != nil { throw PolicyError("template \(name) uses no credential") }
-        } else if Self.isLocalServer(origin) && Self.headerSchemes.contains(scheme) {
-            // C27: a model server on this computer takes no key; a key is never sent over http.
-            if parameters.credential != nil {
-                throw PolicyError("a server on this computer (\(origin)) takes no key: leave out the credential")
-            }
-            auth = ["scheme": "none"]
-        } else {
-            auth["credential"] = parameters.credential ?? parameters.name
-        }
-        policy["auth"] = auth
-        if let origin = parameters.origin { upstream["origin"] = origin }
-        if let pin = parameters.tlsPin { upstream["tlsPinSHA256"] = pin }
-        policy["upstream"] = upstream
-        let chosen = (parameters.groups ?? defaultGroups)
-        guard !chosen.isEmpty, Set(chosen).count == chosen.count else { throw PolicyError("groups: distinct names") }
-        if let unknown = chosen.first(where: { groupRules[$0] == nil }) {
-            throw PolicyError("template \(name) has no group \(unknown) (groups: \(groups.joined(separator: ", ")))")
-        }
-        var rules: [[String: Any]] = []
-        var seen = Set<String>()
-        for group in chosen.sorted() {
-            for rule in groupRules[group] ?? [] where seen.insert("\(rule["method"] ?? "") \(rule["path"] ?? "")").inserted {
-                rules.append(rule)
-            }
-        }
-        if scheme == "github-app" {
-            try Self.apply(Self.format1GitHubOptions, template: name, parameters, to: &policy, rules: &rules)
-            // The chosen groups' permissions; the higher level wins.
-            if var auth = policy["auth"] as? [String: Any] {
-                var permissions = auth["permissions"] as? [String: String] ?? [:]
-                let byGroup = root["groupPermissions"] as? [String: [String: String]] ?? [:]
-                for group in chosen.sorted() {
-                    for (permission, level) in byGroup[group] ?? [:]
-                    where permissionRank[level] ?? 0 > permissionRank[permissions[permission] ?? ""] ?? 0 {
-                        permissions[permission] = level
-                    }
-                }
-                if !permissions.isEmpty { auth["permissions"] = permissions }
-                policy["auth"] = auth
-            }
-        } else if parameters.appId != nil || parameters.installationId != nil || !parameters.repositories.isEmpty {
-            throw PolicyError("template \(name) is not a GitHub App template: --app-id, --installation-id and --repo don't apply")
-        }
-        policy["rules"] = rules
-        if !parameters.models.isEmpty {
-            guard let modelField else { throw PolicyError("template \(name) has no model to pin") }
-            var models: [String] = []
-            for model in parameters.models where !models.contains(model) { models.append(model) }
-            var fieldAllow = body["fieldAllow"] as? [String: Any] ?? [:]
-            fieldAllow[modelField] = models
-            body["fieldAllow"] = fieldAllow
-            policy["body"] = body
-        }
-        policy["template"] = ["name": name, "version": version, "groups": chosen.sorted()] as [String: Any]
-        let data = try Self.canonical(object: policy)
-        _ = try BrokerPolicy.parse(data)
-        return data
+        try Self.render(source: source, name: name, version: version, defaultGroups: defaultGroups,
+                        modelField: modelField, parameters)
     }
 
-    /// C28B: a format 2 template's option: what it holds, whether it must be
+    /// C28B: a template's option: what it holds, whether it must be
     /// given, the JSON pointers it sets, and (for `--repo`) the rule
     /// parameters its owners and names fill.
     struct Option {
@@ -228,6 +170,9 @@ public struct PolicyTemplate: Sendable {
 
     /// The options `koala` has, and their types.
     static let optionTypes: [String: String] = ["app-id": "string", "installation-id": "integer", "repo": "owner/name"]
+    /// C28F: the order `koala policy templates NAME` lists them in, and each one's placeholder.
+    static let optionOrder = ["app-id", "installation-id", "repo"]
+    public static let optionPlaceholders = ["app-id": "ID", "installation-id": "ID", "repo": "OWNER/NAME"]
 
     static func parseOptions(_ value: Any?) throws -> [String: Option] {
         guard let value else { return [:] }
@@ -262,19 +207,36 @@ public struct PolicyTemplate: Sendable {
         return options
     }
 
-    /// C28B: format 2: a v2 policy. Nothing here knows a service: the
-    /// template's options say where their values go.
-    func renderV2(_ parameters: Parameters) throws -> Data {
+    /// C28B: the policy. Nothing here knows a service: the template's
+    /// options say where their values go.
+    static func render(source: Data, name: String, version: Int, defaultGroups: [String], modelField: String?,
+                       _ parameters: Parameters) throws -> Data {
         guard let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
               let groupRules = root["groups"] as? [String: [[String: Any]]],
               var policy = root["policy"] as? [String: Any], var upstream = policy["upstream"] as? [String: Any],
               var body = policy["body"] as? [String: Any]
         else { throw PolicyError("template: unreadable") }
-        let options = try Self.parseOptions(root["options"])
+        let options = try parseOptions(root["options"])
         guard validName(parameters.name) else { throw PolicyError("policy name: 1-64 of A-Z a-z 0-9 . _ -") }
         policy["name"] = parameters.name
+        let origin = parameters.origin ?? (upstream["origin"] as? String ?? "")
         if let keys = policy["keys"] as? [String: Any], let local = keys.keys.first {
-            policy["keys"] = [local: parameters.credential ?? parameters.name]
+            let additions = policy["add"] as? [[String: Any]] ?? []
+            let usesKey = { (item: [String: Any]) in (item["value"] as? String)?.contains("{key:\(local)") == true }
+            // Only a key that `add` alone uses: not a minter's, not one in a path.
+            let onlyAdded = policy["mint"] == nil
+                && !groupRules.values.joined().contains { ($0["path"] as? String)?.contains("{key:\(local)}") == true }
+            if isLocalServer(origin) && onlyAdded {
+                // C27, C28F: a server on this computer takes no key, and a key never goes over http.
+                if parameters.credential != nil {
+                    throw PolicyError("a server on this computer (\(origin)) takes no key: leave out the credential")
+                }
+                policy["keys"] = nil
+                policy["add"] = additions.filter { !usesKey($0) }
+                if (policy["add"] as? [Any])?.isEmpty == true { policy["add"] = nil }
+            } else {
+                policy["keys"] = [local: parameters.credential ?? parameters.name]
+            }
         } else if parameters.credential != nil {
             throw PolicyError("template \(name) uses no credential")
         }
@@ -284,7 +246,7 @@ public struct PolicyTemplate: Sendable {
         let chosen = (parameters.groups ?? defaultGroups)
         guard !chosen.isEmpty, Set(chosen).count == chosen.count else { throw PolicyError("groups: distinct names") }
         if let unknown = chosen.first(where: { groupRules[$0] == nil }) {
-            throw PolicyError("template \(name) has no group \(unknown) (groups: \(groups.joined(separator: ", ")))")
+            throw PolicyError("template \(name) has no group \(unknown) (groups: \(groupRules.keys.sorted().joined(separator: ", ")))")
         }
         var rules: [[String: Any]] = []
         var seen = Set<String>()
@@ -294,7 +256,7 @@ public struct PolicyTemplate: Sendable {
             }
         }
 
-        try Self.apply(options, template: name, parameters, to: &policy, rules: &rules)
+        try apply(options, template: name, parameters, to: &policy, rules: &rules)
         // The chosen groups' permissions, on the template's GitHub App minter; the higher level wins.
         if let byGroup = root["groupPermissions"] as? [String: [String: String]], var mint = policy["mint"] as? [String: Any],
            let minterName = mint.keys.sorted().first(where: { (mint[$0] as? [String: Any])?["kind"] as? String == "github-app" }),
@@ -314,23 +276,15 @@ public struct PolicyTemplate: Sendable {
         if !parameters.models.isEmpty {
             guard let modelField else { throw PolicyError("template \(name) has no model to pin") }
             var fieldAllow = body["fieldAllow"] as? [String: Any] ?? [:]
-            fieldAllow[modelField] = Self.unique(parameters.models)
+            fieldAllow[modelField] = unique(parameters.models)
             body["fieldAllow"] = fieldAllow
             policy["body"] = body
         }
         policy["template"] = ["name": name, "version": version, "groups": chosen.sorted()] as [String: Any]
-        let data = try Self.canonical(object: policy)
+        let data = try canonical(object: policy)
         _ = try BrokerPolicy.parse(data)
         return data
     }
-
-    /// Format 1's meaning for a `github-app` template: the App's options go
-    /// to `auth`, and `--repo` limits the rules' `{owner}` and `{repo}`.
-    static let format1GitHubOptions: [String: Option] = [
-        "app-id": Option(required: true, set: [["auth", "appId"]], params: [:]),
-        "installation-id": Option(required: true, set: [["auth", "installationId"]], params: [:]),
-        "repo": Option(required: false, set: [["auth", "repositories"]], params: ["owner": "owner", "repo": "name"]),
-    ]
 
     static func unique(_ list: [String]) -> [String] { list.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
 
@@ -402,33 +356,43 @@ public enum PolicyUpgrade: Equatable, Sendable {
     case change(template: String, from: Int, to: Int, document: Data, diff: [String])
 
     public static func plan(stored: Data, templates: [String: PolicyTemplate]) throws -> PolicyUpgrade {
-        let policy = try BrokerPolicy.parse(stored)
-        guard let reference = policy.template else {
-            throw PolicyError("\(policy.name) was not made from a template")
+        guard let root = try? BrokerJSON.object(stored) as? [String: Any] else { throw PolicyError("policy: unreadable") }
+        // C28F: a version 1 file is no longer parsed; one made from a template
+        // is re-rendered from its own fields, as any other upgrade.
+        let old = jsonInteger(root["version"]) == 1
+        let policy = old ? nil : try BrokerPolicy.parse(stored)
+        guard let name = policy?.name ?? (root["name"] as? String).flatMap({ validName($0) ? $0 : nil }) else {
+            throw PolicyError("policy: no valid name")
+        }
+        let auth = root["auth"] as? [String: Any]
+        guard let reference = try policy?.template ?? BrokerPolicy.parseTemplateRef(root["template"]) else {
+            throw PolicyError("\(name) was not made from a template")
         }
         guard let template = templates[reference.name] else {
             throw PolicyError("this koala has no template \(reference.name)")
         }
         guard reference.version <= template.version else {
-            throw PolicyError("\(policy.name) was made from \(reference.name) v\(reference.version), "
+            throw PolicyError("\(name) was made from \(reference.name) v\(reference.version), "
                               + "newer than this koala's v\(template.version)")
         }
         if let missing = reference.groups.first(where: { !template.groups.contains($0) }) {
             throw PolicyError("\(reference.name) v\(template.version) no longer has the group \(missing)")
         }
-        guard let root = try? BrokerJSON.object(stored) as? [String: Any],
-              let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("policy: unreadable") }
+        guard let upstream = root["upstream"] as? [String: Any] else { throw PolicyError("policy: unreadable") }
         let fieldAllow = (root["body"] as? [String: Any])?["fieldAllow"] as? [String: Any]
         let models = template.modelField.flatMap { fieldAllow?[$0] as? [String] } ?? []
         // B01C1, C28B: a GitHub App policy keeps its App, installation and --repo limits.
         var app: BrokerPolicy.GitHubApp?
-        for name in policy.mints.keys.sorted() { if case .githubApp(let stored) = policy.mints[name]!.kind { app = stored; break } }
+        for minter in (policy?.mints ?? [:]).keys.sorted() {
+            if case .githubApp(let stored) = policy!.mints[minter]!.kind { app = stored; break }
+        }
+        if old, let auth, auth["scheme"] as? String == "github-app" { app = try BrokerPolicy.parseGitHubApp(auth, "auth") }
         // In the stored order, so an unchanged policy renders byte-equal.
-        let ownerParameter = template.ownerParameter ?? "owner"
-        let owners = (root["rules"] as? [[String: Any]] ?? []).lazy
-            .compactMap { ($0["params"] as? [String: Any])?[ownerParameter] as? [String] }.first ?? []
+        let owners = template.ownerParameter.flatMap { owner in
+            (root["rules"] as? [[String: Any]] ?? []).lazy.compactMap { ($0["params"] as? [String: Any])?[owner] as? [String] }.first
+        } ?? []
         let rendered = try template.render(.init(
-            name: policy.name, credential: policy.credentialName, origin: upstream["origin"] as? String,
+            name: name, credential: policy?.credentialName ?? auth?["credential"] as? String, origin: upstream["origin"] as? String,
             tlsPin: upstream["tlsPinSHA256"] as? String, groups: reference.groups, models: models,
             appId: app?.appId, installationId: app?.installationId,
             owners: app?.repositories == nil ? [] : owners, repositories: app?.repositories ?? []))

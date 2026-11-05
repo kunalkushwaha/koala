@@ -3,8 +3,8 @@ import Foundation
 import Testing
 
 // C28A: policy version 2: keys and what the broker adds, header allow and
-// deny, plain http by flag, limits as bounds; and that v1 converts to v2
-// without changing what is enforced.
+// deny, plain http by flag, limits as bounds. C28F: the only version; the
+// built-in templates put each key where their format 1 versions did.
 
 private func v2(_ edit: (inout [String: Any]) -> Void = { _ in }) -> Data {
     var root: [String: Any] = [
@@ -31,7 +31,6 @@ private func refusal(_ data: Data) -> String? {
 
 @Test func aVersion2PolicySaysWhereItsKeysGo() throws {
     let policy = try BrokerPolicy.parse(v2())
-    #expect(policy.version == 2 && policy.scheme == .configured)
     #expect(policy.keys == ["main": "azure-key"] && policy.credentialNames == ["azure-key"] && policy.credentialName == "azure-key")
     #expect(policy.additions == [
         .init(place: .header("api-key"), value: [.key("main")]),
@@ -85,12 +84,12 @@ private func refusal(_ data: Data) -> String? {
         (v2 { $0["requestHeaders"] = ["cookie"] }, "cookie is denied"),
         (v2 { $0["requestHeaders"] = ["x-forwarded-for"] }, "denied (x-forwarded-*)"),
         (v2 { $0["responseHeaders"] = ["set-cookie"] }, "set-cookie is denied"),
-        // v1's spelling of a path key is refused in v2.
+        // Version 1's spelling of a path key is refused.
         (v2 { $0["rules"] = [["method": "GET", "path": "/bot{credential}/getMe"]] }, "PREFIX{key:NAME}"),
         // Not in this step (C28C-D): unknown fields, refused whole.
         (v2 { $0["mint"] = [:] }, "mint: 1-4 minters"),
         (v2 { $0["rules"] = [["method": "GET", "path": "/x", "protocol": "websocket"]] }, "unknown field protocol"),
-        (v2 { $0["version"] = 3 }, "version: 1 or 2"),
+        (v2 { $0["version"] = 3 }, "version: 2"),
     ]
     for (data, expected) in cases {
         let message = refusal(data)
@@ -119,13 +118,13 @@ private func refusal(_ data: Data) -> String? {
         $0.removeValue(forKey: "keys")
         $0["add"] = [["header": "x-title", "value": "koala"]]
     })
-    #expect(lan.plainHTTP && lan.scheme == .none && lan.keys.isEmpty && lan.origin.text == "http://192.168.1.20:11434")
+    #expect(lan.plainHTTP && lan.keys.isEmpty && lan.origin.text == "http://192.168.1.20:11434")
     // Loopback http needs no flag and may carry a key (C27's rule).
     let local = try BrokerPolicy.parse(v2 { $0["upstream"] = ["origin": "http://127.0.0.1:11434"] })
     #expect(!local.plainHTTP && local.keys == ["main": "azure-key"])
 }
 
-@Test func limitsAboveV1sRangesWarnInVersion2AndStayRefusedInVersion1() throws {
+@Test func limitsAboveTheUsualRangesWarn() throws {
     let long = try BrokerPolicy.parse(v2 {
         $0["perVM"] = ["requestsPerMinute": 60, "concurrency": 128, "responseMiB": 8, "timeoutSeconds": 7200, "idleSeconds": 10]
     })
@@ -135,47 +134,32 @@ private func refusal(_ data: Data) -> String? {
     #expect(refusal(v2 {
         $0["perVM"] = ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 604_801, "idleSeconds": 10]
     })?.contains("out of range") == true)
-    var v1 = try JSONSerialization.jsonObject(with: v2()) as! [String: Any]
-    v1["version"] = 1; v1.removeValue(forKey: "keys"); v1.removeValue(forKey: "add")
-    v1["upstream"] = ["origin": "https://a.example"]; v1["auth"] = ["scheme": "none"]
-    v1["perVM"] = ["requestsPerMinute": 60, "concurrency": 128, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10]
-    #expect(refusal(try JSONSerialization.data(withJSONObject: v1))?.contains("perVM.concurrency: out of range") == true)
 }
 
-@Test func everyV1PolicyConvertsToVersion2WithTheSameEnforcement() throws {
-    // The built-in templates, each rendered (GitHub App aside: C28B).
-    var policies: [BrokerPolicy] = []
-    for (name, template) in PolicyTemplate.builtIn.sorted(by: { $0.key < $1.key }) where template.scheme != "github-app" {
-        let rendered = try template.render(.init(name: name, groups: template.groups,
-                                                 models: template.modelField == nil ? [] : ["m-1"]))
-        policies.append(try BrokerPolicy.parse(rendered))
-    }
-    // Each v1 scheme, a pin, a path prefix, a keyless local server.
-    let schemes: [[String: Any]] = [
-        ["scheme": "bearer", "credential": "c1"], ["scheme": "basic", "credential": "c1"],
-        ["scheme": "header", "credential": "c1", "header": "x-api-key"], ["scheme": "query", "credential": "c1", "query": "key"],
-        ["scheme": "authorization", "credential": "c1", "type": "Bot"],
+@Test func everyBuiltInTemplatePutsItsKeyWhereFormat1Did() throws {
+    // C28F: format 1's schemes, now written in each template's `keys` and `add`.
+    let expected: [String: (key: String, adds: [String], pathKey: Bool)] = [
+        "anthropic": ("api", ["header x-api-key: {key:api}"], false),
+        "discord": ("bot", ["header authorization: Bot {key:bot}"], false),
+        "github": ("app", ["header authorization: Bearer {mint:github}"], false),
+        "openai": ("api", ["header authorization: Bearer {key:api}"], false),
+        "slack": ("bot", ["header authorization: Bearer {key:bot}"], false),
+        "telegram": ("bot", [], true),
     ]
-    for auth in schemes {
-        policies.append(try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
-            "version": 1, "name": "p", "upstream": ["origin": "https://h.example/api", "tlsPinSHA256": String(repeating: "ab", count: 32)],
-            "auth": auth, "rules": [["method": "GET", "path": "/v1/models/{model}", "params": ["model": ["a", "b"]], "query": ["page"]]],
-            "requestHeaders": ["accept", "accept-encoding"], "responseHeaders": ["content-type"],
-            "body": ["maxKiB": 64, "contentTypes": ["application/json"], "fieldAllow": ["model": ["a"]]],
-            "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
-            "guestEnvironment": ["X": "y"],
-        ] as [String: Any])))
+    #expect(Set(PolicyTemplate.builtIn.keys) == Set(expected.keys))
+    for (name, template) in PolicyTemplate.builtIn {
+        let options = Set(template.options.map(\.name))
+        let policy = try BrokerPolicy.parse(try template.render(.init(
+            name: "p", groups: template.groups, models: template.modelField == nil ? [] : ["m-1"],
+            appId: options.contains("app-id") ? "1" : nil, installationId: options.contains("installation-id") ? 2 : nil)))
+        let want = try #require(expected[name])
+        #expect(policy.keys == [want.key: "p"], "\(name)")
+        #expect(policy.additions.map { $0.placeDescription + ": " + $0.template } == want.adds, "\(name)")
+        let pathKeys = policy.rules.filter { $0.segments.contains(.credential(prefix: "bot", key: want.key)) }
+        #expect(pathKeys.count == (want.pathKey ? policy.rules.count : 0), "\(name)")
+        // No rule may leave a template's key unused, and version 1's slot is gone.
+        #expect(!policy.rules.contains { $0.path.contains("{credential}") }, "\(name)")
     }
-    #expect(policies.count >= 10)
-    for policy in policies {
-        let converted = try BrokerPolicy.parse(try policy.v2Document())
-        #expect(converted.version == 2)
-        #expect(converted.enforcesSameAs(policy), "\(policy.name) \(policy.scheme)")
-        // Converting again changes nothing.
-        #expect(try converted.v2Document() == policy.v2Document())
-    }
-    let telegram = try #require(policies.first { $0.rules.contains { $0.path.contains("{credential}") } })
-    #expect(try BrokerPolicy.parse(try telegram.v2Document()).rules.contains { $0.path.contains("{key:main}") })
 }
 
 @Test func theDescriptionShowsWhatIsAddedNeverAKey() throws {

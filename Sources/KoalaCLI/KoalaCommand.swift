@@ -66,7 +66,6 @@ struct Runner {
             case "system-uninstall": return await systemUninstall()
             case "config-validate": return try configValidate()
             case "policy-validate": return try policyValidate()
-            case "policy-convert": return try await policyConvert()
             case "policy-add": return try await policyAdd()
             case "policy-list": return try await policyList()
             case "policy-inspect": return try await policyInspect()

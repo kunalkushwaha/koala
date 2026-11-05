@@ -8,8 +8,8 @@ import Testing
 
 private func policy(_ edit: (inout [String: Any]) -> Void = { _ in }) throws -> BrokerPolicy {
     var document: [String: Any] = [
-        "version": 1, "name": "hand", "upstream": ["origin": "https://api.example.com"],
-        "auth": ["scheme": "bearer", "credential": "hand"],
+        "version": 2, "name": "hand", "upstream": ["origin": "https://api.example.com"],
+        "keys": ["api": "hand"], "add": [["header": "authorization", "value": "Bearer {key:api}"]],
         "rules": [["method": "POST", "path": "/v1/chat"],
                   ["method": "GET", "path": "/v1/models/{model}", "params": ["model": ["m-1", "m-2"]]],
                   ["method": "GET", "path": "/v1/items", "query": ["limit", "after"]]],
@@ -26,10 +26,11 @@ private func templatePolicies() throws -> [BrokerPolicy] {
     try PolicyTemplate.builtIn.keys.sorted().map { name in
         let template = PolicyTemplate.builtIn[name]!
         let models = template.modelField == nil ? [] : ["model-a"]
-        let github = template.scheme == "github-app"
+        let options = Set(template.options.map(\.name))
         return try BrokerPolicy.parse(try template.render(.init(
             name: "t-\(name)", groups: template.groups, models: models,
-            appId: github ? "123456" : nil, installationId: github ? 789 : nil)))
+            appId: options.contains("app-id") ? "123456" : nil,
+            installationId: options.contains("installation-id") ? 789 : nil)))
     }
 }
 
@@ -117,12 +118,12 @@ private func brokerVerdict(_ policy: BrokerPolicy, _ method: String, _ target: S
     #expect(hand.test(method: "GET", target: "/v1/items?limit=5", fields: []).sentTo == "https://api.example.com/v1/items?limit=5")
     let telegram = try BrokerPolicy.parse(try #require(PolicyTemplate.builtIn["telegram"]).render(.init(name: "tg")))
     let rule = try #require(telegram.rules.first { $0.method == "POST" })
-    let target = rule.path.replacingOccurrences(of: "{credential}", with: "TOKEN")
+    let target = rule.path.replacingOccurrences(of: "{key:bot}", with: "TOKEN")
     let sent = telegram.test(method: "POST", target: target, fields: []).sentTo
-    #expect(sent?.contains("bot{credential}") == true && sent?.contains("TOKEN") == false, "\(sent ?? "-")")
-    let query = try policy { $0["auth"] = ["scheme": "query", "query": "key", "credential": "hand"] }
+    #expect(sent?.contains("bot{key:bot}") == true && sent?.contains("TOKEN") == false, "\(sent ?? "-")")
+    let query = try policy { $0["add"] = [["query": "key", "value": "{key:api}"]] }
     #expect(query.test(method: "GET", target: "/v1/items?limit=5", fields: []).sentTo
-            == "https://api.example.com/v1/items?limit=5&key={credential}")
+            == "https://api.example.com/v1/items?limit=5&key={key:api}")
 }
 
 @Test func theViewIsLabelledAndFitsTheTerminal() throws {

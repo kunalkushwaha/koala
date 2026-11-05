@@ -12,9 +12,9 @@ private func nested(_ depth: Int, in key: String? = nil) -> Data {
 
 private func pinnedPolicy() throws -> BrokerPolicy {
     let root: [String: Any] = [
-        "version": 1, "name": "openai-main",
+        "version": 2, "name": "openai-main",
         "upstream": ["origin": "https://api.example.com"],
-        "auth": ["scheme": "bearer", "credential": "openai-main"],
+        "keys": ["api": "openai-main"], "add": [["header": "authorization", "value": "Bearer {key:api}"]],
         "rules": [["method": "POST", "path": "/v1/chat/completions"]],
         "requestHeaders": ["content-type"], "responseHeaders": ["content-type"],
         "body": ["maxKiB": 64, "contentTypes": ["application/json"], "fieldAllow": ["model": ["model-a"]]],
@@ -65,7 +65,11 @@ private func pinnedPolicy() throws -> BrokerPolicy {
     let seed = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
         .appendingPathComponent("fuzz/corpus/broker-policy-template/624d3205dcff797e67e715816c719a33c956dbdd86d1e60d669ccbfe7eec71bc")
-    let template = try Data(contentsOf: seed)
+    // C28F: the seed is a format 1 template, refused before its groups now;
+    // as format 2 (same length) its groups are walked as before.
+    let text = try String(contentsOf: seed, encoding: .utf8)
+    let template = Data(text.replacingOccurrences(of: "\"format\": 1", with: "\"format\": 2").utf8)
+    #expect(template.count == text.utf8.count)
     for _ in 0..<20 {
         #expect(throws: PolicyError("rule.path: an absolute path")) { try PolicyTemplate.parse(template) }
     }

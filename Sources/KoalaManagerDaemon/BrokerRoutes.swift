@@ -189,6 +189,11 @@ enum BrokerRoutes {
                     return invalid(request)
                 }
                 guard let broker else { return unavailable(request) }
+                // C29: only a stored policy is enabled or disabled; a name
+                // recorded here would disable a policy added later.
+                guard FileManager.default.fileExists(atPath: broker.configuration.policies + "/" + name + ".json") else {
+                    return notFound(request, "policy")
+                }
                 do {
                     let cancelled = try await broker.setEnabled(name, action == "enable")
                     return .json(status: 200, PolicyView(name: name, disabled: action == "disable", loaded: nil, error: nil,

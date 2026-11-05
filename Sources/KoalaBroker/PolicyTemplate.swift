@@ -17,7 +17,7 @@ public struct PolicyTemplate: Sendable {
     public let modelField: String?
     public let defaultOrigin: String
     /// C28F: where the key goes, in words, read from the rendered policy
-    /// (`header x-api-key`, `Authorization: Bearer`, `URL path`, …).
+    /// (`header x-api-key`, `header authorization: Bearer`, `URL path`, …).
     public let key: String
     /// C28F: the options this template takes, in `optionOrder`, and which must be given.
     public let options: [(name: String, required: Bool)]
@@ -144,7 +144,7 @@ public struct PolicyTemplate: Sendable {
             case .query(let name): return "query \(name)"
             case .header("authorization"):
                 if case .literal(let text) = addition.value.first, text.hasSuffix(" ") {
-                    return "Authorization: " + text.dropLast()
+                    return "header authorization: " + text.dropLast()
                 }
                 return "header authorization"
             case .header(let name): return "header \(name)"

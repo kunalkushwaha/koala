@@ -167,18 +167,23 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
     let (name, data) = try #require(EventRenderer.parse(block))
     #expect(name == "operation.failed" && data["vmId"] as? String == "vm-1")
     let (out, err) = EventRenderer.render(name: name, data: data)
-    #expect(err.isEmpty && out.hasPrefix("7 t operation.failed vm=vm-1") && !out.contains("\u{1b}"))
+    #expect(err.isEmpty && out.hasPrefix("t  operation.failed      vm vm-1  error=X") && !out.contains("\u{1b}"), "\(out)")
     #expect(EventRenderer.parse(Data(": heartbeat".utf8)) == nil)
     // W08D2 and W08D3: the grants' digest, shortened; a denial's label.
+    // C29: local time, the VM's short ID, the facts; IDs in --json.
+    let utc = TimeZone(identifier: "UTC")!
     let digest = "sha256:" + String(repeating: "ab", count: 32)
     #expect(EventRenderer.render(name: "spec.updated", data: [
-        "sequence": 9, "recordedAt": "t", "vmId": "vm-1", "operationId": "op-1", "transition": "grants-changed",
-        "grantDigest": digest, "count": 2,
-    ]).stdout == "9 t spec.updated vm=vm-1 op=op-1 transition=grants-changed count=2 grants=sha256:abababababab…\n")
+        "sequence": 9, "recordedAt": "2026-11-05T04:51:15.760Z", "vmId": "7403ead9-be14-44d9-8536-5acf057faca1",
+        "operationId": "op-1", "transition": "grants-changed", "grantDigest": digest, "count": 2,
+    ], timeZone: utc).stdout
+        == "2026-11-05 04:51:15  spec.updated          vm 7403ead9  transition=grants-changed count=2 grants=sha256:abababababab…\n")
     #expect(EventRenderer.render(name: "flow.denied", data: [
-        "sequence": 10, "recordedAt": "t", "vmId": "vm-1", "runId": "run-1",
+        "sequence": 10, "recordedAt": "2026-11-05T04:52:49Z", "vmId": "7403ead9-be14-44d9-8536-5acf057faca1", "runId": "run-1",
         "transition": "tcp.22.prohibited-prefix", "count": 3,
-    ]).stdout == "10 t flow.denied vm=vm-1 run=run-1 denied=tcp.22.prohibited-prefix count=3\n")
+    ], timeZone: TimeZone(identifier: "Asia/Tokyo")!).stdout
+        == "2026-11-05 13:52:49  flow.denied           vm 7403ead9  denied=tcp.22.prohibited-prefix count=3\n")
+    #expect(EventRenderer.render(name: "manager.started", data: [:], timeZone: utc).stdout == "-  manager.started\n")
     let gap = try #require(EventRenderer.parse(Data("event: event-gap\ndata: {\"from\":2,\"firstAvailable\":9}".utf8)))
     #expect(EventRenderer.render(name: gap.name, data: gap.data).stderr == "[event gap: from 2, first available 9]\n")
     #expect(try CLIArguments.parse(["events", "--vm", "box", "--follow"]).vm == "box")

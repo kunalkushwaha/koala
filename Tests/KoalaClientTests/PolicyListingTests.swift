@@ -42,11 +42,19 @@ nonisolated(unsafe) private let policies: [[String: Any]] = [
 @Test func theReasonsWrapUnderTheirColumn() {
     #expect(PolicyListing.reasons(policies) == [
         "POLICY           NOT LOADED BECAUSE",
-        "fs-trial-openai  macOS refused koala-broker credential fs-trial-openai (status -128): run koala",
-        "                 policy check and choose Always Allow",
+        "fs-trial-openai  macOS refused koala-broker credential fs-trial-openai (status -128): run",
+        "                 koala policy check and choose Always Allow",
         "broken           invalid: policy: missing field body",
     ])
     #expect(PolicyListing.reasons([policies[0], policies[2]]).isEmpty)
+    // C29 (#362): the command that fixes it stays on one line.
+    let v1 = PolicyListing.reasons([["name": "fs-trial-openai", "loaded": false,
+                                     "error": "version 1 policies are no longer read; upgrade it: koala policy upgrade fs-trial-openai --yes"]])
+    #expect(v1.contains("                 koala policy upgrade fs-trial-openai --yes"), "\(v1)")
+    // Text after " koala " that is longer than a line still wraps as words.
+    let long = "runs koala " + (1...30).map { "word\($0)" }.joined(separator: " ")
+    #expect(TemplateListing.commandUnits(long, 40).count > 2)
+    #expect(TemplateListing.commandUnits("fix: koala policy check", 40) == ["fix:", "koala policy check"])
     for line in PolicyListing.reasons(policies) + [PolicyListing.checkNote] { #expect(line.count <= 100, "\(line)") }
 }
 

@@ -316,6 +316,17 @@ extension Runner {
         return 0
     }
 
+    /// C29: a command for one policy, NAME, that the manager doesn't have:
+    /// one line, not the manager's error.
+    func onePolicy(_ body: () async throws -> Int32) async throws -> Int32 {
+        do {
+            return try await body()
+        } catch KoalaClientError.api(let status, let code, _, _, _, _) where status == 404 && code == "NOT_FOUND" {
+            say("koala: no policy named \(TerminalText.escape(command.arguments[0])); nothing was changed. See: koala policy list")
+            return 1
+        }
+    }
+
     /// The manager answers 404 for a credential the broker does not have.
     func credentialExists(_ name: String) async throws -> Bool {
         do {

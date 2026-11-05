@@ -189,7 +189,15 @@ koala events --vm dev --follow  # follow one VM's events
 ```
 
 Events record lifecycle changes, operations, executions and errors, one
-line each. `--json` prints one JSON object per event.
+line each: the time (on this computer's clock), the event, the first 8
+characters of the VM's ID, and what happened. `--json` prints one JSON object
+per event, with every ID and the event's sequence number.
+
+To see only what a VM was refused, count the kinds:
+
+```sh
+koala events --vm dev | grep -o 'denied=[^ ]*' | sort | uniq -c
+```
 
 Two kinds help answer "what could this VM reach, and what did it try":
 
@@ -208,7 +216,7 @@ Two kinds help answer "what could this VM reach, and what did it try":
   packets on its own, and Koala doesn't forward IPv6.
 
 ```text
-12 2026-10-27T10:40:02.118Z flow.denied vm=… run=… denied=tcp.22.prohibited-prefix count=7
+2026-10-27 19:40:02  flow.denied           vm 7403ead9  denied=tcp.22.prohibited-prefix count=7
 ```
 
 ### Events in the macOS log

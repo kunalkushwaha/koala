@@ -43,17 +43,19 @@ extension BrokerPolicy {
                 .joined(separator: ", ") } ?? "all the installation's permissions"]))
         }
         let width = rules.map(\.method.count).max() ?? 0
-        entries.append(("allows", rules.map { rule in
-            var line = rule.method.padding(toLength: width, withPad: " ", startingAt: 0) + " " + rule.path
-            let params = rule.params.keys.sorted().map { "{\($0)}: \(rule.params[$0]!.sorted().joined(separator: ", "))" }
-            if !params.isEmpty { line += "  (" + params.joined(separator: "; ") + ")" }
-            if !rule.query.isEmpty { line += "  ?" + rule.query.sorted().joined(separator: "&") }
-            return line
+        entries.append(("allows", rules.flatMap { rule in
+            // C29: a key in the path reads as in "adds".
+            let path = rule.path.replacingOccurrences(of: #"\{key:([^}|]*)(\|base64)?\}"#, with: "<key $1>",
+                                                      options: .regularExpression)
+            return Self.ruleLines(rule.method.padding(toLength: width, withPad: " ", startingAt: 0) + " " + path,
+                                  params: rule.params.keys.sorted().map { "{\($0)}: \(rule.params[$0]!.sorted().joined(separator: ", "))" },
+                                  query: rule.query.sorted())
         }))
         for field in fieldAllow.keys.sorted() {
             entries.append((field == "model" ? "models" : "\(field) only", [fieldAllow[field]!.sorted().joined(separator: ", ")]))
         }
-        entries.append(("body", ["up to \(maxBodyBytes / 1024) KiB of " + contentTypes.sorted().joined(separator: ", ")]))
+        let size = maxBodyBytes % (1 << 20) == 0 ? "\(maxBodyBytes >> 20) MiB" : "\(maxBodyBytes / 1024) KiB"
+        entries.append(("body", wrap("up to \(size) of " + contentTypes.sorted().joined(separator: ", "))))
         entries.append(("headers", wrap("sent: " + requestHeaders.sorted().joined(separator: ", "))
                         + wrap("returned: " + responseHeaders.sorted().joined(separator: ", "))))
         entries.append(("per VM", ["\(perVM.requestsPerMinute) requests a minute, \(perVM.concurrency) at a time",
@@ -65,14 +67,36 @@ extension BrokerPolicy {
         return entries
     }
 
-    /// Comma-separated text in lines of at most 64 characters, cut after commas.
+    /// C29: lines fit beside the 13-column label, within 100 columns.
+    static let lineWidth = 87
+
+    /// Comma-separated text in lines that fit beside the label, cut after
+    /// commas; continuation lines are indented 2.
     private func wrap(_ text: String) -> [String] {
         var lines: [String] = [], line = ""
         for word in text.split(separator: " ", omittingEmptySubsequences: false) {
-            if !line.isEmpty, line.count + 1 + word.count > 64 { lines.append(line); line = "  " + word }
+            if !line.isEmpty, line.count + 1 + word.count > Self.lineWidth { lines.append(line); line = "  " + word }
             else { line += (line.isEmpty ? "" : " ") + word }
         }
         if !line.isEmpty { lines.append(line) }
+        return lines
+    }
+
+    /// C29: one rule in lines that fit beside the label: its method and path,
+    /// then its parameters, then its query; a long list breaks after "; " or
+    /// "&", and continuation lines are indented 2.
+    static func ruleLines(_ head: String, params: [String], query: [String]) -> [String] {
+        var lines = [head]
+        func add(_ piece: String, after gap: String) {
+            if lines[lines.count - 1].count + gap.count + piece.count <= lineWidth { lines[lines.count - 1] += gap + piece }
+            else { lines.append("  " + piece) }
+        }
+        for (index, param) in params.enumerated() {
+            add((index == 0 ? "(" : "") + param + (index == params.count - 1 ? ")" : ";"), after: index == 0 ? "  " : " ")
+        }
+        for (index, name) in query.enumerated() {
+            add((index == 0 ? "?" : "") + name + (index == query.count - 1 ? "" : "&"), after: index == 0 ? "  " : "")
+        }
         return lines
     }
 }

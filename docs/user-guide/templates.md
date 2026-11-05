@@ -52,8 +52,8 @@ script does.
 The plan for the built-in `hermes` template looks like this:
 
 ```text
-Template hermes v1 (built in): The Hermes agent's gateway, with its model key on this computer, no internet
-Parameters: credential=hermes-openai image=docker.io/nousresearch/hermes-agent:latest model=gpt-4.1-mini origin=https://api.openai.com port=8642 tls-pin=
+Template hermes v1 (built in): The Hermes agent's gateway in its own VM; its model through the broker, no internet
+Parameters: credential=hermes-openai image=docker.io/nousresearch/hermes-agent:latest model=gpt-4.1-mini origin=https://api.openai.com port=8642
 It will make:
   VM hermes: docker.io/nousresearch/hermes-agent:latest, lean service, 2 CPUs, 2048 MiB memory, 6144 MiB disk
     publish tcp 127.0.0.1:8642 -> 8642 (loopback)

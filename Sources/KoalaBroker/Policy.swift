@@ -276,6 +276,22 @@ public let forbiddenRequestHeaders: Set<String> = [
 /// echo guard can scan, so no compression is asked for and no range.
 public let strippedRequestHeaders: Set<String> = ["accept-encoding", "range", "if-range"]
 
+/// C29: the headers a Mac relay request carries. URLSession adds
+/// `accept-encoding` and `accept-language` to a request that lacks them, so
+/// the request names neutral values itself: no compression (what stripping
+/// `accept-encoding` means on Linux) and any language, unless the policy
+/// forwarded the guest's own.
+public enum URLSessionHeaders {
+    public static func complete(_ headers: [(String, String)]) -> [(String, String)] {
+        var out = headers
+        for (name, value) in [("accept-encoding", "identity"), ("accept-language", "*")]
+        where !headers.contains(where: { $0.0.lowercased() == name }) {
+            out.append((name, value))
+        }
+        return out
+    }
+}
+
 /// C28A: HTTP's framing, which the broker writes itself: never forwarded,
 /// never added.
 public let framingRequestHeaders: Set<String> = [

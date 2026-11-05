@@ -255,3 +255,15 @@ private func refusal(_ body: () throws -> Void) -> String? {
     #expect(refusal { _ = try BrokerPolicy.readFile(directory: directory, name: "missing") } == "not found")
     #expect(refusal { _ = try BrokerPolicy.readFile(directory: directory, name: "../old") }?.contains("policy name") == true)
 }
+
+// C29 (#357): a Mac relay request names neutral values for the headers
+// URLSession would otherwise add (the host's locale, gzip), and keeps a
+// language the policy forwarded.
+@Test func aURLSessionRequestNamesNeutralHeaders() {
+    let added = URLSessionHeaders.complete([("authorization", "Bearer k"), ("content-type", "application/json")])
+    #expect(added.map(\.0) == ["authorization", "content-type", "accept-encoding", "accept-language"])
+    #expect(added.last?.1 == "*" && added[2].1 == "identity")
+    let forwarded = URLSessionHeaders.complete([("Accept-Language", "fr")])
+    #expect(forwarded.filter { $0.0.lowercased() == "accept-language" }.map(\.1) == ["fr"])
+    #expect(forwarded.contains { $0 == ("accept-encoding", "identity") })
+}

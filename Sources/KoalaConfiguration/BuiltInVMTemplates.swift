@@ -9,7 +9,7 @@ enum BuiltInVMTemplates {
   "format": 1,
   "name": "hermes",
   "version": 1,
-  "description": "The Hermes agent's gateway, with its model key on this computer, no internet",
+  "description": "The Hermes agent's gateway in its own VM; its model through the broker, no internet",
   "parameters": {
     "model": {
       "description": "The model's name at your provider",

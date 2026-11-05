@@ -102,11 +102,23 @@ public enum TemplateListing {
         for row in cells {
             let lead = zip(row.dropLast(), widths).map { $0.padding(toLength: $1 + 2, withPad: " ", startingAt: 0) }.joined()
             let last = row.last ?? ""
-            let pieces = wrapLast && indent + last.count > width ? wrap(last, max(20, width - indent)) : [last]
+            let room = max(20, width - indent)
+            let pieces = wrapLast && indent + last.count > width ? wrap(units: commandUnits(last, room), room) : [last]
             out.append(lead + pieces[0])
             out += pieces.dropFirst().map { String(repeating: " ", count: indent) + $0 }
         }
         return out.map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+    }
+
+    /// C29: the words of `text`, with a koala command in it (from " koala "
+    /// to the end) kept as one unit when it fits in `width`, so a wrapped
+    /// line never splits it.
+    static func commandUnits(_ text: String, _ width: Int) -> [String] {
+        let words = text.split(separator: " ").map(String.init)
+        guard let start = text.range(of: " koala ") else { return words }
+        let command = String(text[text.index(after: start.lowerBound)...])
+        guard command.count <= width else { return words }
+        return text[..<start.lowerBound].split(separator: " ").map(String.init) + [command]
     }
 
     /// Words joined into lines of at most `width` characters (a longer word

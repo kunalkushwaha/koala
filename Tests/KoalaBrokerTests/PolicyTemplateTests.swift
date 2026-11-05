@@ -328,7 +328,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(byLabel["models"] == ["gpt-4.1-mini"])
     #expect(byLabel["per VM"]?.first == "60 requests a minute, 4 at a time")
     #expect(byLabel["in the VM"] == ["OPENAI_API_KEY=koala-brokered", "OPENAI_BASE_URL=http://{grant}.broker.koala.internal/v1"])
-    #expect(byLabel["headers"]?.allSatisfy { $0.count <= 66 } == true)
+    #expect(byLabel["headers"]?.allSatisfy { $0.count <= 87 } == true)
     // A hand-written policy with a key in a header, path parameters, a query and a pin.
     let hand = try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
         "version": 2, "name": "gh", "upstream": ["origin": "https://api.github.com", "tlsPinSHA256": String(repeating: "a", count: 64)],
@@ -344,6 +344,43 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
     #expect(handLabels["key"] == ["token: credential gh"] && handLabels["adds"] == ["header x-token: <key token>"])
     #expect(handLabels["allows"] == ["GET /repos/{owner}/{repo}  ({owner}: acme, zeta)  ?page&per_page"])
     #expect(handLabels["tier only"] == ["free"] && handLabels["in the VM"] == nil)
+}
+
+// C29: inspect's lines fit beside the label (87 of 100 columns), and nothing is lost.
+@Test func inspectLinesFitBesideTheirLabel() throws {
+    for (name, template) in PolicyTemplate.builtIn {
+        var parameters = PolicyTemplate.Parameters(name: "p", groups: template.groups,
+                                                   models: template.modelField == nil ? [] : ["m"])
+        if !template.options.isEmpty {
+            parameters.appId = "1"; parameters.installationId = 2; parameters.owners = ["acme"]; parameters.repositories = ["web"]
+        }
+        let policy = try BrokerPolicy.parse(try template.render(parameters))
+        for entry in policy.describe() {
+            #expect(entry.lines.allSatisfy { $0.count <= 87 }, "\(name) \(entry.label): \(entry.lines)")
+        }
+    }
+    // The #359 case: a GitHub rule with parameters and a long query list.
+    let query = ["assignee", "creator", "direction", "labels", "mentioned", "milestone", "page", "per_page",
+                 "since", "sort", "state", "type"]
+    let github = try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
+        "version": 2, "name": "gh", "upstream": ["origin": "https://api.github.com"],
+        "rules": [["method": "GET", "path": "/repos/{owner}/{repo}/issues",
+                   "params": ["owner": ["acme"], "repo": ["web"]], "query": query]],
+        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
+        "body": ["maxKiB": 10240, "contentTypes": ["application/json", "application/x-www-form-urlencoded", "multipart/form-data"]],
+        "perVM": ["requestsPerMinute": 1, "concurrency": 1, "responseMiB": 1, "timeoutSeconds": 1, "idleSeconds": 1],
+    ] as [String: Any]))
+    let labels = Dictionary(uniqueKeysWithValues: github.describe().map { ($0.label, $0.lines) })
+    #expect(labels["allows"] == [
+        "GET /repos/{owner}/{repo}/issues  ({owner}: acme; {repo}: web)  ?assignee&creator&",
+        "  direction&labels&mentioned&milestone&page&per_page&since&sort&state&type",
+    ])
+    #expect(labels["body"] == ["up to 10 MiB of application/json, application/x-www-form-urlencoded,", "  multipart/form-data"])
+    // A key in a path reads as it does in "adds".
+    let telegram = try #require(PolicyTemplate.builtIn["telegram"])
+    let bot = try BrokerPolicy.parse(try telegram.render(.init(name: "tg", groups: ["messages"])))
+    let allows = Dictionary(uniqueKeysWithValues: bot.describe().map { ($0.label, $0.lines) })["allows"] ?? []
+    #expect(allows.contains { $0.contains("/bot<key bot>/") } && !allows.contains { $0.contains("{key:") }, "\(allows)")
 }
 
 // W14: the agent VM templates' policies are requests for these templates.

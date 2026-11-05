@@ -775,17 +775,20 @@ final class UpstreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
 #if canImport(Darwin)
     private func runURLSession(_ prepared: Prepared) -> Result {
-        var upstream = URLRequest(url: prepared.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+        // C29: the protocol's cache policy with no cache adds no cache header
+        // (the reload policies add `cache-control: no-cache`).
+        var upstream = URLRequest(url: prepared.url, cachePolicy: .useProtocolCachePolicy,
                                   timeoutInterval: TimeInterval(limits.idleSeconds))
         upstream.httpMethod = request.method
         upstream.httpShouldHandleCookies = false
-        for (name, value) in prepared.headers { upstream.setValue(value, forHTTPHeaderField: name) }
+        for (name, value) in URLSessionHeaders.complete(prepared.headers) { upstream.setValue(value, forHTTPHeaderField: name) }
         if let body = prepared.body { upstream.httpBody = Data(body) }
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
+        configuration.requestCachePolicy = .useProtocolCachePolicy
         configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForRequest = TimeInterval(limits.idleSeconds)
         configuration.timeoutIntervalForResource = TimeInterval(limits.timeoutSeconds)

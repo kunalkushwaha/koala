@@ -5,7 +5,7 @@ import Testing
 
 private func policy(_ name: String = "openai", version: Int = 1, downloaded: Bool = false,
                     description: String = "OpenAI, and APIs with the same shape", origin: String = "https://api.openai.com",
-                    key: String = "Authorization: Bearer", options: [String] = [],
+                    key: String = "header authorization: Bearer", options: [String] = [],
                     groups: [String] = ["chat", "embeddings", "models", "responses"],
                     defaultGroups: [String] = ["chat", "models"], modelField: String? = "model") -> TemplateListing.PolicyRow {
     .init(name: name, version: version, downloaded: downloaded, description: description, origin: origin, key: key,
@@ -19,10 +19,10 @@ private func policy(_ name: String = "openai", version: Int = 1, downloaded: Boo
         policy("local", origin: "http://127.0.0.1:8080", key: "none", defaultGroups: ["chat"], modelField: nil),
     ])
     #expect(lines == [
-        "NAME       VERSION          SERVICE            KEY                    DEFAULT GROUPS",
-        "anthropic  v1               api.anthropic.com  header x-api-key       messages, models",
-        "openai     v2 (downloaded)  api.openai.com     Authorization: Bearer  chat, models",
-        "local      v1               127.0.0.1:8080     none                   chat",
+        "NAME       VERSION          SERVICE            KEY                           DEFAULT GROUPS",
+        "anthropic  v1               api.anthropic.com  header x-api-key              messages, models",
+        "openai     v2 (downloaded)  api.openai.com     header authorization: Bearer  chat, models",
+        "local      v1               127.0.0.1:8080     none                          chat",
         "",
         "Details: koala policy templates NAME",
     ])
@@ -33,7 +33,7 @@ private func policy(_ name: String = "openai", version: Int = 1, downloaded: Boo
         "openai v1 (built in)",
         "  about      OpenAI, and APIs with the same shape",
         "  service    https://api.openai.com",
-        "  key        Authorization: Bearer",
+        "  key        header authorization: Bearer",
         "  --model    pins the \"model\" field",
         "  groups     chat (default), models (default), embeddings, responses",
         "  use        koala policy create NAME --template openai --model M",

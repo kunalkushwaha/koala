@@ -75,23 +75,42 @@ public enum EventRenderer {
         return (name, object)
     }
 
-    /// One escaped line per event; gaps are reported for stderr.
-    public static func render(name: String, data: [String: Any]) -> (stdout: String, stderr: String) {
+    /// One escaped line per event; gaps are reported for stderr. C29: the
+    /// time (local), the event, the VM's short ID and what happened; the
+    /// sequence and the run, operation and execution IDs are in `--json`.
+    public static func render(name: String, data: [String: Any], timeZone: TimeZone = .current) -> (stdout: String, stderr: String) {
         if name == "event-gap" {
             return ("", "[event gap: from \(data["from"] ?? "?"), first available \(data["firstAvailable"] ?? "?")]\n")
         }
-        var fields = ["\(data["sequence"] ?? "?")", "\(data["recordedAt"] ?? "-")", name]
+        var fields = [time(data["recordedAt"] as? String, timeZone), name.padding(toLength: max(20, name.count), withPad: " ", startingAt: 0)]
+        if let vm = data["vmId"] as? String { fields.append("vm " + String(vm.prefix(8))) }
+        var facts: [String] = []
         // W08D3: a flow.denied transition is what was refused.
         let transitionLabel = name == "flow.denied" ? "denied" : "transition"
-        for (key, label) in [("vmId", "vm"), ("runId", "run"), ("operationId", "op"), ("executionId", "exec"),
-                             ("transition", transitionLabel), ("errorCode", "error"), ("count", "count")] {
-            if let value = data[key] { fields.append("\(label)=\(value)") }
+        for (key, label) in [("transition", transitionLabel), ("errorCode", "error"), ("count", "count")] {
+            if let value = data[key] { facts.append("\(label)=\(value)") }
         }
         // W08D2: the grants' digest, shortened as inspect shortens digests.
         if let digest = data["grantDigest"] as? String {
-            fields.append("grants=\(digest.hasPrefix("sha256:") && digest.count > 19 ? String(digest.prefix(19)) + "…" : digest)")
+            facts.append("grants=\(digest.hasPrefix("sha256:") && digest.count > 19 ? String(digest.prefix(19)) + "…" : digest)")
         }
-        return (TerminalText.escape(fields.joined(separator: " ")) + "\n", "")
+        if !facts.isEmpty { fields.append(facts.joined(separator: " ")) }
+        let line = fields.joined(separator: "  ").replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        return (TerminalText.escape(line) + "\n", "")
+    }
+
+    /// An event's time as `2026-11-05 13:52:49` in `timeZone`; `-` when it
+    /// is missing, and the text as is when it doesn't parse.
+    static func time(_ text: String?, _ timeZone: TimeZone) -> String {
+        guard let text else { return "-" }
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = parser.date(from: text) ?? ISO8601DateFormatter().date(from: text) else { return text }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
     }
 }
 

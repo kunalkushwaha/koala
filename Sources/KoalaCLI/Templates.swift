@@ -307,7 +307,14 @@ extension Runner {
         say("Template \(TerminalText.escape(template.name)) v\(template.version) "
             + "(\(["file": "from the file \(TerminalText.escape(reference))", "downloaded": "downloaded"][source] ?? "built in")): "
             + TerminalText.escape(template.description))
-        let parameters = template.parameters.map { "\($0.name)=\(rendered.values[$0.name] ?? "")" }
+        // C29: leave out empty values, and a credential no policy uses (a server
+        // on this computer takes no key).
+        let unused = Set(policies.filter { $0.policy.credentialNames.isEmpty }.compactMap(\.request.credential))
+            .subtracting(policies.flatMap(\.policy.credentialNames))
+        let parameters = template.parameters.compactMap { parameter -> String? in
+            let value = rendered.values[parameter.name] ?? ""
+            return value.isEmpty || unused.contains(value) ? nil : "\(parameter.name)=\(value)"
+        }
         if !parameters.isEmpty { say("Parameters: " + TerminalText.escape(parameters.joined(separator: " "))) }
         if source == "file" {
             say("This template is not one of koala's: check what the VM can reach before you continue.")

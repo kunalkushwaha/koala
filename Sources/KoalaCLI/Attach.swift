@@ -107,6 +107,9 @@ struct AttachLoop {
         var lossBegan: Date?
         var attempt = 0
         while true {
+            // C29: a stream that closes cleanly is reattached quietly; one
+            // that fails says so (above) and that it reattaches.
+            var failed = false
             if shared.detachRequested { return detached() }
             // Once stdin_eof has been sent there is nothing left to write, and
             // the worker admits no new writer for a closed stdin: reattach
@@ -170,9 +173,11 @@ struct AttachLoop {
                     return uncertain()
                 }
                 say("koala: attach refused (\(status) \(TerminalText.escape(code))): \(TerminalText.escape(message))")
+                failed = true
             } catch {
                 shared.current = nil
                 say("koala: stream lost: \(TerminalText.escape("\(error)"))")
+                failed = true
             }
             if shared.detachRequested { return detached() }
             // The stream ended without a result: use the durable state if it
@@ -181,7 +186,7 @@ struct AttachLoop {
             lossBegan = lossBegan ?? Date()
             if Date().timeIntervalSince(lossBegan!) > Self.reconnectWindow { return uncertain() }
             attempt += 1
-            say("koala: reattaching to execution \(executionID) after sequence \(shared.lastSequence ?? 0)")
+            if failed { say("koala: reattaching to execution \(executionID) after sequence \(shared.lastSequence ?? 0)") }
             try? await Task.sleep(for: .milliseconds(min(250 * attempt, 2_000)))
         }
     }

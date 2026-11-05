@@ -64,7 +64,9 @@ extension Runner {
         if interrupt.raised { return 130 }
         guard let created = try await submitOnce({ try await client.createFileTransfer(vmID: id, body: body, idempotencyKey: $0) }),
               let transferID = created["transferId"] as? String else { return 3 }
-        say("transfer \(TerminalText.escape(transferID))")
+        // C29: on a terminal, the person sees progress and the result; the
+        // transfer's ID and manifest are in --json. Scripts see every line.
+        if !CopyProgress.onTerminal { say("transfer \(TerminalText.escape(transferID))") }
         let safe = SafeHostTransfer(helper: helper, stateDirectory: CopySession.stateDirectory)
         // S04A2B2: commit records earlier CLIs left (each a finished pull's).
         safe.sweepCommitted()
@@ -82,6 +84,7 @@ extension Runner {
             group.cancelAll()
             return first
         }
+        CopyProgress.clear()
         guard let outcome else {
             say("koala: cancelling transfer \(TerminalText.escape(transferID))")
             do { _ = try await client.cancelFileTransfer(id: transferID) }
@@ -94,8 +97,9 @@ extension Runner {
         switch outcome {
         case .completed:
             // S04A2B2: the digest on its own line keeps both within 100 columns.
-            say("copied \(view["acknowledgedEntries"] ?? "-") entries, \(view["acknowledgedBytes"] ?? "-") bytes")
-            say("  manifest \(TerminalText.escape("\(view["manifestDigest"] ?? "-")"))")
+            let entries = view["acknowledgedEntries"] as? Int
+            say("copied \(entries.map(String.init) ?? "-") \(entries == 1 ? "entry" : "entries"), \(view["acknowledgedBytes"] ?? "-") bytes")
+            if !CopyProgress.onTerminal { say("  manifest \(TerminalText.escape("\(view["manifestDigest"] ?? "-")"))") }
             if command.json { emit(jsonText(view)) }
             return 0
         case .failed(let code, let local, let reason):
@@ -206,6 +210,7 @@ final class CopySession: @unchecked Sendable {
             let view = try await client.fileTransfer(id: transferID)
             if let terminal = Self.terminal(view) { return terminal }
             await stream.close()
+            CopyProgress.clear()
             say("koala: the transfer stream was lost; reattaching")
             lostAt = lostAt ?? Date()
             try await Task.sleep(for: .milliseconds(250))
@@ -260,6 +265,7 @@ final class CopySession: @unchecked Sendable {
             if let data = try reply.encodedMetadata() { try await stream.sendText(data) }
             if case .manifestAck = reply {
                 if sink.completedByRecovery {
+                    CopyProgress.clear()
                     say("koala: the transfer helper stopped after publishing; the copy is complete")
                 }
                 if let end = try await awaitEnd(stream) { return end }
@@ -353,6 +359,31 @@ final class CopySession: @unchecked Sendable {
         let now = Date()
         guard now.timeIntervalSince(lastProgress) >= 0.5 else { return }
         lastProgress = now
-        say("progress \(offset + Int64(bytes.count)) bytes")
+        CopyProgress.show(offset + Int64(bytes.count))
+    }
+}
+
+/// C29: `koala cp`'s progress. On a terminal it is one line, rewritten in
+/// place and cleared before anything else is printed; otherwise a
+/// `progress N bytes` line each time (S04A1's harness reads them).
+enum CopyProgress {
+    static let onTerminal = isatty(2) == 1
+    nonisolated(unsafe) private static var shown = false
+    private static let lock = NSLock()
+
+    static func show(_ bytes: Int64) {
+        guard onTerminal else { say("progress \(bytes) bytes"); return }
+        lock.withLock {
+            FileHandle.standardError.write(Data("\r\u{1b}[Kcopying: \(bytes) bytes".utf8))
+            shown = true
+        }
+    }
+
+    static func clear() {
+        lock.withLock {
+            guard shown else { return }
+            FileHandle.standardError.write(Data("\r\u{1b}[K".utf8))
+            shown = false
+        }
     }
 }

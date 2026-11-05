@@ -53,16 +53,6 @@ private func streamPair() throws -> (Int32, Int32) {
 }
 
 #if !canImport(Darwin)
-private func policy(_ auth: [String: Any], origin: String = "https://api.example.com") throws -> BrokerPolicy {
-    try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
-        "version": 1, "name": "p", "upstream": ["origin": origin], "auth": auth,
-        "rules": [["method": "GET", "path": "/v1/models"]],
-        "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
-        "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
-        "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
-    ] as [String: Any]))
-}
-
 /// L01B3, L06D3a: without a configured store (no `--credentials`; this test
 /// process never configures one), broker-credential calls refuse and say why.
 @Test func linuxBrokerCredentialStoreRefuses() {

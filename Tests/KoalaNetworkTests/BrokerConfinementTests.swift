@@ -84,7 +84,7 @@ struct BrokerConfinementTests {
         defer { upstream.close() }
         upstream.serve { _ in .data(200, ["Content-Type": "application/json"], Data("{\"data\":[]}".utf8)) }
         try writePolicy(rig, "api", origin: "https://localhost:\(upstream.port)",
-                        auth: ["scheme": "bearer", "credential": "github"], pin: upstream.leafSHA256)
+                        credential: "github", pin: upstream.leafSHA256)
         let restarted = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
                                          confineSpawn: true, spawnSyscalls: learning ? allSyscallNames() : nil)
         let attachment = try await restarted.attach(vmID: "vm-l04b4", runID: "run-2", grants: [
@@ -115,7 +115,7 @@ struct BrokerConfinementTests {
         let upstream = try TestHTTPServer(plain: true)
         defer { upstream.close() }
         upstream.serve { request in .data(200, ["Content-Type": "application/json"], request.body) }
-        try writePolicy(rig, "local", origin: "http://127.0.0.1:\(upstream.port)/api", auth: ["scheme": "none"],
+        try writePolicy(rig, "local", origin: "http://127.0.0.1:\(upstream.port)/api", credential: nil,
                         rules: [["method": "POST", "path": "/v1/chat/completions"]])
         let learning = ProcessInfo.processInfo.environment["L04B4_LEARN_SYSCALLS"] == "1"
         let supervisor = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
@@ -181,7 +181,7 @@ struct BrokerConfinementTests {
         #expect(BrokerSupervisor.upstreamPorts(directory: rig.configuration.policies) == [])
         try writePolicy(rig, "openai", origin: "https://api.openai.com")
         try writePolicy(rig, "internal", origin: "https://api.internal.example:8443")
-        try writePolicy(rig, "ollama", origin: "http://127.0.0.1:11434", auth: ["scheme": "none"])
+        try writePolicy(rig, "ollama", origin: "http://127.0.0.1:11434", credential: nil)
         try Data("{not a policy".utf8).write(to: URL(fileURLWithPath: rig.configuration.policies + "/broken.json"))
         #expect(BrokerSupervisor.upstreamPorts(directory: rig.configuration.policies) == [443, 8443, 11434])
     }
@@ -239,7 +239,7 @@ struct BrokerConfinementTests {
     @Test func aPolicyWithANewPortRestartsTheBroker() async throws {
         let rig = try BrokerRig()
         defer { try? FileManager.default.removeItem(at: rig.root) }
-        try writePolicy(rig, "openai", origin: "https://api.openai.com", auth: ["scheme": "none"])
+        try writePolicy(rig, "openai", origin: "https://api.openai.com", credential: nil)
         let supervisor = BrokerSupervisor(configuration: rig.configuration, verify: BrokerConfinement.verify,
                                           confineSpawn: true)
         _ = try? await supervisor.attach(vmID: "vm-l06d3c", runID: "run-1", grants: [])
@@ -249,7 +249,7 @@ struct BrokerConfinementTests {
         let cancelled = try await send(supervisor, ["op": "cancel-all"])
         #expect(cancelled["ok"] as? Bool == true && cancelled["cancelled"] as? Int == 0, "\(cancelled)")
 
-        try writePolicy(rig, "ollama", origin: "http://127.0.0.1:11434", auth: ["scheme": "none"])
+        try writePolicy(rig, "ollama", origin: "http://127.0.0.1:11434", credential: nil)
         let errors = try await supervisor.pushPolicies()
         #expect(errors.isEmpty, "\(errors)")
         let second = await supervisor.pidForTesting
@@ -268,7 +268,7 @@ struct BrokerConfinementTests {
     @Test func aProxysPortJoinsTheBrokersRule() throws {
         let rig = try BrokerRig()
         defer { try? FileManager.default.removeItem(at: rig.root) }
-        try writePolicy(rig, "openai", origin: "https://api.openai.com", auth: ["scheme": "none"])
+        try writePolicy(rig, "openai", origin: "https://api.openai.com", credential: nil)
         let environment = ["HTTPS_PROXY": "http://proxy.corp:3128", "NO_PROXY": "internal", "AWS_SECRET": "x"]
         #expect(BrokerSupervisor.neededPorts(directory: rig.configuration.policies, environment: environment) == [443, 3128])
         #expect(BrokerSupervisor.neededPorts(directory: rig.configuration.policies, environment: [:]) == [443])
@@ -319,17 +319,21 @@ private func guestRequest(through channel: Int32, grant: String, _ request: Stri
 }
 
 private func writePolicy(_ rig: BrokerRig, _ name: String, origin: String,
-                         auth: [String: Any] = ["scheme": "bearer", "credential": "key"], pin: String? = nil,
+                         credential: String? = "key", pin: String? = nil,
                          rules: [[String: Any]] = [["method": "GET", "path": "/v1/models"]]) throws {
     var upstream: [String: Any] = ["origin": origin]
     if let pin { upstream["tlsPinSHA256"] = pin }
-    let policy: [String: Any] = [
-        "version": 1, "name": name, "upstream": upstream, "auth": auth,
+    var policy: [String: Any] = [
+        "version": 2, "name": name, "upstream": upstream,
         "rules": rules,
         "requestHeaders": ["accept", "content-type"], "responseHeaders": ["content-type"],
         "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
         "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
     ]
+    if let credential {
+        policy["keys"] = ["api": credential]
+        policy["add"] = [["header": "authorization", "value": "Bearer {key:api}"]]
+    }
     let url = URL(fileURLWithPath: rig.configuration.policies + "/" + name + ".json")
     try JSONSerialization.data(withJSONObject: policy).write(to: url)
     _ = chmod(url.path, 0o600)

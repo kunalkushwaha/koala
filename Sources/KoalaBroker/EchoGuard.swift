@@ -16,7 +16,7 @@ public final class BrokerCredential: @unchecked Sendable {
         let digits = Array("0123456789abcdef".utf8)
         forms = [bytes, Array(Data(bytes).base64EncodedString().utf8),
                  bytes.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }]
-        // B01B2: a key sent in a URL (the path and query schemes) may come
+        // B01B2: a key sent in a URL (in the path or the query) may come
         // back as the URL quotes it, percent-encoded.
         for encoded in [percentEncoded(bytes, keeping: pathKeySafe), percentEncoded(bytes, keeping: isAlnum)]
         where !forms.contains(encoded) {

@@ -8,16 +8,22 @@ import Crypto
 import _CryptoExtras
 #endif
 
-// B01C1: the `github-app` scheme, `{name*}` tails, GitHub App keys and JWTs,
-// the token cache, and the `github` template.
+// B01C1: the `github-app` minter's App fields, `{name*}` tails, GitHub App
+// keys and JWTs, the token cache, and the `github` template.
 
+/// A policy with GitHub's minter (C28B); `edit` changes the minter.
 private func appPolicy(_ edit: (inout [String: Any]) -> Void = { _ in },
                        rules: [[String: Any]] = [["method": "GET", "path": "/repos/{owner}/{repo}"]]) throws -> BrokerPolicy {
-    var auth: [String: Any] = ["scheme": "github-app", "credential": "gh", "appId": "123456", "installationId": 789,
-                               "repositories": ["app"], "permissions": ["contents": "read"]]
-    edit(&auth)
+    var minter: [String: Any] = [
+        "kind": "github-app", "key": "app", "appId": "123456", "installationId": 789,
+        "repositories": ["app"], "permissions": ["contents": "read"],
+        "request": ["method": "POST", "path": "/app/installations/{installationId}/access_tokens"],
+        "answer": ["status": 201, "token": "token", "expiresAt": "expires_at"], "reserved": ["/app", "/installation"],
+    ]
+    edit(&minter)
     return try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
-        "version": 1, "name": "gh", "upstream": ["origin": "https://api.github.com"], "auth": auth, "rules": rules,
+        "version": 2, "name": "gh", "upstream": ["origin": "https://api.github.com"], "keys": ["app": "gh"],
+        "mint": ["gh": minter], "add": [["header": "authorization", "value": "Bearer {mint:gh}"]], "rules": rules,
         "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
         "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
         "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
@@ -90,23 +96,24 @@ private func base64url(_ text: Substring) -> Data? {
     return Data(base64Encoded: base)
 }
 
-@Test func githubAppSchemeParsesStrictly() throws {
+@Test func githubAppFieldsParseStrictly() throws {
     let policy = try appPolicy()
-    #expect(policy.scheme == .githubApp(.init(appId: "123456", installationId: 789, repositories: ["app"],
-                                              permissions: ["contents": "read"])))
+    #expect(policy.mints["gh"]?.kind == .githubApp(.init(appId: "123456", installationId: 789, repositories: ["app"],
+                                                         permissions: ["contents": "read"])))
     let open = try appPolicy { $0["repositories"] = nil; $0["permissions"] = nil; $0["appId"] = "Iv23liClientID" }
-    #expect(open.scheme == .githubApp(.init(appId: "Iv23liClientID", installationId: 789, repositories: nil, permissions: nil)))
+    #expect(open.mints["gh"]?.kind
+            == .githubApp(.init(appId: "Iv23liClientID", installationId: 789, repositories: nil, permissions: nil)))
     let refused: [(String, (inout [String: Any]) -> Void)] = [
-        ("auth.appId", { $0["appId"] = "12-34" }), ("auth.appId", { $0["appId"] = "" }), ("auth.appId", { $0["appId"] = 123456 }),
-        ("auth.appId", { $0["appId"] = String(repeating: "1", count: 65) }),
-        ("auth.installationId", { $0["installationId"] = 0 }), ("auth.installationId", { $0["installationId"] = "789" }),
-        ("auth.installationId", { $0["installationId"] = (1 << 53) + 1 }),
-        ("auth.repositories", { $0["repositories"] = [] as [String] }), ("auth.repositories", { $0["repositories"] = ["a", "a"] }),
-        ("auth.repositories", { $0["repositories"] = ["a/b"] }), ("auth.repositories", { $0["repositories"] = [".."] }),
-        ("auth.repositories", { $0["repositories"] = (0...500).map { "r\($0)" } }),
-        ("auth.permissions", { $0["permissions"] = [:] as [String: String] }),
-        ("auth.permissions.contents", { $0["permissions"] = ["contents": "owner"] }),
-        ("auth.permissions.Contents", { $0["permissions"] = ["Contents": "read"] }),
+        ("mint.gh.appId", { $0["appId"] = "12-34" }), ("mint.gh.appId", { $0["appId"] = "" }), ("mint.gh.appId", { $0["appId"] = 123456 }),
+        ("mint.gh.appId", { $0["appId"] = String(repeating: "1", count: 65) }),
+        ("mint.gh.installationId", { $0["installationId"] = 0 }), ("mint.gh.installationId", { $0["installationId"] = "789" }),
+        ("mint.gh.installationId", { $0["installationId"] = (1 << 53) + 1 }),
+        ("mint.gh.repositories", { $0["repositories"] = [] as [String] }), ("mint.gh.repositories", { $0["repositories"] = ["a", "a"] }),
+        ("mint.gh.repositories", { $0["repositories"] = ["a/b"] }), ("mint.gh.repositories", { $0["repositories"] = [".."] }),
+        ("mint.gh.repositories", { $0["repositories"] = (0...500).map { "r\($0)" } }),
+        ("mint.gh.permissions", { $0["permissions"] = [:] as [String: String] }),
+        ("mint.gh.permissions.contents", { $0["permissions"] = ["contents": "owner"] }),
+        ("mint.gh.permissions.Contents", { $0["permissions"] = ["Contents": "read"] }),
         ("unknown field token", { $0["token"] = "ghs_x" }), ("missing field installationId", { $0["installationId"] = nil }),
     ]
     for (says, edit) in refused {
@@ -114,7 +121,7 @@ private func base64url(_ text: Substring) -> Data? {
         #expect(message?.contains(says) == true, "\(says): \(message ?? "parsed")")
     }
     // The App's own endpoints are never a VM's, in the rules or by a parameter.
-    for path in ["/app/installations/{id}/access_tokens", "/installation/token", "/App/hook/config"] {
+    for path in ["/app/installations/789/access_tokens", "/installation/token", "/App/hook/config"] {
         #expect(failure { _ = try appPolicy(rules: [["method": "POST", "path": path]]) }?.contains("own endpoint") == true, "\(path)")
     }
     let wide = try appPolicy(rules: [["method": "DELETE", "path": "/{area}/{thing}"], ["method": "POST", "path": "/{a}/{b}/{c}/{d}"]])
@@ -224,11 +231,10 @@ private func gitHubApp(_ policy: BrokerPolicy) -> BrokerPolicy.GitHubApp? {
 
 @Test func theGitHubTemplateSetsTokenPermissionsAndRepositoryLimits() throws {
     let github = try #require(PolicyTemplate.builtIn["github"])
-    #expect(github.scheme == "github-app" && github.defaultGroups == ["read"] && github.defaultOrigin == "https://api.github.com")
+    #expect(github.key == "minted (github-app)" && github.defaultGroups == ["read"] && github.defaultOrigin == "https://api.github.com")
     #expect(failure { _ = try github.render(.init(name: "gh")) }?.contains("template github needs --app-id") == true)
     #expect(failure { _ = try github.render(.init(name: "gh", appId: "1")) }?.contains("needs --installation-id") == true)
     let read = try BrokerPolicy.parse(try github.render(.init(name: "gh", appId: "123456", installationId: 789)))
-    #expect(read.version == 2, "C28B: format 2 renders version 2")
     let app = try #require(gitHubApp(read))
     #expect(app.permissions == ["metadata": "read", "contents": "read", "issues": "read", "pull_requests": "read"])
     #expect(app.repositories == nil && read.rules.count == 11 && read.rules.allSatisfy { $0.method == "GET" })
@@ -257,10 +263,10 @@ private func gitHubApp(_ policy: BrokerPolicy) -> BrokerPolicy.GitHubApp? {
     let document = try github.render(.init(name: "gh", groups: ["read", "issues-write"], appId: "123456", installationId: 789,
                                            owners: ["zeta", "acme"], repositories: ["app"]))
     #expect(try PolicyUpgrade.plan(stored: document, templates: ["github": github]) == .upToDate(template: "github", version: 2))
-    // Only github-app templates take the App's parameters.
+    // Only templates with those options take the App's parameters.
     let openai = try #require(PolicyTemplate.builtIn["openai"])
     #expect(failure { _ = try openai.render(.init(name: "x", appId: "1", installationId: 2)) }?
-        .contains("not a GitHub App template") == true)
+        .contains("template openai has no --app-id") == true)
 
     let lines = Dictionary(uniqueKeysWithValues: write.describe().map { ($0.label, $0.lines) })
     #expect(lines["key"] == ["app: credential gh"])
@@ -270,7 +276,7 @@ private func gitHubApp(_ policy: BrokerPolicy) -> BrokerPolicy.GitHubApp? {
     #expect(lines["repos"] == ["app, docs"])
     // Every built-in's description fits the 10-character label column.
     for template in PolicyTemplate.builtIn.values {
-        let app = template.scheme == "github-app"
+        let app = !template.options.isEmpty
         let described = try BrokerPolicy.parse(try template.render(.init(
             name: "x", models: template.modelField == nil ? [] : ["m"], appId: app ? "1" : nil, installationId: app ? 1 : nil,
             owners: app ? ["o"] : [], repositories: app ? ["r"] : []))).describe()
@@ -279,10 +285,10 @@ private func gitHubApp(_ policy: BrokerPolicy) -> BrokerPolicy.GitHubApp? {
     #expect(lines["token can"] == ["contents: read, issues: write, metadata: read, pull_requests: read"])
 }
 
-/// C28B: a GitHub policy made from the v1 template upgrades to the format 2
-/// template's v2 policy, its App, installation, repositories and owners kept,
-/// and enforces the same as before but for the file's form.
-@Test func aVersion1GitHubPolicyUpgradesToVersion2KeepingItsApp() throws {
+/// C28F: a GitHub policy an earlier Koala stored (version 1, `auth`)
+/// upgrades to the template's minter, its App, installation, repositories
+/// and owners kept.
+@Test func aVersion1GitHubPolicyUpgradesKeepingItsApp() throws {
     let github = try #require(PolicyTemplate.builtIn["github"])
     let stored = try JSONSerialization.data(withJSONObject: [
         "version": 1, "name": "gh", "upstream": ["origin": "https://api.github.com"],
@@ -295,35 +301,50 @@ private func gitHubApp(_ policy: BrokerPolicy) -> BrokerPolicy.GitHubApp? {
         "perVM": ["requestsPerMinute": 300, "concurrency": 4, "responseMiB": 16, "timeoutSeconds": 60, "idleSeconds": 30],
         "template": ["name": "github", "version": 1, "groups": ["read"]],
     ] as [String: Any])
-    guard case .change(_, let from, let to, let document, let diff) = try PolicyUpgrade.plan(stored: stored, templates: ["github": github])
+    guard case .change(_, 1, 2, let document, _) = try PolicyUpgrade.plan(stored: stored, templates: ["github": github])
     else { Issue.record("no change"); return }
-    #expect(from == 1 && to == 2 && diff.contains { $0.hasPrefix("+ ") && $0.contains("{mint:github}") })
     let upgraded = try BrokerPolicy.parse(document)
-    #expect(upgraded.version == 2 && upgraded.credentialNames == ["gh-key"])
-    #expect(gitHubApp(upgraded) == gitHubApp(try BrokerPolicy.parse(stored)))
+    #expect(upgraded.credentialNames == ["gh-key"])
+    #expect(gitHubApp(upgraded) == .init(appId: "123456", installationId: 789, repositories: ["app"],
+                                         permissions: ["metadata": "read", "contents": "read", "issues": "read",
+                                                       "pull_requests": "read"]))
     #expect(upgraded.rules.allSatisfy { $0.params["owner"] == ["acme"] && $0.params["repo"] == ["app"] })
-    #expect(upgraded.mints["github"]?.path == "/app/installations/789/access_tokens")
     #expect(try PolicyUpgrade.plan(stored: document, templates: ["github": github]) == .upToDate(template: "github", version: 2))
 }
 
 @Test func groupPermissionsAreForGitHubAppTemplatesOnly() throws {
-    func template(_ scheme: [String: Any], _ permissions: Any) -> Data {
-        try! JSONSerialization.data(withJSONObject: [
-            "format": 1, "name": "t", "version": 1, "description": "d",
+    // C28F: a template whose policy has a github-app minter, or one that only adds a key.
+    func template(minted: Bool, _ permissions: Any) -> Data {
+        let minter: [String: Any] = [
+            "kind": "github-app", "key": "k",
+            "request": ["method": "POST", "path": "/app/installations/{installationId}/access_tokens"],
+            "answer": ["status": 201, "token": "token", "expiresAt": "expires_at"], "reserved": ["/app"],
+        ]
+        var policy: [String: Any] = [
+            "version": 2, "upstream": ["origin": "https://api.github.com"], "keys": ["k": "{credential}"],
+            "add": [["header": "authorization", "value": minted ? "Bearer {mint:m}" : "Bearer {key:k}"]],
+            "requestHeaders": [] as [String], "responseHeaders": [] as [String],
+            "body": ["maxKiB": 1, "contentTypes": [] as [String]],
+            "perVM": ["requestsPerMinute": 1, "concurrency": 1, "responseMiB": 1, "timeoutSeconds": 1, "idleSeconds": 1],
+        ]
+        var root: [String: Any] = [
+            "format": 2, "name": "t", "version": 1, "description": "d",
             "groups": ["read": [["method": "GET", "path": "/repos/{owner}/{repo}"]]], "defaultGroups": ["read"],
             "groupPermissions": permissions,
-            "policy": ["version": 1, "upstream": ["origin": "https://api.github.com"], "auth": scheme,
-                       "requestHeaders": [] as [String], "responseHeaders": [] as [String],
-                       "body": ["maxKiB": 1, "contentTypes": [] as [String]],
-                       "perVM": ["requestsPerMinute": 1, "concurrency": 1, "responseMiB": 1, "timeoutSeconds": 1, "idleSeconds": 1]],
-        ] as [String: Any])
+        ]
+        if minted {
+            policy["mint"] = ["m": minter]
+            root["options"] = ["app-id": ["type": "string", "required": true, "set": ["/mint/m/appId"]],
+                               "installation-id": ["type": "integer", "required": true, "set": ["/mint/m/installationId"]]]
+        }
+        root["policy"] = policy
+        return try! JSONSerialization.data(withJSONObject: root)
     }
-    let app: [String: Any] = ["scheme": "github-app"]
-    _ = try PolicyTemplate.parse(template(app, ["read": ["contents": "read"]]))
-    for (scheme, permissions) in [(["scheme": "bearer"] as [String: Any], ["read": ["contents": "read"]] as Any),
-                                  (app, ["write": ["contents": "write"]]), (app, ["read": ["contents": "owner"]]),
-                                  (app, ["read": [:] as [String: String]]), (app, ["read"])] {
-        #expect(throws: PolicyError.self) { _ = try PolicyTemplate.parse(template(scheme, permissions)) }
+    _ = try PolicyTemplate.parse(template(minted: true, ["read": ["contents": "read"]]))
+    for (minted, permissions) in [(false, ["read": ["contents": "read"]] as Any),
+                                  (true, ["write": ["contents": "write"]]), (true, ["read": ["contents": "owner"]]),
+                                  (true, ["read": [:] as [String: String]]), (true, ["read"])] {
+        #expect(throws: PolicyError.self) { _ = try PolicyTemplate.parse(template(minted: minted, permissions)) }
     }
 }
 

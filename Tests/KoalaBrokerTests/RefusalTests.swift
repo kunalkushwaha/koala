@@ -8,8 +8,8 @@ import Testing
 
 private func document(_ edit: (inout [String: Any]) -> Void = { _ in }) throws -> Data {
     var root: [String: Any] = [
-        "version": 1, "name": "hand", "upstream": ["origin": "https://api.example.com"],
-        "auth": ["scheme": "bearer", "credential": "hand"],
+        "version": 2, "name": "hand", "upstream": ["origin": "https://api.example.com"],
+        "keys": ["api": "hand"], "add": [["header": "authorization", "value": "Bearer {key:api}"]],
         "rules": [["method": "POST", "path": "/v1/chat"],
                   ["method": "GET", "path": "/v1/models/{model}", "params": ["model": ["m-1", "m-2"]]],
                   ["method": "GET", "path": "/v1/items", "query": ["limit"]]],
@@ -64,7 +64,7 @@ private func row(_ method: String, _ path: String, query: [String] = [], field: 
     let log = RefusalLog()
     log.record(policy: "tg", rules: telegram.rules, method: "POST", target: "/bot123456:REAL-TOKEN-xyz/banChatMember",
                code: "not_allowed", field: nil)
-    #expect(rows(log, "tg").first?["path"] as? String == "/bot{credential}/banChatMember")
+    #expect(rows(log, "tg").first?["path"] as? String == "/bot{key:bot}/banChatMember")
     #expect(!String(decoding: try JSONSerialization.data(withJSONObject: log.list(policy: nil)), as: UTF8.self)
         .contains("REAL-TOKEN"))
 }

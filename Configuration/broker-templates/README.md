@@ -17,7 +17,7 @@ koala policy create openai-main --template openai --print   # the policy, withou
   `koala policy add -f` ([D08](../../docs/tasks/D08.md)).
 - `anthropic.json`: the Anthropic Messages API.
 - `telegram.json`: the Telegram Bot API. The bot token goes in the URL path:
-  its rules write `/bot{credential}/METHOD` ([B01B2](../../docs/tasks/B01B2.md)).
+  its rules write `/bot{key:bot}/METHOD` ([B01B2](../../docs/tasks/B01B2.md)).
 - `slack.json`: the Slack Web API, with a bot token. The `socket-mode` group
   is for a second policy, which holds the app-level token.
 - `discord.json`: the Discord REST API, with `Authorization: Bot`. The
@@ -25,17 +25,22 @@ koala policy create openai-main --template openai --print   # the policy, withou
 - `github.json`: the GitHub REST API, with tokens minted from a GitHub App's
   key ([B01C1](../../docs/tasks/B01C1.md)). It needs `--app-id` and
   `--installation-id`. `--repo OWNER/NAME` limits both the token and the
-  rules' `{owner}` and `{repo}`. Format 2 ([C28B](../../docs/tasks/C28B.md)):
-  its `options` say where those go.
+  rules' `{owner}` and `{repo}`; its `options` say where those go
+  ([C28B](../../docs/tasks/C28B.md)).
 
 ## Format
 
+Templates are format 2, the only format since [C28F](../../docs/tasks/C28F.md);
+a format 1 template is refused (a downloaded one is skipped).
+
 ```json
-{"format": 1, "name": "NAME", "version": 1, "description": "…",
+{"format": 2, "name": "NAME", "version": 1, "description": "…",
  "groups": {"GROUP": [RULE, …], …},
  "defaultGroups": ["GROUP", …],
  "modelField": "model",
- "policy": {…}}
+ "options": {…},
+ "policy": {"version": 2, "keys": {"api": "{credential}"},
+            "add": [{"header": "authorization", "value": "Bearer {key:api}"}], …}}
 ```
 
 - **`name`** matches the file name.
@@ -47,35 +52,32 @@ koala policy create openai-main --template openai --print   # the policy, withou
   apps need.
 - **`modelField`**, if present, is the request body field that `--model`
   pins (via `body.fieldAllow`).
-- **`groupPermissions`**, only for `github-app` templates, gives each
-  group's token permissions, such as `{"read": {"contents": "read"}}`. The
-  chosen groups' permissions are merged, the higher level winning, into
-  `auth.permissions`.
-- **`policy`** is a policy without `name`, `rules` and `auth.credential`.
-  Rendering fills those in, applies `--origin` and `--tls-pin`, and adds
-  `"template": {"name", "version", "groups"}`.
+- **`policy`** is a [policy](../../docs/user-guide/broker.md#what-a-policy-controls)
+  without `name`, `rules` and `template`. Its one key, if any, is written
+  `"keys": {"NAME": "{credential}"}` and filled from `--credential` (default:
+  the policy's name). Rendering fills in the rest, applies `--origin` and
+  `--tls-pin`, and adds `"template": {"name", "version", "groups"}`.
+- **A server on this computer:** with an `http://` `--origin`, a key that
+  only `add` uses is left out, with the additions that use it (a local
+  model server takes no key). A key in a rule's path stays.
+- **`options`** says where `--app-id`, `--installation-id` and `--repo` go,
+  by JSON pointer into the policy:
 
-### Format 2
+  ```json
+  "options": {"app-id": {"type": "string", "required": true, "set": ["/mint/github/appId"]},
+              "installation-id": {"type": "integer", "required": true, "set": ["/mint/github/installationId"]},
+              "repo": {"type": "owner/name", "set": ["/mint/github/repositories"],
+                       "params": {"owner": "owner", "repo": "name"}}}
+  ```
 
-`"format": 2` renders a [version 2 policy](../../docs/user-guide/broker.md#version-2-policies)
-([C28B](../../docs/tasks/C28B.md)). Its `policy` is a v2 policy without
-`name`, `rules` and `template`; its one key, if any, is written
-`"keys": {"NAME": "{credential}"}` and filled from `--credential` (default:
-the policy's name). **`options`** says where `--app-id`, `--installation-id`
-and `--repo` go, by JSON pointer into the policy:
-
-```json
-"options": {"app-id": {"type": "string", "required": true, "set": ["/mint/github/appId"]},
-            "installation-id": {"type": "integer", "required": true, "set": ["/mint/github/installationId"]},
-            "repo": {"type": "owner/name", "set": ["/mint/github/repositories"],
-                     "params": {"owner": "owner", "repo": "name"}}}
-```
-
-`set` lists where the value goes (for `--repo`, the names). `params` limits
-every rule whose path has all the listed `{param}`s: each gets the owners or
-the names. `groupPermissions` adds to the `permissions` of the template's
-`github-app` minter. A format 1 `github-app` template means the same, with
-`auth` in place of the minter.
+  `set` lists where the value goes (for `--repo`, the names). `params`
+  limits every rule whose path has all the listed `{param}`s: each gets the
+  owners or the names. `koala policy templates NAME` shows the options as
+  its usage line.
+- **`groupPermissions`**, only for a template with a `github-app` minter,
+  gives each group's token permissions, such as `{"read": {"contents":
+  "read"}}`. The chosen groups' permissions are merged, the higher level
+  winning, into the minter's `permissions`.
 
 A template is valid only if its rendering passes the policy parser.
 `swift test` checks both, and that the compiled-in copies equal these files.

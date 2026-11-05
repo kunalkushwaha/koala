@@ -4,9 +4,9 @@ import Testing
 
 private func policyJSON(_ edit: (inout [String: Any]) -> Void = { _ in }) -> Data {
     var root: [String: Any] = [
-        "version": 1, "name": "openai-main",
+        "version": 2, "name": "openai-main",
         "upstream": ["origin": "https://api.example.com"],
-        "auth": ["scheme": "bearer", "credential": "openai-main"],
+        "keys": ["api": "openai-main"], "add": [["header": "authorization", "value": "Bearer {key:api}"]],
         "rules": [["method": "POST", "path": "/v1/chat/completions"],
                   ["method": "GET", "path": "/v1/models"],
                   ["method": "GET", "path": "/repos/{owner}/{repo}/pulls", "params": ["owner": ["acme"]],
@@ -29,9 +29,29 @@ private func refusal(_ body: () throws -> Void) -> String? {
 @Test func policyParsesTheReferenceShape() throws {
     let policy = try BrokerPolicy.parse(policyJSON())
     #expect(policy.origin.text == "https://api.example.com")
-    #expect(policy.scheme == .bearer)
+    #expect(policy.keys == ["api": "openai-main"] && policy.additions.map(\.template) == ["Bearer {key:api}"])
     #expect(policy.rules.count == 3)
     #expect(policy.maxBodyBytes == 64 * 1024)
+}
+
+// C28F: version 2 is the only version; a version 1 file says how to replace it.
+@Test func aVersion1PolicyIsRefusedWithTheCommandThatRecreatesIt() {
+    let v1: [String: Any] = ["version": 1, "name": "openai-main", "upstream": ["origin": "https://api.openai.com"],
+                             "auth": ["scheme": "bearer", "credential": "openai-main"]]
+    #expect(refusal { _ = try BrokerPolicy.parse(try! JSONSerialization.data(withJSONObject: v1)) }
+            == "version 1 policies are no longer read; write it as version 2 (docs/user-guide/broker.md)")
+    var made = v1
+    made["template"] = ["name": "openai", "version": 1, "groups": ["chat"]]
+    #expect(refusal { _ = try BrokerPolicy.parse(try! JSONSerialization.data(withJSONObject: made)) }
+            == "version 1 policies are no longer read; upgrade it: koala policy upgrade openai-main --yes")
+    // Text from the file is used only when it is a valid name.
+    made["name"] = "a b"; made["template"] = ["name": "x;y", "version": 1, "groups": ["chat"]]
+    #expect(refusal { _ = try BrokerPolicy.parse(try! JSONSerialization.data(withJSONObject: made)) }
+            == "version 1 policies are no longer read; write it as version 2 (docs/user-guide/broker.md)")
+    for version in [0, 3, -1] {
+        #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["version"] = version }) } == "version: 2", "\(version)")
+    }
+    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["version"] = "2" }) } == "version: 2")
 }
 
 @Test func policyRefusesUnknownFieldsAndForbiddenHeaders() {
@@ -42,7 +62,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
     for header in ["set-cookie", "www-authenticate", "location"] {
         #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["responseHeaders"] = [header] }) } != nil, "\(header)")
     }
-    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["auth"] = ["scheme": "header", "credential": "c1", "header": "authorization"] }) } != nil)
+    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["add"] = [["header": "content-length", "value": "{key:api}"]] }) } != nil)
 }
 
 @Test func policyRefusesOriginsThatAreNotHTTPSOrLoopback() {
@@ -50,11 +70,11 @@ private func refusal(_ body: () throws -> Void) -> String? {
                    "https://api.example.com?x=1", "https://api.example.com#x", "ftp://api.example.com", "https://"] {
         #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": origin] }) } != nil, "\(origin)")
     }
-    // Plain http only for loopback, and then without credentials.
-    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": "http://127.0.0.1:11434"] }) } != nil)
+    // Plain http to loopback: allowed, with a key or without (C28A).
+    #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": "http://127.0.0.1:11434"] }) } == nil)
     #expect(throws: Never.self) {
         _ = try BrokerPolicy.parse(policyJSON {
-            $0["upstream"] = ["origin": "http://127.0.0.1:11434"]; $0["auth"] = ["scheme": "none"]
+            $0["upstream"] = ["origin": "http://127.0.0.1:11434"]; $0["keys"] = nil; $0["add"] = nil
         })
     }
     #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["upstream"] = ["origin": "https://a.example", "tlsPinSHA256": "AB"] }) } != nil)
@@ -72,7 +92,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
                                  ("https://[2001:db8::1]/api", "/api", "https://[2001:db8::1]/api")] {
         let policy = try BrokerPolicy.parse(policyJSON {
             $0["upstream"] = ["origin": origin]
-            if origin.hasPrefix("http:") { $0["auth"] = ["scheme": "none"] }
+            if origin.hasPrefix("http:") { $0["keys"] = nil; $0["add"] = nil }
         })
         #expect(policy.origin.path == path, "\(origin)")
         #expect(policy.origin.text == text, "\(origin)")
@@ -215,4 +235,23 @@ private func refusal(_ body: () throws -> Void) -> String? {
         ("Accept", "application/json"), ("Accept-Encoding", "gzip"), ("Range", "bytes=0-10"), ("If-Range", "x"),
     ])
     #expect(matched.headers.map(\.0) == ["accept"])
+}
+
+// C28F: a stored file this koala can't parse is still read (for `inspect`
+// and `upgrade`), with load's file checks; `load` refuses it.
+@Test func aStoredVersion1FileIsReadButNotLoaded() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("c28f-\(UUID().uuidString)").path
+    try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let v1 = Data(#"{"version": 1, "name": "old", "template": {"name": "openai", "version": 1, "groups": ["chat"]}}"#.utf8)
+    let path = directory + "/old.json"
+    #expect(FileManager.default.createFile(atPath: path, contents: v1, attributes: [.posixPermissions: 0o600]))
+    #expect(try BrokerPolicy.readFile(directory: directory, name: "old") == v1)
+    #expect(refusal { _ = try BrokerPolicy.load(directory: directory, name: "old") }
+            == "version 1 policies are no longer read; upgrade it: koala policy upgrade old --yes")
+    // The file checks still hold.
+    #expect(chmod(path, 0o644) == 0)
+    #expect(refusal { _ = try BrokerPolicy.readFile(directory: directory, name: "old") } == "mode must be 0600")
+    #expect(refusal { _ = try BrokerPolicy.readFile(directory: directory, name: "missing") } == "not found")
+    #expect(refusal { _ = try BrokerPolicy.readFile(directory: directory, name: "../old") }?.contains("policy name") == true)
 }

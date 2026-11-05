@@ -28,7 +28,7 @@ public struct PolicySuggestion: Sendable {
         /// The request to test: query names with a placeholder value, the
         /// key's place with a placeholder, the field as the body.
         public var target: String {
-            path.replacingOccurrences(of: "{credential}", with: "PLACEHOLDER")
+            path.replacingOccurrences(of: "\\{key:[^}]*\\}", with: "PLACEHOLDER", options: .regularExpression)
                 + (query.isEmpty ? "" : "?" + query.map { "\($0)=x" }.joined(separator: "&"))
         }
         public var fields: [(name: String, value: String)] { field.flatMap { name in value.map { [(name, $0)] } } ?? [] }

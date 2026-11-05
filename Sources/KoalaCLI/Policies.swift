@@ -29,28 +29,6 @@ extension Runner {
         }
     }
 
-    /// C28A: `koala policy convert (NAME | -f FILE)`: the policy as version 2,
-    /// on stdout; it enforces exactly what the original does.
-    func policyConvert() async throws -> Int32 {
-        do {
-            let policy: BrokerPolicy
-            if command.file != nil {
-                (policy, _) = try readPolicyFile()
-            } else {
-                policy = try BrokerPolicy.parse(try await client.policy(name: command.arguments[0]))
-            }
-            let document = try policy.v2Document()
-            guard try BrokerPolicy.parse(document).enforcesSameAs(policy) else {
-                throw PolicyError("the converted policy would enforce something else; nothing was printed")
-            }
-            FileHandle.standardOutput.write(document)
-            return 0
-        } catch let error as PolicyError {
-            say("koala: cannot convert: \(TerminalText.escape(error.description))")
-            return 1
-        }
-    }
-
     func policyAdd() async throws -> Int32 {
         let policy: BrokerPolicy, data: Data
         do { (policy, data) = try readPolicyFile() } catch let error as PolicyError {
@@ -251,14 +229,18 @@ extension Runner {
     static func policyTemplateJSON(_ template: PolicyTemplate, downloaded: Bool) -> [String: Any] {
         ["name": template.name, "version": template.version, "description": template.description,
          "source": downloaded ? "downloaded" : "built-in",
-         "scheme": template.scheme, "origin": template.defaultOrigin, "groups": template.groups,
-         "defaultGroups": template.defaultGroups, "modelField": template.modelField ?? NSNull()]
+         "key": template.key, "options": template.options.map(\.name), "origin": template.defaultOrigin,
+         "groups": template.groups, "defaultGroups": template.defaultGroups, "modelField": template.modelField ?? NSNull()]
     }
 
     static func policyTemplateRow(_ template: PolicyTemplate, downloaded: Bool) -> TemplateListing.PolicyRow {
         .init(name: template.name, version: template.version, downloaded: downloaded, description: template.description,
-              origin: template.defaultOrigin, scheme: template.scheme, groups: template.groups,
-              defaultGroups: template.defaultGroups, modelField: template.modelField)
+              origin: template.defaultOrigin, key: template.key,
+              options: template.options.map { option in
+                  let flag = "--\(option.name) \(PolicyTemplate.optionPlaceholders[option.name] ?? "VALUE")"
+                  return option.required ? flag : "[\(flag)]"
+              },
+              groups: template.groups, defaultGroups: template.defaultGroups, modelField: template.modelField)
     }
 
     /// B01B1: `koala policy create NAME --template T …`. Renders locally (bad

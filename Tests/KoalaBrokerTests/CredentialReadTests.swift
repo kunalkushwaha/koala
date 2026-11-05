@@ -11,8 +11,8 @@ import Testing
 
 private func policy(_ name: String, credential: String) -> [String: Any] {
     let document: [String: Any] = [
-        "version": 1, "name": name, "upstream": ["origin": "https://api.example.com"],
-        "auth": ["scheme": "bearer", "credential": credential],
+        "version": 2, "name": name, "upstream": ["origin": "https://api.example.com"],
+        "keys": ["api": credential], "add": [["header": "authorization", "value": "Bearer {key:api}"]],
         "rules": [["method": "GET", "path": "/v1/models"]],
         "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
         "body": ["maxKiB": 64, "contentTypes": ["application/json"]],

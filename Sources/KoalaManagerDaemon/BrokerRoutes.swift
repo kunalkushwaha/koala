@@ -78,6 +78,8 @@ enum BrokerRoutes {
         /// B01A2b2: the credential it uses, and why it isn't loaded (list
         /// and check; `loaded` is known only while the broker runs).
         var credential: String? = nil
+        /// C28F: every credential it uses, sorted (list only).
+        var credentials: [String]? = nil
         var reason: String? = nil
     }
 
@@ -149,9 +151,10 @@ enum BrokerRoutes {
                     return invalid(request)
                 }
                 guard let broker else { return unavailable(request) }
-                let path = broker.configuration.policies + "/" + name + ".json"
-                guard (try? BrokerPolicy.load(directory: broker.configuration.policies, name: name)) != nil,
-                      let data = FileManager.default.contents(atPath: path) else { return notFound(request, "policy") }
+                // C28F: the stored bytes, readable or not (a version 1 file is upgraded from them).
+                guard let data = try? BrokerPolicy.readFile(directory: broker.configuration.policies, name: name) else {
+                    return notFound(request, "policy")
+                }
                 return APIResponse(status: 200, headers: ["Content-Type": "application/json", "X-Request-ID": request.requestID],
                                    body: data)
             },
@@ -223,15 +226,18 @@ enum BrokerRoutes {
             var problem: String?
             var template: TemplateView?
             var credential: String?
+            var credentials: [String]?
             do {
                 let policy = try BrokerPolicy.load(directory: directory, name: name)
                 template = policy.template.map { TemplateView(name: $0.name, version: $0.version, groups: $0.groups) }
                 credential = policy.credentialName
+                credentials = policy.credentialNames
             } catch let failure { problem = "\(failure)" }
             let reason = notLoaded?[name]
             return PolicyView(name: name, disabled: disabled.contains(name),
                               loaded: notLoaded.map { _ in problem == nil && reason == nil }, error: problem,
-                              errors: nil, cancelled: nil, template: template, credential: credential, reason: reason)
+                              errors: nil, cancelled: nil, template: template, credential: credential,
+                              credentials: credentials, reason: reason)
         })
     }
 

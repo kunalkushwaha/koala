@@ -4,8 +4,7 @@ import Testing
 
 // C28B: `mint` in a v2 policy: the token request, its answer and reserved
 // paths come from the file; the code keeps rule 1 (a minter's key is never
-// sent, the VM can't mint) and minting only over https. v1 `github-app`
-// policies mean the same minter.
+// sent, the VM can't mint) and minting only over https.
 
 nonisolated(unsafe) private let githubMint: [String: Any] = [
     "kind": "github-app", "key": "app", "appId": "123456", "installationId": 789,
@@ -46,16 +45,6 @@ private func refusal(_ data: Data) -> String? {
         return "\(error)"
     }
 }
-
-nonisolated(unsafe) private let v1GitHub: [String: Any] = [
-    "version": 1, "name": "gh", "upstream": ["origin": "https://api.github.com"],
-    "auth": ["scheme": "github-app", "credential": "gh-app-key", "appId": "123456", "installationId": 789,
-             "repositories": ["web"], "permissions": ["contents": "read"]],
-    "rules": [["method": "GET", "path": "/repos/{owner}/{repo}", "params": ["owner": ["acme"], "repo": ["web"]]]],
-    "requestHeaders": ["accept"], "responseHeaders": ["content-type"],
-    "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
-    "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": 8, "timeoutSeconds": 60, "idleSeconds": 10],
-]
 
 @Test func aVersion2MinterIsConfiguredByItsPolicy() throws {
     let policy = try BrokerPolicy.parse(v2())
@@ -143,23 +132,6 @@ nonisolated(unsafe) private let v1GitHub: [String: Any] = [
             "\(explained.reason ?? "-")")
 }
 
-@Test func aVersion1GitHubAppPolicyIsTheSameMinter() throws {
-    let v1 = try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: v1GitHub))
-    let minter = try #require(v1.mints["main"])
-    #expect(minter.method == "POST" && minter.path == "/app/installations/789/access_tokens" && minter.key == "main")
-    #expect(minter.reserved == ["/app", "/installation"] && minter.status == 201)
-    #expect(v1.additions == [.init(place: .header("Authorization"), value: [.literal("Bearer "), .mint("main")])])
-    // It converts, and the result enforces the same: the same minter, the same token's place.
-    let converted = try BrokerPolicy.parse(try v1.v2Document())
-    #expect(converted.version == 2 && converted.enforcesSameAs(v1))
-    #expect(converted.mints["main"] == minter)
-    let document = String(decoding: try v1.v2Document(), as: UTF8.self)
-    #expect(document.contains(#""path" : "/app/installations/{installationId}/access_tokens""#), "\(document)")
-    // A changed minter is not the same policy.
-    let other = try BrokerPolicy.parse(v2())
-    #expect(!other.enforcesSameAs(v1))
-}
-
 @Test func theDescriptionShowsTheMinterNeverAKey() throws {
     let lines = try BrokerPolicy.parse(v2()).describe()
     #expect(lines.first { $0.label == "adds" }?.lines == ["header authorization: Bearer <token from gh>"])
@@ -228,10 +200,12 @@ private func templateRefusal(_ data: Data, _ parameters: PolicyTemplate.Paramete
 /// service: here an Enterprise host whose rules name `{org}`, not `{owner}`.
 @Test func aFormat2TemplatesOptionsGoWhereItSays() throws {
     let template = try PolicyTemplate.parse(format2())
-    #expect(template.format == 2 && template.scheme == "github-app" && template.ownerParameter == "org")
+    #expect(template.key == "minted (github-app)" && template.ownerParameter == "org")
+    #expect(template.options.map(\.name) == ["app-id", "installation-id", "repo"])
+    #expect(template.options.map(\.required) == [true, true, false])
     let policy = try BrokerPolicy.parse(try template.render(.init(name: "ghe", credential: "ghe-key", appId: "42", installationId: 7,
                                                                   owners: ["acme"], repositories: ["web", "web"])))
-    #expect(policy.version == 2 && policy.keys == ["k": "ghe-key"])
+    #expect(policy.keys == ["k": "ghe-key"])
     let minter = try #require(policy.mints["m"])
     #expect(minter.kind == .githubApp(.init(appId: "42", installationId: 7, repositories: ["web"], permissions: nil)))
     #expect(minter.path == "/app/installations/7/access_tokens" && policy.origin.text == "https://git.example.com/api/v3")
@@ -254,10 +228,11 @@ private func templateRefusal(_ data: Data, _ parameters: PolicyTemplate.Paramete
          nil, "keys: at most one, whose credential is {credential}"),
         (format2 { var policy = $0["policy"] as! [String: Any]; policy["version"] = 1; $0["policy"] = policy }, nil,
          "policy.version: 2"),
-        (format2 { $0["format"] = 3 }, nil, "template.format: 1 or 2"),
+        (format2 { $0["format"] = 3 }, nil, "template.format: 2"),
         (format2(), .init(name: "x", installationId: 2), "template t needs --app-id"),
         (format2(), .init(name: "x", appId: "1", installationId: 2, repositories: ["web"]), "--repo takes OWNER/NAME"),
-        (format2 { $0.removeValue(forKey: "options") }, app, "template t has no --app-id"),
+        // Without options, nothing fills the minter's App: the template itself is refused.
+        (format2 { $0.removeValue(forKey: "options") }, app, "mint.m: missing field appId"),
     ]
     for (data, parameters, expected) in cases {
         let message = templateRefusal(data, parameters)

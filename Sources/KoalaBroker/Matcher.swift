@@ -14,13 +14,10 @@ public struct MatchedRequest: Equatable, Sendable {
 }
 
 extension MatchedRequest {
-    /// B01B2: the path sent upstream. For a rule with a `PREFIX{credential}`
-    /// segment, that segment becomes the prefix and the key, percent-encoded
-    /// where needed; the guest's placeholder is never sent. Nil if the rule
-    /// needs a key and there is none.
-    public func upstreamPath(key: [UInt8]?) -> String? { upstreamPath(keys: key.map { ["main": $0] } ?? [:]) }
-
-    /// C28A: the segment's key by its name (v1's `{credential}` is `main`).
+    /// B01B2, C28A: the path sent upstream. For a rule with a
+    /// `PREFIX{key:NAME}` segment, that segment becomes the prefix and that
+    /// key, percent-encoded where needed; the guest's placeholder is never
+    /// sent. Nil if the rule needs a key and there is none.
     public func upstreamPath(keys: [String: [UInt8]]) -> String? {
         guard let slot = rule.segments.firstIndex(where: { if case .credential = $0 { true } else { false } }) else {
             return path

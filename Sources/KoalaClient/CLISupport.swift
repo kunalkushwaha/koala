@@ -556,7 +556,7 @@ public enum CLIArguments {
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
         "credential-set", "credential-inspect", "credential-rm",
-        "policy-add", "policy-validate", "policy-convert", "policy-list", "policy-inspect", "policy-rm",
+        "policy-add", "policy-validate", "policy-list", "policy-inspect", "policy-rm",
         "policy-disable", "policy-enable", "policy-status", "policy-check", "policy-test", "policy-suggest", "policy-templates", "policy-create", "policy-upgrade",
         "template-list", "template-inspect", "template-update",
     ]
@@ -801,13 +801,6 @@ public enum CLIArguments {
             try require(count == 0 && command.file != nil, "policy \(verb.dropFirst(7)) -f FILE")
         case "policy-list", "policy-status", "policy-check":
             try require(count == 0, "policy \(verb.dropFirst(7)) [--json]")
-        case "policy-convert":
-            // C28A: a stored policy or a file, printed as version 2.
-            try require(count == (command.file == nil ? 1 : 0), "policy convert (NAME | -f FILE)")
-            if command.file == nil {
-                try require(CredentialNames.validSecret(positional[0]) && positional[0].utf8.count <= 64,
-                            "a policy name is 1 to 64 of A-Z a-z 0-9 . _ -, starting with a letter or digit")
-            }
         case "policy-suggest":
             // B01F2: what the broker refused under a policy, and what would allow it.
             try require(count == 1, "policy suggest NAME [--json]")

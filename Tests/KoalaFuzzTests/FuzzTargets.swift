@@ -86,7 +86,7 @@ enum FuzzTargets {
 
     /// The reference policy's body rules: JSON up to 64 KiB, `model` pinned.
     static let brokerBodyPolicy: BrokerPolicy = try! BrokerPolicy.parse(Data(brokerPolicyJSON.utf8))
-    static let brokerPolicyJSON = #"{"auth":{"credential":"openai-main","scheme":"bearer"},"body":{"contentTypes":["application/json"],"fieldAllow":{"model":["model-a"]},"maxKiB":64},"name":"openai-main","perVM":{"concurrency":4,"idleSeconds":10,"requestsPerMinute":60,"responseMiB":8,"timeoutSeconds":60},"requestHeaders":["content-type"],"responseHeaders":["content-type"],"rules":[{"method":"POST","path":"/v1/chat/completions"}],"upstream":{"origin":"https://api.example.com"},"version":1}"#
+    static let brokerPolicyJSON = #"{"add":[{"header":"authorization","value":"Bearer {key:api}"}],"body":{"contentTypes":["application/json"],"fieldAllow":{"model":["model-a"]},"maxKiB":64},"name":"openai-main","perVM":{"concurrency":4,"idleSeconds":10,"requestsPerMinute":60,"responseMiB":8,"timeoutSeconds":60},"requestHeaders":["content-type"],"responseHeaders":["content-type"],"rules":[{"method":"POST","path":"/v1/chat/completions"}],"upstream":{"origin":"https://api.example.com"},"keys":{"api":"openai-main"},"version":2}"#
 
     /// Oracle self-tests (S02A1 AC3): each must be reported as a finding.
     static let selfTests: [String: FuzzTarget] = [

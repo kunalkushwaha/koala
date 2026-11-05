@@ -5,23 +5,24 @@ import Testing
 
 private func policy(_ name: String = "openai", version: Int = 1, downloaded: Bool = false,
                     description: String = "OpenAI, and APIs with the same shape", origin: String = "https://api.openai.com",
-                    scheme: String = "bearer", groups: [String] = ["chat", "embeddings", "models", "responses"],
+                    key: String = "Authorization: Bearer", options: [String] = [],
+                    groups: [String] = ["chat", "embeddings", "models", "responses"],
                     defaultGroups: [String] = ["chat", "models"], modelField: String? = "model") -> TemplateListing.PolicyRow {
-    .init(name: name, version: version, downloaded: downloaded, description: description, origin: origin, scheme: scheme,
-          groups: groups, defaultGroups: defaultGroups, modelField: modelField)
+    .init(name: name, version: version, downloaded: downloaded, description: description, origin: origin, key: key,
+          options: options, groups: groups, defaultGroups: defaultGroups, modelField: modelField)
 }
 
 @Test func policyTemplatesAreAnAlignedTable() {
     let lines = TemplateListing.policyTable([
-        policy("anthropic", origin: "https://api.anthropic.com", scheme: "header", defaultGroups: ["messages", "models"]),
+        policy("anthropic", origin: "https://api.anthropic.com", key: "header x-api-key", defaultGroups: ["messages", "models"]),
         policy("openai", version: 2, downloaded: true),
-        policy("local", origin: "http://127.0.0.1:8080", scheme: "none", defaultGroups: ["chat"], modelField: nil),
+        policy("local", origin: "http://127.0.0.1:8080", key: "none", defaultGroups: ["chat"], modelField: nil),
     ])
     #expect(lines == [
-        "NAME       VERSION          SERVICE            KEY           DEFAULT GROUPS",
-        "anthropic  v1               api.anthropic.com  header        messages, models",
-        "openai     v2 (downloaded)  api.openai.com     bearer token  chat, models",
-        "local      v1               127.0.0.1:8080     none          chat",
+        "NAME       VERSION          SERVICE            KEY                    DEFAULT GROUPS",
+        "anthropic  v1               api.anthropic.com  header x-api-key       messages, models",
+        "openai     v2 (downloaded)  api.openai.com     Authorization: Bearer  chat, models",
+        "local      v1               127.0.0.1:8080     none                   chat",
         "",
         "Details: koala policy templates NAME",
     ])
@@ -32,26 +33,28 @@ private func policy(_ name: String = "openai", version: Int = 1, downloaded: Boo
         "openai v1 (built in)",
         "  about      OpenAI, and APIs with the same shape",
         "  service    https://api.openai.com",
-        "  key        a bearer token",
+        "  key        Authorization: Bearer",
         "  --model    pins the \"model\" field",
         "  groups     chat (default), models (default), embeddings, responses",
         "  use        koala policy create NAME --template openai --model M",
     ])
     // A GitHub App template: no model field, and its own flags.
     let github = TemplateListing.policyDetails(policy("github", downloaded: true, origin: "https://api.github.com",
-                                                      scheme: "github-app", groups: ["issues-write", "read"],
+                                                      key: "minted (github-app)",
+                                                      options: ["--app-id ID", "--installation-id ID", "[--repo OWNER/NAME]"],
+                                                      groups: ["issues-write", "read"],
                                                       defaultGroups: ["read"], modelField: nil))
     #expect(github.first == "github v1 (downloaded)")
-    #expect(github.contains("  key        a GitHub App key, sent as 1-hour tokens it mints"))
+    #expect(github.contains("  key        minted (github-app)"))
     #expect(github.contains("  groups     read (default), issues-write"))
     #expect(!github.contains { $0.hasPrefix("  --model") })
-    #expect(github.last == "  use        koala policy create NAME --template github --app-id ID --installation-id ID --repo OWNER/NAME")
-    // Every scheme has words, short and long.
-    for scheme in ["none", "bearer", "header", "basic", "query", "path", "authorization", "github-app"] {
-        #expect(TemplateListing.keyShort(scheme) != scheme || scheme == "none" || scheme == "header" || scheme == "query",
-                "\(scheme)")
-        #expect(TemplateListing.keyLong(scheme) != scheme || scheme == "none", "\(scheme)")
-    }
+    // C28F: the template's own options, an optional one in brackets.
+    // Wrapped under its column, within 100 columns.
+    #expect(Array(github.suffix(2)) == [
+        "  use        koala policy create NAME --template github --app-id ID --installation-id ID",
+        "             [--repo OWNER/NAME]",
+    ])
+    #expect(github.allSatisfy { $0.count <= TemplateListing.width })
 }
 
 @Test func templateListShowsBothKindsGrouped() {
@@ -93,7 +96,7 @@ private func policy(_ name: String = "openai", version: Int = 1, downloaded: Boo
 }
 
 @Test func everyValueIsEscaped() {
-    let hostile = policy("evil", description: "a\u{1b}[2Jb", origin: "https://x\u{1b}]8;;y", scheme: "bearer\u{7}")
+    let hostile = policy("evil", description: "a\u{1b}[2Jb", origin: "https://x\u{1b}]8;;y", key: "bearer\u{7}", options: ["--x\u{1b}[2J"])
     let all = TemplateListing.policyTable([hostile]) + TemplateListing.policyDetails(hostile)
         + TemplateListing.templateList(vm: [.init(name: "n\u{9b}", version: 1, downloaded: false, description: "d\u{202e}")],
                                        policy: [hostile])

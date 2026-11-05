@@ -588,8 +588,7 @@ public final class BrokerEngine: @unchecked Sendable {
         } catch let refusal as Refusal {
             refusals.record(policy: state.policy, rules: policy.rules, method: request.method, target: request.target,
                             code: refusal.code,
-                            field: refusal.code == "field_not_allowed" ? policy.refusedPinnedField(request.body) : nil,
-                            version: policy.version)
+                            field: refusal.code == "field_not_allowed" ? policy.refusedPinnedField(request.body) : nil)
             return refuse(refusal, method: request.method, bytes: requestBytes)
         } catch { return refuse(Refusal(400, "bad_request")) }
         // Rate, then concurrency, both owned by this run's grant.

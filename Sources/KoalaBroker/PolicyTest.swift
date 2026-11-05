@@ -15,7 +15,7 @@ public struct PolicyTestResult: Sendable {
     public let ruleIndex: Int?
     public let rule: BrokerPolicy.Rule?
     /// Where the broker would send it; the key's place, if in the URL, is
-    /// written `{credential}`.
+    /// written `{key:NAME}`.
     public let sentTo: String?
     /// One line per given or pinned field.
     public let fields: [String]
@@ -52,21 +52,20 @@ extension BrokerPolicy {
                                 sentTo: sentTo(matched), fields: notes)
     }
 
-    /// The upstream URL the relay would build, with `{credential}` (v1) or
-    /// `{key:NAME}` (v2) where a path or query key would go, and the fixed
-    /// query values a v2 policy adds.
+    /// The upstream URL the relay would build, with `{key:NAME}` where a path
+    /// or query key would go, and the fixed query values the policy adds.
     func sentTo(_ matched: MatchedRequest) -> String {
         var path = matched.path
         if let slot = matched.rule.segments.firstIndex(where: { if case .credential = $0 { true } else { false } }),
            case .credential(let prefix, let key) = matched.rule.segments[slot] {
             var parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-            if slot < parts.count { parts[slot] = prefix + (version == 1 ? "{credential}" : "{key:\(key)}") }
+            if slot < parts.count { parts[slot] = prefix + "{key:\(key)}" }
             path = "/" + parts.joined(separator: "/")
         }
         var items = matched.query.map { "\($0.0)=\($0.1)" }
         for addition in additions {
             guard case .query(let name) = addition.place else { continue }
-            items.append("\(name)=" + (version == 1 ? "{credential}" : addition.template))
+            items.append("\(name)=" + addition.template)
         }
         return origin.text + path + (items.isEmpty ? "" : "?" + items.joined(separator: "&"))
     }

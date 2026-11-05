@@ -12,18 +12,24 @@ import _CryptoExtras
 
 private let secret = "relay-secret-l06d3b-0123456789"
 
-private func relayPolicy(origin: String, pin: String? = nil, auth: [String: Any] = ["scheme": "bearer", "credential": "c"],
+/// The key `main` as a bearer token by default; `keyless` for none.
+private func relayPolicy(origin: String, pin: String? = nil, keyless: Bool = false, mint: [String: Any]? = nil,
                          idle: Int = 10, timeout: Int = 60, responseMiB: Int = 8) throws -> BrokerPolicy {
     var upstream: [String: Any] = ["origin": origin]
     if let pin { upstream["tlsPinSHA256"] = pin }
-    return try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: [
-        "version": 1, "name": "p", "upstream": upstream, "auth": auth,
+    var root: [String: Any] = ["version": 2, "name": "p", "upstream": upstream]
+    if !keyless {
+        root["keys"] = ["main": "c"]
+        root["add"] = [["header": "authorization", "value": mint == nil ? "Bearer {key:main}" : "Bearer {mint:main}"]]
+    }
+    if let mint { root["mint"] = ["main": mint] }
+    return try BrokerPolicy.parse(try JSONSerialization.data(withJSONObject: root.merging([
         "rules": [["method": "GET", "path": "/v1/models"], ["method": "POST", "path": "/v1/chat"]],
         "requestHeaders": ["accept", "content-type"], "responseHeaders": ["content-type", "x-request-id"],
         "body": ["maxKiB": 64, "contentTypes": ["application/json"]],
         "perVM": ["requestsPerMinute": 60, "concurrency": 4, "responseMiB": responseMiB, "timeoutSeconds": timeout,
                   "idleSeconds": idle],
-    ] as [String: Any]))
+    ] as [String: Any]) { $1 }))
 }
 
 private struct Relayed {
@@ -43,7 +49,7 @@ private func relay(_ policy: BrokerPolicy, method: String = "GET", target: Strin
     let matched = try policy.match(method: method, target: target, headers: headers)
     let request = GuestRequest(method: method, target: target, headers: headers, body: body)
     let connection = Connection(fd: brokerSide, policy: "p")
-    // C28A: a v2 policy's keys by local name; a v1 policy's one key is `main`.
+    // C28A: the keys by local name; `credential` is the key `main`.
     let keys = try (credentials ?? credential.map { ["main": $0] } ?? [:]).mapValues { try BrokerCredential(Array($0.utf8)) }
     let relay = UpstreamRelay(connection: connection, policy: policy, credentials: keys,
                               limits: policy.perVM, matched: matched, request: request)
@@ -138,7 +144,7 @@ private func server(plain: Bool = false, _ handler: @escaping TestHTTPServer.Han
 @Test func aLoopbackHTTPUpstreamWorks() throws {
     let upstream = try server(plain: true) { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
     defer { upstream.close() }
-    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)", auth: ["scheme": "none"])
+    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)", keyless: true)
     let relayed = try relay(policy, credential: nil)
     #expect(relayed.result.status == 200 && relayed.guest.hasSuffix("{}"), "\(relayed.result)")
 }
@@ -147,7 +153,7 @@ private func server(plain: Bool = false, _ handler: @escaping TestHTTPServer.Han
     // C27: a model server on this computer is sent chat completions, which are POSTs.
     let upstream = try server(plain: true) { request in .data(200, ["Content-Type": "application/json"], request.body) }
     defer { upstream.close() }
-    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)", auth: ["scheme": "none"])
+    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)", keyless: true)
     let body = Array("{\"model\":\"m\"}".utf8)
     let relayed = try relay(policy, method: "POST", target: "/v1/chat",
                             headers: [("content-type", "application/json")], body: body, credential: nil)
@@ -210,7 +216,7 @@ private let keyA = "relay-key-a-c28a-0123456789", keyB = "relay-key-b-c28a-98765
     // C27: the rules match the guest's /v1/models; the upstream sees /api/v1/models.
     let upstream = try server(plain: true) { _ in .data(200, ["Content-Type": "application/json"], Data("{}".utf8)) }
     defer { upstream.close() }
-    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)/api", auth: ["scheme": "none"])
+    let policy = try relayPolicy(origin: "http://127.0.0.1:\(upstream.port)/api", keyless: true)
     let relayed = try relay(policy, target: "/v1/models", credential: nil)
     #expect(relayed.result.status == 200, "\(relayed.result)")
     #expect(upstream.requests.map(\.path) == ["/api/v1/models"])
@@ -332,8 +338,13 @@ private let keyA = "relay-key-a-c28a-0123456789", keyB = "relay-key-b-c28a-98765
 // MARK: GitHub App minting
 
 private func appPolicy(_ upstream: TestHTTPServer, pin: String) throws -> (BrokerPolicy, BrokerPolicy.Minter) {
-    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: pin,
-                                 auth: ["scheme": "github-app", "credential": "gh", "appId": "123456", "installationId": 789])
+    // GitHub's token request, as the github template writes it.
+    let policy = try relayPolicy(origin: "https://localhost:\(upstream.port)", pin: pin, mint: [
+        "kind": "github-app", "key": "main", "appId": "123456", "installationId": 789,
+        "request": ["method": "POST", "path": "/app/installations/{installationId}/access_tokens",
+                    "headers": ["accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"]],
+        "answer": ["status": 201, "token": "token", "expiresAt": "expires_at"], "reserved": ["/app", "/installation"],
+    ])
     let minter = try #require(policy.mints["main"])
     return (policy, minter)
 }

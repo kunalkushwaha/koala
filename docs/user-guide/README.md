@@ -84,6 +84,8 @@ found it, and each is tested by running it as written.
 
 1. [Your first VM](tutorial-first-vm.md): run a command in a throwaway VM, make a VM
    that stays, work in it, and remove it (about five minutes).
+2. [Run an AI agent safely](tutorial-agent.md): the Hermes agent from a template, its model
+   through the broker, internet off; check what it can't reach (about fifteen minutes).
 
 ## Contents
 

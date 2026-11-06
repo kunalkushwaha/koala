@@ -213,5 +213,7 @@ downloaded, so the next run starts faster; see [Images](images.md).)
 - [Jobs and VMs](vms.md): services, resources, and VMs from a file.
 - [Working inside a VM](working-in-vms.md): copying files, logs and
   attaching to commands.
+- [Tutorial 2: Run an AI agent safely](tutorial-agent.md): an AI agent in a
+  VM in one command, with its key kept on your Mac.
 - [VM templates for agents](templates.md): an AI agent in a VM in one
   command.

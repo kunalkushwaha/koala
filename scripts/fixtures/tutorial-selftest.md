@@ -15,6 +15,10 @@ a
 d
 $ echo "size 614 MiB"
 size … MiB
+$ printf 'copying 1\rcopying 2\r\033[Kdone\n'
+done
+$ [ -t 1 ] && echo 'a terminal'
+a terminal
 $ echo wrong   # must FAIL: output differs
 right
 ```

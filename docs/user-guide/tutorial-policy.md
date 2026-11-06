@@ -163,22 +163,16 @@ $ koala start probe --wait
 accepted operation 390c1fb6-ccda-4d92-a8b9-f92946b907ee (vm.start)
 succeeded 390c1fb6-ccda-4d92-a8b9-f92946b907ee
 $ koala exec probe -- sh -c 'echo $OLLAMA_HOST'
-execution 03f1efa9-76ba-436b-b24f-9ff72a87937a
 http://ollama.broker.koala.internal
-koala: execution 03f1efa9-76ba-436b-b24f-9ff72a87937a exited (exit 0)
 ```
 
 What the policy allows works:
 
 ```console
 $ koala exec probe -- sh -c 'wget -qO- $OLLAMA_HOST/api/tags | head -c 30; echo'
-execution 17f42a14-20c1-49d4-a122-247d7849abd8
 {"models":[{"name":"…
-koala: execution 17f42a14-20c1-49d4-a122-247d7849abd8 exited (exit 0)
 $ koala exec probe -- sh -c 'wget -qO- --header "content-type: application/json" --post-data "{\"model\":\"gemma4:12b\",\"prompt\":\"Reply with exactly: hello from the VM\",\"stream\":false}" $OLLAMA_HOST/api/generate | grep -o "\"response\":\"[^\"]*\""'
-execution e5637b85-d482-4b26-9d46-1bab8ab22e1d
 "response":"…"
-koala: execution e5637b85-d482-4b26-9d46-1bab8ab22e1d exited (exit 0)
 ```
 
 (This run's model replied `"response":"hello from the VM"`.)
@@ -188,11 +182,9 @@ What it doesn't allow is refused by the broker, and never reaches Ollama:
 <!-- tutorial: fails -->
 ```console
 $ koala exec probe -- sh -c 'wget -qO- --header "content-type: application/json" --post-data "{\"model\":\"tinyllama\"}" $OLLAMA_HOST/api/pull'
-execution 09a80368-88c6-4cde-9b7f-ad8003cf87b9
 wget: server returned error: HTTP/1.1 403 Forbidden
 koala: execution 09a80368-88c6-4cde-9b7f-ad8003cf87b9 exited (exit 1)
 $ koala exec probe -- sh -c 'wget -qO- --header "content-type: application/json" --post-data "{\"model\":\"gemma4:12b\"}" $OLLAMA_HOST/api/show'
-execution 0362ccf4-c8f4-482a-82fc-d1ac8457d155
 wget: server returned error: HTTP/1.1 403 Forbidden
 koala: execution 0362ccf4-c8f4-482a-82fc-d1ac8457d155 exited (exit 1)
 ```
@@ -222,9 +214,7 @@ The change applies at once, with no restart:
 
 ```console
 $ koala exec probe -- sh -c 'wget -qO /dev/null --header "content-type: application/json" --post-data "{\"model\":\"gemma4:12b\"}" $OLLAMA_HOST/api/show && echo allowed'
-execution c04f10d0-444d-46c2-8918-ba9c54f79b52
 allowed
-koala: execution c04f10d0-444d-46c2-8918-ba9c54f79b52 exited (exit 0)
 ```
 
 `/api/pull` is still refused:
@@ -232,7 +222,6 @@ koala: execution c04f10d0-444d-46c2-8918-ba9c54f79b52 exited (exit 0)
 <!-- tutorial: fails -->
 ```console
 $ koala exec probe -- sh -c 'wget -qO- --header "content-type: application/json" --post-data "{\"model\":\"tinyllama\"}" $OLLAMA_HOST/api/pull'
-execution 180059b7-22db-4761-a23c-f2185dd207c2
 wget: server returned error: HTTP/1.1 403 Forbidden
 koala: execution 180059b7-22db-4761-a23c-f2185dd207c2 exited (exit 1)
 ```
@@ -260,7 +249,6 @@ Now even what the policy allows is refused, with `503`:
 <!-- tutorial: fails -->
 ```console
 $ koala exec probe -- wget -qO /dev/null http://ollama.broker.koala.internal/api/tags
-execution 85a687fb-0c72-40e1-b877-3d9e96d28d70
 wget: server returned error: HTTP/1.1 503 Service Unavailable
 koala: execution 85a687fb-0c72-40e1-b877-3d9e96d28d70 exited (exit 1)
 ```
@@ -269,8 +257,6 @@ koala: execution 85a687fb-0c72-40e1-b877-3d9e96d28d70 exited (exit 1)
 $ koala policy enable ollama-use
 policy ollama-use enabled
 $ koala exec probe -- wget -qO /dev/null http://ollama.broker.koala.internal/api/tags
-execution 2285b251-2eae-48de-b3e7-2ba0b1a2cd18
-koala: execution 2285b251-2eae-48de-b3e7-2ba0b1a2cd18 exited (exit 0)
 ```
 
 ## Clean up

@@ -328,7 +328,9 @@ struct Runner {
         if command.hasTimeout { body["timeoutSeconds"] = command.timeoutSeconds }
         guard let receipt = try await submitOnce({ try await client.createExecution(vmID: id, body: body, idempotencyKey: $0) }),
               let executionID = receipt["executionId"] as? String else { return ExecutionExit.uncertain }
-        say("execution \(TerminalText.escape(executionID))")
+        if ExecutionNotice.showsStart(stderrIsTerminal: isatty(2) == 1) {
+            say("execution \(TerminalText.escape(executionID))")
+        }
         return await AttachLoop(client: client, executionID: executionID, runID: runID, write: true,
                                 interactive: command.interactive, resultFile: command.resultFile,
                                 json: command.json, cursor: nil).run()
@@ -357,8 +359,12 @@ struct Runner {
         guard let receipt = try await submitOnce({ try await client.submitJob(spec: data, idempotencyKey: $0) }),
               let executionID = receipt["executionId"] as? String, let runID = receipt["runId"] as? String,
               let vmID = receipt["vmId"] as? String else { return ExecutionExit.uncertain }
-        say("accepted job \(TerminalText.escape("\(receipt["operationId"] ?? "")")) vm \(TerminalText.escape(vmID)) " +
-            "execution \(TerminalText.escape(executionID))")
+        if ExecutionNotice.showsStart(stderrIsTerminal: isatty(2) == 1) {
+            say("accepted job \(TerminalText.escape("\(receipt["operationId"] ?? "")")) vm \(TerminalText.escape(vmID)) " +
+                "execution \(TerminalText.escape(executionID))")
+        } else if command.detach {
+            say(ExecutionNotice.detached(executionID: TerminalText.escape(executionID)))
+        }
         if command.detach {
             if command.json { emit(jsonText(receipt)) }
             return 0

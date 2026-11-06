@@ -518,6 +518,26 @@ public enum ExecutionExit {
     }
 }
 
+/// C31 (#383, the user: "koala should stop printing extra booking lines"): what
+/// `exec`, `run` and `attach` print besides the command's own output. A person at a
+/// terminal (stderr is a terminal) sees only the command's output, and one line when
+/// it doesn't succeed; piped output, as scripts and harnesses read it, keeps every
+/// line as before.
+public enum ExecutionNotice {
+    /// `exec`'s `execution ID` line and `run`'s `accepted job …` line.
+    public static func showsStart(stderrIsTerminal: Bool) -> Bool { !stderrIsTerminal }
+
+    /// The final `koala: execution ID REASON (exit N)` line.
+    public static func showsOutcome(stderrIsTerminal: Bool, code: Int32) -> Bool {
+        !stderrIsTerminal || code != 0
+    }
+
+    /// `run --detach` in a terminal: the one ID a person needs, and what to do with it.
+    public static func detached(executionID: String) -> String {
+        "started; follow it with: koala attach \(executionID)"
+    }
+}
+
 /// W09A1: the PTY detach escape, `Ctrl-]` then `d`. Bytes that are not the
 /// sequence are forwarded unchanged, including a lone `Ctrl-]`.
 public struct DetachEscape: Sendable {

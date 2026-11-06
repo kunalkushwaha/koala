@@ -77,8 +77,6 @@ inside, and the VM stops too:
 
 ```console
 $ koala exec web -- killall httpd
-execution 5354e7d7-67d5-4e9f-ac92-2eb542219904
-koala: execution 5354e7d7-67d5-4e9f-ac92-2eb542219904 exited (exit 0)
 $ sleep 3; koala list
 ID                                    NAME                 MODE         STATE              GEN
 …
@@ -140,9 +138,7 @@ Inside the VM, your Mac's service is `host-1.koala.internal` (the second
 
 ```console
 $ koala exec client -- wget -qO- http://host-1.koala.internal:8765/hello.txt
-execution 514fa0f7-6ff7-4a4a-a09f-9f64398dc800
 hello from your Mac
-koala: execution 514fa0f7-6ff7-4a4a-a09f-9f64398dc800 exited (exit 0)
 ```
 
 Only that port. Another port on your Mac is refused, and so is the
@@ -151,11 +147,9 @@ internet:
 <!-- tutorial: fails -->
 ```console
 $ koala exec client -- wget -qO- -T 5 http://host-1.koala.internal:8766/
-execution ed775dce-09d3-42bf-ac16-c2d38b915352
 wget: can't connect to remote host (198.19.0.1): Connection refused
 koala: execution ed775dce-09d3-42bf-ac16-c2d38b915352 exited (exit 1)
 $ koala exec client -- wget -qO- -T 5 http://example.com/
-execution 520b9cc5-c51d-4704-83ea-635d8a77bc5f
 wget: bad address 'example.com'
 koala: execution 520b9cc5-c51d-4704-83ea-635d8a77bc5f exited (exit 1)
 ```
@@ -166,7 +160,6 @@ internet:
 <!-- tutorial: fails -->
 ```console
 $ koala exec web -- wget -qO- -T 5 http://host-1.koala.internal:8765/hello.txt
-execution 20b44606-ea33-4d40-8189-010959d7b4f4
 wget: bad address 'host-1.koala.internal:8765'
 koala: execution 20b44606-ea33-4d40-8189-010959d7b4f4 exited (exit 1)
 ```

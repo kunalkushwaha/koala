@@ -71,13 +71,9 @@ Inside the VM, the value is there:
 
 ```console
 $ koala exec with-secret -- sh -c 'cat /run/secrets/demo-token; echo'
-execution 25b4b212-fcb5-4fef-a70a-92e7c2f54186
 not-a-real-token-123
-koala: execution 25b4b212-fcb5-4fef-a70a-92e7c2f54186 exited (exit 0)
 $ koala exec with-secret -- sh -c 'echo "DEMO_TOKEN has ${#DEMO_TOKEN} characters"'
-execution 5171a06b-94e1-4c31-960a-f7c1f90faa3c
 DEMO_TOKEN has 20 characters
-koala: execution 5171a06b-94e1-4c31-960a-f7c1f90faa3c exited (exit 0)
 ```
 
 The file is readable only by root, and it lives in memory (`tmpfs`), never
@@ -85,11 +81,9 @@ on the VM's disk:
 
 ```console
 $ koala exec with-secret -- sh -c 'ls -l /run/secrets/; mount | grep /run/secrets'
-execution defd56b8-d249-47da-ac76-bea4c7dee9b3
 total 4
 -r--------    1 root     root            20 … demo-token
 tmpfs on /run/secrets type tmpfs (rw,nosuid,nodev,noexec,relatime,size=8192k,mode=700)
-koala: execution defd56b8-d249-47da-ac76-bea4c7dee9b3 exited (exit 0)
 ```
 
 A file is safer than a variable: programs pass their variables on to every
@@ -130,10 +124,8 @@ $ koala start without --wait
 accepted operation 05dcfad3-e63e-4b68-b6d9-1969dbbdf020 (vm.start)
 succeeded 05dcfad3-e63e-4b68-b6d9-1969dbbdf020
 $ koala exec without -- sh -c 'ls /run/secrets 2>&1; echo "DEMO_TOKEN=[$DEMO_TOKEN]"'
-execution 8d082234-f7ab-4b8a-b236-c18ba199c41a
 ls: /run/secrets: No such file or directory
 DEMO_TOKEN=[]
-koala: execution 8d082234-f7ab-4b8a-b236-c18ba199c41a exited (exit 0)
 ```
 
 ## Step 3: Store a key that never enters a VM
@@ -193,10 +185,8 @@ $ koala start with-key --wait
 accepted operation 720d7ff4-593a-4026-9d8e-44bdda8920f5 (vm.start)
 succeeded 720d7ff4-593a-4026-9d8e-44bdda8920f5
 $ koala exec with-key -- sh -c 'env | grep ^OPENAI | sort'
-execution 92af438e-0f69-47c0-8321-b9bb0cf49355
 OPENAI_API_KEY=koala-brokered
 OPENAI_BASE_URL=http://openai.broker.koala.internal/v1
-koala: execution 92af438e-0f69-47c0-8321-b9bb0cf49355 exited (exit 0)
 ```
 
 The VM has a placeholder, `koala-brokered`, and an address for the broker.

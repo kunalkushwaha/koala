@@ -477,8 +477,8 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
                         source: $0.source, destination: $0.destination, readOnly: $0.readOnly)
                 },
                 koalaRoots: koalaRoots, at: timestamp())
-        } catch is ShareGrantError {
-            throw ProductionJobComponentError.definite("GRANT_REQUIRED")
+        } catch let error as ShareGrantError {
+            throw ProductionJobComponentError.refused(code: error.code, reason: error.reason)
         }
     }
 
@@ -602,10 +602,11 @@ public actor LocalProductionJobComponents: ProductionJobComponents {
                 default:
                     throw ProductionJobComponentError.definite("RESOURCE_ADMISSION_FAILED")
                 }
-            } catch ManagerError.grantRequired {
+            } catch ManagerError.grantRequired(let detail) {
                 // A share changed after authorization; nothing started, and
                 // the job fails rather than silently re-authorizing.
-                throw ProductionJobComponentError.definite("GRANT_REQUIRED")
+                throw ProductionJobComponentError.refused(
+                    code: "GRANT_REQUIRED", reason: ShareGrantError.reason(of: detail))
             }
         }
         let observation = try await executionObservation(intent)

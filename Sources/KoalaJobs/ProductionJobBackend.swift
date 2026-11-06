@@ -140,6 +140,9 @@ public struct JobCleanupObservation: Equatable, Sendable {
 
 public enum ProductionJobComponentError: Error, Equatable, Sendable {
     case definite(String)
+    /// C32: definite, with the reason a person needs (a refused share's path
+    /// and cause), which a create operation reports.
+    case refused(code: String, reason: String)
     case uncertain(String)
     case identityConflict
 }
@@ -251,7 +254,7 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
             }
         } catch let failure as ProductionJobComponentError {
             switch failure {
-            case .definite(let code):
+            case .definite(let code), .refused(let code, _):
                 return await finishFailure(intent, code: Self.code(code))
             case .uncertain(let code):
                 return retry(
@@ -486,7 +489,7 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
                 }
                 let code: String
                 switch failure {
-                case .definite(let value), .uncertain(let value): code = value
+                case .definite(let value), .uncertain(let value), .refused(let value, _): code = value
                 case .identityConflict: code = "JOB_IDENTITY_CONFLICT"
                 }
                 return retry(
@@ -546,7 +549,7 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
                     intent, checkpoint: "termination-uncertain",
                     infrastructure: "termination-uncertain",
                     code: "JOB_IDENTITY_CONFLICT")
-            case .definite(let code), .uncertain(let code):
+            case .definite(let code), .uncertain(let code), .refused(let code, _):
                 return retry(
                     intent, checkpoint: "termination-uncertain",
                     infrastructure: "termination-uncertain", code: Self.code(code))

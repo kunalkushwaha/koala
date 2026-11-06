@@ -52,7 +52,7 @@ network, publish on `0.0.0.0:8080:80`; see [Networking](networking.md#publish-a-
 ```console
 $ koala inspect web
 web (65dd63ac-06ce-466a-870b-c726ff75c96a)
-  state      Running, run 4561072c-3092-4d2c-bdc3-933d5000a199
+  state      Running
   mode       service, lean profile
   image      docker.io/library/busybox:latest
              … digest sha256:365a051f12e0…

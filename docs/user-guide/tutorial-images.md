@@ -93,7 +93,7 @@ A full VM gets more by default than a lean one:
 ```console
 $ koala inspect dev
 dev (12e349c3-48cb-4f03-a791-aa5a15c3a093)
-  state      Running, run e4db5a93-bcaa-493f-affe-a256f3f7990f
+  state      Running
   mode       environment, full profile
   image      catalog ubuntu-24.04
              … digest sha256:755ee6f00d2f…

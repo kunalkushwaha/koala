@@ -81,9 +81,13 @@ private func refusal(_ data: Data) -> String? {
         (v2 { $0["requestHeaders"] = ["transfer-encoding"] }, "can never be listed"),
         (v2 { $0["responseHeaders"] = ["content-length"] }, "can never be listed"),
         // Denied unless the file's own deny list drops it.
-        (v2 { $0["requestHeaders"] = ["cookie"] }, "cookie is denied"),
-        (v2 { $0["requestHeaders"] = ["x-forwarded-for"] }, "denied (x-forwarded-*)"),
-        (v2 { $0["responseHeaders"] = ["set-cookie"] }, "set-cookie is denied"),
+        // C32: the default list isn't in the file, so the refusal says how to replace it.
+        (v2 { $0["requestHeaders"] = ["cookie"] }, "cookie is on the default deny list (cookie); to allow it, write "
+            + "requestHeaders as {\"allow\": [...], \"deny\": [...]} with your own deny list"),
+        (v2 { $0["requestHeaders"] = ["x-forwarded-for"] }, "default deny list (x-forwarded-*)"),
+        (v2 { $0["responseHeaders"] = ["set-cookie"] }, "set-cookie is on the default deny list"),
+        (v2 { $0["requestHeaders"] = ["allow": ["x-secret-a"], "deny": ["x-secret-*"]] },
+         "x-secret-a is denied (x-secret-*); remove it from deny to allow it"),
         // Version 1's spelling of a path key is refused.
         (v2 { $0["rules"] = [["method": "GET", "path": "/bot{credential}/getMe"]] }, "PREFIX{key:NAME}"),
         // Not in this step (C28C-D): unknown fields, refused whole.

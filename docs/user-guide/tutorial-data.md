@@ -132,7 +132,7 @@ $ cat out/count.txt
 ```console
 $ koala inspect reader
 reader (16eb0d74-2f6e-49e8-922b-361124c6675e)
-  state      Running, run 02f7e22c-8de4-4c82-955a-00525d0aa2fb
+  state      Running
   mode       environment, lean profile
   image      docker.io/library/alpine:3
              … digest sha256:1829893486be…
@@ -212,14 +212,14 @@ kept on the volume
 
 ```console
 $ koala volume list
-NAME                 STATE      CAPACITY     USED         ATTACHED  LEASED
+NAME  …  CAPACITY  USED  …  VMS  IN USE
 …
-scratch              ready      256 MiB      … MiB        1         yes
+scratch  …  256 MiB  …  1    yes
 ```
 
-`ATTACHED` counts the VMs that use the volume. Only one VM at a time can
-write to a volume, and `koala volume rm` refuses while any VM refers to it,
-even a stopped one.
+`VMS` counts the VMs that name the volume, and `IN USE` says whether a
+running VM holds it now. Only one VM at a time can write to a volume, and
+`koala volume rm` refuses while any VM refers to it, even a stopped one.
 
 ## Clean up
 

@@ -24,6 +24,11 @@ public struct ExecutionCancellationReceipt: Codable, Equatable, Sendable {
     public let reason: String
     public let state: String
     public let replayed: Bool
+
+    public init(operationId: String, executionId: String, reason: String, state: String, replayed: Bool) {
+        self.operationId = operationId; self.executionId = executionId
+        self.reason = reason; self.state = state; self.replayed = replayed
+    }
 }
 
 public actor ExecutionEnforcer {

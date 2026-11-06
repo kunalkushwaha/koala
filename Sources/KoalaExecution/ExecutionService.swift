@@ -76,6 +76,9 @@ public actor ExecutionService: LocalWebSocketAttaching {
     private let enforcer: ExecutionEnforcer
     /// B01A2b: the run's broker-grant environment, if any.
     private let brokerEnvironment: (@Sendable (String) async -> [String: String])?
+    /// C32: cancels the job whose primary is this execution when the
+    /// execution hasn't started yet (no row); nil when there is no such job.
+    private let cancelPendingJob: (@Sendable (String) async throws -> ExecutionCancellationReceipt?)?
     private let dispatches: ExecutionDispatches
     /// C20: told the error behind every `RESOURCE_EXHAUSTED` this service
     /// answers for an error it doesn't name (the daemon writes it to its log).
@@ -88,12 +91,14 @@ public actor ExecutionService: LocalWebSocketAttaching {
         streams: any WorkerStreamConnecting = UnixWorkerStreamClient(),
         enforcer: ExecutionEnforcer? = nil,
         brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil,
+        cancelPendingJob: (@Sendable (String) async throws -> ExecutionCancellationReceipt?)? = nil,
         dispatches: ExecutionDispatches = .shared,
         report: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.store = store; self.lifecycle = lifecycle
         self.metadata = metadata; self.worker = worker; self.streams = streams
         self.brokerEnvironment = brokerEnvironment
+        self.cancelPendingJob = cancelPendingJob
         self.dispatches = dispatches
         self.report = report
         self.enforcer = enforcer ?? ExecutionEnforcer(
@@ -243,7 +248,15 @@ public actor ExecutionService: LocalWebSocketAttaching {
         id: String, idempotencyKey: String?
     ) async throws -> ExecutionCancellationReceipt {
         do { return try await enforcer.cancel(executionID: id, idempotencyKey: idempotencyKey) }
-        catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
+        catch StateStoreError.notFound {
+            // C32: `koala run --detach` prints the execution ID before the
+            // job's VM has booted; cancelling then cancels the job.
+            let receipt: ExecutionCancellationReceipt?
+            do { receipt = try await cancelPendingJob?(id) }
+            catch { throw unexpected(error, "cancelling the job of execution \(id)") }
+            guard let receipt else { throw ExecutionServiceError.notFound }
+            return receipt
+        }
         catch StateStoreError.invalidState { throw ExecutionServiceError.invalidState }
         catch StateStoreError.idempotencyConflict {
             throw ExecutionServiceError.idempotencyConflict

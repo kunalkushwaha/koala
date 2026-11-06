@@ -413,7 +413,7 @@ if template_mode:
 hostport = str((spec.get("network", {}).get("publish") or [{}])[0].get("hostPort", ""))
 running = read("cases", "inspect-human-running.out")
 check(ok("inspect-human-running") and all(text in running for text in (
-          "  state      Running, run ", "  mode       service, lean profile", "  resources  2 vCPUs, 2 GiB memory, 6 GiB disk",
+          "  state      Running\n", "  mode       service, lean profile", "  resources  2 vCPUs, 2 GiB memory, 6 GiB disk",
           "  command    the image's entrypoint, with: gateway run", "  env        API_SERVER_ENABLED=true",
           "  internet   off", "  grants     broker openai -> policy hermes-openai (openai.broker.koala.internal)",
           f"  published  127.0.0.1:{hostport} -> 8642/tcp (loopback)", "  volumes    hermes-data at /opt/data, read-write",

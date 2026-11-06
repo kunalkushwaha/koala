@@ -39,7 +39,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
     let v1: [String: Any] = ["version": 1, "name": "openai-main", "upstream": ["origin": "https://api.openai.com"],
                              "auth": ["scheme": "bearer", "credential": "openai-main"]]
     #expect(refusal { _ = try BrokerPolicy.parse(try! JSONSerialization.data(withJSONObject: v1)) }
-            == "version 1 policies are no longer read; write it as version 2 (docs/user-guide/broker.md)")
+            == "version 1 policies are no longer read; write it as version 2 (docs/user-guide/policy-file.md)")
     var made = v1
     made["template"] = ["name": "openai", "version": 1, "groups": ["chat"]]
     #expect(refusal { _ = try BrokerPolicy.parse(try! JSONSerialization.data(withJSONObject: made)) }
@@ -47,7 +47,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
     // Text from the file is used only when it is a valid name.
     made["name"] = "a b"; made["template"] = ["name": "x;y", "version": 1, "groups": ["chat"]]
     #expect(refusal { _ = try BrokerPolicy.parse(try! JSONSerialization.data(withJSONObject: made)) }
-            == "version 1 policies are no longer read; write it as version 2 (docs/user-guide/broker.md)")
+            == "version 1 policies are no longer read; write it as version 2 (docs/user-guide/policy-file.md)")
     for version in [0, 3, -1] {
         #expect(refusal { _ = try BrokerPolicy.parse(policyJSON { $0["version"] = version }) } == "version: 2", "\(version)")
     }

@@ -128,6 +128,13 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
         "name": "job1", "mode": "job",
         "image": ["kind": "oci", "reference": "r.example/a:1", "platform": "\(HostPlatform.guest)"],
         "resources": ["vcpus": 2, "memoryMiB": 1024, "diskMiB": 1024]]))
+    // C32: a resource not given is the profile's default, as with none given.
+    let lean = try CLIArguments.parse(["create", "a", "--image", "r.example/a:1", "--cpus", "2"])
+    #expect(NSDictionary(dictionary: try FlagSpec.make(lean)["resources"] as! [String: Any])
+            == NSDictionary(dictionary: ["vcpus": 2, "memoryMiB": 256, "diskMiB": 1024]))
+    let full = try CLIArguments.parse(["create", "b", "--catalog", "ubuntu", "--disk", "9000"])
+    #expect(NSDictionary(dictionary: try FlagSpec.make(full)["resources"] as! [String: Any])
+            == NSDictionary(dictionary: ["vcpus": 2, "memoryMiB": 1024, "diskMiB": 9000]))
     for bad in [["create", "x"], ["create", "x", "--image", "a", "--catalog", "b"],
                 ["create", "-f", "a.json", "--image", "a"], ["create", "x", "--image", "a", "--cpus", "two"],
                 ["create", "--image", "a"]] {
@@ -183,6 +190,16 @@ private func plist(_ url: URL, label: String, arguments: [String], mode: mode_t 
         "transition": "tcp.22.prohibited-prefix", "count": 3,
     ], timeZone: TimeZone(identifier: "Asia/Tokyo")!).stdout
         == "2026-11-05 13:52:49  flow.denied           vm 7403ead9  denied=tcp.22.prohibited-prefix count=3\n")
+    // C32: an execution's status is named; network.attached's digest is the network policy's.
+    #expect(EventRenderer.render(name: "execution.terminal", data: [
+        "recordedAt": "2026-11-05T04:51:15Z", "vmId": "7403ead9-be14", "transition": "exited", "count": 3,
+    ], timeZone: utc).stdout == "2026-11-05 04:51:15  execution.terminal    vm 7403ead9  transition=exited exit=3\n")
+    #expect(EventRenderer.render(name: "execution.terminal", data: [
+        "recordedAt": "2026-11-05T04:51:15Z", "transition": "signaled", "count": 15,
+    ], timeZone: utc).stdout.hasSuffix("transition=signaled signal=15\n"))
+    #expect(EventRenderer.render(name: "network.attached", data: [
+        "recordedAt": "2026-11-05T04:51:15Z", "count": 0, "grantDigest": digest,
+    ], timeZone: utc).stdout.hasSuffix("count=0 network=sha256:abababababab…\n"))
     #expect(EventRenderer.render(name: "manager.started", data: [:], timeZone: utc).stdout == "-  manager.started\n")
     let gap = try #require(EventRenderer.parse(Data("event: event-gap\ndata: {\"from\":2,\"firstAvailable\":9}".utf8)))
     #expect(EventRenderer.render(name: gap.name, data: gap.data).stderr == "[event gap: from 2, first available 9]\n")

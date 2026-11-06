@@ -1871,6 +1871,16 @@ public actor StateStore {
         return try jobIntentSnapshot(operationID: operationID)
     }
 
+    /// C32: the job whose primary has this execution ID, before or after
+    /// the execution row exists.
+    public func jobIntent(executionID: String) throws -> JobIntentSnapshot? {
+        try requireNonempty([executionID])
+        guard let operationID = try database.rows(
+            "SELECT operation_id FROM job_intents WHERE execution_id=?;",
+            [.text(executionID)]).first?.text("operation_id") else { return nil }
+        return try jobIntentSnapshot(operationID: operationID)
+    }
+
     public func pendingJobIntents() throws -> [JobIntentSnapshot] {
         try database.rows(
             """

@@ -226,12 +226,13 @@ wget: server returned error: HTTP/1.1 403 Forbidden
 koala: execution 180059b7-22db-4761-a23c-f2185dd207c2 exited (exit 1)
 ```
 
-`koala policy status` counts each VM's requests through each grant:
+`koala policy status` counts each VM's requests through each grant: those
+sent on, those refused, and those in flight:
 
 ```console
 $ koala policy status
-vm 76629abf-ba16-498c-9e1e-4040a6f57d3f run 86e208ec-7879-4df3-afe5-f6dd3bacf383
-  ollama (ollama-use) requests … refused … active …
+VM     GRANT   POLICY      SENT  REFUSED  ACTIVE
+probe  ollama  ollama-use  …
 ```
 
 ## Step 6: Switch the policy off, and on

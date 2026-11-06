@@ -177,10 +177,6 @@ struct Manager {
             network: network)
         responder.install(lifecycle)
         let enforcer = ExecutionEnforcer(store: state, lifecycle: lifecycle)
-        let executions = ExecutionService(
-            store: state, lifecycle: lifecycle, metadata: metadata, enforcer: enforcer,
-            brokerEnvironment: { runID in await network.brokerEnvironment(runID: runID) },
-            report: { log($0) })
 
         // Jobs and VMs share the artifact steps; resolvers per mode family.
         var status = stat()
@@ -208,6 +204,19 @@ struct Manager {
             store: state, backend: ProductionJobBackend(store: state, components: try components([.job])))
         let operations = OperationService(store: state, cancellationObserver: coordinator)
         let jobs = JobService(store: state, coordinator: coordinator)
+        let executions = ExecutionService(
+            store: state, lifecycle: lifecycle, metadata: metadata, enforcer: enforcer,
+            brokerEnvironment: { runID in await network.brokerEnvironment(runID: runID) },
+            cancelPendingJob: { executionID in
+                guard let intent = try await state.jobIntent(executionID: executionID),
+                      intent.state != "done" else { return nil }
+                let receipt = try await operations.cancel(id: intent.identity.operationID)
+                return ExecutionCancellationReceipt(
+                    operationId: receipt.operation.operationId, executionId: executionID,
+                    reason: "cancelled before it started", state: receipt.operation.state,
+                    replayed: false)
+            },
+            report: { log($0) })
         let definitions = VMDefinitionService(
             state: state, operations: operations,
             components: try components([.environment, .service]), cleanup: cleanup,

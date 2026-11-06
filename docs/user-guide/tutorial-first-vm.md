@@ -132,7 +132,7 @@ For one VM's details:
 ```console
 $ koala inspect hello
 hello (0d4d3739-2216-46f0-ab3c-94240a216e4d)
-  state      Running, run ca493860-918c-441a-b23f-21aabc45f946
+  state      Running
   mode       environment, lean profile
   image      docker.io/library/alpine:3
              … digest sha256:1829893486be…

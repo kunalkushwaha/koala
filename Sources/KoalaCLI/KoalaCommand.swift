@@ -96,9 +96,9 @@ struct Runner {
             case "run": return try await runJob()
             case "attach": return try await attach()
             case "execution-inspect": return try await executionInspect()
-            case "execution-cancel": return try await mutate(resource: nil) { key in
-                try await client.cancelExecution(id: command.arguments[0], idempotencyKey: key)
-            }
+            // C32: a job cancelled before it started ends `cancelled`, which
+            // is what was asked.
+            case "execution-cancel": return try await executionCancel()
             case "volume-create": return try await mutate(resource: nil) { key in
                 try await client.createVolume(name: command.arguments[0],
                                               sizeMiB: VolumeSize.parseMiB(command.size ?? "") ?? 0,
@@ -186,20 +186,7 @@ struct Runner {
         let page = try await client.volumes()
         if command.json { emit(jsonText(page)); return 0 }
         let items = page["items"] as? [[String: Any]] ?? []
-        emit("NAME                 STATE      CAPACITY     USED         ATTACHED  LEASED")
-        for item in items {
-            func field(_ key: String) -> String { TerminalText.escape("\(item[key] ?? "-")") }
-            func pad(_ text: String, _ width: Int) -> String {
-                text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
-            }
-            func mib(_ key: String) -> String {
-                (item[key] as? NSNumber).map { "\($0.int64Value / (1 << 20)) MiB" } ?? "-"
-            }
-            let attached = (item["attachments"] as? [Any])?.count ?? 0
-            emit([pad(field("name"), 20), pad(field("state"), 10), pad(mib("capacityBytes"), 12),
-                  pad(mib("allocatedBytes"), 12), pad("\(attached)", 9),
-                  item["leased"] as? Bool == true ? "yes" : "no"].joined(separator: " "))
-        }
+        VolumeListing.table(items).forEach(emit)
         return 0
     }
 
@@ -442,9 +429,9 @@ struct Runner {
             let vm = try await client.inspectVM(id: id).vm
             runID = vm["currentRunId"] as? String
             // Neither --execution nor --serial: the current run's primary process (W09B2).
-            if execution == nil, !command.serial {
+            if execution == nil, !command.serial, runID != nil {
                 guard let primary = vm["primaryExecutionId"] as? String else {
-                    say("koala: the VM has no primary process in its current run; use --execution ID or --serial")
+                    VMText.noMainCommand(vm: vm["name"] as? String ?? command.arguments[0]).forEach(say)
                     return 1
                 }
                 execution = primary
@@ -570,6 +557,9 @@ struct Runner {
     func lifecycle(_ action: String) async throws -> Int32 {
         let reference = command.arguments[0]
         let id = try await resolve(reference)
+        if action == "stop", let refusal = try await jobOwned(id: id, reference: reference) {
+            refusal.forEach(say); return 1
+        }
         return try await mutate(resource: id) { key in
             try await client.lifecycle(action, id: id, idempotencyKey: key)
         }
@@ -664,11 +654,45 @@ struct Runner {
 
     func remove() async throws -> Int32 {
         let id = try await resolve(command.arguments[0])
+        if let refusal = try await jobOwned(id: id, reference: command.arguments[0]) {
+            refusal.forEach(say); return 1
+        }
         // The removal is bound to the generation just resolved.
         let (_, etag) = try await client.inspectVM(id: id)
         return try await mutate(resource: id) { _ in
             try await client.removeVM(id: id, ifMatch: etag)
         }
+    }
+
+    /// `koala execution cancel ID [--wait]`. C32: a job cancelled before it
+    /// started ends `cancelled`, which is what was asked; and with `--wait`,
+    /// a job's command is done when its VM is gone, as the job removes it.
+    func executionCancel() async throws -> Int32 {
+        let id = command.arguments[0]
+        let vmID = (try? await client.execution(id: id))?["vmId"] as? String
+        let status = try await mutate(resource: nil, done: ["succeeded", "cancelled"]) { key in
+            try await client.cancelExecution(id: id, idempotencyKey: key)
+        }
+        guard status == 0, command.wait, let vmID,
+              (try? await client.inspectVM(id: vmID).vm)?["mode"] as? String == "job" else { return status }
+        let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
+        while Date() < deadline, !interrupt.raised {
+            do { _ = try await client.inspectVM(id: vmID) }
+            catch KoalaClientError.api(404, _, _, _, _, _) { return 0 }
+            catch {}  // a manager restart: ask again until the deadline
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        say("koala: the job's VM is still being removed; see koala list")
+        return 3
+    }
+
+    /// C32: a running job's VM belongs to its job, which the manager refuses
+    /// to stop or remove (409); say so, with the command that ends it.
+    func jobOwned(id: String, reference: String) async throws -> [String]? {
+        let vm = try await client.inspectVM(id: id).vm
+        guard vm["mode"] as? String == "job", vm["currentRunId"] != nil else { return nil }
+        return VMText.jobOwned(vm: vm["name"] as? String ?? reference,
+                               execution: vm["primaryExecutionId"] as? String)
     }
 
     // MARK: System control (the verified installed job only)
@@ -799,7 +823,7 @@ struct Runner {
 
     /// One idempotency key for all attempts. An uncertain outcome is retried
     /// with the same key, never resubmitted under a new one.
-    func mutate(resource: String?,
+    func mutate(resource: String?, done: Set<String> = ["succeeded"],
                 _ submit: (String) async throws -> [String: Any]) async throws -> Int32 {
         let key = UUID().uuidString.lowercased()
         var receipt: [String: Any]?
@@ -819,8 +843,8 @@ struct Runner {
             return 3
         }
         if !command.json {
-            say("accepted operation \(TerminalText.escape(operationID)) " +
-                "(\(TerminalText.escape("\(receipt["kind"] ?? "")")))")
+            let kind = receipt["kind"] as? String ?? ""
+            say("accepted operation \(TerminalText.escape(operationID))" + (kind.isEmpty ? "" : " (\(TerminalText.escape(kind)))"))
         }
         guard command.wait else {
             if command.json { emit(jsonText(receipt)) }
@@ -859,7 +883,7 @@ struct Runner {
                         emit(line)
                     }
                 }
-                return state == "succeeded" ? 0 : 1
+                return done.contains(state) ? 0 : 1
             }
             guard Date() < deadline else {
                 say("koala: still \(TerminalText.escape(state)) after \(command.timeoutSeconds)s; " +

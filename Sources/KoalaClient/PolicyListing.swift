@@ -60,4 +60,23 @@ public enum PolicyListing {
     public static func usesCredentials(_ policies: [[String: Any]]) -> Bool {
         policies.contains { $0["credential"] is String || !(($0["credentials"] as? [String]) ?? []).isEmpty }
     }
+
+    /// C32: `koala policy status` as a table: each running VM's grants, by
+    /// VM name (`names`: VM ID to name; the ID's first 8 characters if it
+    /// isn't listed). SENT counts requests sent on, REFUSED every request the
+    /// broker refused. Run IDs are in `--json`.
+    public static func status(_ reply: [String: Any], names: [String: String]) -> [String] {
+        var rows: [[String]] = []
+        for run in reply["runs"] as? [[String: Any]] ?? [] {
+            let id = run["vm"] as? String ?? "-"
+            let vm = names[id] ?? String(id.prefix(8))
+            for grant in run["grants"] as? [[String: Any]] ?? [] {
+                rows.append([vm, "\(grant["name"] ?? "-")", "\(grant["policy"] ?? "-")",
+                             "\(grant["requests"] ?? 0)", "\(grant["refused"] ?? 0)", "\(grant["active"] ?? 0)"])
+            }
+        }
+        guard !rows.isEmpty else { return ["No VM is using a broker grant."] }
+        return TemplateListing.table(["VM", "GRANT", "POLICY", "SENT", "REFUSED", "ACTIVE"],
+                                     rows.sorted { ($0[0], $0[1]) < ($1[0], $1[1]) })
+    }
 }

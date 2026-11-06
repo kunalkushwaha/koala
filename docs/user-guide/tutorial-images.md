@@ -174,7 +174,7 @@ forgot registry login e67c7a47-d228-433f-acca-b476acf5d79a on this host
 
 The VM is gone already. The `alpine:3.21` image stays, and so do the other
 images you downloaded; `koala image prune` removes every image no VM uses
-(see [Tutorial 7](tutorial-day2.md#keep-your-disk-tidy)).
+(see [Tutorial 7](tutorial-look-after.md#keep-your-disk-tidy)).
 
 ## What you learned
 

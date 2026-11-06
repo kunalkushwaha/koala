@@ -205,7 +205,7 @@ $ cd .. && rm -r koala-services-tutorial
 
 ## Next
 
-**Next tutorial:** [Tutorial 7: Day 2](tutorial-day2.md).
+**Next tutorial:** [Tutorial 7: Look after your VMs](tutorial-look-after.md).
 
 More on this page's topics:
 

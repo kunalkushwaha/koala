@@ -640,6 +640,25 @@ public enum CLIHelp {
     /// C32: one line (already escaped) wrapped at 100 columns between words, its
     /// continuation lines `indent` columns in. A word longer than the room
     /// (a URL) stays whole.
+    /// The spacing inside a line (a padded column) is kept. C32A: with
+    /// `between`, it breaks only after that separator (", " keeps `6144 MiB`
+    /// whole); a piece longer than the room stays whole.
+    public static func wrapLine(_ line: String, indent: Int, between separator: String,
+                                width: Int = OperationText.width) -> [String] {
+        guard line.count > width else { return [line] }
+        var lines: [String] = [], current = ""
+        for piece in line.components(separatedBy: separator) {
+            let next = current.isEmpty ? piece : current + separator + piece
+            if !current.isEmpty, next.count > width {
+                lines.append(current + separator.trimmingCharacters(in: .whitespaces))
+                current = String(repeating: " ", count: indent) + piece
+            } else {
+                current = next
+            }
+        }
+        return lines + [current]
+    }
+
     /// The spacing inside a line (a padded column) is kept.
     public static func wrapLine(_ line: String, indent: Int, width: Int = OperationText.width) -> [String] {
         var lines: [String] = []

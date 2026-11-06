@@ -84,7 +84,7 @@ extension Runner {
             group.cancelAll()
             return first
         }
-        CopyProgress.clear()
+        CopyProgress.finish()
         guard let outcome else {
             say("koala: cancelling transfer \(TerminalText.escape(transferID))")
             do { _ = try await client.cancelFileTransfer(id: transferID) }
@@ -370,18 +370,33 @@ final class CopySession: @unchecked Sendable {
 enum CopyProgress {
     static let onTerminal = isatty(2) == 1
     nonisolated(unsafe) private static var shown = false
+    /// C32A: set by `clear`; a report still in flight afterwards (the
+    /// cancelled transfer task) would print on the result's line.
+    nonisolated(unsafe) private static var ended = false
     private static let lock = NSLock()
 
     static func show(_ bytes: Int64) {
         guard onTerminal else { say("progress \(bytes) bytes"); return }
         lock.withLock {
+            guard !ended else { return }
             FileHandle.standardError.write(Data("\r\u{1b}[Kcopying: \(bytes) bytes".utf8))
             shown = true
         }
     }
 
+    /// Clears the progress line; more may follow (a reattach).
     static func clear() {
         lock.withLock {
+            guard shown else { return }
+            FileHandle.standardError.write(Data("\r\u{1b}[K".utf8))
+            shown = false
+        }
+    }
+
+    /// Clears it for good, before the result: nothing is shown after it.
+    static func finish() {
+        lock.withLock {
+            ended = true
             guard shown else { return }
             FileHandle.standardError.write(Data("\r\u{1b}[K".utf8))
             shown = false

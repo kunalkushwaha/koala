@@ -83,3 +83,33 @@ import Testing
     #expect(JobText.notStarted(code: "X\u{1b}[2J").joined().contains("X") && !JobText.notStarted(code: "X\u{1b}[2J").joined().contains("\u{1b}"))
     #expect(JobText.notStarted(code: nil).joined().contains("JOB_FAILED"))
 }
+
+// C32A (#388): a wrapped reason keeps its closing command whole, and a list
+// breaks between its parts, so `6144 MiB` stays together.
+@Test func aWrappedReasonKeepsItsCommandWhole() {
+    let path = "/Users/someone/projects/koala-demo/d/out"
+    let lines = OperationText.line("failed 1c5b9a91-669f-4b17-80d1-6ef49660116c GRANT_REQUIRED", reason:
+        "a writable shared folder must be yours alone; other users can write to \(path). "
+        + "Share it read-only, or make it yours. Fix: chmod go-w \(path)")
+    #expect(lines.last == "  Fix: chmod go-w \(path)")
+    #expect(lines.allSatisfy { $0.count <= 100 })
+    #expect(lines.dropLast().joined(separator: " ").split(separator: " ").joined(separator: " ")
+            .hasSuffix("Share it read-only, or make it yours."))
+    // A command longer than a line is still one line.
+    let long = "/tmp/" + String(repeating: "x", count: 100)
+    let wide = OperationText.line("failed op GRANT_REQUIRED", reason: "other users can write to \(long). Fix: chmod go-w \(long)")
+    #expect(wide.last == "  Fix: chmod go-w \(long)")
+    let copy = OperationText.line("koala: the copy failed: TRANSFER_IO", reason: CopyText.guestIO(vm: "box", toGuest: true))
+    #expect(copy.last == "  See: koala exec box -- df -h")
+    // A short reason stays on one line.
+    #expect(OperationText.line("failed op X", reason: "short. Fix: run y") == ["failed op X: short. Fix: run y"])
+}
+
+@Test func aListBreaksBetweenItsParts() {
+    let line = "  VM c32-h: docker.io/nousresearch/hermes-agent:latest, lean service, 2 CPUs, 2048 MiB memory, 6144 MiB disk"
+    #expect(CLIHelp.wrapLine(line, indent: 4, between: ", ") == [
+        "  VM c32-h: docker.io/nousresearch/hermes-agent:latest, lean service, 2 CPUs, 2048 MiB memory,",
+        "    6144 MiB disk",
+    ])
+    #expect(CLIHelp.wrapLine("a, b", indent: 2, between: ", ") == ["a, b"])
+}

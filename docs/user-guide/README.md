@@ -91,6 +91,8 @@ found it, and each is tested by running it as written.
 4. [Decide what an agent can reach](tutorial-policy.md): write a broker policy by hand,
    check and test it, allow one refused request and refuse another, switch it off and on
    (about fifteen minutes).
+5. [Secrets and keys](tutorial-secrets.md): a secret the VM gets (as a file or a variable)
+   and a key it never gets (a broker credential), side by side (about ten minutes).
 
 ## Contents
 

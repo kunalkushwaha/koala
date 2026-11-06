@@ -2,8 +2,7 @@
 
 **Koala on Linux.** Koala runs AI agents, and other Linux workloads such as
 services, jobs and development environments, each in its own lightweight VM
-with its own kernel, on KVM with Cloud Hypervisor. How it is
-tested on Linux, and what is still to come:
+with its own kernel, on KVM with Cloud Hypervisor. How it is tested on Linux:
 
 - Tested:
   - the Mac's acceptance suites, run on a Linux host with KVM: the CLI
@@ -16,12 +15,6 @@ tested on Linux, and what is still to come:
     namespaces with a private `/proc`, and a VM's processes in a network
     namespace with only loopback. `koala system check` says whether they
     are in use.
-- Still to come:
-  - the developer-attended network session on a bare host (VPN, Wi-Fi,
-    sleep);
-  - a desktop login on a real machine: install, upgrade and uninstall were
-    tested on a clean Ubuntu 24.04 system in a container, with systemd and
-    KVM.
 
 @CHANGES@
 ## What's included

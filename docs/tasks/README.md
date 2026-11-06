@@ -311,6 +311,7 @@ Host-service grants and route/VPN reclassification remain required. Both lean an
 | [R04A](R04A.md) | The next release is `0.1.0-rc.1`, the 0.1.0 candidate R04 reviews (the user's choice, in place of preview.17): the notes renamed, Debian `0.1.0~rc.1` orders after preview.16; Homebrew orders it after preview.16 too (the Mac, #294). Complete | [R05B5](R05B5.md), [R04](R04.md) |
 | [R04B](R04B.md) | 0.1.0-rc.1's notes (every user-facing change since preview.16) and its Linux half from `6cfca7d`: package 9/9, `test-l09e` 25/25, the upgrade from the published preview.16 24/24, the clean machine with `.5` from ghcr.io 17/17. Complete on Linux; the Mac's half and publishing on #294 | [R04A](R04A.md), [L14](L14.md) |
 | [R04C](R04C.md) | 0.1.0-rc.1 is not a preview (the user): the `.deb`'s description, the Linux and shared notes, the formula (the Mac's part), the README, the user guide and homebrew-koala's README; both halves rebuild from its merge. In progress | [R04B](R04B.md) |
+| [R04E](R04E.md) | The notes templates carry no "Still to come" plan list, and the rc.2 changes file links the policy file under the site's `/guide/` (asked by the Mac after publishing rc.2, #401); the notes test checks both. Complete | [R04B](R04B.md), [R04C](R04C.md) |
 | [R06](R06.md) | Ready to make Koala and koala-runtime public: secrets across all history, private data, undisclosed security issues, issues and PRs, licences, settings and links, then the user's go-ahead per repository. Planned; #295 | [R05](R05.md), [R05A](R05A.md) |
 
 ## Agent track (user, 2026-10-09)

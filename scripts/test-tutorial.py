@@ -268,8 +268,25 @@ def koala_state(shell):
     for name, command in (("VMs", "koala list --json"), ("volumes", "koala volume list --json"),
                           ("policies", "koala policy list --json"), ("images", "koala image list --json")):
         status, out = shell.run(command)
-        state[name] = (status, "\n".join(out))
+        text = "\n".join(out)
+        if name == "policies":
+            text = policy_names(text)
+        state[name] = (status, text)
     return state
+
+
+def policy_names(text):
+    """The policies a page could have added, removed, enabled or disabled: names and
+    `disabled` only. Whether the broker has loaded a policy (`loaded`, `error`) changes
+    on its own when the broker starts, for example for a version 1 policy."""
+    import json
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    items = data.get("policies", []) if isinstance(data, dict) else []
+    return json.dumps(sorted((item.get("name"), bool(item.get("disabled"))) for item in items
+                             if isinstance(item, dict)))
 
 
 def main():

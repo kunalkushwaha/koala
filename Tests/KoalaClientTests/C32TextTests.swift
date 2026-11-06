@@ -75,3 +75,11 @@ import Testing
     let url = "x " + String(repeating: "a", count: 120) + " y"
     #expect(CLIHelp.wrapLine(url, indent: 2) == ["x", "  " + String(repeating: "a", count: 120), "  y"])
 }
+
+// C33: a job that ended before its command says why, in one line.
+@Test func aJobThatNeverStartedSaysWhy() {
+    #expect(JobText.notStarted(code: "BOOT_FAILED")
+            == ["koala: the job failed before its command ran: BOOT_FAILED (the VM didn't boot); nothing is left"])
+    #expect(JobText.notStarted(code: "X\u{1b}[2J").joined().contains("X") && !JobText.notStarted(code: "X\u{1b}[2J").joined().contains("\u{1b}"))
+    #expect(JobText.notStarted(code: nil).joined().contains("JOB_FAILED"))
+}

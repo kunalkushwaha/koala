@@ -26,6 +26,21 @@ public struct ExecutionReceipt: Codable, Equatable, Sendable {
     public let replayed: Bool
 }
 
+/// C33: a job's primary execution before it has a row: what the job says.
+public struct JobExecutionStand: Sendable {
+    public let vmID: String, runID: String, operationID: String
+    /// `pending` while the job runs; else how the job ended (`failed`, `cancelled`).
+    public let state: String
+    /// The job's error code, when it ended without its command.
+    public let reason: String?
+    public let finishedAt: String?
+
+    public init(vmID: String, runID: String, operationID: String, state: String, reason: String?, finishedAt: String?) {
+        self.vmID = vmID; self.runID = runID; self.operationID = operationID
+        self.state = state; self.reason = reason; self.finishedAt = finishedAt
+    }
+}
+
 public struct ExecutionView: Codable, Equatable, Sendable {
     public let executionId: String
     public let vmId: String
@@ -79,6 +94,8 @@ public actor ExecutionService: LocalWebSocketAttaching {
     /// C32: cancels the job whose primary is this execution when the
     /// execution hasn't started yet (no row); nil when there is no such job.
     private let cancelPendingJob: (@Sendable (String) async throws -> ExecutionCancellationReceipt?)?
+    /// C33: the job's view of an execution that has no row (nil: no such job).
+    private let pendingJob: (@Sendable (String) async throws -> JobExecutionStand?)?
     private let dispatches: ExecutionDispatches
     /// C20: told the error behind every `RESOURCE_EXHAUSTED` this service
     /// answers for an error it doesn't name (the daemon writes it to its log).
@@ -92,6 +109,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
         enforcer: ExecutionEnforcer? = nil,
         brokerEnvironment: (@Sendable (String) async -> [String: String])? = nil,
         cancelPendingJob: (@Sendable (String) async throws -> ExecutionCancellationReceipt?)? = nil,
+        pendingJob: (@Sendable (String) async throws -> JobExecutionStand?)? = nil,
         dispatches: ExecutionDispatches = .shared,
         report: @escaping @Sendable (String) -> Void = { _ in }
     ) {
@@ -99,6 +117,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
         self.metadata = metadata; self.worker = worker; self.streams = streams
         self.brokerEnvironment = brokerEnvironment
         self.cancelPendingJob = cancelPendingJob
+        self.pendingJob = pendingJob
         self.dispatches = dispatches
         self.report = report
         self.enforcer = enforcer ?? ExecutionEnforcer(
@@ -265,7 +284,18 @@ public actor ExecutionService: LocalWebSocketAttaching {
 
     public func get(id: String) async throws -> ExecutionView {
         do { return Self.view(try await store.execution(id: id)) }
-        catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
+        catch StateStoreError.notFound {
+            // C33: a job's command that hasn't started, or never will.
+            let stand: JobExecutionStand?
+            do { stand = try await pendingJob?(id) }
+            catch { throw unexpected(error, "reading the job of execution \(id)") }
+            guard let stand else { throw ExecutionServiceError.notFound }
+            return ExecutionView(
+                executionId: id, vmId: stand.vmID, runId: stand.runID, operationId: stand.operationID,
+                kind: "primary", state: stand.state, reason: stand.reason, exitCode: nil, signal: nil,
+                deadlineAt: nil, startedAt: nil, finishedAt: stand.finishedAt, logsTruncated: false,
+                vmStoppedForEnforcement: false)
+        }
         catch { throw unexpected(error, "reading execution \(id)") }
     }
 

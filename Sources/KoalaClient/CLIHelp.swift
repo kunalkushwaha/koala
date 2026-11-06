@@ -506,7 +506,7 @@ public enum CLIHelp {
 
     public static func overview() -> String {
         var lines = ["Usage:  koala [OPTIONS] COMMAND", "",
-                     "Run Linux VMs for development and CI on \(yourHost).", ""]
+                     "Run AI agents and other Linux workloads, each in its own VM on \(yourHost).", ""]
         let column = sections.flatMap(\.names).map { label($0).count }.max()! + 4
         for section in sections {
             lines.append("\(section.title):")

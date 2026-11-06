@@ -267,3 +267,20 @@ private func refusal(_ body: () throws -> Void) -> String? {
     #expect(forwarded.filter { $0.0.lowercased() == "accept-language" }.map(\.1) == ["fr"])
     #expect(forwarded.contains { $0 == ("accept-encoding", "identity") })
 }
+
+// C34 (#366): two grants that set the same guest variable are refused, naming both.
+@Test func twoGrantsThatSetOneVariableAreFound() throws {
+    let openai = try BrokerPolicy.parse(policyJSON { $0["guestEnvironment"] = [
+        "OPENAI_BASE_URL": "http://{grant}.broker.koala.internal/v1", "OPENAI_API_KEY": "koala-brokered"] })
+    #expect(openai.guestEnvironment(grant: "local")["OPENAI_BASE_URL"] == "http://local.broker.koala.internal/v1")
+    let grants = [("openai", Set(openai.guestEnvironment(grant: "openai").keys)),
+                  ("github", Set(["GITHUB_API_URL"])),
+                  ("local", Set(openai.guestEnvironment(grant: "local").keys))]
+    let clash = try #require(BrokerPolicy.environmentConflict(grants.map { (grant: $0.0, variables: $0.1) }))
+    #expect(clash.variable == "OPENAI_API_KEY" && clash.first == "openai" && clash.second == "local")
+    #expect(BrokerPolicy.conflictReason(variable: clash.variable, first: clash.first, second: clash.second)
+            == "grants openai and local both set OPENAI_API_KEY in the VM; keep one of them, "
+            + "or remove OPENAI_API_KEY from one policy's guestEnvironment")
+    #expect(BrokerPolicy.environmentConflict(Array(grants.prefix(2)).map { (grant: $0.0, variables: $0.1) }) == nil)
+    #expect(BrokerPolicy.environmentConflict([]) == nil)
+}

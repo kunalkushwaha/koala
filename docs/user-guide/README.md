@@ -93,6 +93,9 @@ found it, and each is tested by running it as written.
    (about fifteen minutes).
 5. [Secrets and keys](tutorial-secrets.md): a secret the VM gets (as a file or a variable)
    and a key it never gets (a broker credential), side by side (about ten minutes).
+6. [Services and ports](tutorial-services.md): a web server you open from your Mac, what
+   happens when a service's process ends, and one Mac service for a VM with no internet
+   (about ten minutes).
 
 ## Contents
 

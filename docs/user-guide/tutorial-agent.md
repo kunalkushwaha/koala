@@ -164,7 +164,8 @@ ID                                    NAME                 MODE         STATE   
 117cfa2f-773f-48df-8ff5-7c746186f796  agent                service      Running            1
 ```
 
-`service` means Koala keeps the agent's own process running.
+`service` means the VM runs the agent's own process, its gateway. If that
+process ends, the VM stops; Koala doesn't restart it.
 
 ## Step 3: Ask it something
 

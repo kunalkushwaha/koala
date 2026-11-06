@@ -52,7 +52,7 @@ a format 1 template is refused (a downloaded one is skipped).
   apps need.
 - **`modelField`**, if present, is the request body field that `--model`
   pins (via `body.fieldAllow`).
-- **`policy`** is a [policy](../../docs/user-guide/broker.md#what-a-policy-controls)
+- **`policy`** is a [policy](../../docs/user-guide/policy-file.md#the-policy-file)
   without `name`, `rules` and `template`. Its one key, if any, is written
   `"keys": {"NAME": "{credential}"}` and filled from `--credential` (default:
   the policy's name). Rendering fills in the rest, applies `--origin` and

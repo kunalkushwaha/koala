@@ -261,6 +261,10 @@ $ cd .. && rm -r koala-data-tutorial
 
 ## Next
 
+**Next tutorial:** [Tutorial 4: Decide what an agent can reach](tutorial-policy.md).
+
+More on this page's topics:
+
 - [Shares, volumes and disks](storage.md): sizes, read-only volumes, and
   shares in a VM file.
 - [Tutorial 2: Run an AI agent safely](tutorial-agent.md): an agent whose

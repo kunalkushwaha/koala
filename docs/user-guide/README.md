@@ -6,8 +6,7 @@ environments and AI agents in Koala VMs. The commands are the same on both;
 the pages show a Mac, and [Koala on Linux](linux.md) covers what differs.<!-- source-only --> For how Koala is built, see the [design](../design.md) instead.<!-- /source-only -->
 
 The latest release is `0.1.0-rc.1`, the release candidate for Koala 0.1.0.
-This guide describes only what works today, and marks anything that is
-planned but not built yet.
+This guide describes what works today.
 
 ## What Koala is
 
@@ -77,74 +76,92 @@ On Linux: Ubuntu 24.04 on x86-64 with kernel 6.12 or newer, access
 to `/dev/kvm`, and images for `linux/amd64`. See
 [Koala on Linux](linux.md#requirements).
 
+## Get started
+
+1. [Install, upgrade and remove](getting-started.md): install Koala on a Mac,
+   start it, and check it's ready. On Linux, see [Koala on Linux](linux.md).
+2. Then follow the tutorials below, starting with Tutorial 1.
+
 ## Tutorials
 
-Step-by-step, with real commands and real output; each one leaves your Mac as it
-found it, and each is tested by running it as written.
+Learn by doing, in order. Each tutorial uses real commands and shows their
+real output, leaves your computer as it found it, and is tested by running
+it exactly as written.
 
-1. [Your first VM](tutorial-first-vm.md): run a command in a throwaway VM, make a VM
-   that stays, work in it, and remove it (about five minutes).
-2. [Run an AI agent safely](tutorial-agent.md): the Hermes agent from a template, its model
-   through the broker, internet off; check what it can't reach (about fifteen minutes).
-3. [Give a VM your data, not your Mac](tutorial-data.md): copy files in and out, share a
-   folder read-only, and keep data on a volume, all with no internet (about ten minutes).
-4. [Decide what an agent can reach](tutorial-policy.md): write a broker policy by hand,
-   check and test it, allow one refused request and refuse another, switch it off and on
+1. [Your first VM](tutorial-first-vm.md): run a command in a throwaway VM,
+   make a VM that stays, work in it, and remove it (about five minutes).
+2. [Run an AI agent safely](tutorial-agent.md): the Hermes agent from a
+   template, its model through the broker, internet off, and how to check
+   what it can't reach (about fifteen minutes).
+3. [Give a VM your data, not your Mac](tutorial-data.md): copy files in and
+   out, share a folder read-only, and keep data on a volume (about ten
+   minutes).
+4. [Decide what an agent can reach](tutorial-policy.md): write a broker
+   policy, check and test it, and allow one refused request but not another
    (about fifteen minutes).
-5. [Secrets and keys](tutorial-secrets.md): a secret the VM gets (as a file or a variable)
-   and a key it never gets (a broker credential), side by side (about ten minutes).
-6. [Services and ports](tutorial-services.md): a web server you open from your Mac, what
-   happens when a service's process ends, and one Mac service for a VM with no internet
-   (about ten minutes).
-7. [Day 2](tutorial-day2.md): logs, stats, events and the console; detached jobs you
-   attach to and cancel; changing a stopped VM; and tidying images (about fifteen minutes).
-8. [Images, registries, and a full Linux with Docker](tutorial-images.md): pull images ahead of
-   time, lean and full VMs, Docker without Docker Desktop, and a private registry's login
-   (about fifteen minutes).
+5. [Secrets and keys](tutorial-secrets.md): a secret the VM gets, and a key
+   it never gets (about ten minutes).
+6. [Services and ports](tutorial-services.md): a web server you open from
+   your Mac, and one Mac service for a VM with no internet (about ten
+   minutes).
+7. [Day 2](tutorial-day2.md): logs, stats and events; following and
+   cancelling long work; changing a VM; tidying images (about fifteen
+   minutes).
+8. [Images, registries, and a full Linux with Docker](tutorial-images.md):
+   images ahead of time, lean and full VMs, Docker without Docker Desktop,
+   and a private registry (about fifteen minutes).
 
-## Contents
+## Guides
 
-1. [Getting started](getting-started.md): install, start the manager, and
-   run a first job and a first VM.
-2. [Jobs and VMs](vms.md): disposable jobs, persistent services and
-   environments, VM spec files, and the VM lifecycle.
-3. [Working inside a VM](working-in-vms.md): `exec`, terminals (`-it`),
-   `attach`, `cp`, logs, the console, events and exit codes.
-4. [Images and private registries](images.md): `image pull`, `registry
-   login` and `logout`.
-5. [Secrets](secrets.md): `secret set`, file and environment delivery, the
-   login keychain and its approval prompt.
-6. [Keys on your Mac (the broker)](broker.md): `credential`, `policy` and
-   broker grants, so an agent's API keys never enter its VM.
-7. [VM templates for agents](templates.md): `koala create --template`, an
-   agent's VM, keys, volumes and setup in one command.
-8. [Networking](networking.md): internet access, host services, the LAN and
-   published ports.
-9. [Shares, volumes and disks](storage.md): host directories, named
-   volumes and disk sizes.
-10. [Profiles: lean and full](profiles.md): systemd and Docker.
-11. [Limits and behaviour](limits.md): logout, sleep, restarts, memory and
-    disk, and what is not available yet.
-12. [Troubleshooting](troubleshooting.md): error codes and what to do.
-13. [Koala on Linux](linux.md): requirements, the Debian
-    package, logging out, upgrading and removing on Linux.
+How each part of Koala works, and how to do things with it, by topic.
 
-### Examples
+- [Jobs and VMs](vms.md): jobs, services and environments, VMs from a file,
+  resources, and the VM lifecycle.
+- [Working inside a VM](working-in-vms.md): `exec`, terminals (`-it`),
+  `attach`, `cp`, logs, the console, events and exit codes.
+- [Images and private registries](images.md): `image pull`, the image cache,
+  and `registry login` and `logout`.
+- [Shares, volumes and disks](storage.md): host folders, named volumes and
+  disk sizes.
+- [Networking](networking.md): internet access, services on your Mac, the
+  LAN and published ports.
+- [Secrets](secrets.md): `secret set`, file and variable delivery, and the
+  keychain.
+- [Keys on your Mac (the broker)](broker.md): credentials, policies and
+  grants, so an agent's API keys never enter its VM.
+- [VM templates for agents](templates.md): an agent's VM, keys, volumes and
+  setup in one command.
+- [Profiles: lean and full](profiles.md): systemd and Docker in a full VM.
 
-- [Run the Hermes agent](example-hermes.md): an AI agent's gateway from its
-  official image, as a service VM with internet off, its model key on your
-  Mac, and its data on a volume.
-- [Run OpenClaw](example-openclaw.md) (tested on Linux and macOS): the OpenClaw
-  gateway from its official image, with one script, internet off and its
-  model key on your computer.
+## Examples
+
+Real agents, set up end to end.
+
+- [Run the Hermes agent](example-hermes.md): beyond Tutorial 2, with the
+  gateway's API, its key, and chat platforms.
+- [Run OpenClaw](example-openclaw.md) (tested on Linux and macOS): the
+  OpenClaw gateway from its official image, with one script, internet off
+  and its model key on your computer.
 - [An X agent](example-x-agent.md): a normal browser in a VM that you sign
-  in to through a live view, and an agent that reads X, drafts with a model
-  (local Ollama or through the broker), and posts only what you approve.
+  in to through a live view, and an agent that reads X, drafts with a model,
+  and posts only what you approve.
 
 <!-- source-only -->
 Worked end-to-end examples, each run by a test harness against the real
 manager, are in [developer journeys](../journeys.md).
 <!-- /source-only -->
+
+## Reference
+
+- [The broker policy file](policy-file.md): every field of a policy, minted
+  tokens, and the rules no policy can change.
+- [Troubleshooting](troubleshooting.md): error codes and what to do.
+- [Limits and behaviour](limits.md): logout, sleep, restarts, memory and
+  disk.
+- [Koala on Linux](linux.md): requirements, the Debian package, logging out,
+  upgrading and removing on Linux.
+- `koala --help` lists every command, and `koala COMMAND --help` shows one
+  command's usage, options and examples.
 
 ## Conventions in this guide
 

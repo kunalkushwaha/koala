@@ -101,7 +101,7 @@ koala system install
 `koala system install` sets up the background manager, as you, and starts it.
 On Linux, each user who runs Koala runs it once. To install from a release
 archive, or to upgrade or uninstall, see
-[getting started](docs/user-guide/getting-started.md) and
+[install, upgrade and remove](docs/user-guide/getting-started.md) and
 [Koala on Linux](docs/user-guide/linux.md).
 
 ## Quick start
@@ -217,8 +217,11 @@ Koala is tested by attacking it, on real VMs, on both platforms:
 The [user guide](docs/user-guide/README.md) is written for the Mac, and its
 Linux page covers what differs on Linux:
 
-- [Getting started](docs/user-guide/getting-started.md): install, start the
-  manager, and run a first job and a first VM.
+- [Install, upgrade and remove](docs/user-guide/getting-started.md): install
+  Koala, start the manager, and check it's ready.
+- [Tutorials](docs/user-guide/README.md#tutorials): eight step-by-step
+  tutorials, from a first VM to agents, data, keys and Docker, each tested by
+  running it as written.
 - [Koala on Linux](docs/user-guide/linux.md): what differs on Linux:
   requirements, installing, upgrading and removing.
 - [Jobs and VMs](docs/user-guide/vms.md): jobs, services, environments and VM

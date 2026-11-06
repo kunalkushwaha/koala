@@ -16,7 +16,7 @@ times will differ on your Mac.
 ## Before you start
 
 Install Koala, if you haven't yet (see
-[Getting started](getting-started.md#installation)):
+[Install, upgrade and remove](getting-started.md#installation)):
 
 <!-- tutorial: skip -->
 ```console
@@ -211,10 +211,12 @@ downloaded, so the next run starts faster; see [Images](images.md).)
 
 ## Next
 
+**Next tutorial:** [Tutorial 2: Run an AI agent safely](tutorial-agent.md).
+
+More on this page's topics:
+
 - [Jobs and VMs](vms.md): services, resources, and VMs from a file.
 - [Working inside a VM](working-in-vms.md): copying files, logs and
   attaching to commands.
-- [Tutorial 2: Run an AI agent safely](tutorial-agent.md): an AI agent in a
-  VM in one command, with its key kept on your Mac.
 - [VM templates for agents](templates.md): an AI agent in a VM in one
   command.

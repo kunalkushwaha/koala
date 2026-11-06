@@ -66,7 +66,7 @@ Save this as `ollama-use.json`:
 | `guestEnvironment` | Set in the VM, so tools there find the broker. `{grant}` becomes the grant's name. |
 
 Every part except `keys`, `add` and `guestEnvironment` is required. See
-[what a policy controls](broker.md#what-a-policy-controls) for all of them.
+[what a policy controls](policy-file.md#the-policy-file) for all of them.
 
 ## Step 2: Check it before you use it
 
@@ -302,6 +302,10 @@ $ rm ollama-use.json broken.json
 | `koala policy rm NAME` | Remove a policy |
 
 ## Next
+
+**Next tutorial:** [Tutorial 5: Secrets and keys](tutorial-secrets.md).
+
+More on this page's topics:
 
 - [Keys on your Mac (the broker)](broker.md): keys and where the broker
   puts them, headers, limits and minted tokens.

@@ -253,6 +253,10 @@ secret may have leaked, change it at its source too.
 
 ## Next
 
+**Next tutorial:** [Tutorial 6: Services and ports](tutorial-services.md).
+
+More on this page's topics:
+
 - [Secrets](secrets.md): limits, spec files, and the macOS prompt after an
   upgrade.
 - [Keys on your Mac (the broker)](broker.md): where the broker puts a key,

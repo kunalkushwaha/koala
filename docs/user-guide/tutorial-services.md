@@ -212,6 +212,10 @@ $ cd .. && rm -r koala-services-tutorial
 
 ## Next
 
+**Next tutorial:** [Tutorial 7: Day 2](tutorial-day2.md).
+
+More on this page's topics:
+
 - [Networking](networking.md): LAN grants, UDP, publishing to your network,
   and spec files.
 - [Jobs and VMs](vms.md): the three modes, and VMs from a file.

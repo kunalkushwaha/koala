@@ -35,6 +35,16 @@ $ read v; echo "got ${#v} chars"
 got 12 chars
 ```
 
+<!-- tutorial: file hello.json -->
+```json
+{"hello": "world"}
+```
+
+```console
+$ cat hello.json && rm hello.json
+{"hello": "world"}
+```
+
 <!-- tutorial: skip -->
 ```console
 $ brew install something

@@ -104,7 +104,7 @@ with-secret (20a49604-651d-436d-a380-4448ade18135)
   state      Running, run f8321f5c-c52d-4af8-8798-eaccf9fd3f03
   mode       environment, lean profile
   image      docker.io/library/alpine:3
-             arm64 digest sha256:1829893486be…
+             … digest sha256:1829893486be…
   resources  1 vCPU, 256 MiB memory, 1 GiB disk
   command    the image's
   user       the image's
@@ -146,10 +146,11 @@ $ printf %s 'sk-not-a-real-key' | koala credential set demo-key --value-stdin
 credential demo-key stored for the broker
 $ koala credential inspect demo-key
 demo-key
-  stored     yes, in your login keychain for the broker; never shown
+  stored     yes, …; never shown
 ```
 
-A credential is used through a broker **policy**, which says where the key
+On a Mac the key is in your login keychain; on Linux, in the broker's own
+encrypted files. A credential is used through a broker **policy**, which says where the key
 goes and what it may be used for:
 
 ```console

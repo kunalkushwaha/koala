@@ -3,7 +3,7 @@
 [User guide](README.md) > Tutorial 8: Images, registries and profiles
 
 Koala runs two kinds of VM:
-- **Lean:** any `linux/arm64` OCI image (a Docker-style image), with
+- **Lean:** any OCI image for your computer's architecture (a Docker-style image), with
   nothing else.
 - **Full:** Ubuntu with systemd and Docker Engine, for a development box.
 
@@ -33,12 +33,13 @@ accepted operation 16742c4e-e341-408f-9d88-b2718532fb25 (image.pull)
 succeeded 16742c4e-e341-408f-9d88-b2718532fb25
 $ koala image list
 …
-registry-1.docker.io/library/alpine:3.21  sha256:e77b401c86e6d0651b12ca45dea812bdf6ffca3b6e16662b7c116180e56ec9f7  linux/arm64
+registry-1.docker.io/library/alpine:3.21  sha256:e77b401c86e6d0651b12ca45dea812bdf6ffca3b6e16662b7c116180e56ec9f7  linux/…
 …
 ```
 
-Koala keeps the `linux/arm64` image only: Apple silicon runs ARM64 Linux,
-and there's no x86 emulation. A VM made from it now starts without a
+Koala keeps the image for your computer's architecture only: `linux/arm64`
+on a Mac with Apple silicon, `linux/amd64` on Linux. There's no emulation of
+the other. A VM made from it now starts without a
 download:
 
 ```console
@@ -105,7 +106,7 @@ dev (12e349c3-48cb-4f03-a791-aa5a15c3a093)
   state      Running, run e4db5a93-bcaa-493f-affe-a256f3f7990f
   mode       environment, full profile
   image      catalog ubuntu-24.04
-             arm64 digest sha256:755ee6f00d2f…
+             … digest sha256:755ee6f00d2f…
   resources  2 vCPUs, 1 GiB memory, 8 GiB disk
   command    the image's
   user       the image's

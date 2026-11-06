@@ -179,7 +179,7 @@ class Shell:
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(cwd)
-            os.execve("/bin/bash", ["bash", "--noprofile", "--norc"], env)
+            os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "--noediting"], env)
         self.pid, self.fd, self.pending = pid, fd, b""
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, columns, 0, 0))
         os.write(fd, b"stty -echo; PS1=''; PS2=''; unset PROMPT_COMMAND\n")

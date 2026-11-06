@@ -24,9 +24,14 @@ folder to work in, with two small files to stand in for your data:
 ```console
 $ mkdir koala-data-tutorial && cd koala-data-tutorial
 $ mkdir notes out
+$ chmod go-w out
 $ printf 'buy milk\ncall the bank\n' > notes/monday.txt
 $ printf 'book flights\nbuy milk\n' > notes/tuesday.txt
 ```
+
+`chmod go-w out` makes sure only you can write to `out`. Koala refuses to
+share a folder for writing if other users could write to it too. On Linux,
+new folders are often group-writable; on a Mac this changes nothing.
 
 ## 1. Copy in, work, copy out
 
@@ -137,7 +142,7 @@ reader (16eb0d74-2f6e-49e8-922b-361124c6675e)
   state      Running, run 02f7e22c-8de4-4c82-955a-00525d0aa2fb
   mode       environment, lean profile
   image      docker.io/library/alpine:3
-             arm64 digest sha256:1829893486be…
+             … digest sha256:1829893486be…
   resources  1 vCPU, 256 MiB memory, 1 GiB disk
   command    the image's
   user       the image's

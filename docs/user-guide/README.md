@@ -96,6 +96,8 @@ found it, and each is tested by running it as written.
 6. [Services and ports](tutorial-services.md): a web server you open from your Mac, what
    happens when a service's process ends, and one Mac service for a VM with no internet
    (about ten minutes).
+7. [Day 2](tutorial-day2.md): logs, stats, events and the console; detached jobs you
+   attach to and cancel; changing a stopped VM; and tidying images (about fifteen minutes).
 
 ## Contents
 

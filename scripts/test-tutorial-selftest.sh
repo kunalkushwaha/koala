@@ -15,13 +15,15 @@ PASS [ -t 1 ] && echo '"'"'a terminal'"'"'
 FAIL echo wrong   # must FAIL: output differs: output differs
 PASS sh -c '"'"'echo nope >&2; exit 2'"'"'
 PASS read v; echo "got ${#v} chars"
+PASS save hello.json
+PASS cat hello.json && rm hello.json
 SKIP brew install something
 FAIL false   # must FAIL: exit 1: exit 1
 PASS the page leaves the VMs as it found them
 PASS the page leaves the volumes as it found them
 PASS the page leaves the policies as it found them
 PASS the page removes no images
-RESULT: FAIL (14 passed, 2 failed, 1 skipped)'
+RESULT: FAIL (16 passed, 2 failed, 1 skipped)'
 if [ "$out" = "$expected" ]; then
     echo "PASS test-tutorial.py: every line as expected"; echo "RESULT: PASS (1 passed, 0 failed)"; exit 0
 fi

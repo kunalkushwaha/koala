@@ -22,6 +22,8 @@ Directives, in an HTML comment on the line just before a block:
   <!-- tutorial: skip -->        the block isn't run (an install, an interactive shell)
   <!-- tutorial: fails -->       its commands must exit non-zero
   <!-- tutorial: stdin TEXT -->  its commands read TEXT (and a newline) on stdin
+  <!-- tutorial: file NAME -->   the next (non-console) block is a file the reader
+                                 saves: it is written to NAME in the shell's folder
 And, anywhere in the page, a hidden step that is run but not compared:
   <!-- tutorial-run: COMMAND -->
 
@@ -45,7 +47,7 @@ import termios
 import time
 import uuid
 
-DIRECTIVE = re.compile(r"^<!--\s*tutorial:\s*(skip|fails|stdin)(?:\s+(.*?))?\s*-->\s*$")
+DIRECTIVE = re.compile(r"^<!--\s*tutorial:\s*(skip|fails|stdin|file)(?:\s+(.*?))?\s*-->\s*$")
 HIDDEN = re.compile(r"^<!--\s*tutorial-run:\s*(.*?)\s*-->\s*$")
 
 NORMALISE = [
@@ -79,6 +81,17 @@ def parse(text):
         if directive:
             pending = (directive.group(1), directive.group(2) or "")
             i += 1
+            continue
+        if line.strip().startswith("```") and line.strip() != "```console" and pending and pending[0] == "file":
+            # A file the reader saves: the block's text, written as the page shows it.
+            name, content = pending[1], []
+            pending = None
+            i += 1
+            while i < len(lines) and lines[i].strip() != "```":
+                content.append(lines[i])
+                i += 1
+            i += 1
+            steps.append(("file", name, "\n".join(content) + "\n"))
             continue
         if line.strip() == "```console":
             mode, stdin = "ok", None
@@ -255,6 +268,17 @@ def main():
             if status != 0:
                 print(f"FAIL hidden step: {step[1]} (exit {status})")
                 print("\n".join("     | " + line for line in out[-10:]))
+                failed += 1
+            continue
+        if step[0] == "file":
+            mark = "__TUTORIAL_FILE_" + uuid.uuid4().hex
+            status, out = shell.run(f"cat > {step[1]} <<'{mark}'\n{step[2]}{mark}", timeout=30)
+            transcript.append(f"<!-- tutorial: file {step[1]} --> (exit {status})")
+            if status == 0:
+                print(f"PASS save {step[1]}")
+                passed += 1
+            else:
+                print(f"FAIL save {step[1]} (exit {status})")
                 failed += 1
             continue
         _, command, expected, mode, stdin = step

@@ -1,5 +1,6 @@
 import KoalaSystem
 import Foundation
+import KoalaBroker
 import KoalaClient
 import KoalaConfiguration
 
@@ -559,9 +560,28 @@ struct Runner {
         }
         let canonical = try ConfigurationParser.validateVMSpec(
             JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys])).canonicalData
+        if let refusal = await grantConflict(spec, created: true) { say(refusal); return 1 }
         return try await mutate(resource: nil) { key in
             try await client.createVM(spec: canonical, idempotencyKey: key)
         }
+    }
+
+    /// C34 (#366): two broker grants whose policies set the same guest
+    /// variable; the broker refuses such a start, and this says so first.
+    /// A policy that can't be read is left to the start to report.
+    func grantConflict(_ spec: Any, created: Bool) async -> String? {
+        let network = (spec as? [String: Any])?["network"] as? [String: Any]
+        var grants: [(grant: String, variables: Set<String>)] = []
+        for case let grant as [String: Any] in network?["allow"] as? [Any] ?? [] where grant["kind"] as? String == "broker" {
+            guard let name = grant["name"] as? String, let policyName = grant["policy"] as? String,
+                  let document = try? await client.policy(name: policyName),
+                  let policy = try? BrokerPolicy.parse(document) else { continue }
+            grants.append((name, Set(policy.guestEnvironment(grant: name).keys)))
+        }
+        guard let clash = BrokerPolicy.environmentConflict(grants) else { return nil }
+        return CLIHelp.wrapLine("koala: " + TerminalText.escape(BrokerPolicy.conflictReason(
+            variable: clash.variable, first: clash.first, second: clash.second))
+            + "; nothing was \(created ? "created" : "changed")", indent: 2).joined(separator: "\n")
     }
 
     func lifecycle(_ action: String) async throws -> Int32 {
@@ -591,6 +611,7 @@ struct Runner {
         let (_, etag) = try await client.inspectVM(id: id)
         // What the new spec asks the host for, before anything is submitted.
         for line in FlagSpec.authorityLines(spec) { say(line) }
+        if let refusal = await grantConflict(spec, created: false) { say(refusal); return 1 }
         let body = try JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys, .withoutEscapingSlashes])
         return try await mutate(resource: id) { key in
             try await client.replaceSpec(id: id, spec: body, ifMatch: etag, idempotencyKey: key)

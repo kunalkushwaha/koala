@@ -943,3 +943,32 @@ func hexBytes(_ text: String) -> [UInt8]? {
     }
     return bytes
 }
+
+// C34 (#366): two grants on one VM must not set the same guest variable; the
+// last would win, silently.
+extension BrokerPolicy {
+    /// The guest variables a grant sets: its policy's `guestEnvironment`,
+    /// `{grant}` replaced by the grant's name.
+    public func guestEnvironment(grant: String) -> [String: String] {
+        guestEnvironment.mapValues { $0.replacingOccurrences(of: "{grant}", with: grant) }
+    }
+
+    /// The first variable two of `grants` (in order) both set, or nil.
+    public static func environmentConflict(_ grants: [(grant: String, variables: Set<String>)])
+        -> (variable: String, first: String, second: String)? {
+        var setBy: [String: String] = [:]
+        for (grant, variables) in grants {
+            for variable in variables.sorted() {
+                if let first = setBy[variable] { return (variable, first, grant) }
+                setBy[variable] = grant
+            }
+        }
+        return nil
+    }
+
+    /// The refusal's reason: what clashes, and the two ways out.
+    public static func conflictReason(variable: String, first: String, second: String) -> String {
+        "grants \(first) and \(second) both set \(variable) in the VM; keep one of them, "
+            + "or remove \(variable) from one policy's guestEnvironment"
+    }
+}

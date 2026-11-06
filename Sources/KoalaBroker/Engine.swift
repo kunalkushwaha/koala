@@ -424,12 +424,13 @@ public final class BrokerEngine: @unchecked Sendable {
         else { return ["ok": false, "code": "bad_message"] }
         var grants: [String: GrantState] = [:]
         var environment: [String: [String: String]] = [:]
+        var order: [String] = []
+        let reattach = message["reattach"] as? Bool == true
         for item in list {
             guard let name = item["name"] as? String, validName(name), grants[name] == nil,
                   let policyName = item["policy"] as? String else { return ["ok": false, "code": "bad_grant"] }
             // A new run needs an enabled policy; a live run being re-attached
             // after a broker restart keeps its grant while the policy is disabled.
-            let reattach = message["reattach"] as? Bool == true
             guard let entry = reattach ? store.loaded(policyName) : store.entry(policyName) else {
                 return ["ok": false, "code": "unknown_policy", "policy": policyName]
             }
@@ -438,7 +439,14 @@ public final class BrokerEngine: @unchecked Sendable {
                 return ["ok": false, "code": "bad_limits", "reason": "\(error)"]
             }
             grants[name] = GrantState(name: name, policy: policyName, limits: limits)
-            environment[name] = entry.policy.guestEnvironment.mapValues { $0.replacingOccurrences(of: "{grant}", with: name) }
+            environment[name] = entry.policy.guestEnvironment(grant: name)
+            order.append(name)
+        }
+        // C34: a new run whose grants would set the same guest variable is
+        // refused (a live run re-attached keeps what it has).
+        if !reattach, let clash = BrokerPolicy.environmentConflict(order.map { ($0, Set(environment[$0]!.keys)) }) {
+            return ["ok": false, "code": "environment_conflict", "policy": grants[clash.second]!.policy,
+                    "reason": BrokerPolicy.conflictReason(variable: clash.variable, first: clash.first, second: clash.second)]
         }
         let key = "\(vm)/\(run)"
         let attached = AttachedRun(vm: vm, run: run, channel: channel, grants: grants)

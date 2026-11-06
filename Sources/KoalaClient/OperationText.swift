@@ -14,6 +14,17 @@ public enum OperationText {
     /// HEAD (already escaped), then `: REASON` (escaped here), wrapped the same way.
     public static func line(_ head: String, reason: String?) -> [String] {
         guard let reason, !reason.isEmpty else { return [head] }
-        return CLIHelp.wrap(TerminalText.escape(reason), first: head + ": ", indent: 2, width: width)
+        let text = TerminalText.escape(reason)
+        // C32A: a closing `Fix: COMMAND` or `See: COMMAND` is copied whole,
+        // so it starts its own line when the reason wraps, and isn't split
+        // even when longer than a line (as a long word isn't).
+        if head.count + 2 + text.count > width,
+           let marker = [" Fix: ", " See: "].compactMap({ text.range(of: $0, options: .backwards) })
+               .max(by: { $0.lowerBound < $1.lowerBound }) {
+            let tail = String(text[text.index(after: marker.lowerBound)...])
+            return CLIHelp.wrap(String(text[..<marker.lowerBound]), first: head + ": ", indent: 2, width: width)
+                + ["  " + tail]
+        }
+        return CLIHelp.wrap(text, first: head + ": ", indent: 2, width: width)
     }
 }

@@ -227,7 +227,17 @@ extension Runner {
             if setup.restart { lines.append("  then restarts the VM") }
         }
         // C32: within 100 columns, each continuing two columns further in.
-        return lines.flatMap { CLIHelp.wrapLine($0, indent: $0.prefix { $0 == " " }.count + 2) }
+        // C32A: the VM line breaks between its parts; a command run in the
+        // VM starts its own line, so it can be copied whole.
+        return lines.enumerated().flatMap { index, line -> [String] in
+            let indent = line.prefix { $0 == " " }.count + 2
+            if index == 0 { return CLIHelp.wrapLine(line, indent: indent, between: ", ") }
+            if line.count > OperationText.width, let marker = line.range(of: " in the VM: ") {
+                let command = String(repeating: " ", count: indent) + line[marker.upperBound...]
+                return [String(line[..<marker.lowerBound]) + " in the VM:"] + CLIHelp.wrapLine(command, indent: indent + 2)
+            }
+            return CLIHelp.wrapLine(line, indent: indent)
+        }
     }
 
     /// Words as a shell would need them, for showing commands.

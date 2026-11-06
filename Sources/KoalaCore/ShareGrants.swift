@@ -96,7 +96,7 @@ public enum ShareGrantError: Error, Equatable, Sendable, CustomStringConvertible
         case .inaccessible(let path): "Koala can't open the shared folder: \(path)"
         case .unsafeWritable(let path):
             "a writable shared folder must be yours alone; other users can write to \(path). "
-                + "Fix: chmod go-w \(path), or share it read-only"
+                + "Share it read-only, or make it yours. Fix: chmod go-w \(path)"
         case .koalaRoot(let path): "the shared folder overlaps Koala's own storage: \(path)"
         case .conflictingAlias(let path): "the same folder is shared twice with different access: \(path)"
         case .identityChanged(let path): "the shared folder was replaced after it was approved: \(path)"

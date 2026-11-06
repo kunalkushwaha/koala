@@ -567,7 +567,12 @@ public final class BrokerEngine: @unchecked Sendable {
         let fd = connection.fd
         func refuse(_ refusal: Refusal, method: String? = nil, rule: String? = nil, bytes: Int = 0) {
             let response = errorResponse(refusal.status, refusal.code)
-            if refusal.code != "closed" { _ = writeAll(fd, response) }
+            if refusal.code != "closed" {
+                _ = writeAll(fd, response)
+                // C32: every request the broker refuses counts, not only
+                // those over a limit (`koala policy status`).
+                attached.lock.withLock { state.refused += 1 }
+            }
             record(attached, state, method: method, rule: rule, status: refusal.status, outcome: refusal.code,
                    requestBytes: bytes, responseBytes: response.count, upstreamMs: nil, started: started)
         }
@@ -596,8 +601,8 @@ public final class BrokerEngine: @unchecked Sendable {
             let time = now(), rate = Double(state.limits.requestsPerMinute)
             state.bucket = min(rate, state.bucket + (time - state.bucketTime) * rate / 60)
             state.bucketTime = time
-            if state.bucket < 1 { state.refused += 1; return Refusal(429, "rate_limited") }
-            if state.active >= state.limits.concurrency { state.refused += 1; return Refusal(429, "busy") }
+            if state.bucket < 1 { return Refusal(429, "rate_limited") }
+            if state.active >= state.limits.concurrency { return Refusal(429, "busy") }
             state.bucket -= 1
             state.active += 1
             state.requests += 1

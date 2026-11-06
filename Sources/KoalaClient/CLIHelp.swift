@@ -45,6 +45,12 @@ public enum CLIHelp {
         Option("--memory MiB", "Memory in MiB (default 512)"),
         Option("--disk MiB", "Disk size in MiB (default 1024)"),
     ]
+    /// C32: `create`'s defaults are the profile's (ConfigurationParser).
+    static let createResources = [
+        Option("--cpus N", "Virtual CPUs (default 1; 2 with the full profile)"),
+        Option("--memory MiB", "Memory in MiB (default 256; 1024 with the full profile)"),
+        Option("--disk MiB", "Disk size in MiB (default 1024; 8192 with the full profile)"),
+    ]
 
     public static let globalOptions = [
         Option("--json", "Print JSON, for scripts"),
@@ -122,7 +128,7 @@ public enum CLIHelp {
                 Option("--catalog NAME", "A Koala catalog entry (full profile)"),
                 Option("--profile P", "The runtime profile: lean or full"),
                 Option("--mode M", "job, service or environment (default environment)"),
-            ] + resources + [
+            ] + createResources + [
                 Option("--publish SPEC", "Publish a guest port on \(yourHost): "
                        + "[ADDR:]HOST:GUEST[/tcp|/udp]. Repeatable."),
                 Option("--volume SPEC", "Attach a volume: NAME:/path[:ro]. Repeatable."),
@@ -629,6 +635,28 @@ public enum CLIHelp {
             }
         }
         return lines
+    }
+
+    /// C32: one line (already escaped) wrapped at 100 columns between words, its
+    /// continuation lines `indent` columns in. A word longer than the room
+    /// (a URL) stays whole.
+    /// The spacing inside a line (a padded column) is kept.
+    public static func wrapLine(_ line: String, indent: Int, width: Int = OperationText.width) -> [String] {
+        var lines: [String] = []
+        var rest = Array(line), lead = rest.prefix { $0 == " " }.count
+        let pad = Array(repeating: Character(" "), count: indent)
+        while rest.count > width {
+            // The last space that fits, past the line's own indent; else the
+            // first after it (a long word stays whole).
+            let fits = rest[lead...width].lastIndex(of: " ")
+            guard let cut = fits ?? rest[(width + 1)...].firstIndex(of: " ") else { break }
+            var end = cut
+            while end > lead, rest[end - 1] == " " { end -= 1 }
+            lines.append(String(rest[..<end]))
+            rest = pad + rest[(cut + 1)...].drop { $0 == " " }
+            lead = indent
+        }
+        return lines + [String(rest)]
     }
 
     /// `text` after `first`, wrapped at `width`, continuing at `indent`.

@@ -208,20 +208,23 @@ public actor VMDefinitionService {
             diagnostics?("vm.create \(operationID) failed: \(error)")
             await failCreate(operationID: operationID, vmID: vmID,
                              createOperationID: identity.createOperationID,
-                             code: Self.code(error))
+                             code: Self.code(error), reason: Self.reason(error))
         }
     }
 
     private func failCreate(operationID: String, vmID: String, createOperationID: String?,
-                            code: String) async {
+                            code: String, reason: String? = nil) async {
         let now = Self.timestamp(Date())
         _ = try? await state.releaseOperationReservations(operationID: operationID, releasedAt: now)
         if let createOperationID, let vm = try? await state.vm(id: vmID), vm.observedState == .creating {
             _ = try? await state.failCreation(
                 vmID: vmID, operationID: createOperationID, errorCode: code, completedAt: now)
         }
+        // C32: the reason, when there is one a person can act on, is the
+        // result's `reason`, which `--wait` prints after the code.
         try? await operations.complete(
-            id: operationID, state: .failed, checkpoint: "vm-create-failed", errorCode: code)
+            id: operationID, state: .failed, checkpoint: "vm-create-failed",
+            resultJSON: reason.flatMap { try? Self.result(["vmId": vmID, "reason": $0]) }, errorCode: code)
     }
 
     /// Startup: creation interrupted by a manager stop fails explicitly (its
@@ -505,6 +508,7 @@ public actor VMDefinitionService {
     static func code(_ error: Error) -> String {
         switch error {
         case ProductionJobComponentError.definite(let code): return code
+        case ProductionJobComponentError.refused(let code, _): return code
         case ProductionJobComponentError.identityConflict: return "CONFLICT"
         case VMDefinitionError.immutableField: return "INVALID_SPEC"
         case VMDefinitionError.preconditionFailed, StateStoreError.generationConflict:
@@ -515,6 +519,12 @@ public actor VMDefinitionService {
         case is ConfigurationError: return "INVALID_SPEC"
         default: return "VM_OPERATION_FAILED"
         }
+    }
+
+    /// C32: the reason a person reads, for the failures that have one.
+    static func reason(_ error: Error) -> String? {
+        if case ProductionJobComponentError.refused(_, let reason) = error { return reason }
+        return nil
     }
 
     static func result(_ object: [String: Any]) throws -> Data {

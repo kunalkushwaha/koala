@@ -95,7 +95,7 @@ for a program that can't read a file.
 ```console
 $ koala inspect with-secret
 with-secret (20a49604-651d-436d-a380-4448ade18135)
-  state      Running, run f8321f5c-c52d-4af8-8798-eaccf9fd3f03
+  state      Running
   mode       environment, lean profile
   image      docker.io/library/alpine:3
              … digest sha256:1829893486be…

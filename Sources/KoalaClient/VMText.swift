@@ -1,0 +1,38 @@
+import Foundation
+
+/// C32: refusals about one VM: what happened, then the command to use
+/// instead, each within 100 columns.
+public enum VMText {
+    /// `koala stop` or `koala rm` of a running job's VM, which its job owns.
+    public static func jobOwned(vm: String, execution: String?) -> [String] {
+        let fix = execution.map { "koala execution cancel \(TerminalText.escape($0)) --wait" }
+            ?? "koala execution cancel ID --wait (the ID is in koala inspect)"
+        return CLIHelp.wrapLine("koala: \(TerminalText.escape(vm)) is a job's VM, which stops when its command ends; "
+                                + "nothing was changed.", indent: 2)
+            + CLIHelp.wrapLine("  To end it now: " + fix, indent: 4)
+    }
+
+    /// `koala logs VM` of a running VM with no main command (an environment).
+    public static func noMainCommand(vm: String) -> [String] {
+        let vm = TerminalText.escape(vm)
+        return CLIHelp.wrapLine("koala: \(vm) has no main command (an environment VM), so it has no output of its own.",
+                                indent: 2)
+            + CLIHelp.wrapLine("  An exec's output: koala logs \(vm) --execution ID; the console: koala logs \(vm) --serial",
+                               indent: 4)
+    }
+}
+
+/// C32: `koala volume list`. VMS counts the VMs that name a volume; IN USE
+/// is a lease: a running VM (or an operation) holds it, so it can't be
+/// removed now.
+public enum VolumeListing {
+    public static func table(_ items: [[String: Any]]) -> [String] {
+        func mib(_ value: Any?) -> String { (value as? NSNumber).map { "\($0.int64Value / (1 << 20)) MiB" } ?? "-" }
+        let rows = items.map { item -> [String] in
+            ["\(item["name"] ?? "-")", "\(item["state"] ?? "-")", mib(item["capacityBytes"]),
+             mib(item["allocatedBytes"]), "\((item["attachments"] as? [Any])?.count ?? 0)",
+             item["leased"] as? Bool == true ? "yes" : "no"]
+        }
+        return TemplateListing.table(["NAME", "STATE", "CAPACITY", "USED", "VMS", "IN USE"], rows)
+    }
+}

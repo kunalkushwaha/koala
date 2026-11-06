@@ -86,6 +86,28 @@ public enum ShareGrantError: Error, Equatable, Sendable, CustomStringConvertible
         case .missingGrant(let path): "GRANT_REQUIRED: no recorded grant: \(path)"
         }
     }
+
+    /// C32: what a person reads when `koala create` fails, with the fix
+    /// where there is one.
+    public var reason: String {
+        switch self {
+        case .notCanonical(let path): "the shared folder's path isn't its real path (a link or ..): \(path)"
+        case .notDirectory(let path): "the shared path isn't a folder: \(path)"
+        case .inaccessible(let path): "Koala can't open the shared folder: \(path)"
+        case .unsafeWritable(let path):
+            "a writable shared folder must be yours alone; other users can write to \(path). "
+                + "Fix: chmod go-w \(path), or share it read-only"
+        case .koalaRoot(let path): "the shared folder overlaps Koala's own storage: \(path)"
+        case .conflictingAlias(let path): "the same folder is shared twice with different access: \(path)"
+        case .identityChanged(let path): "the shared folder was replaced after it was approved: \(path)"
+        case .missingGrant(let path): "the shared folder was never approved: \(path)"
+        }
+    }
+
+    /// A `ManagerError.grantRequired` detail, without its code prefix.
+    public static func reason(of detail: String) -> String {
+        detail.hasPrefix("GRANT_REQUIRED: ") ? String(detail.dropFirst("GRANT_REQUIRED: ".count)) : detail
+    }
 }
 
 /// An opened, verified share source. The descriptor stays open while held.

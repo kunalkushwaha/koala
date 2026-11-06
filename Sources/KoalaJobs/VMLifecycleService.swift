@@ -119,7 +119,8 @@ public actor VMLifecycleService {
     }
 
     /// W18: why admission refused a start, in figures the user can compare
-    /// with `koala system info`; nil for any other failure.
+    /// with `koala system info`; C32: or which grant a start needs; nil for
+    /// any other failure.
     static func admissionReason(_ error: Error) -> String? {
         switch error {
         case StateStoreError.insufficientMemory(let requested, let available):
@@ -130,6 +131,9 @@ public actor VMLifecycleService {
                 + "\(size(available)) is free for new VMs; see koala system info"
         case ResourceAdmissionError.pressure(_, let cause):
             return "\(cause); see koala system info"
+        // C32: a share or secret that needs approval says which and why.
+        case ManagerError.grantRequired(let detail):
+            return ShareGrantError.reason(of: detail)
         default:
             return nil
         }

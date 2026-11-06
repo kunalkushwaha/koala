@@ -359,7 +359,7 @@ extension BrokerPolicy {
                    (try? parseTemplateRef(root["template"])) != nil {
                     throw PolicyError("version 1 policies are no longer read; upgrade it: koala policy upgrade \(name) --yes")
                 }
-                throw PolicyError("version 1 policies are no longer read; write it as version 2 (docs/user-guide/broker.md)")
+                throw PolicyError("version 1 policies are no longer read; write it as version 2 (docs/user-guide/policy-file.md)")
             }
             throw PolicyError("version: 2")
         }
@@ -627,6 +627,7 @@ extension BrokerPolicy {
                              added: Set<String>) throws -> Set<String> {
         var allowValue: Any? = value
         var deny = defaultDeny
+        var ownDeny = false
         if let fields = value as? [String: Any] {
             try exactKeys(fields, required: ["allow"], optional: ["deny"], what)
             allowValue = fields["allow"]
@@ -636,12 +637,17 @@ extension BrokerPolicy {
                       list.allSatisfy({ validHeaderName($0.hasSuffix("-*") ? String($0.dropLast(2)) : $0) })
                 else { throw PolicyError("\(what).deny: up to 32 lowercase header names (or PREFIX-*)") }
                 deny = list
+                ownDeny = true
             }
         }
         let allow = try headerList(allowValue, what + (value is [String: Any] ? ".allow" : "")) { framing.contains($0) }
         for name in allow.sorted() {
             if let pattern = deny.first(where: { headerMatches(name, $0) }) {
-                throw PolicyError("\(what): \(name) is denied (\(pattern)); remove it from deny to allow it")
+                // C32: the default list isn't in the file, so say how to replace it.
+                throw PolicyError(ownDeny
+                    ? "\(what): \(name) is denied (\(pattern)); remove it from deny to allow it"
+                    : "\(what): \(name) is on the default deny list (\(pattern)); to allow it, write "
+                        + "\(what) as {\"allow\": [...], \"deny\": [...]} with your own deny list")
             }
             if added.contains(name) { throw PolicyError("\(what): \(name) is set by add, so the VM can't send it") }
         }

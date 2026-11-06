@@ -78,7 +78,8 @@ private func failedHermes() -> [String: Any] { [
     spec["resources"] = ["vcpus": 1, "memoryMiB": 1536, "diskMiB": 1024]
     vm["spec"] = spec
     let lines = InspectRenderer.vm(vm, zone: utc)
-    #expect(lines[1] == "  state      Running, run run-1")
+    #expect(lines[1] == "  state      Running")
+    #expect(lines.contains("  run        run-1"))
     #expect(lines.contains("  resources  1 vCPU, 1536 MiB memory, 1 GiB disk"))
     #expect(lines.contains("  command    /bin/sh -c 'echo '\\''hi there'\\'''"))
     #expect(lines.contains("  user       app:app") && lines.contains("  workdir    /work") && lines.contains("  timeout    30 s"))

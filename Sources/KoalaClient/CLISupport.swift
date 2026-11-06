@@ -87,12 +87,18 @@ public enum EventRenderer {
         var facts: [String] = []
         // W08D3: a flow.denied transition is what was refused.
         let transitionLabel = name == "flow.denied" ? "denied" : "transition"
-        for (key, label) in [("transition", transitionLabel), ("errorCode", "error"), ("count", "count")] {
+        // C32: an execution's `count` is its exit status or signal.
+        let countLabel = name != "execution.terminal" ? "count"
+            : ["exited": "exit", "signaled": "signal"][data["transition"] as? String ?? ""] ?? "status"
+        for (key, label) in [("transition", transitionLabel), ("errorCode", "error"), ("count", countLabel)] {
             if let value = data[key] { facts.append("\(label)=\(value)") }
         }
         // W08D2: the grants' digest, shortened as inspect shortens digests.
+        // C32: network.attached's is the compiled network policy's (what the
+        // VM may reach), not the spec's grants, so it has its own label.
         if let digest = data["grantDigest"] as? String {
-            facts.append("grants=\(digest.hasPrefix("sha256:") && digest.count > 19 ? String(digest.prefix(19)) + "…" : digest)")
+            let label = name == "network.attached" ? "network" : "grants"
+            facts.append("\(label)=\(digest.hasPrefix("sha256:") && digest.count > 19 ? String(digest.prefix(19)) + "…" : digest)")
         }
         if !facts.isEmpty { fields.append(facts.joined(separator: " ")) }
         let line = fields.joined(separator: "  ").replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
@@ -128,8 +134,11 @@ public enum FlagSpec {
         }
         if let profile = command.profile { spec["profile"] = profile }
         if command.cpus != nil || command.memoryMiB != nil || command.diskMiB != nil {
-            spec["resources"] = ["vcpus": command.cpus ?? 1, "memoryMiB": command.memoryMiB ?? 512,
-                                 "diskMiB": command.diskMiB ?? 1024]
+            // C32: a value not given is the profile's default, as when none is.
+            let full = (command.profile ?? (catalog == nil ? "lean" : "full")) == "full"
+            spec["resources"] = ["vcpus": command.cpus ?? (full ? 2 : 1),
+                                 "memoryMiB": command.memoryMiB ?? (full ? 1024 : 256),
+                                 "diskMiB": command.diskMiB ?? (full ? 8192 : 1024)]
         }
         var process: [String: Any] = [:]
         if let trailing = command.trailing, !trailing.isEmpty { process["arguments"] = trailing }

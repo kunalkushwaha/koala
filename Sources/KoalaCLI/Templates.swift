@@ -109,8 +109,8 @@ extension Runner {
             return report(error, template: template.name)
         }
         let origin = ["file": "from a file", "downloaded": "downloaded"][loaded.source] ?? "built in"
-        emit("\(TerminalText.escape(template.name)) v\(template.version) (\(origin)): "
-             + TerminalText.escape(template.description))
+        CLIHelp.wrapLine("\(TerminalText.escape(template.name)) v\(template.version) (\(origin)): "
+                         + TerminalText.escape(template.description), indent: 2).forEach(emit)
         if !template.parameters.isEmpty {
             emit("")
             emit("Parameters (set with --set NAME=VALUE):")
@@ -124,7 +124,7 @@ extension Runner {
                 case .integer(let number)?: line += " (default: \(number))"
                 default: line += " (required)"
                 }
-                emit(TerminalText.escape(line))
+                CLIHelp.wrapLine(TerminalText.escape(line), indent: width + 4).forEach(emit)
             }
         }
         guard let rendered else {
@@ -226,7 +226,8 @@ extension Runner {
             }
             if setup.restart { lines.append("  then restarts the VM") }
         }
-        return lines
+        // C32: within 100 columns, each continuing two columns further in.
+        return lines.flatMap { CLIHelp.wrapLine($0, indent: $0.prefix { $0 == " " }.count + 2) }
     }
 
     /// Words as a shell would need them, for showing commands.
@@ -304,9 +305,9 @@ extension Runner {
         }
 
         // 3. The plan.
-        say("Template \(TerminalText.escape(template.name)) v\(template.version) "
+        CLIHelp.wrapLine("Template \(TerminalText.escape(template.name)) v\(template.version) "
             + "(\(["file": "from the file \(TerminalText.escape(reference))", "downloaded": "downloaded"][source] ?? "built in")): "
-            + TerminalText.escape(template.description))
+            + TerminalText.escape(template.description), indent: 2).forEach(say)
         // C29: leave out empty values, and a credential no policy uses (a server
         // on this computer takes no key).
         let unused = Set(policies.filter { $0.policy.credentialNames.isEmpty }.compactMap(\.request.credential))
@@ -315,7 +316,9 @@ extension Runner {
             let value = rendered.values[parameter.name] ?? ""
             return value.isEmpty || unused.contains(value) ? nil : "\(parameter.name)=\(value)"
         }
-        if !parameters.isEmpty { say("Parameters: " + TerminalText.escape(parameters.joined(separator: " "))) }
+        if !parameters.isEmpty {
+            CLIHelp.wrapLine("Parameters: " + TerminalText.escape(parameters.joined(separator: " ")), indent: 2).forEach(say)
+        }
         if source == "file" {
             say("This template is not one of koala's: check what the VM can reach before you continue.")
         }

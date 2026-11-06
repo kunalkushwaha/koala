@@ -33,7 +33,7 @@ public enum InspectRenderer {
             if let reason = text(failure["reason"]) { state += " (\(reason))" }
             if let at = time(failure["at"], zone: zone) { state += " at \(at)" }
         }
-        if let run = text(vm["currentRunId"]) { state += ", run \(run)" }
+        // C32: the run ID is on the `run` line alone.
         entries.append(("state", [state]))
         entries.append(("mode", ["\(text(spec["mode"]) ?? text(vm["mode"]) ?? "-"), \(text(spec["profile"]) ?? "default") profile"]))
         if let image = spec["image"] as? [String: Any] {

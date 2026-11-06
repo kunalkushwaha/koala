@@ -117,7 +117,7 @@ To stop work you no longer want:
 $ EXEC=$(koala run --detach --json --image docker.io/library/alpine:3 -- sleep 600 | sed -n 's/.*"executionId":"\([^"]*\)".*/\1/p')
 started; follow it with: koala attach d4a4dd78-c77a-479f-80c3-21279ce77b85
 $ sleep 5; koala execution cancel $EXEC --wait
-accepted operation 04b3c2ef-9120-476b-bd62-4f233571297b ()
+accepted operation 04b3c2ef-9120-476b-bd62-4f233571297b
 succeeded 04b3c2ef-9120-476b-bd62-4f233571297b
 $ koala execution inspect $EXEC
 execution d4a4dd78-c77a-479f-80c3-21279ce77b85

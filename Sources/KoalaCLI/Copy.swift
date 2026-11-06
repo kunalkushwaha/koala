@@ -102,7 +102,8 @@ extension Runner {
             if !CopyProgress.onTerminal { say("  manifest \(TerminalText.escape("\(view["manifestDigest"] ?? "-")"))") }
             if command.json { emit(jsonText(view)) }
             return 0
-        case .failed(let code, let local, let reason):
+        case .failed(let code, let local, var reason):
+            if reason == nil, !local, code == "TRANSFER_IO" { reason = CopyText.guestIO(vm: sides.vm, toGuest: sides.toGuest) }
             for line in OperationText.line(
                 "koala: the copy failed: \(TerminalText.escape(code))\(local ? " (host)" : "")", reason: reason) {
                 say(line)

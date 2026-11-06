@@ -414,13 +414,11 @@ extension Runner {
         let reply = try await client.brokerStatus()
         if command.json { emit(jsonText(reply)); return 0 }
         guard reply["running"] as? Bool == true else { emit("koala-broker is not running"); return 0 }
-        for run in reply["runs"] as? [[String: Any]] ?? [] {
-            emit("vm \(TerminalText.escape("\(run["vm"] ?? "-")")) run \(TerminalText.escape("\(run["run"] ?? "-")"))")
-            for grant in run["grants"] as? [[String: Any]] ?? [] {
-                emit("  \(TerminalText.escape("\(grant["name"] ?? "-")")) (\(TerminalText.escape("\(grant["policy"] ?? "-")")))"
-                     + " requests \(grant["requests"] ?? 0) refused \(grant["refused"] ?? 0) active \(grant["active"] ?? 0)")
-            }
+        var names: [String: String] = [:]
+        for vm in (try? await client.listVMs()) ?? [] {
+            if let id = vm["id"] as? String, let name = vm["name"] as? String { names[id] = name }
         }
+        PolicyListing.status(reply, names: names).forEach(emit)
         return 0
     }
 }

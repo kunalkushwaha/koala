@@ -194,7 +194,7 @@ private func object(_ data: Data) -> [String: Any] { try! JSONSerialization.json
         (templateJSON(editPolicy { $0["template"] = [:] }), "template is filled in"),
         (templateJSON(editPolicy { $0["keys"] = ["api": "baked-in"] }), "credential is {credential}"),
         (templateJSON(editPolicy { $0["keys"] = ["api": "{credential}", "b": "{credential}"] }), "at most one"),
-        (templateJSON(editPolicy { $0["requestHeaders"] = ["authorization"] }), "authorization is denied"),
+        (templateJSON(editPolicy { $0["requestHeaders"] = ["authorization"] }), "authorization is on the default deny list"),
         (templateJSON(editPolicy { $0["proxy"] = true }), "unknown field proxy"),
         (Data("[]".utf8), "JSON object"),
     ]

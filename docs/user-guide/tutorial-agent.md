@@ -244,8 +244,8 @@ To see what the broker let through and what it refused:
 
 ```console
 $ koala policy status
-vm 117cfa2f-773f-48df-8ff5-7c746186f796 run …
-  openai (agent-openai) requests … refused … active …
+VM     GRANT   POLICY        SENT  REFUSED  ACTIVE
+agent  openai  agent-openai  …
 ```
 
 To decide what to allow when the broker refuses something, see

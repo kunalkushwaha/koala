@@ -114,10 +114,13 @@ public actor LifecycleManager {
                 case .unavailable(let reason), .grantRequired(let reason): detail = reason
                 case nil: detail = String(describing: error)
                 }
+                // C34: and with the start, so `koala start --wait` says why
+                // (a broker grant refused, a policy that can't be used).
                 return try await confirm(
                     run: run, operationID: request.run.operationID,
                     evidence: Self.evidence(source: "network", detail: detail),
-                    disposition: .failed, failureCode: code)
+                    disposition: .failed, failureCode: code,
+                    failureReason: detail.isEmpty ? nil : String(detail.replacingOccurrences(of: "\0", with: "").prefix(250)))  // ≤ 1000 bytes
             }
         }
         let handle: ManagedWorkerHandle

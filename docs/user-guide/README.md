@@ -98,6 +98,9 @@ found it, and each is tested by running it as written.
    (about ten minutes).
 7. [Day 2](tutorial-day2.md): logs, stats, events and the console; detached jobs you
    attach to and cancel; changing a stopped VM; and tidying images (about fifteen minutes).
+8. [Images, registries, and a full Linux with Docker](tutorial-images.md): pull images ahead of
+   time, lean and full VMs, Docker without Docker Desktop, and a private registry's login
+   (about fifteen minutes).
 
 ## Contents
 

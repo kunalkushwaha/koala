@@ -86,6 +86,8 @@ found it, and each is tested by running it as written.
    that stays, work in it, and remove it (about five minutes).
 2. [Run an AI agent safely](tutorial-agent.md): the Hermes agent from a template, its model
    through the broker, internet off; check what it can't reach (about fifteen minutes).
+3. [Give a VM your data, not your Mac](tutorial-data.md): copy files in and out, share a
+   folder read-only, and keep data on a volume, all with no internet (about ten minutes).
 
 ## Contents
 

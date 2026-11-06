@@ -2,7 +2,7 @@
 
 **Koala on macOS.** Koala runs AI agents, and other Linux workloads such as
 services, jobs and development environments, each in its own lightweight VM
-on an Apple silicon Mac. How it is tested, and what is still to come:
+on an Apple silicon Mac. How it is tested:
 
 - Tested:
   - testing against a VM whose root user is hostile (S02);
@@ -12,8 +12,6 @@ on an Apple silicon Mac. How it is tested, and what is still to come:
     in the App Sandbox;
   - crash testing: the manager, each VM's process and every helper were
     crashed at chosen points, and recover (S04A1, S04A2).
-- Still to come: endurance, storage and memory pressure, and the density checks
-  (S04, R03).
 
 @CHANGES@
 ## What's included

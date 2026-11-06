@@ -3,8 +3,9 @@
 # notes for both platforms render with every value in place; a .sha256 that
 # disagrees, a missing .deb, a reference by tag and a missing changes file
 # are refused; and a mutation (the Linux section dropped from a copy of the
-# template) fails the content check. One PASS or FAIL line per check and a
-# RESULT line.
+# template) fails the content check. No plan list ("still to come") is
+# rendered, and the site is linked only under /guide/ (R04E). One PASS or
+# FAIL line per check and a RESULT line.
 #   test-release-notes-common.sh
 set -uo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -42,6 +43,7 @@ missing = [n for n in need if n not in text]
 problems = missing and [f"missing {missing}"] or []
 if text.count("A marker line for the test.") != 1: problems.append("the changes appear other than once")
 if re.search(r"@[A-Z_]+@", text): problems.append("a placeholder is left")
+if re.search(r"still to come", text, re.I): problems.append("a plan list (still to come) is in the notes")
 if not missing and text.index("\n## macOS\n") > text.index("\n## Linux\n"): problems.append("macOS is not first")
 print("; ".join(problems)); sys.exit(1 if problems else 0)
 PY
@@ -53,6 +55,11 @@ detail=$(content "$W/notes.md"); check $? "every value is in place, both section
 grep -q "must print $(hash "$MAC/koala-$V-darwin-arm64.tar.gz")" "$W/notes.md"; check $? "the Mac checksum line names the Mac archive's sha256"
 grep -q "sha256sum koala_${V}_amd64.deb   # must print $(hash "$LINUX/koala_${V}_amd64.deb")" "$W/notes.md"
 check $? "the .deb's checksum line names the .deb's sha256"
+
+# The site's pages live under /guide/; a link elsewhere on it is a 404 (rc.2's notes).
+bad=$(grep -oE "kunalkushwaha\.github\.io/homebrew-koala/[^) ]*" "$ROOT"/packaging/*.md.in \
+  "$ROOT"/packaging/changes/0.1.0-rc.*.md | grep -vE "/homebrew-koala/(guide/.*)?$")
+[ -z "$bad" ]; check $? "the templates and the rc changes link the site only under /guide/" "$bad"
 
 cp "$LINUX/koala-$V-linux-amd64.tar.gz.sha256" "$W/keep"
 printf '%s  %s\n' "$(printf 0%.0s $(seq 64))" "koala-$V-linux-amd64.tar.gz" >"$LINUX/koala-$V-linux-amd64.tar.gz.sha256"

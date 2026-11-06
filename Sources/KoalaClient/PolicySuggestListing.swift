@@ -63,6 +63,13 @@ public enum PolicySuggestListing {
             + "(a path over 256 bytes or a value over 128)"
     }
 
+    /// C30: whether to ask. Stdin must be a terminal too: `suggest` reads
+    /// nothing from it, so a redirected stdin means no person is there to
+    /// answer on `/dev/tty`.
+    public static func asks(stdin: Bool, stdout: Bool, terminal: Bool) -> Bool {
+        stdin && stdout && terminal
+    }
+
     /// Said when nothing can be asked: the list only.
     public static func listOnly(_ policy: String) -> String {
         "Nothing was changed. To choose, run it in a terminal: koala policy suggest \(TerminalText.escape(policy))"

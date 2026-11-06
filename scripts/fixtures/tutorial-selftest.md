@@ -45,6 +45,14 @@ $ cat hello.json && rm hello.json
 {"hello": "world"}
 ```
 
+<!-- tutorial: answer y n -->
+```console
+$ printf 'One? [y/N] '; read a; printf 'Two? [y/N] '; read b; echo "got $a $b"
+One? [y/N] y
+Two? [y/N] n
+got y n
+```
+
 <!-- tutorial: skip -->
 ```console
 $ brew install something

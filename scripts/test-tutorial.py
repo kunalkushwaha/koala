@@ -22,6 +22,9 @@ Directives, in an HTML comment on the line just before a block:
   <!-- tutorial: skip -->        the block isn't run (an install, an interactive shell)
   <!-- tutorial: fails -->       its commands must exit non-zero
   <!-- tutorial: stdin TEXT -->  its commands read TEXT (and a newline) on stdin
+  <!-- tutorial: answer A B … -->  its command is asked questions ending in `[y/N] `:
+                                 the runner types A, then B, …, with echo on, as a
+                                 reader would (the command must fit on one line)
   <!-- tutorial: file NAME -->   the next (non-console) block is a file the reader
                                  saves: it is written to NAME in the shell's folder
 And, anywhere in the page, a hidden step that is run but not compared:
@@ -42,12 +45,13 @@ import pty
 import re
 import select
 import struct
+import subprocess
 import sys
 import termios
 import time
 import uuid
 
-DIRECTIVE = re.compile(r"^<!--\s*tutorial:\s*(skip|fails|stdin|file)(?:\s+(.*?))?\s*-->\s*$")
+DIRECTIVE = re.compile(r"^<!--\s*tutorial:\s*(skip|fails|stdin|file|answer)(?:\s+(.*?))?\s*-->\s*$")
 HIDDEN = re.compile(r"^<!--\s*tutorial-run:\s*(.*?)\s*-->\s*$")
 
 NORMALISE = [
@@ -99,6 +103,8 @@ def parse(text):
                 kind, value = pending
                 mode = {"skip": "skip", "fails": "fails"}.get(kind, "ok")
                 stdin = value if kind == "stdin" else None
+                if kind == "answer":
+                    stdin = ("answers", value.split())
             pending = None
             i += 1
             block = []
@@ -182,18 +188,34 @@ class Shell:
 
     def run(self, command, stdin=None, timeout=900):
         marker = "__TUTORIAL_" + uuid.uuid4().hex + "__"
-        if stdin is None:
+        answers = None
+        if isinstance(stdin, tuple):
+            # Typed at the command's prompts: stdin stays the terminal, echo on. One line, so
+            # bash has read all of it before the command starts reading the terminal.
+            answers = list(stdin[1])
+            os.write(self.fd, (f"stty echo; {{ {command}; }}; __tutorial_status=$?; stty -echo; "
+                               f"echo; echo {marker} $__tutorial_status\n").encode())
+        elif stdin is None:
             script = f"{{ {command}\n}} </dev/null 2>&1\n"
         else:
             script = f"{{ {command}\n}} 2>&1 <<'{marker}IN'\n{stdin}\n{marker}IN\n"
-        os.write(self.fd, (script + f"__tutorial_status=$?; echo; echo {marker} $__tutorial_status\n").encode())
+        if answers is None:
+            os.write(self.fd, (script + f"__tutorial_status=$?; echo; echo {marker} $__tutorial_status\n").encode())
+        answered = 0
         end = re.compile(re.escape(marker).encode() + rb" (\d+)\r?\n")
         deadline = time.monotonic() + timeout
+        interrupted = False
         while not end.search(self.pending):
             left = deadline - time.monotonic()
             ready, _, _ = select.select([self.fd], [], [], max(left, 0))
             if not ready:
-                raise TimeoutError(command)
+                if interrupted:
+                    raise RuntimeError("the shell doesn't answer after its command was ended")
+                # End the stuck command (the shell's children), so the shell goes on and the
+                # page's later steps, its cleanup among them, still run.
+                subprocess.run(["pkill", "-TERM", "-P", str(self.pid)], check=False)
+                interrupted, deadline = True, time.monotonic() + 30
+                continue
             try:
                 chunk = os.read(self.fd, 65536)
             except OSError:
@@ -201,6 +223,11 @@ class Shell:
             if not chunk:
                 raise RuntimeError("the shell exited")
             self.pending += chunk
+            if answers is not None:
+                asked = len(re.findall(rb"\[y/N\] ", self.pending))
+                while answered < asked and answered < len(answers):
+                    os.write(self.fd, (answers[answered] + "\n").encode())
+                    answered += 1
         found = end.search(self.pending)
         before, status = self.pending[:found.start()], int(found.group(1))
         self.pending = self.pending[found.end():]
@@ -209,6 +236,8 @@ class Shell:
             out.pop()      # the text before the marker ends with a newline
         if out and out[-1] == "":
             out.pop()      # the `echo` that ends a last line with no newline
+        if interrupted:
+            raise TimeoutError(out)
         return status, out
 
 
@@ -289,10 +318,11 @@ def main():
             continue
         try:
             status, out = shell.run(command, stdin=stdin, timeout=args.timeout)
-        except TimeoutError:
-            print(f"FAIL {first}: no answer in {args.timeout} s")
+        except TimeoutError as stuck:
+            print(f"FAIL {first}: no answer in {args.timeout} s; the command was ended")
+            print("\n".join("     | " + line for line in stuck.args[0][-10:]))
             failed += 1
-            break
+            continue
         transcript.append("```console\n$ " + command + ("\n" + "\n".join(out) if out else "") + "\n```"
                           + f"  (exit {status})")
         exit_ok = status != 0 if mode == "fails" else status == 0

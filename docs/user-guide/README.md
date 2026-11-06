@@ -77,6 +77,14 @@ On Linux: Ubuntu 24.04 on x86-64 with kernel 6.12 or newer, access
 to `/dev/kvm`, and images for `linux/amd64`. See
 [Koala on Linux](linux.md#requirements).
 
+## Tutorials
+
+Step-by-step, with real commands and real output; each one leaves your Mac as it
+found it, and each is tested by running it as written.
+
+1. [Your first VM](tutorial-first-vm.md): run a command in a throwaway VM, make a VM
+   that stays, work in it, and remove it (about five minutes).
+
 ## Contents
 
 1. [Getting started](getting-started.md): install, start the manager, and

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""D19A: run a user-guide tutorial as written, and check that it says what Koala prints.
+
+  test-tutorial.py PAGE.md [--koala DIR] [--transcript FILE] [--timeout S]
+
+Every ```console block of PAGE is run in order, in one bash shell, so `cd` and
+variables carry from one command to the next. A line starting with `$ ` is a
+command (a line ending in ` \\` continues it); the lines after it, up to the
+next command, are the output the page shows. The command's stdout and stderr,
+together, must match that output, and it must exit 0.
+
+Matching, after both sides are normalised (UUIDs, sha256 digests, other long
+hex IDs, dates and times):
+  - a line must match exactly, apart from trailing spaces;
+  - `…` inside a line matches any text;
+  - a line that is only `…` matches any number of lines, including none.
+
+Directives, in an HTML comment on the line just before a block:
+  <!-- tutorial: skip -->        the block isn't run (an install, an interactive shell)
+  <!-- tutorial: fails -->       its commands must exit non-zero
+  <!-- tutorial: stdin TEXT -->  its commands read TEXT (and a newline) on stdin
+And, anywhere in the page, a hidden step that is run but not compared:
+  <!-- tutorial-run: COMMAND -->
+
+The page must leave the machine as it found it: the VMs, volumes, policies and
+images `koala` lists are recorded before the first command and compared after
+the last. --koala DIR puts DIR first on PATH (a build's bin directory).
+--transcript FILE writes every command and its real output, as console blocks,
+for writing the page from a real run.
+
+Prints one PASS or FAIL line per command, and a RESULT line.
+"""
+import argparse
+import os
+import re
+import select
+import subprocess
+import sys
+import time
+import uuid
+
+DIRECTIVE = re.compile(r"^<!--\s*tutorial:\s*(skip|fails|stdin)(?:\s+(.*?))?\s*-->\s*$")
+HIDDEN = re.compile(r"^<!--\s*tutorial-run:\s*(.*?)\s*-->\s*$")
+
+NORMALISE = [
+    (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<uuid>"),
+    (re.compile(r"sha256:[0-9a-f]{6,64}…?"), "sha256:<hex>"),
+    (re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,64}\b"), "<hex>"),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}:\d{2}(\.\d+)?Z?)?"), "<date>"),
+    (re.compile(r"\b\d{2}:\d{2}:\d{2}\b"), "<time>"),
+]
+
+
+def normalise(line):
+    line = line.rstrip()
+    for pattern, replacement in NORMALISE:
+        line = pattern.sub(replacement, line)
+    return line
+
+
+def parse(text):
+    """Steps: ("cmd", command, expected_lines, mode, stdin) or ("hidden", command)."""
+    steps, lines, i = [], text.split("\n"), 0
+    pending = None
+    while i < len(lines):
+        line = lines[i]
+        hidden = HIDDEN.match(line)
+        if hidden:
+            steps.append(("hidden", hidden.group(1)))
+            i += 1
+            continue
+        directive = DIRECTIVE.match(line)
+        if directive:
+            pending = (directive.group(1), directive.group(2) or "")
+            i += 1
+            continue
+        if line.strip() == "```console":
+            mode, stdin = "ok", None
+            if pending:
+                kind, value = pending
+                mode = {"skip": "skip", "fails": "fails"}.get(kind, "ok")
+                stdin = value if kind == "stdin" else None
+            pending = None
+            i += 1
+            block = []
+            while i < len(lines) and lines[i].strip() != "```":
+                block.append(lines[i])
+                i += 1
+            i += 1
+            command, expected = None, []
+            j = 0
+            while j < len(block):
+                if block[j].startswith("$ "):
+                    if command is not None:
+                        steps.append(("cmd", command, expected, mode, stdin))
+                    command, expected = block[j][2:], []
+                    while command.endswith(" \\") and j + 1 < len(block):
+                        j += 1
+                        command = command[:-1] + "\n" + block[j]
+                elif command is not None:
+                    expected.append(block[j])
+                j += 1
+            if command is not None:
+                steps.append(("cmd", command, expected, mode, stdin))
+            continue
+        if line.strip():
+            pending = None
+        i += 1
+    return steps
+
+
+def matches(expected, actual):
+    """True when the actual lines match the expected ones (see the module doc)."""
+    expected = [normalise(line) for line in expected]
+    actual = [normalise(line) for line in actual]
+    while expected and not expected[-1]:
+        expected.pop()
+    while actual and not actual[-1]:
+        actual.pop()
+
+    def line_ok(pattern, text):
+        if "…" not in pattern:
+            return pattern == text
+        regex = ".*".join(re.escape(part) for part in pattern.split("…"))
+        return re.fullmatch(regex, text) is not None
+
+    def walk(e, a):
+        if e == len(expected):
+            return a == len(actual)
+        if expected[e] == "…":
+            return any(walk(e + 1, k) for k in range(a, len(actual) + 1))
+        return a < len(actual) and line_ok(expected[e], actual[a]) and walk(e + 1, a + 1)
+
+    return walk(0, 0)
+
+
+class Shell:
+    """One bash process; commands go to its stdin, and its output is read from the
+    raw pipe (select() on a buffered reader would wait for lines already read)."""
+
+    def __init__(self, env, cwd):
+        self.proc = subprocess.Popen(["/bin/bash", "--noprofile", "--norc"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd)
+        self.fd = self.proc.stdout.fileno()
+        self.pending = b""
+
+    def run(self, command, stdin=None, timeout=900):
+        marker = "__TUTORIAL_" + uuid.uuid4().hex + "__"
+        if stdin is None:
+            script = f"{{ {command}\n}} </dev/null 2>&1\n"
+        else:
+            script = f"{{ {command}\n}} 2>&1 <<'{marker}IN'\n{stdin}\n{marker}IN\n"
+        self.proc.stdin.write((script + f"__tutorial_status=$?; echo; echo {marker} $__tutorial_status\n").encode())
+        self.proc.stdin.flush()
+        deadline = time.monotonic() + timeout
+        end = (marker + " ").encode()
+        while end not in self.pending:
+            left = deadline - time.monotonic()
+            ready, _, _ = select.select([self.fd], [], [], max(left, 0))
+            if not ready:
+                raise TimeoutError(command)
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                raise RuntimeError("the shell exited")
+            self.pending += chunk
+        before, _, rest = self.pending.partition(end)
+        status_text, _, self.pending = rest.partition(b"\n")
+        out = before.decode("utf-8", "replace").split("\n")
+        if out and out[-1] == "":
+            out.pop()      # the text before the marker ends with a newline
+        if out and out[-1] == "":
+            out.pop()      # the `echo` that ends a last line with no newline
+        return int(status_text), out
+
+
+def koala_state(shell):
+    state = {}
+    for name, command in (("VMs", "koala list --json"), ("volumes", "koala volume list --json"),
+                          ("policies", "koala policy list --json"), ("images", "koala image list --json")):
+        status, out = shell.run(command)
+        state[name] = (status, "\n".join(out))
+    return state
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("page")
+    parser.add_argument("--koala", help="a directory to put first on PATH")
+    parser.add_argument("--transcript")
+    parser.add_argument("--timeout", type=int, default=900)
+    args = parser.parse_args()
+
+    steps = parse(open(args.page, encoding="utf-8").read())
+    env = dict(os.environ)
+    if args.koala:
+        env["PATH"] = os.path.abspath(args.koala) + os.pathsep + env["PATH"]
+    workdir = os.environ.get("TUTORIAL_DIR") or os.getcwd()
+    shell = Shell(env, workdir)
+    before = koala_state(shell)
+
+    passed = failed = skipped = 0
+    transcript = []
+    for step in steps:
+        if step[0] == "hidden":
+            status, out = shell.run(step[1], timeout=args.timeout)
+            transcript.append(f"<!-- tutorial-run: {step[1]} --> (exit {status})")
+            if status != 0:
+                print(f"FAIL hidden step: {step[1]} (exit {status})")
+                print("\n".join("     | " + line for line in out[-10:]))
+                failed += 1
+            continue
+        _, command, expected, mode, stdin = step
+        first = command.split("\n")[0]
+        if mode == "skip":
+            print(f"SKIP {first}")
+            skipped += 1
+            continue
+        try:
+            status, out = shell.run(command, stdin=stdin, timeout=args.timeout)
+        except TimeoutError:
+            print(f"FAIL {first}: no answer in {args.timeout} s")
+            failed += 1
+            break
+        transcript.append("```console\n$ " + command + ("\n" + "\n".join(out) if out else "") + "\n```"
+                          + f"  (exit {status})")
+        exit_ok = status != 0 if mode == "fails" else status == 0
+        if exit_ok and matches(expected, out):
+            print(f"PASS {first}")
+            passed += 1
+        else:
+            why = f"exit {status}" if not exit_ok else "output differs"
+            print(f"FAIL {first}: {why}")
+            print("     page shows:")
+            print("\n".join("     | " + line for line in expected) or "     | (nothing)")
+            print("     koala printed:")
+            print("\n".join("     | " + line for line in out) or "     | (nothing)")
+            failed += 1
+
+    after = koala_state(shell)
+    for name in before:
+        if before[name] == after[name]:
+            print(f"PASS the page leaves the {name} as it found them")
+            passed += 1
+        else:
+            print(f"FAIL the page leaves the {name} changed")
+            failed += 1
+    if args.transcript:
+        with open(args.transcript, "w", encoding="utf-8") as f:
+            f.write("\n\n".join(transcript) + "\n")
+    print(f"RESULT: {'PASS' if failed == 0 else 'FAIL'} ({passed} passed, {failed} failed, {skipped} skipped)")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

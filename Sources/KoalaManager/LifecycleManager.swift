@@ -139,10 +139,12 @@ public actor LifecycleManager {
                 // L07G2: the reason is kept and logged; without it a refused
                 // launch (a missing tool, a profile error) cannot be told apart.
                 FileHandle.standardError.write(Data("[koala-manager] run \(run.id): worker not started: \(reason)\n".utf8))
+                // C35 (#320): and with the start, so `koala start --wait` says why.
                 return try await confirm(
                     run: run, operationID: request.run.operationID,
                     evidence: Self.evidence(source: "launch", detail: reason),
-                    disposition: .failed, failureCode: "WORKER_NOT_STARTED")
+                    disposition: .failed, failureCode: "WORKER_NOT_STARTED",
+                    failureReason: reason.isEmpty ? nil : String(reason.replacingOccurrences(of: "\0", with: "").prefix(250)))
             case .outcomeUnknown(let reason):
                 return try await makeUnknown(
                     run: run, operationID: request.run.operationID,

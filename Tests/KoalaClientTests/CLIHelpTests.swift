@@ -191,9 +191,9 @@ private func parserOptions() throws -> Set<String> {
 // on macOS; on Linux "this computer", and no page says "Mac".
 @Test func helpNamesThisPlatformsHost() {
     #if canImport(Darwin)
-    #expect(CLIHelp.overview().contains("Run Linux VMs for development and CI on your Mac."))
+    #expect(CLIHelp.overview().contains("Run AI agents and other Linux workloads, each in its own VM on your Mac."))
     #else
-    #expect(CLIHelp.overview().contains("Run Linux VMs for development and CI on this computer."))
+    #expect(CLIHelp.overview().contains("Run AI agents and other Linux workloads, each in its own VM on this computer."))
     for (name, page) in allPages() {
         #expect(!page.contains("Mac"), "\(name) names the Mac on Linux")
     }

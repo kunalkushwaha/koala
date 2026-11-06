@@ -2,6 +2,7 @@ import KoalaSystem
 import Foundation
 import KoalaCore
 import KoalaManager
+import KoalaRuntimeBundle
 import KoalaWorker
 #if canImport(Security)
 import Security
@@ -572,10 +573,21 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         }
     }
 
-    private static func stableReason(_ error: Error) -> String {
+    static func stableReason(_ error: Error) -> String {
         switch error {
         case let value as RuntimeProcessError: value.description
         case let value as WorkerError: value.description
+        // C35 (#320): a runtime file that fails its check says so. No command
+        // repairs one yet (`koala system install` keeps an installed runtime
+        // as it is), so none is named.
+        case RuntimeBundleError.corrupt:
+            "a file of the VM's runtime is damaged (it no longer matches its digest); nothing was started"
+        case RuntimeBundleError.notFound:
+            "the VM's runtime isn't in koala's store; nothing was started"
+        case RuntimeBundleError.untrusted:
+            "the VM's runtime isn't signed by a key koala trusts; nothing was started"
+        case RuntimeBundleError.incompatible(let reason):
+            "the VM's runtime doesn't fit this koala (\(reason.rawValue)); nothing was started"
         default: "runtime operation failed"
         }
     }

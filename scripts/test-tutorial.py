@@ -3,8 +3,11 @@
 
   test-tutorial.py PAGE.md [--koala DIR] [--transcript FILE] [--timeout S]
 
-Every ```console block of PAGE is run in order, in one bash shell, so `cd` and
-variables carry from one command to the next. A line starting with `$ ` is a
+Every ```console block of PAGE is run in order, in one bash shell in a
+pseudo-terminal (120 columns), as a reader runs it in Terminal, so `cd` and
+variables carry from one command to the next, and Koala prints what a person
+sees. A carriage return starts its line again, as on screen (a progress line
+leaves only its last state); terminal escapes are dropped. A line starting with `$ ` is a
 command (a line ending in ` \\` continues it); the lines after it, up to the
 next command, are the output the page shows. The command's stdout and stderr,
 together, must match that output, and it must exit 0.
@@ -31,11 +34,14 @@ for writing the page from a real run.
 Prints one PASS or FAIL line per command, and a RESULT line.
 """
 import argparse
+import fcntl
 import os
+import pty
 import re
 import select
-import subprocess
+import struct
 import sys
+import termios
 import time
 import uuid
 
@@ -134,15 +140,32 @@ def matches(expected, actual):
     return walk(0, 0)
 
 
-class Shell:
-    """One bash process; commands go to its stdin, and its output is read from the
-    raw pipe (select() on a buffered reader would wait for lines already read)."""
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
-    def __init__(self, env, cwd):
-        self.proc = subprocess.Popen(["/bin/bash", "--noprofile", "--norc"], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd)
-        self.fd = self.proc.stdout.fileno()
-        self.pending = b""
+
+def render(text):
+    """What a terminal shows: a carriage return starts its line again; escapes are dropped."""
+    lines = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        parts = [part for part in line.split("\r") if ANSI.sub("", part)]
+        lines.append(ANSI.sub("", parts[-1]) if parts else "")
+    return lines
+
+
+class Shell:
+    """One bash in a pseudo-terminal, as in a reader's Terminal: commands see a terminal on
+    stdout and stderr (stdin is /dev/null, or the page's text). Echo and prompts are off."""
+
+    def __init__(self, env, cwd, columns=120):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(cwd)
+            os.execve("/bin/bash", ["bash", "--noprofile", "--norc"], env)
+        self.pid, self.fd, self.pending = pid, fd, b""
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, columns, 0, 0))
+        os.write(fd, b"stty -echo; PS1=''; PS2=''; unset PROMPT_COMMAND\n")
+        time.sleep(0.5)
+        self.run("true", timeout=30)   # drains what was echoed before echo went off
 
     def run(self, command, stdin=None, timeout=900):
         marker = "__TUTORIAL_" + uuid.uuid4().hex + "__"
@@ -150,27 +173,30 @@ class Shell:
             script = f"{{ {command}\n}} </dev/null 2>&1\n"
         else:
             script = f"{{ {command}\n}} 2>&1 <<'{marker}IN'\n{stdin}\n{marker}IN\n"
-        self.proc.stdin.write((script + f"__tutorial_status=$?; echo; echo {marker} $__tutorial_status\n").encode())
-        self.proc.stdin.flush()
+        os.write(self.fd, (script + f"__tutorial_status=$?; echo; echo {marker} $__tutorial_status\n").encode())
+        end = re.compile(re.escape(marker).encode() + rb" (\d+)\r?\n")
         deadline = time.monotonic() + timeout
-        end = (marker + " ").encode()
-        while end not in self.pending:
+        while not end.search(self.pending):
             left = deadline - time.monotonic()
             ready, _, _ = select.select([self.fd], [], [], max(left, 0))
             if not ready:
                 raise TimeoutError(command)
-            chunk = os.read(self.fd, 65536)
+            try:
+                chunk = os.read(self.fd, 65536)
+            except OSError:
+                chunk = b""
             if not chunk:
                 raise RuntimeError("the shell exited")
             self.pending += chunk
-        before, _, rest = self.pending.partition(end)
-        status_text, _, self.pending = rest.partition(b"\n")
-        out = before.decode("utf-8", "replace").split("\n")
+        found = end.search(self.pending)
+        before, status = self.pending[:found.start()], int(found.group(1))
+        self.pending = self.pending[found.end():]
+        out = render(before.decode("utf-8", "replace"))
         if out and out[-1] == "":
             out.pop()      # the text before the marker ends with a newline
         if out and out[-1] == "":
             out.pop()      # the `echo` that ends a last line with no newline
-        return int(status_text), out
+        return status, out
 
 
 def image_changes(before_json, after_json):

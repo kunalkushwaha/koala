@@ -147,8 +147,8 @@ manager: VMs and their commands keep running when you close your terminal.
 
 ## Change a stopped VM
 
-A VM's definition (its image, resources, network, shares and secrets) can
-change while it's stopped. `koala edit ticker` opens it in your editor. To
+A stopped VM's resources, network, shares and secrets can change; its image
+and profile can't (make a new VM for those). `koala edit ticker` opens it in your editor. To
 make the change in a script instead, export the definition, edit the file,
 and apply it:
 

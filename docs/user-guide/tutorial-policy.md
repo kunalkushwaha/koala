@@ -293,7 +293,7 @@ $ rm ollama-use.json broken.json
 |---|---|
 | `koala policy validate -f FILE` | Check a policy file; changes nothing |
 | `koala policy test -f FILE METHOD PATH [--model M]` | Would this request pass, and why? Sends nothing |
-| `koala policy add -f FILE` | Store a policy (`--replace` to change one) |
+| `koala policy add -f FILE` | Store a policy, or replace one of the same name |
 | `koala policy inspect NAME` | Everything a policy allows, in words |
 | `koala create … --broker NAME=POLICY` | Give a VM a policy |
 | `koala policy suggest NAME` | Review what was refused; allow it one by one |

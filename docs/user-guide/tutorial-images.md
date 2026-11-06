@@ -1,6 +1,6 @@
 # Tutorial 8: Images, registries, and a full Linux with Docker
 
-[User guide](README.md) > Tutorial 8: Images, registries and profiles
+[User guide](README.md) > Tutorial 8: Images, registries, and a full Linux with Docker
 
 Koala runs two kinds of VM:
 - **Lean:** any OCI image for your computer's architecture (a Docker-style image), with
@@ -173,8 +173,7 @@ shows up at the first pull. Pull with the login's ID:
 $ koala image pull registry.example.com/team/tool:1.2 --registry-login $LOGIN --wait
 ```
 
-Then use the image as any other. To forget the login, and delete it from
-your keychain:
+To forget the login, and delete it from your keychain:
 
 ```console
 $ koala registry logout $LOGIN
@@ -200,6 +199,10 @@ images you downloaded; `koala image prune` removes every image no VM uses
 | `koala registry logout ID` | Forget it |
 
 ## Next
+
+That's the last tutorial. The [guides](README.md#guides) explain each topic in full, and the [examples](README.md#examples) set up real agents.
+
+More on this page's topics:
 
 - [Images and private registries](images.md): references, digests and
   logins in detail.

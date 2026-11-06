@@ -2,6 +2,8 @@
 
 [User guide](README.md) > VM templates for agents
 
+**Learn by doing:** [Tutorial 2: Run an AI agent safely](tutorial-agent.md).
+
 A **VM template** sets an agent up in one command. One template holds
 everything the agent needs:
 - its VM: the image, resources, command, network and published ports;
@@ -61,7 +63,7 @@ It will make:
     internet off
     broker openai -> policy hermes-openai
   credential hermes-openai: koala asks for the key
-  policy hermes-openai: openai v1, https://api.openai.com, models gpt-4.1-mini, key hermes-openai
+  policy hermes-openai: openai v2, https://api.openai.com, models gpt-4.1-mini, key hermes-openai
   volume hermes-data: 2048 MiB, new
   then waits, up to 300 s, until this succeeds in the VM: curl -fsS -m 2 -o /dev/null http://127.0.0.1:8642/health
   runs in the VM: hermes config set model.provider custom

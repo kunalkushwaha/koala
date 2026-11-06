@@ -1,4 +1,4 @@
-# Tutorial 7: Day 2 — watch, debug, change, clean up
+# Tutorial 7: Day 2: watch, debug, change, clean up
 
 [User guide](README.md) > Tutorial 7: Day 2
 
@@ -132,7 +132,7 @@ execution d4a4dd78-c77a-479f-80c3-21279ce77b85
 
 A job's VM is removed when its command ends, cancelled or not.
 
-## Keep the manager running
+## Stopping the manager
 
 The manager won't stop under running VMs; it names them instead:
 
@@ -221,6 +221,10 @@ $ rm ticker.json
 | `koala image list` / `koala image prune` | See and remove downloaded images |
 
 ## Next
+
+**Next tutorial:** [Tutorial 8: Images, registries, and a full Linux with Docker](tutorial-images.md).
+
+More on this page's topics:
 
 - [Working inside a VM](working-in-vms.md): terminals, exit codes, and logs
   of earlier runs.

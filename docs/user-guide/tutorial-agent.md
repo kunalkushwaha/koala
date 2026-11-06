@@ -298,6 +298,10 @@ The agent's image stays downloaded, so a new agent starts faster.
 
 ## Next
 
+**Next tutorial:** [Tutorial 3: Give a VM your data, not your Mac](tutorial-data.md).
+
+More on this page's topics:
+
 - [Keys on your Mac (the broker)](broker.md): write your own policy, and
   allow what the broker refused.
 - [VM templates for agents](templates.md): template parameters, and your

@@ -13,10 +13,13 @@ key, and reaches your model provider only through the
 [broker](broker.md). To use chat platforms, give the VM internet access and
 its keys instead; see [Keys in the VM](#keys-in-the-vm-instead).
 
-Tested on 2026-10-14 with the code of Koala 0.1.0-preview.6 and
-`docker.io/nousresearch/hermes-agent:latest` at digest
-`sha256:444b42594e7f…` (Hermes 0.21.7). The model was a stand-in
-OpenAI-compatible server on the Mac, not a real provider.
+To try the agent step by step first, see
+[Tutorial 2: Run an AI agent safely](tutorial-agent.md), which is tested by
+running it as written. This page goes further: the gateway, its API key,
+and chat platforms.
+<!-- source-only -->
+Tested on 2026-10-14 with the code of Koala 0.1.0-preview.6 and `docker.io/nousresearch/hermes-agent:latest` at digest `sha256:444b42594e7f…` (Hermes 0.21.7). The model was a stand-in OpenAI-compatible server on the Mac, not a real provider.
+<!-- /source-only -->
 
 ## The quick way: a template
 
@@ -183,9 +186,11 @@ the key gets `401`.
 
 ## Keys in the VM instead
 
-Hermes's chat platforms, such as Telegram and Slack, need internet access
-and their own keys, which the broker does not handle yet. For them, give
-the VM internet access and set Hermes up inside it:
+The broker has policy templates for Telegram, Slack and Discord
+([chat platforms](broker.md#chat-platforms)), for a client that can be
+pointed at the broker's address. This section shows the other way, with
+Hermes's chat-platform keys in the VM: give the VM internet access and set
+Hermes up inside it:
 
 1. Stop the VM and edit its definition:
 

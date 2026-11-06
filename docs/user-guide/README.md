@@ -104,7 +104,7 @@ it exactly as written.
 6. [Services and ports](tutorial-services.md): a web server you open from
    your Mac, and one Mac service for a VM with no internet (about ten
    minutes).
-7. [Day 2](tutorial-day2.md): logs, stats and events; following and
+7. [Look after your VMs](tutorial-look-after.md): logs, stats and events; following and
    cancelling long work; changing a VM; tidying images (about fifteen
    minutes).
 8. [Images, registries, and a full Linux with Docker](tutorial-images.md):

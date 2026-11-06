@@ -1,6 +1,6 @@
-# Tutorial 7: Day 2: watch, debug, change, clean up
+# Tutorial 7: Look after your VMs
 
-[User guide](README.md) > Tutorial 7: Day 2
+[User guide](README.md) > Tutorial 7: Look after your VMs
 
 Once a VM is running, you need to see what it's doing, follow long work,
 change it, and keep your disk tidy. In about fifteen minutes you will do

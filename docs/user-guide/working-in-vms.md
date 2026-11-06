@@ -2,7 +2,7 @@
 
 [User guide](README.md) > Working inside a VM
 
-**Learn by doing:** [Tutorial 7: Day 2](tutorial-day2.md).
+**Learn by doing:** [Tutorial 7: Look after your VMs](tutorial-look-after.md).
 
 ## Run a command: `koala exec`
 

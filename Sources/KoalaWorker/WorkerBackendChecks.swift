@@ -33,9 +33,10 @@ public enum WorkerBackendChecks {
     /// C15A: a lean guest's resolver file (`$1`, when it has a network) and
     /// hostname (`$2`), which containerization wrote atomically at every
     /// boot. The hostname is set first; its file, which changes every boot,
-    /// is best effort.
+    /// is best effort. C33: an image built `FROM scratch` has no `/etc`; it
+    /// is made first, in the container's writable layer.
     static func leanGuestFilesScript(resolver: Bool) -> String {
-        ensureFileFunction + "; " + (resolver ? "koala_ensure \"$1\" /etc/resolv.conf; " : "") +
+        "$B mkdir -p /etc; " + ensureFileFunction + "; " + (resolver ? "koala_ensure \"$1\" /etc/resolv.conf; " : "") +
             "$B hostname \"$2\"; koala_ensure \"$2\" /etc/hostname || true"
     }
 

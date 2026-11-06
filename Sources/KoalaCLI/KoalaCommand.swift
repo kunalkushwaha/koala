@@ -361,6 +361,16 @@ struct Runner {
         guard let view = try await waitForExecution(executionID, deadline: deadline) else {
             say("koala: the job did not start in time; execution \(executionID)"); return ExecutionExit.uncertain
         }
+        // C33: a job that ended before its command started (its VM didn't
+        // boot, the image doesn't fit, …) has nothing to attach to.
+        if ["failed", "cancelled"].contains(view["state"] as? String ?? ""),
+           let operationID = receipt["operationId"] as? String,
+           let job = try? await client.operation(id: operationID),
+           ["failed", "cancelled"].contains(job["state"] as? String ?? ""),
+           (job["result"] as? [String: Any])?["executionState"] as? String == nil {
+            JobText.notStarted(code: job["errorCode"] as? String).forEach(say)
+            return 1
+        }
         if ["completed", "failed"].contains(view["state"] as? String ?? "") {
             return await AttachLoop(client: client, executionID: executionID, runID: runID, write: false,
                                     interactive: false, resultFile: command.resultFile, json: command.json,

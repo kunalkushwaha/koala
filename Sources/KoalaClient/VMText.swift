@@ -36,3 +36,23 @@ public enum VolumeListing {
         return TemplateListing.table(["NAME", "STATE", "CAPACITY", "USED", "VMS", "IN USE"], rows)
     }
 }
+
+/// C33: a job that ended before its command started.
+public enum JobText {
+    static let meanings = [
+        "BOOT_FAILED": "the VM didn't boot",
+        "EXEC_START_FAILED": "the command couldn't start; is it in the image?",
+        "IMAGE_INCOMPATIBLE": "the image has no variant for this computer",
+        "IMAGE_PREPARATION_FAILED": "the image couldn't be prepared; is it for this computer?",
+        "RESOURCE_ADMISSION_FAILED": "not enough memory or disk for a new VM; see koala system info",
+        "GRANT_REQUIRED": "a shared folder wasn't approved",
+        "EXECUTION_CANCELLED": "it was cancelled",
+    ]
+
+    public static func notStarted(code: String?) -> [String] {
+        let code = code ?? "JOB_FAILED"
+        let meaning = meanings[code].map { " (\($0))" } ?? ""
+        return CLIHelp.wrapLine("koala: the job failed before its command ran: \(TerminalText.escape(code))"
+                                + "\(meaning); nothing is left", indent: 2)
+    }
+}

@@ -248,7 +248,11 @@ public actor ProductionJobBackend: JobOrchestrationBackend {
                     infrastructure: "termination-uncertain",
                     code: "TERMINATION_UNCERTAIN")
             case .startFailed:
-                return await finishFailure(intent, code: "EXEC_START_FAILED")
+                // C33: when the command never got as far as an execution,
+                // the VM's own failure (BOOT_FAILED, …) says why.
+                let started = (try? await store.execution(id: intent.identity.executionID)) != nil
+                let failure = started ? nil : try? await store.latestFailure(vmID: intent.identity.vmID)
+                return await finishFailure(intent, code: failure?.code ?? "EXEC_START_FAILED")
             case .terminal:
                 return await finishTerminalExecution(intent, execution: execution)
             }

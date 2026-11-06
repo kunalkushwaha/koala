@@ -102,3 +102,20 @@ private func text(_ file: URL) throws -> String { try String(contentsOf: file, e
     #expect(networked.hasSuffix("$B hostname \"$2\"; koala_ensure \"$2\" /etc/hostname || true"))
     #expect(!WorkerBackendChecks.leanGuestFilesScript(resolver: false).contains("resolv.conf"))
 }
+
+// C33: an image built FROM scratch has no /etc; the script makes it, then writes the
+// resolver (run here with the guest's /etc under a scratch folder; hostname needs root).
+@Test func aGuestWithoutEtcGetsOne() throws {
+    let root = try scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let script = WorkerBackendChecks.leanGuestFilesScript(resolver: true)
+    #expect(script.hasPrefix("$B mkdir -p /etc; "))
+    let resolverPart = script.components(separatedBy: "$B hostname")[0]
+        .replacingOccurrences(of: "/etc", with: root.path + "/etc")
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", "set -e; B=; " + resolverPart, "koala-ready", WorkerBackendChecks.leanResolver, "h"]
+    try process.run(); process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+    #expect(try text(root.appendingPathComponent("etc/resolv.conf")) == WorkerBackendChecks.leanResolver)
+}

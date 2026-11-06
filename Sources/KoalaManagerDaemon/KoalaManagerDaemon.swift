@@ -216,6 +216,16 @@ struct Manager {
                     reason: "cancelled before it started", state: receipt.operation.state,
                     replayed: false)
             },
+            pendingJob: { executionID in
+                guard let intent = try await state.jobIntent(executionID: executionID) else { return nil }
+                let job = try await state.operation(id: intent.identity.operationID)
+                let ended = [.failed, .cancelled, .succeeded].contains(job.state)
+                return JobExecutionStand(
+                    vmID: intent.identity.vmID, runID: intent.identity.runID,
+                    operationID: intent.identity.executionOperationID,
+                    state: ended ? (job.state == .cancelled ? "cancelled" : "failed") : "pending",
+                    reason: ended ? job.errorCode ?? "JOB_ENDED" : nil, finishedAt: ended ? job.completedAt : nil)
+            },
             report: { log($0) })
         let definitions = VMDefinitionService(
             state: state, operations: operations,

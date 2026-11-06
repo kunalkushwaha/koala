@@ -44,9 +44,7 @@ with `koala system start`.
 
 ```console
 $ koala run --image docker.io/library/alpine:3 -- uname -sm
-accepted job a9099ac7-c4eb-48e8-8ea9-fbdde8c493d7 vm b9f4df9d-a091-4feb-993f-711c56b1fe34 execution 4a209b1d-0b26-417a-b645-1d7f2e0d4977
 Linux …
-koala: execution 4a209b1d-0b26-417a-b645-1d7f2e0d4977 exited (exit 0)
 ```
 
 Koala started a Linux VM from the Alpine image, ran `uname -sm` in it
@@ -56,15 +54,13 @@ VM, gone afterwards.
 
 - Everything after `--` is the command. It runs in the VM, not on your Mac.
 - The first run downloads the image, so it takes longer than later ones.
-- The lines starting `accepted` and `koala:` come from Koala; the line
-  between them is the command's own output.
+- You see only the command's own output.
 
-`koala run` exits with the command's exit status, so scripts can rely on
-it:
+When the command fails, Koala adds one line saying how it ended, and
+`koala run` exits with the command's exit status, so scripts can rely on it:
 
 ```console
 $ koala run --image docker.io/library/alpine:3 -- sh -c 'echo "hello from $(hostname)"; exit 3'; echo "exit status: $?"
-accepted job 2e8fbeb2-98e2-4192-ab7c-0f176e69ea81 vm b7269d58-d29f-46b1-a9e0-25b37e5939f7 execution cc7ab5a7-8762-4467-b5c2-0ee5d1dd3e51
 hello from …
 koala: execution cc7ab5a7-8762-4467-b5c2-0ee5d1dd3e51 exited (exit 3)
 exit status: 3
@@ -98,21 +94,15 @@ succeeded bc823ef9-5b0e-43b0-8307-0acc8c07ac1e
 
 ```console
 $ koala exec hello -- head -1 /etc/os-release
-execution 9f825d88-21e2-428e-9410-cd14ff3ff736
 NAME="Alpine Linux"
-koala: execution 9f825d88-21e2-428e-9410-cd14ff3ff736 exited (exit 0)
 ```
 
 The VM keeps its files. Write one, then read it back:
 
 ```console
 $ koala exec hello -- sh -c 'echo "I was here" > /root/note.txt'
-execution 8cc9b8e8-9606-4efe-8f05-c6ea83f668a0
-koala: execution 8cc9b8e8-9606-4efe-8f05-c6ea83f668a0 exited (exit 0)
 $ koala exec hello -- cat /root/note.txt
-execution d5ed0072-96f4-4f7a-9a6d-2aae70faa714
 I was here
-koala: execution d5ed0072-96f4-4f7a-9a6d-2aae70faa714 exited (exit 0)
 ```
 
 For an interactive shell, add `-it`, and type `exit` to leave:
@@ -120,11 +110,9 @@ For an interactive shell, add `-it`, and type `exit` to leave:
 <!-- tutorial: skip -->
 ```console
 $ koala exec -it hello -- /bin/sh
-execution 4050505d-5101-40e3-bfb7-f766c883c5d6
 / # cat /root/note.txt
 I was here
 / # exit
-koala: execution 4050505d-5101-40e3-bfb7-f766c883c5d6 exited (exit 0)
 ```
 
 ## Step 5: See what you have
@@ -177,9 +165,7 @@ $ koala start hello --wait
 accepted operation 15fce0e0-ee6d-40a1-803f-fa3c87248a43 (vm.start)
 succeeded 15fce0e0-ee6d-40a1-803f-fa3c87248a43
 $ koala exec hello -- cat /root/note.txt
-execution e5a7b8b4-ecb7-4064-92cb-1ead5a8f6a1c
 I was here
-koala: execution e5a7b8b4-ecb7-4064-92cb-1ead5a8f6a1c exited (exit 0)
 ```
 
 ## Step 7: Clean up

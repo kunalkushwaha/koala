@@ -87,7 +87,7 @@ prints the execution's ID on stdout; keep it in a variable:
 
 ```console
 $ EXEC=$(koala run --detach --json --image docker.io/library/alpine:3 -- sh -c 'for i in 1 2 3; do echo "step $i"; sleep 2; done' | sed -n 's/.*"executionId":"\([^"]*\)".*/\1/p')
-accepted job 04da9619-b3d8-4b74-a94c-43a174dc5c66 vm deadec08-4798-410c-8c27-0bc46b868b1f execution dccc81f6-2f04-48c9-b3ab-9c0a0fc108bf
+started; follow it with: koala attach dccc81f6-2f04-48c9-b3ab-9c0a0fc108bf
 $ echo $EXEC
 dccc81f6-2f04-48c9-b3ab-9c0a0fc108bf
 ```
@@ -101,7 +101,6 @@ $ koala attach $EXEC
 step 1
 step 2
 step 3
-koala: execution dccc81f6-2f04-48c9-b3ab-9c0a0fc108bf exited (exit 0)
 $ koala execution inspect $EXEC
 execution dccc81f6-2f04-48c9-b3ab-9c0a0fc108bf
   state      exited with code 0
@@ -116,7 +115,7 @@ To stop work you no longer want:
 
 ```console
 $ EXEC=$(koala run --detach --json --image docker.io/library/alpine:3 -- sleep 600 | sed -n 's/.*"executionId":"\([^"]*\)".*/\1/p')
-accepted job 97c27318-d27e-44b9-a996-d5bf11dc7c81 vm 98151d82-1dad-4f0c-91fb-ce10dcb1fe93 execution d4a4dd78-c77a-479f-80c3-21279ce77b85
+started; follow it with: koala attach d4a4dd78-c77a-479f-80c3-21279ce77b85
 $ sleep 5; koala execution cancel $EXEC --wait
 accepted operation 04b3c2ef-9120-476b-bd62-4f233571297b ()
 succeeded 04b3c2ef-9120-476b-bd62-4f233571297b

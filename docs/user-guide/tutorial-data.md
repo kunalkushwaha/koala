@@ -59,8 +59,6 @@ the result out:
 
 ```console
 $ koala exec box -- sh -c 'cat /root/notes/*.txt | sort | uniq -c | sort -rn > /root/summary.txt'
-execution d43aff9e-3ffa-4945-b229-19ce3408c984
-koala: execution d43aff9e-3ffa-4945-b229-19ce3408c984 exited (exit 0)
 $ koala cp box:/root/summary.txt summary.txt
 copied 1 entry, 60 bytes
 $ cat summary.txt
@@ -99,10 +97,8 @@ $ koala start reader --wait
 accepted operation 436673b7-ee59-4c1b-8a79-ad25c5c5741e (vm.start)
 succeeded 436673b7-ee59-4c1b-8a79-ad25c5c5741e
 $ koala exec reader -- ls /notes
-execution f0362a1c-d483-4bf1-a014-dbd081ce441f
 monday.txt
 tuesday.txt
-koala: execution f0362a1c-d483-4bf1-a014-dbd081ce441f exited (exit 0)
 ```
 
 Before it changes anything, `koala create` lists each share and whether it
@@ -111,7 +107,6 @@ is `ro` or `rw`. The VM can read your notes, but it can't change them:
 <!-- tutorial: fails -->
 ```console
 $ koala exec reader -- sh -c 'echo changed > /notes/monday.txt'
-execution aa0ad421-3fb6-4e28-87da-581ecbc25b44
 sh: can't create /notes/monday.txt: Read-only file system
 koala: execution aa0ad421-3fb6-4e28-87da-581ecbc25b44 exited (exit 1)
 ```
@@ -126,8 +121,6 @@ What it writes to `/out` appears in your `out` folder at once:
 
 ```console
 $ koala exec reader -- sh -c 'wc -l /notes/*.txt > /out/count.txt'
-execution ac9394e9-f4d7-498f-9945-f971c2add7a9
-koala: execution ac9394e9-f4d7-498f-9945-f971c2add7a9 exited (exit 0)
 $ cat out/count.txt
         2 /notes/monday.txt
         2 /notes/tuesday.txt
@@ -194,8 +187,6 @@ $ koala start first --wait
 accepted operation 54b240e7-e559-4b01-b0c4-601cddda0de4 (vm.start)
 succeeded 54b240e7-e559-4b01-b0c4-601cddda0de4
 $ koala exec first -- sh -c 'echo "kept on the volume" > /data/keep.txt'
-execution 439681a6-12f7-46eb-ac29-c5f56b131e6e
-koala: execution 439681a6-12f7-46eb-ac29-c5f56b131e6e exited (exit 0)
 $ koala stop first --wait
 accepted operation decdfb95-ca10-47fb-8d90-66afdefb9cb3 (vm.stop)
 succeeded decdfb95-ca10-47fb-8d90-66afdefb9cb3
@@ -216,9 +207,7 @@ $ koala start second --wait
 accepted operation 27ab4bdc-3510-4927-a260-fcc09995276b (vm.start)
 succeeded 27ab4bdc-3510-4927-a260-fcc09995276b
 $ koala exec second -- cat /data/keep.txt
-execution 6a5d2cb9-e6d8-4cda-aca8-0b3cb73cbb6c
 kept on the volume
-koala: execution 6a5d2cb9-e6d8-4cda-aca8-0b3cb73cbb6c exited (exit 0)
 ```
 
 ```console

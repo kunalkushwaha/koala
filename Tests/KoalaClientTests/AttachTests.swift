@@ -170,3 +170,18 @@ private func startServer(_ directory: URL, session: EchoSession) throws -> (Loca
         #expect(error == .refused(status: 409, code: "STALE_RUN", message: "stale run"))
     }
 }
+
+// C31 (#383): a person at a terminal sees only the command's output, and one line
+// when it fails; piped output keeps every bookkeeping line for scripts.
+@Test func executionNoticesAreQuietOnlyForAPersonAtATerminal() {
+    #expect(!ExecutionNotice.showsStart(stderrIsTerminal: true), "no `execution ID` line in a terminal")
+    #expect(ExecutionNotice.showsStart(stderrIsTerminal: false), "scripts still read the ID")
+    #expect(!ExecutionNotice.showsOutcome(stderrIsTerminal: true, code: 0), "success is silent in a terminal")
+    for code: Int32 in [1, 3, 124, 125, 130, 137] {
+        #expect(ExecutionNotice.showsOutcome(stderrIsTerminal: true, code: code), "a failure says so: \(code)")
+    }
+    #expect(ExecutionNotice.showsOutcome(stderrIsTerminal: false, code: 0), "piped output keeps the line")
+    #expect(ExecutionNotice.detached(executionID: "d4a4dd78-c77a-479f-80c3-21279ce77b85")
+            == "started; follow it with: koala attach d4a4dd78-c77a-479f-80c3-21279ce77b85")
+    #expect(ExecutionNotice.detached(executionID: "d4a4dd78-c77a-479f-80c3-21279ce77b85").count <= 100)
+}

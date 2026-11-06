@@ -32,7 +32,11 @@ Output:
   stderr unchanged, byte for byte, binary included. You can pipe them.
 - With `-t`, the command's terminal output arrives on your terminal
   unchanged.
-- `koala`'s own messages (such as `execution ID`) go to stderr.
+- `koala`'s own messages go to stderr. In a terminal you see only the
+  command's output, plus one line when it fails (`koala: execution ID exited
+  (exit 3)`). When stderr isn't a terminal (in a script or a pipe), `koala`
+  also prints `execution ID` when the command starts and the outcome line
+  when it succeeds, so scripts can read the ID.
 - `--json` cannot be mixed with the command's output on stdout. Use it with
   `--result-file`, or use `koala execution inspect --json` afterwards.
 
@@ -64,7 +68,8 @@ Programs that need the terminal's name, such as `tmux` or `sudo` with
 
 ## Reattach: `koala attach`
 
-Every `exec` and every job has an execution ID. Reattach to it:
+Every `exec` and every job has an execution ID: `koala run --detach` prints
+it, and `koala execution inspect` and `--json` show it. Reattach to it:
 
 ```sh
 koala attach EXECUTION_ID               # output and the result; your stdin goes to it

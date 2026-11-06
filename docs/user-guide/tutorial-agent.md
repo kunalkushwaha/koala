@@ -171,11 +171,9 @@ process ends, the VM stops; Koala doesn't restart it.
 
 ```console
 $ koala exec agent -- hermes chat -Q -q "In one short sentence: what is a virtual machine?"
-execution 2cc5b3ce-2120-494a-ad49-0235e9406df9
 …
 session_id: local-c5875d600a036d1f45cea6e1caa482d2223c826c25c0210da6fd061a6d6fe36b
 …
-koala: execution 2cc5b3ce-2120-494a-ad49-0235e9406df9 exited (exit 0)
 ```
 
 The answer is the model's, so yours will differ, and it may come before or
@@ -198,10 +196,8 @@ Mac, adds the real key (if there is one) to each request the policy allows:
 
 ```console
 $ koala exec agent -- sh -c 'env | grep ^OPENAI | sort'
-execution a91441e5-6c25-4164-86a8-ebb9e1aa018b
 OPENAI_API_KEY=koala-brokered
 OPENAI_BASE_URL=http://openai.broker.koala.internal/v1
-koala: execution a91441e5-6c25-4164-86a8-ebb9e1aa018b exited (exit 0)
 ```
 
 **No internet.** Nothing outside the broker resolves:
@@ -209,7 +205,6 @@ koala: execution a91441e5-6c25-4164-86a8-ebb9e1aa018b exited (exit 0)
 <!-- tutorial: fails -->
 ```console
 $ koala exec agent -- curl -sS -m 5 https://example.com
-execution fcd27566-6ea3-4c83-92ea-40477e0c92cf
 curl: (6) Could not resolve host: example.com
 koala: execution fcd27566-6ea3-4c83-92ea-40477e0c92cf exited (exit 6)
 ```

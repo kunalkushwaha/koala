@@ -44,9 +44,7 @@ download:
 
 ```console
 $ koala run --image docker.io/library/alpine:3.21 -- head -1 /etc/os-release
-accepted job 05e0e91e-fcbd-4d65-acc5-ad3f494bb41f vm 0a69f584-f4da-4a0e-8371-62dc76ad6795 execution 1b56e4ca-b501-4c84-8686-808f081d499b
 NAME="Alpine Linux"
-koala: execution 1b56e4ca-b501-4c84-8686-808f081d499b exited (exit 0)
 ```
 
 `koala run` always takes the command to run after `--`.
@@ -71,31 +69,23 @@ succeeded ec223a84-353f-4144-9c9c-4f78461de1f2
 
 ```console
 $ koala exec dev -- systemctl is-system-running
-execution 1fccf706-f091-429c-b535-65d41ee64ea5
 running
-koala: execution 1fccf706-f091-429c-b535-65d41ee64ea5 exited (exit 0)
 $ koala exec dev -- sh -c '. /etc/os-release; echo $PRETTY_NAME'
-execution 0423856c-3468-4f70-bee0-13093ff869f0
 Ubuntu 24.04…
-koala: execution 0423856c-3468-4f70-bee0-13093ff869f0 exited (exit 0)
 $ koala exec dev -- systemctl is-active docker containerd
-execution c01dcd8b-d6fe-419a-89a5-bad2f8a4d596
 active
 active
-koala: execution c01dcd8b-d6fe-419a-89a5-bad2f8a4d596 exited (exit 0)
 ```
 
 Docker runs inside the VM, so you don't need Docker Desktop on your Mac:
 
 ```console
 $ koala exec dev -- docker run --rm hello-world
-execution 825b3c1d-48d8-47c0-a364-c7af16d95de1
 Unable to find image 'hello-world:latest' locally
 …
 Hello from Docker!
 This message shows that your installation appears to be working correctly.
 …
-koala: execution 825b3c1d-48d8-47c0-a364-c7af16d95de1 exited (exit 0)
 ```
 
 A full VM gets more by default than a lean one:

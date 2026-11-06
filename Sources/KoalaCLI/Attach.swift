@@ -239,7 +239,7 @@ struct AttachLoop {
             catch { say("koala: cannot write result file: \(TerminalText.escape("\(error)"))") }
         }
         let code = ExecutionExit.code(result: view)
-        if !json && !quiet {
+        if !json && !quiet && ExecutionNotice.showsOutcome(stderrIsTerminal: isatty(2) == 1, code: code) {
             say("koala: execution \(executionID) \(TerminalText.escape("\(view["reason"] ?? "unknown")")) (exit \(code))")
         }
         return code

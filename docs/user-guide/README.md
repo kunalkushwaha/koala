@@ -88,6 +88,9 @@ found it, and each is tested by running it as written.
    through the broker, internet off; check what it can't reach (about fifteen minutes).
 3. [Give a VM your data, not your Mac](tutorial-data.md): copy files in and out, share a
    folder read-only, and keep data on a volume, all with no internet (about ten minutes).
+4. [Decide what an agent can reach](tutorial-policy.md): write a broker policy by hand,
+   check and test it, allow one refused request and refuse another, switch it off and on
+   (about fifteen minutes).
 
 ## Contents
 

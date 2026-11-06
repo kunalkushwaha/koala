@@ -47,7 +47,6 @@ the details, and `--follow` to refresh every two seconds:
 
 ```console
 $ koala stats
-NAME    CPU %  MEMORY             PIDS  DISK      NET I/O
 …
 ticker  …
 CPU %, MEMORY and PIDS are reported by each guest (not verified); DISK and NET I/O by the host.
@@ -118,7 +117,7 @@ To stop work you no longer want:
 ```console
 $ EXEC=$(koala run --detach --json --image docker.io/library/alpine:3 -- sleep 600 | sed -n 's/.*"executionId":"\([^"]*\)".*/\1/p')
 accepted job 97c27318-d27e-44b9-a996-d5bf11dc7c81 vm 98151d82-1dad-4f0c-91fb-ce10dcb1fe93 execution d4a4dd78-c77a-479f-80c3-21279ce77b85
-$ sleep 3; koala execution cancel $EXEC --wait
+$ sleep 5; koala execution cancel $EXEC --wait
 accepted operation 04b3c2ef-9120-476b-bd62-4f233571297b ()
 succeeded 04b3c2ef-9120-476b-bd62-4f233571297b
 $ koala execution inspect $EXEC
@@ -148,8 +147,8 @@ manager: VMs and their commands keep running when you close your terminal.
 
 ## Change a stopped VM
 
-A VM's definition (its image, resources, network, shares and secrets) can
-change while it's stopped. `koala edit ticker` opens it in your editor. To
+A stopped VM's resources, network, shares and secrets can change; its image
+and profile can't (make a new VM for those). `koala edit ticker` opens it in your editor. To
 make the change in a script instead, export the definition, edit the file,
 and apply it:
 
@@ -158,7 +157,7 @@ $ koala stop ticker --wait
 accepted operation 7011fb37-9f63-4e3e-8260-f650b00edd14 (vm.stop)
 succeeded 7011fb37-9f63-4e3e-8260-f650b00edd14
 $ koala inspect ticker --export > ticker.json
-$ sed -i '' 's/"memoryMiB":256/"memoryMiB":512/' ticker.json
+$ sed -i.bak 's/"memoryMiB":256/"memoryMiB":512/' ticker.json && rm ticker.json.bak
 $ koala update ticker -f ticker.json --wait
 internet off
 accepted operation 9419e0f5-caef-4e40-9ec8-9a871e21fce1 (vm.spec)
@@ -183,7 +182,7 @@ Downloaded images stay, so new VMs start fast. `koala image list` shows them:
 ```console
 $ koala image list
 …
-registry-1.docker.io/library/alpine:3  sha256:…  linux/arm64
+registry-1.docker.io/library/alpine:3  sha256:…  linux/…
 …
 ```
 

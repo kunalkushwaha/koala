@@ -45,11 +45,12 @@ with `koala system start`.
 ```console
 $ koala run --image docker.io/library/alpine:3 -- uname -sm
 accepted job a9099ac7-c4eb-48e8-8ea9-fbdde8c493d7 vm b9f4df9d-a091-4feb-993f-711c56b1fe34 execution 4a209b1d-0b26-417a-b645-1d7f2e0d4977
-Linux aarch64
+Linux …
 koala: execution 4a209b1d-0b26-417a-b645-1d7f2e0d4977 exited (exit 0)
 ```
 
-Koala started a Linux VM from the Alpine image, ran `uname -sm` in it,
+Koala started a Linux VM from the Alpine image, ran `uname -sm` in it
+(`aarch64` on a Mac, `x86_64` on Linux),
 printed its output, and removed the VM. That is a **job**: one command, one
 VM, gone afterwards.
 
@@ -64,7 +65,7 @@ it:
 ```console
 $ koala run --image docker.io/library/alpine:3 -- sh -c 'echo "hello from $(hostname)"; exit 3'; echo "exit status: $?"
 accepted job 2e8fbeb2-98e2-4192-ab7c-0f176e69ea81 vm b7269d58-d29f-46b1-a9e0-25b37e5939f7 execution cc7ab5a7-8762-4467-b5c2-0ee5d1dd3e51
-hello from koala-9709d692-60dd-4380-af13-24257c08c787
+hello from …
 koala: execution cc7ab5a7-8762-4467-b5c2-0ee5d1dd3e51 exited (exit 3)
 exit status: 3
 ```
@@ -146,7 +147,7 @@ hello (0d4d3739-2216-46f0-ab3c-94240a216e4d)
   state      Running, run ca493860-918c-441a-b23f-21aabc45f946
   mode       environment, lean profile
   image      docker.io/library/alpine:3
-             arm64 digest sha256:1829893486be…
+             … digest sha256:1829893486be…
   resources  1 vCPU, 256 MiB memory, 1 GiB disk
   command    the image's
   user       the image's

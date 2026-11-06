@@ -55,7 +55,7 @@ web (65dd63ac-06ce-466a-870b-c726ff75c96a)
   state      Running, run 4561072c-3092-4d2c-bdc3-933d5000a199
   mode       service, lean profile
   image      docker.io/library/busybox:latest
-             arm64 digest sha256:365a051f12e0…
+             … digest sha256:365a051f12e0…
   resources  1 vCPU, 256 MiB memory, 1 GiB disk
   command    the image's entrypoint, with: sh -c 'mkdir -p /www && echo "hello from the VM" > /www/index.html && exec httpd -f -p 80 -h /www'
   user       the image's

@@ -38,6 +38,15 @@ import Testing
     #expect(PolicySuggestListing.listOnly("p") == "Nothing was changed. To choose, run it in a terminal: koala policy suggest p")
 }
 
+/// C30 (D19D finding 1): a redirected stdin means nobody answers, so the
+/// list only, even with stdout and /dev/tty on a terminal.
+@Test func itAsksOnlyWithStdinAndStdoutOnATerminal() {
+    #expect(PolicySuggestListing.asks(stdin: true, stdout: true, terminal: true))
+    #expect(!PolicySuggestListing.asks(stdin: false, stdout: true, terminal: true))
+    #expect(!PolicySuggestListing.asks(stdin: true, stdout: false, terminal: true))
+    #expect(!PolicySuggestListing.asks(stdin: true, stdout: true, terminal: false))
+}
+
 @Test func timesAreTheClockTodayAndTheDateBefore() throws {
     let zone = try #require(TimeZone(identifier: "Asia/Tokyo"))
     let now = try #require(ISO8601DateFormatter().date(from: "2026-10-30T03:00:00Z"))  // 12:00 in Tokyo

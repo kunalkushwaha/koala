@@ -117,8 +117,9 @@ extension Runner {
 
     /// B01F2: `koala policy suggest`: the requests the broker refused under
     /// a policy, each with the smallest change that would allow it. In a
-    /// terminal it asks for each and applies the approved ones (`PUT`, as
-    /// `policy add`), then tests those requests again; otherwise it lists.
+    /// terminal (stdin and stdout, C30) it asks for each and applies the
+    /// approved ones (`PUT`, as `policy add`), then tests those requests
+    /// again; otherwise it lists.
     func policySuggest() async throws -> Int32 {
         let name = command.arguments[0]
         let document = try await client.policy(name: name)
@@ -149,7 +150,7 @@ extension Runner {
                                    rows: rows, skipped: reply["skipped"] as? Int ?? 0).forEach(emit)
         let offered = suggestions.enumerated().filter { $0.element.edit != nil }
         guard !offered.isEmpty else { return 0 }
-        guard isatty(1) == 1, Self.hasTerminal() else { emit(""); emit(PolicySuggestListing.listOnly(name)); return 0 }
+        guard PolicySuggestListing.asks(stdin: isatty(0) == 1, stdout: isatty(1) == 1, terminal: Self.hasTerminal()) else { emit(""); emit(PolicySuggestListing.listOnly(name)); return 0 }
 
         emit("")
         var approved: [PolicySuggestion] = []

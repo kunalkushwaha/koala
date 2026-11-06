@@ -18,7 +18,7 @@ FAIL false   # must FAIL: exit 1: exit 1
 PASS the page leaves the VMs as it found them
 PASS the page leaves the volumes as it found them
 PASS the page leaves the policies as it found them
-PASS the page leaves the images as it found them
+PASS the page removes no images
 RESULT: FAIL (12 passed, 2 failed, 1 skipped)'
 if [ "$out" = "$expected" ]; then
     echo "PASS test-tutorial.py: every line as expected"; echo "RESULT: PASS (1 passed, 0 failed)"; exit 0

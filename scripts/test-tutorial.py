@@ -173,6 +173,28 @@ class Shell:
         return int(status_text), out
 
 
+def image_changes(before_json, after_json):
+    """(references gone, references added or with a new digest), from `koala image list --json`."""
+    import json
+
+    def refs(text):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}
+        items = (data.get("items") or data.get("images") or []) if isinstance(data, dict) else data
+        found = {}
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict):
+                ref = item.get("reference") or item.get("ref") or item.get("name") or json.dumps(item, sort_keys=True)
+                found[ref] = item.get("manifestDigest") or item.get("digest") or json.dumps(item, sort_keys=True)
+        return found
+    old, new = refs(before_json), refs(after_json)
+    gone = sorted(set(old) - set(new))
+    changed = sorted(r for r in new if r not in old or old[r] != new[r])
+    return gone, changed
+
+
 def koala_state(shell):
     state = {}
     for name, command in (("VMs", "koala list --json"), ("volumes", "koala volume list --json"),
@@ -238,11 +260,23 @@ def main():
 
     after = koala_state(shell)
     for name in before:
-        if before[name] == after[name]:
+        if name == "images":
+            # Downloading an image is a normal side effect (pages say so); removing one isn't.
+            gone, new = image_changes(before[name][1], after[name][1])
+            if not gone:
+                note = f" ({len(new)} added or updated: {', '.join(new)})" if new else ""
+                print(f"PASS the page removes no images{note}")
+                passed += 1
+            else:
+                print(f"FAIL the page removes images: {', '.join(gone)}")
+                failed += 1
+        elif before[name] == after[name]:
             print(f"PASS the page leaves the {name} as it found them")
             passed += 1
         else:
             print(f"FAIL the page leaves the {name} changed")
+            print("     before: " + before[name][1][:2000])
+            print("     after:  " + after[name][1][:2000])
             failed += 1
     if args.transcript:
         with open(args.transcript, "w", encoding="utf-8") as f:

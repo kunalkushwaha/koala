@@ -83,7 +83,9 @@ struct CLIManagerControl: ManagerControl {
 extension Runner {
     func installer() -> Installer {
         Installer(layout: InstallLayout.standard(root: command.root), tools: SystemInstallTools(),
-                  manager: CLIManagerControl(runner: self), progress: { say("koala: \($0)") })
+                  manager: CLIManagerControl(runner: self),
+                  // C36A: wrapped at 100 columns; a runtime reference stays whole.
+                  progress: { for line in CLIHelp.wrapLine("koala: \($0)", indent: 2) { say(line) } })
     }
 
     func systemInstall() async -> Int32 {
@@ -102,7 +104,8 @@ extension Runner {
             } else {
                 let from = report.previousVersion.map { " (was \(TerminalText.escape($0)))" } ?? ""
                 let repaired = report.runtimeRepaired ? "; the damaged runtime was pulled again" : ""
-                emit("Koala \(TerminalText.escape(report.version)) \(report.action)\(from)\(repaired); the manager is running")
+                for line in CLIHelp.wrapLine("Koala \(TerminalText.escape(report.version)) \(report.action)\(from)\(repaired); "
+                                             + "the manager is running", indent: 2) { emit(line) }
                 #if os(macOS)
                 if let previous = report.previousVersion, previous != report.version { await checkBrokerCredentials() }
                 #endif

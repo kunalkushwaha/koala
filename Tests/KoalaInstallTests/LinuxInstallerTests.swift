@@ -203,8 +203,15 @@ private struct Fixture {
 
 // C36 (#398): the same version, with the installed runtime damaged: the
 // manager stops, the runtime is pulled and imported again, and it starts.
+private final class Said: @unchecked Sendable { var lines: [String] = [] }
+
 @Test func aDamagedRuntimeIsPulledAgainWithTheSameVersion() async throws {
-    let fixture = try Fixture(); defer { fixture.remove() }
+    var fixture = try Fixture(); defer { fixture.remove() }
+    // C36A: what the repair says while it works, short enough to read.
+    let said = Said()
+    fixture.installer = Installer(layout: fixture.layout, tools: fixture.tools, manager: fixture.manager,
+                                  progress: { said.lines.append($0) })
+    fixture.installer.readiness = { Fixture.ready() }
     _ = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
     fixture.tools.calls.removeAll()
     fixture.tools.damage = "runtime sha256:\(String(repeating: "b", count: 64)): corrupt"
@@ -217,8 +224,10 @@ private struct Fixture {
     }
     #expect(!fixture.tools.calls.contains("pull") && fixture.tools.active)
     fixture.manager.live = []
+    said.lines.removeAll()
     let report = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
     #expect(report.action == "unchanged" && report.runtimePulled && report.runtimeRepaired)
+    #expect(said.lines.first == "the installed runtime is damaged; pulling it again", "\(said.lines)")
     let calls = fixture.tools.calls
     #expect(calls.firstIndex(of: "pull")! < calls.firstIndex(of: "systemctl stop koala-manager.service")!)
     #expect(calls.firstIndex(of: "systemctl stop koala-manager.service")! < calls.firstIndex(of: "import")!)

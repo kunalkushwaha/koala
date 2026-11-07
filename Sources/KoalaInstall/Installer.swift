@@ -200,8 +200,9 @@ public struct Installer {
         if state?.runtimeReference != payload.manifest.runtimeReference || state?.runtime == nil || damage != nil {
             try directory(layout.downloads)
             let output = layout.downloads.appendingPathComponent(UUID().uuidString.lowercased())
-            if let damage, state?.runtimeReference == payload.manifest.runtimeReference {
-                progress("the installed runtime is damaged (\(damage)); pulling it again")
+            if damage != nil, state?.runtimeReference == payload.manifest.runtimeReference {
+                // C36A: what failed (a digest) doesn't help a person; the line stays short.
+                progress("the installed runtime is damaged; pulling it again")
             }
             progress("pulling the runtime \(payload.manifest.runtimeReference)")
             do {

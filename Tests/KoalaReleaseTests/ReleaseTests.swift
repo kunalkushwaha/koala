@@ -252,6 +252,43 @@ private func buildRelease(_ root: URL, keychain: TestKeychain, keyID: String = "
     #expect(try await store.artifacts(kind: "catalog-root-ext4").count == 1)
 }
 
+// C36 (#398): a byte changed in place in an imported blob, or a bundle gone,
+// is found by `damage(in:)`; the next import replaces or adds it from the
+// verified release and leaves nothing aside.
+@Test func aDamagedBundleIsFoundAndReplacedByTheNextImport() async throws {
+    let root = try temporaryDirectory("repair"); defer { try? FileManager.default.removeItem(at: root) }
+    let keychain = try TestKeychain(root)
+    let (release, trust) = try buildRelease(root, keychain: keychain)
+    let artifacts = root.appendingPathComponent("artifacts"), state = root.appendingPathComponent("state")
+    let first = try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifacts, stateRoot: state)
+    #expect(ReleaseImporter.damage(in: first.configuration, artifactRoot: artifacts) == nil)
+
+    let lean = try #require((first.configuration["defaultRuntimeDigests"] as? [String: String])?["lean"])
+    let unit = "bundles/sha256/\(lean.dropFirst(7))"
+    let blobs = artifacts.appendingPathComponent(unit + "/blobs/sha256")
+    let names = try FileManager.default.contentsOfDirectory(atPath: blobs.path).sorted()
+    let blob = blobs.appendingPathComponent(try #require(names.first))
+    let original = try Data(contentsOf: blob)
+    let handle = try FileHandle(forUpdating: blob)
+    try handle.seek(toOffset: 0); try handle.write(contentsOf: Data([original[0] ^ 0xff])); try handle.close()
+    let found = ReleaseImporter.damage(in: first.configuration, artifactRoot: artifacts)
+    #expect(found?.hasPrefix("runtime \(lean): ") == true, "\(found ?? "nil")")
+
+    let second = try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifacts, stateRoot: state)
+    #expect(second.replaced == [unit] && second.imported.isEmpty && second.alreadyPresent.count == 2)
+    #expect(try Data(contentsOf: blob) == original)
+    #expect(ReleaseImporter.damage(in: second.configuration, artifactRoot: artifacts) == nil)
+    let left = try FileManager.default.contentsOfDirectory(atPath: artifacts.appendingPathComponent("bundles/sha256").path)
+    #expect(left.allSatisfy { !$0.contains(".damaged-") && !$0.contains(".importing-") }, "\(left)")
+
+    // A bundle that is gone is damage too, and the next import adds it back.
+    try FileManager.default.removeItem(at: artifacts.appendingPathComponent(unit))
+    #expect(ReleaseImporter.damage(in: first.configuration, artifactRoot: artifacts) != nil)
+    let third = try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifacts, stateRoot: state)
+    #expect(third.imported == [unit] && third.replaced.isEmpty)
+    #expect(ReleaseImporter.damage(in: third.configuration, artifactRoot: artifacts) == nil)
+}
+
 @Test func leanOnlyReleaseVerifiesAndImportsWithoutACatalog() async throws {
     let root = try temporaryDirectory("lean"); defer { try? FileManager.default.removeItem(at: root) }
     let keychain = try TestKeychain(root)

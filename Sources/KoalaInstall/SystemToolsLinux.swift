@@ -25,6 +25,10 @@ public struct SystemInstallTools: InstallTools {
         try await RuntimeTools.importRelease(release, trust: trust, artifactRoot: artifactRoot, stateRoot: stateRoot)
     }
 
+    public func runtimeDamage(_ runtime: [String: Any], artifactRoot: URL) -> String? {
+        RuntimeTools.damage(in: runtime, artifactRoot: artifactRoot)
+    }
+
     /// A purge: Koala's named secrets and registry logins in the session's
     /// Secret Service (L06D2). Files and their keys go with the data root and
     /// the key root. Returns how many namespaces held items.

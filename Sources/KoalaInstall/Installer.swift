@@ -87,6 +87,9 @@ public protocol InstallTools {
     func pullRuntime(reference: String, trust: [String: Data], pinnedLeafSHA256: String?, output: URL) async throws
     /// Returns the `manager.json` runtime keys (R01B import).
     func importRuntime(release: URL, trust: [String: Data], artifactRoot: URL, stateRoot: URL) async throws -> [String: Any]
+    /// C36 (#398): nil when the installed runtime (`manager.json`'s runtime
+    /// keys) matches its digests in the artifact root; else what failed.
+    func runtimeDamage(_ runtime: [String: Any], artifactRoot: URL) -> String?
     /// Deletes Koala's registry logins, guest secrets and (macOS) the broker's
     /// API keys; returns the count.
     func deleteKeychainItems() throws -> Int
@@ -114,6 +117,9 @@ public struct InstallReport: Equatable {
     /// `installed`, `upgraded` (any version change) or `unchanged`.
     public let action: String
     public let runtimePulled: Bool
+    /// C36 (#398): the installed runtime failed its check, and was pulled
+    /// again and replaced.
+    public var runtimeRepaired = false
 }
 
 public struct UninstallReport: Equatable {
@@ -151,9 +157,13 @@ public struct Installer {
         let version = payload.manifest.version
         let state = readInstallState()
         let target = layout.version(version)
+        // C36 (#398): an installed runtime whose files fail their check is
+        // pulled again, even when the release names the same one.
+        let artifacts = layout.root.appendingPathComponent("artifacts")
+        let damage = state?.runtime.flatMap { $0.isEmpty ? nil : tools.runtimeDamage($0, artifactRoot: artifacts) }
 
         // Same version, same runtime, valid binaries: only make sure it runs.
-        if existing == version, state?.runtimeReference == payload.manifest.runtimeReference,
+        if existing == version, state?.runtimeReference == payload.manifest.runtimeReference, damage == nil,
            (try? verifyStaged(target, payload: payload)) != nil {
             if await manager.reachable() { return InstallReport(version: version, previousVersion: existing,
                                                                 action: "unchanged", runtimePulled: false) }
@@ -190,9 +200,12 @@ public struct Installer {
         // manager.json is the user's setting for image pulls.
         let pin = registryLeafSHA256
         var download: URL?
-        if state?.runtimeReference != payload.manifest.runtimeReference || state?.runtime == nil {
+        if state?.runtimeReference != payload.manifest.runtimeReference || state?.runtime == nil || damage != nil {
             try directory(layout.downloads)
             let output = layout.downloads.appendingPathComponent(UUID().uuidString.lowercased())
+            if let damage, state?.runtimeReference == payload.manifest.runtimeReference {
+                progress("the installed runtime is damaged (\(damage)); pulling it again")
+            }
             progress("pulling the runtime \(payload.manifest.runtimeReference)")
             do {
                 try await tools.pullRuntime(reference: payload.manifest.runtimeReference, trust: trust,
@@ -225,8 +238,7 @@ public struct Installer {
         if let download {
             for data in layout.dataRoots { try directory(data) }
             do {
-                runtime = try await tools.importRuntime(release: download, trust: trust,
-                                                        artifactRoot: layout.root.appendingPathComponent("artifacts"),
+                runtime = try await tools.importRuntime(release: download, trust: trust, artifactRoot: artifacts,
                                                         stateRoot: layout.root.appendingPathComponent("state"))
             } catch {
                 try await rollback(oldPlist: oldPlist, oldConfiguration: oldConfiguration,
@@ -255,7 +267,8 @@ public struct Installer {
         prune(keep: [version, existing].compactMap { $0 })
         return InstallReport(version: version, previousVersion: existing,
                              action: existing == nil ? "installed" : (existing == version ? "unchanged" : "upgraded"),
-                             runtimePulled: download != nil)
+                             runtimePulled: download != nil,
+                             runtimeRepaired: damage != nil && state?.runtimeReference == payload.manifest.runtimeReference)
     }
 
     /// Puts the previous plist and configuration back and starts them.

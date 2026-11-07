@@ -14,6 +14,7 @@ private final class Tools: InstallTools, @unchecked Sendable {
     var calls: [String] = []
     var active = false
     var cleared = 0
+    var damage: String?
     func codesign(_ arguments: [String]) throws -> Data { Issue.record("codesign on Linux"); return Data() }
     func launchctl(_ arguments: [String]) -> (status: Int32, output: String) { Issue.record("launchctl on Linux"); return (1, "") }
     func systemctl(_ arguments: [String]) -> (status: Int32, output: String) {
@@ -35,6 +36,7 @@ private final class Tools: InstallTools, @unchecked Sendable {
                 "defaultRuntimeDigests": ["lean": "sha256:" + String(repeating: "b", count: 64)],
                 "catalogDigests": [String: String](), "runtimeDigestsByFamily": [String: String]()]
     }
+    func runtimeDamage(_ runtime: [String: Any], artifactRoot: URL) -> String? { damage }
     func deleteKeychainItems() throws -> Int { calls.append("keyring"); return cleared }
 }
 
@@ -196,6 +198,25 @@ private struct Fixture {
             == fixture.layout.version("1.1.0").appendingPathComponent("koala-manager").path)
     // The same version again: unchanged, nothing restaged.
     #expect(try await fixture.installer.install(try fixture.payload("1.1.0"), stopVMs: false, registryLeafSHA256: nil).action == "unchanged")
+}
+
+// C36 (#398): the same version, with the installed runtime damaged: the
+// manager stops, the runtime is pulled and imported again, and it starts.
+@Test func aDamagedRuntimeIsPulledAgainWithTheSameVersion() async throws {
+    let fixture = try Fixture(); defer { fixture.remove() }
+    _ = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
+    fixture.tools.calls.removeAll()
+    fixture.tools.damage = "runtime sha256:\(String(repeating: "b", count: 64)): corrupt"
+    let report = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
+    #expect(report.action == "unchanged" && report.runtimePulled && report.runtimeRepaired)
+    let calls = fixture.tools.calls
+    #expect(calls.firstIndex(of: "pull")! < calls.firstIndex(of: "systemctl stop koala-manager.service")!)
+    #expect(calls.firstIndex(of: "systemctl stop koala-manager.service")! < calls.firstIndex(of: "import")!)
+    #expect(fixture.tools.active)
+    fixture.tools.calls.removeAll(); fixture.tools.damage = nil
+    let again = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
+    #expect(again.action == "unchanged" && !again.runtimePulled && !again.runtimeRepaired)
+    #expect(!fixture.tools.calls.contains("pull") && !fixture.tools.calls.contains("import"))
 }
 
 @Test func refusalsChangeNothing() async throws {

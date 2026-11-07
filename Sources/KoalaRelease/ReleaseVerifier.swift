@@ -119,6 +119,36 @@ public enum ReleaseImporter {
         public let configuration: [String: Any]
         public let imported: [String]
         public let alreadyPresent: [String]
+        /// C36 (#398): units that were present but failed their check, and
+        /// were replaced from this release.
+        public var replaced: [String] = []
+    }
+
+    /// C36 (#398): whether the runtime that `manager.json`'s keys name
+    /// (`ReleaseImporter.Result.configuration`) is whole in the artifact
+    /// root: nil when every bundle and catalog entry matches its digest and
+    /// signature, else what failed. A file checked before and unchanged since
+    /// (C26's record) isn't hashed again.
+    public static func damage(in runtime: [String: Any], artifactRoot: URL) -> String? {
+        let keys = (runtime["runtimeTrustKeys"] as? [String: String] ?? [:]).compactMapValues { Data(base64Encoded: $0) }
+        let digests = { (key: String) in ((runtime[key] as? [String: String]) ?? [:]).values.sorted() }
+        let bundles = Set(digests("defaultRuntimeDigests") + digests("runtimeDigestsByFamily")).sorted()
+        do {
+            let trustStore = try RuntimeTrustStore(keys: keys)
+            let store = try RuntimeBundleStore(root: artifactRoot, trustStore: trustStore, remembersVerification: true)
+            for digest in bundles {
+                do { _ = try store.verify(digest: digest) } catch { return "runtime \(digest): \(error)" }
+            }
+            let entries = digests("catalogDigests")
+            guard !entries.isEmpty else { return nil }
+            let catalogs = try CatalogEntryStore(root: artifactRoot, trustStore: trustStore)
+            for digest in entries {
+                do { _ = try catalogs.verify(digest: digest) } catch { return "catalog \(digest): \(error)" }
+            }
+        } catch {
+            return "the runtime store: \(error)"
+        }
+        return nil
     }
 
     public static func importRelease(
@@ -130,31 +160,52 @@ public enum ReleaseImporter {
         for path in ["", "bundles", "bundles/sha256", "catalogs", "catalogs/sha256"] {
             try ReleaseFiles.directory(target.appendingPathComponent(path))
         }
-        var imported: [String] = [], present: [String] = []
+        var imported: [String] = [], present: [String] = [], replaced: [String] = []
         let bundles = [verified.leanDigest] + (verified.fullDigest.map { [$0] } ?? [])
-        let units = bundles.map { "bundles/sha256/\($0.dropFirst(7))" }
-            + (verified.catalogDigest.map { ["catalogs/sha256/\($0.dropFirst(7))"] } ?? [])
-        for unit in units {
+        let units = bundles.map { (digest: $0, unit: "bundles/sha256/\($0.dropFirst(7))") }
+            + (verified.catalogDigest.map { [(digest: $0, unit: "catalogs/sha256/\($0.dropFirst(7))")] } ?? [])
+        let trustStore = try RuntimeTrustStore(keys: trust)
+        // C26 (#309): the manager's store: this verify is remembered, so the
+        // runtime's first start doesn't hash it again.
+        let store = try RuntimeBundleStore(root: target, trustStore: trustStore, remembersVerification: true)
+        let catalogs = try CatalogEntryStore(root: target, trustStore: trustStore)
+        let check = { (digest: String, unit: String) throws in
+            if unit.hasPrefix("catalogs/") { _ = try catalogs.verify(digest: digest) } else { _ = try store.verify(digest: digest) }
+        }
+        for (digest, unit) in units {
             let destination = target.appendingPathComponent(unit)
-            if FileManager.default.fileExists(atPath: destination.path) { present.append(unit); continue }
+            let exists = FileManager.default.fileExists(atPath: destination.path)
+            // C36 (#398): a unit already present is kept only when it passes
+            // its check; a damaged one is replaced from this verified release.
+            if exists, (try? check(digest, unit)) != nil { present.append(unit); continue }
             // Copy into a sibling staging name, then rename, so a crash never
             // leaves a partial bundle under its digest.
-            let staging = target.appendingPathComponent(unit + ".importing-\(UUID().uuidString.lowercased())")
+            let suffix = UUID().uuidString.lowercased()
+            let staging = target.appendingPathComponent(unit + ".importing-\(suffix)")
             try copyTree(from: source.appendingPathComponent(unit), to: staging)
+            if exists {
+                // The damaged unit moves aside first; a crash after this
+                // leaves the digest's name free, so the next import adds it.
+                let aside = target.appendingPathComponent(unit + ".damaged-\(suffix)")
+                guard rename(destination.path, aside.path) == 0 else {
+                    let code = errno
+                    try? FileManager.default.removeItem(at: staging)
+                    throw ReleaseError.invalid("move aside \(unit): errno \(code)")
+                }
+                defer { try? FileManager.default.removeItem(at: aside) }
+                guard rename(staging.path, destination.path) == 0 else {
+                    throw ReleaseError.invalid("publish \(unit): errno \(errno)")
+                }
+                replaced.append(unit)
+                continue
+            }
             guard rename(staging.path, destination.path) == 0 else {
                 throw ReleaseError.invalid("publish \(unit): errno \(errno)")
             }
             imported.append(unit)
         }
         // Verify what landed, with the manager's stores, before recording it.
-        let trustStore = try RuntimeTrustStore(keys: trust)
-        // C26 (#309): the manager's store: this verify is remembered, so the
-        // runtime's first start doesn't hash it again.
-        let store = try RuntimeBundleStore(root: target, trustStore: trustStore, remembersVerification: true)
-        for digest in bundles { _ = try store.verify(digest: digest) }
-        if let catalog = verified.catalogDigest {
-            _ = try CatalogEntryStore(root: target, trustStore: trustStore).verify(digest: catalog)
-        }
+        for (digest, unit) in units { try check(digest, unit) }
 
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -177,7 +228,7 @@ public enum ReleaseImporter {
             "catalogDigests": verified.catalogDigest.map { [ReleaseConstants.catalogID: $0] } ?? [String: String](),
             "runtimeDigestsByFamily": verified.fullDigest.map { [ReleaseConstants.fullFamily: $0] } ?? [String: String](),
         ]
-        return Result(configuration: configuration, imported: imported, alreadyPresent: present)
+        return Result(configuration: configuration, imported: imported, alreadyPresent: present, replaced: replaced)
     }
 
     private static func copyTree(from source: URL, to destination: URL) throws {

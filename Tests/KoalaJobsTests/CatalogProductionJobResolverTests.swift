@@ -238,6 +238,7 @@ private func componentCode(
 ) async -> String? {
     do { try await operation(); return nil }
     catch ProductionJobComponentError.definite(let code) { return code }
+    catch ProductionJobComponentError.refused(let code, _) { return code }
     catch { return nil }
 }
 
@@ -295,6 +296,12 @@ private func componentCode(
     #expect(await componentCode {
         _ = try await fixture.resolver().resolve(try await fixture.intent())
     } == "RUNTIME_CORRUPT")
+    // C36 (#398): the create's reason names the repair.
+    await #expect(throws: ProductionJobComponentError.refused(
+        code: "RUNTIME_CORRUPT", reason: "a file of the VM's runtime is damaged (it no longer matches its digest); "
+            + "nothing was created. Fix: koala system install")) {
+        _ = try await fixture.resolver().resolve(try await fixture.intent())
+    }
 }
 
 @Test func catalogResolverRejectsMissingRoleAndPackageLockMismatch() async throws {

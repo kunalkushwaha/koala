@@ -97,10 +97,12 @@ extension Runner {
                                                        registryLeafSHA256: command.registryLeafSHA256)
             if command.json {
                 emit(jsonText(["version": report.version, "previousVersion": report.previousVersion.map { $0 as Any } ?? NSNull(),
-                               "action": report.action, "runtimePulled": report.runtimePulled]))
+                               "action": report.action, "runtimePulled": report.runtimePulled,
+                               "runtimeRepaired": report.runtimeRepaired]))
             } else {
                 let from = report.previousVersion.map { " (was \(TerminalText.escape($0)))" } ?? ""
-                emit("Koala \(TerminalText.escape(report.version)) \(report.action)\(from); the manager is running")
+                let repaired = report.runtimeRepaired ? "; the damaged runtime was pulled again" : ""
+                emit("Koala \(TerminalText.escape(report.version)) \(report.action)\(from)\(repaired); the manager is running")
                 #if os(macOS)
                 if let previous = report.previousVersion, previous != report.version { await checkBrokerCredentials() }
                 #endif

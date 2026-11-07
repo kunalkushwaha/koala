@@ -1,6 +1,7 @@
 import Foundation
 import KoalaConfiguration
 import KoalaCore
+import KoalaRuntimeBundle
 import KoalaStorage
 
 public struct JobResolvedVolume: Equatable, Sendable {
@@ -145,6 +146,22 @@ public enum ProductionJobComponentError: Error, Equatable, Sendable {
     case refused(code: String, reason: String)
     case uncertain(String)
     case identityConflict
+
+    /// C36 (#398): a runtime that fails its check. A damaged one names the
+    /// command that repairs it; the others keep their code.
+    static func runtime(_ error: RuntimeBundleError) -> ProductionJobComponentError {
+        guard case .corrupt = error else { return .definite(error.code) }
+        return .refused(code: error.code, reason: damagedRuntime)
+    }
+
+    /// A catalog entry (the full runtime's) that fails its check, as above.
+    static func runtime(_ error: CatalogEntryError) -> ProductionJobComponentError {
+        guard case .corrupt = error else { return .definite(error.code) }
+        return .refused(code: error.code, reason: damagedRuntime)
+    }
+
+    static let damagedRuntime = "a file of the VM's runtime is damaged (it no longer matches its digest); "
+        + "nothing was created. Fix: koala system install"
 }
 
 public protocol ProductionJobComponents: Sendable {

@@ -109,7 +109,9 @@ extension Runner {
             }
             return 0
         } catch let error as InstallError {
-            say("koala: \(TerminalText.escape(error.description))"); return 1
+            // C36A: wrapped within 100 columns; a closing `Fix:` is whole on its own line.
+            for line in OperationText.line("koala: \(TerminalText.escape(error.code))", reason: error.message) { say(line) }
+            return 1
         } catch {
             say("koala: install failed: \(TerminalText.escape("\(error)"))"); return 1
         }
@@ -158,7 +160,9 @@ extension Runner {
             }
             return 0
         } catch let error as InstallError {
-            say("koala: \(TerminalText.escape(error.description))"); return 1
+            // C36A: wrapped within 100 columns; a closing `Fix:` is whole on its own line.
+            for line in OperationText.line("koala: \(TerminalText.escape(error.code))", reason: error.message) { say(line) }
+            return 1
         } catch {
             say("koala: uninstall failed: \(TerminalText.escape("\(error)"))"); return 1
         }

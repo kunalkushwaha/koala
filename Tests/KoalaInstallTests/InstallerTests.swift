@@ -260,7 +260,9 @@ private struct Fixture {
     _ = try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
     fixture.tools.damage = "runtime sha256:\(String(repeating: "b", count: 64)): corrupt"
     fixture.manager.live = ["dev"]
-    await #expect(throws: InstallError("INSTALL_VMS_RUNNING", "VMs are running (dev); use --stop-vms to stop them")) {
+    // C36A: the refusal says why the same version must stop VMs.
+    await #expect(throws: InstallError("INSTALL_VMS_RUNNING", "the installed runtime is damaged and must be pulled "
+        + "again, but VMs are running (dev); nothing was changed. Fix: koala system install --stop-vms")) {
         try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
     }
     #expect(fixture.tools.pulls == 1, "a refusal pulls nothing")

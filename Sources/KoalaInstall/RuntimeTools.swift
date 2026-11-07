@@ -22,4 +22,9 @@ enum RuntimeTools {
         try await ReleaseImporter.importRelease(release, trust: trust, artifactRoot: artifactRoot,
                                                 stateRoot: stateRoot).configuration
     }
+
+    /// C36 (#398): nil when the installed runtime matches its digests.
+    static func damage(in runtime: [String: Any], artifactRoot: URL) -> String? {
+        ReleaseImporter.damage(in: runtime, artifactRoot: artifactRoot)
+    }
 }

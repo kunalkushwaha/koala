@@ -106,7 +106,7 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
             }
         } catch let error as ProductionJobComponentError { throw error }
         // A corrupt or untrusted bundle is reported as such, not as missing (R01B).
-        catch let error as RuntimeBundleError { throw ProductionJobComponentError.definite(error.code) }
+        catch let error as RuntimeBundleError { throw ProductionJobComponentError.runtime(error) }
         catch { throw ProductionJobComponentError.definite("RUNTIME_NOT_FOUND") }
 
         let canonical = try Self.resolvedSpec(
@@ -259,7 +259,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
         let catalog: VerifiedCatalogEntry
         do { catalog = try catalogs.verify(digest: catalogDigest) }
         catch let error as CatalogEntryError {
-            throw ProductionJobComponentError.definite(error.code)
+            throw ProductionJobComponentError.runtime(error)
         } catch {
             throw ProductionJobComponentError.definite("CATALOG_CORRUPT")
         }
@@ -285,9 +285,9 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
         let bundle: VerifiedRuntimeBundle
         do { bundle = try bundles.verify(digest: runtimeDigest) }
         catch let error as RuntimeBundleError {
-            throw ProductionJobComponentError.definite(error.code)
+            throw ProductionJobComponentError.runtime(error)
         } catch {
-            throw ProductionJobComponentError.definite("RUNTIME_CORRUPT")
+            throw ProductionJobComponentError.runtime(RuntimeBundleError.corrupt)
         }
         guard bundle.manifest.runtimeDigest == runtimeDigest,
               bundle.manifest.platform == HostPlatform.guest,
@@ -333,9 +333,9 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
             try bundles.revalidate(artifact: root, in: bundle)
             try bundles.revalidate(artifact: packageLock, in: bundle)
         } catch let error as RuntimeBundleError {
-            throw ProductionJobComponentError.definite(error.code)
+            throw ProductionJobComponentError.runtime(error)
         } catch {
-            throw ProductionJobComponentError.definite("RUNTIME_CORRUPT")
+            throw ProductionJobComponentError.runtime(RuntimeBundleError.corrupt)
         }
 
         var observed = stat()
@@ -344,7 +344,7 @@ public actor CatalogProductionJobArtifactResolver: ProductionJobArtifactResolvin
               UInt64(observed.st_dev) == root.identity.device,
               UInt64(observed.st_ino) == root.identity.inode,
               Int64(observed.st_size) == root.identity.sizeBytes else {
-            throw ProductionJobComponentError.definite("RUNTIME_CORRUPT")
+            throw ProductionJobComponentError.runtime(RuntimeBundleError.corrupt)
         }
         let canonical = try OCIProductionJobArtifactResolver.resolvedSpec(
             accepted.canonicalData, imageDigest: manifest.imageDigest,

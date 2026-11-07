@@ -54,6 +54,7 @@ private final class FakeTools: InstallTools, @unchecked Sendable {
     var brokenSignatures: Set<String> = []
     var pulls = 0
     var failPull = false
+    var damage: String?
     var keychainItems = 3
     var keychainFailures = 0
     var keychainSawRoot: [Bool] = []
@@ -110,6 +111,8 @@ private final class FakeTools: InstallTools, @unchecked Sendable {
                 "defaultRuntimeDigests": ["lean": "sha256:" + String(repeating: "b", count: 64)],
                 "catalogDigests": [String: String](), "runtimeDigestsByFamily": [String: String]()]
     }
+
+    func runtimeDamage(_ runtime: [String: Any], artifactRoot: URL) -> String? { damage }
 
     func deleteKeychainItems() throws -> Int {
         calls.append("keychain")
@@ -246,6 +249,30 @@ private struct Fixture {
     #expect(again.action == "unchanged" && !again.runtimePulled && fixture.tools.pulls == 1)
     #expect(fixture.tools.calls.filter { $0.hasPrefix("codesign --force") }.count == 3, "nothing was re-signed")
     #expect(fixture.manager.stops.isEmpty, "the running manager was left alone")
+}
+
+// C36 (#398): the same release again, with the installed runtime damaged: the
+// runtime is pulled and imported again (with --stop-vms when VMs run), and
+// the report says so.
+@Test func aDamagedRuntimeIsPulledAgainBySystemInstall() async throws {
+    let fixture = try Fixture("damaged"); defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let payload = try makePayload(fixture.root, version: "1.0.0")
+    _ = try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
+    fixture.tools.damage = "runtime sha256:\(String(repeating: "b", count: 64)): corrupt"
+    fixture.manager.live = ["dev"]
+    await #expect(throws: InstallError("INSTALL_VMS_RUNNING", "VMs are running (dev); use --stop-vms to stop them")) {
+        try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
+    }
+    #expect(fixture.tools.pulls == 1, "a refusal pulls nothing")
+    let report = try await fixture.installer.install(payload, stopVMs: true, registryLeafSHA256: nil)
+    #expect(report == InstallReport(version: "1.0.0", previousVersion: "1.0.0", action: "unchanged",
+                                    runtimePulled: true, runtimeRepaired: true))
+    #expect(fixture.tools.pulls == 2 && fixture.tools.calls.filter { $0 == "import" }.count == 2)
+    #expect(fixture.manager.stops == [true] && fixture.manager.running)
+    // Whole again: the next install changes nothing.
+    fixture.tools.damage = nil
+    let again = try await fixture.installer.install(payload, stopVMs: false, registryLeafSHA256: nil)
+    #expect(again.action == "unchanged" && !again.runtimePulled && !again.runtimeRepaired && fixture.tools.pulls == 2)
 }
 
 @Test func upgradeDrainsOnlyWithStopVMsAndKeepsUserSettings() async throws {

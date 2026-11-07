@@ -577,11 +577,12 @@ public actor ProductionWorkerRuntime: WorkerRuntimeManaging {
         switch error {
         case let value as RuntimeProcessError: value.description
         case let value as WorkerError: value.description
-        // C35 (#320): a runtime file that fails its check says so. No command
-        // repairs one yet (`koala system install` keeps an installed runtime
-        // as it is), so none is named.
+        // C35 (#320): a runtime file that fails its check says so; C36 (#398):
+        // `koala system install` checks the runtime and pulls a damaged one
+        // again.
         case RuntimeBundleError.corrupt:
-            "a file of the VM's runtime is damaged (it no longer matches its digest); nothing was started"
+            "a file of the VM's runtime is damaged (it no longer matches its digest); nothing was started. " +
+            "Fix: koala system install"
         case RuntimeBundleError.notFound:
             "the VM's runtime isn't in koala's store; nothing was started"
         case RuntimeBundleError.untrusted:

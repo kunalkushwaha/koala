@@ -31,6 +31,10 @@ public struct SystemInstallTools: InstallTools {
         try await RuntimeTools.importRelease(release, trust: trust, artifactRoot: artifactRoot, stateRoot: stateRoot)
     }
 
+    public func runtimeDamage(_ runtime: [String: Any], artifactRoot: URL) -> String? {
+        RuntimeTools.damage(in: runtime, artifactRoot: artifactRoot)
+    }
+
     /// Registry logins (C04/W06D), guest secrets (W06D) and the broker's API
     /// keys (B01A2b; `BrokerCredential.credentialService`, L10G2) in the login
     /// keychain.

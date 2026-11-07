@@ -24,6 +24,7 @@ private struct RealServiceTools: InstallTools {
         ["runtimeTrustKeys": trust.mapValues { $0.base64EncodedString() }, "defaultRuntimeDigests": [String: String](),
          "catalogDigests": [String: String](), "runtimeDigestsByFamily": [String: String]()]
     }
+    func runtimeDamage(_ runtime: [String: Any], artifactRoot: URL) -> String? { nil }
     func deleteKeychainItems() throws -> Int { try real.deleteKeychainItems() }
 }
 

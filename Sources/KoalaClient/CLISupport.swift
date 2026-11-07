@@ -84,6 +84,8 @@ public enum EventRenderer {
         }
         var fields = [time(data["recordedAt"] as? String, timeZone), name.padding(toLength: max(20, name.count), withPad: " ", startingAt: 0)]
         if let vm = data["vmId"] as? String { fields.append("vm " + String(vm.prefix(8))) }
+        // C37 (#413): the CLI adds a failed create's VM name, from its operation.
+        if let vmName = data["vmName"] as? String { fields.append("name=" + vmName) }
         var facts: [String] = []
         // W08D3: a flow.denied transition is what was refused.
         let transitionLabel = name == "flow.denied" ? "denied" : "transition"
@@ -600,7 +602,7 @@ public enum CLIArguments {
         "create", "list", "inspect", "start", "stop", "rm", "edit",
         "system-info", "system-check", "system-start", "system-stop", "system-install", "system-uninstall", "config-validate",
         "image-pull", "image-list", "image-prune", "runtime-update", "logs", "events",
-        "run", "exec", "attach", "execution-inspect", "execution-cancel",
+        "run", "exec", "attach", "execution-inspect", "execution-cancel", "operation-inspect",
         "volume-create", "volume-list", "volume-rm", "console", "stats", "cp",
         "registry-login", "registry-logout", "secret-set", "secret-inspect", "secret-rm", "update",
         "credential-set", "credential-inspect", "credential-rm",
@@ -608,7 +610,7 @@ public enum CLIArguments {
         "policy-disable", "policy-enable", "policy-status", "policy-check", "policy-test", "policy-suggest", "policy-templates", "policy-create", "policy-upgrade",
         "template-list", "template-inspect", "template-update",
     ]
-    static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "volume",
+    static let groups: Set<String> = ["system", "config", "image", "runtime", "execution", "operation", "volume",
                                        "registry", "secret", "credential", "policy", "template"]
     /// C13A: Docker's names for the same commands. They are rewritten
     /// before any check, so each behaves exactly as its command.
@@ -825,6 +827,8 @@ public enum CLIArguments {
             try require(count == 1, "attach [--no-stdin] [--cursor N] [--result-file PATH] EXECUTION")
         case "execution-inspect", "execution-cancel":
             try require(count == 1, "execution inspect|cancel EXECUTION")
+        case "operation-inspect":
+            try require(count == 1, "operation inspect [--wait] OPERATION")
         case "volume-create":
             try require(count == 1 && command.size != nil, "volume create NAME --size <n>MiB|<n>GiB")
             try require(VolumeSize.parseMiB(command.size ?? "") != nil, "--size takes <n>MiB or <n>GiB, 128 MiB to 1 TiB")

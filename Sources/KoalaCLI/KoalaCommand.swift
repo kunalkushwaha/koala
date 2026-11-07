@@ -63,6 +63,10 @@ func describe(_ error: KoalaClientError) -> String {
     }
 }
 
+/// C37 (#413): what to say instead of a bare 404 for a name whose create is
+/// still running or just failed (MissingVMText).
+struct MissingVMError: Error { let lines: [String] }
+
 struct Runner {
     let command: ParsedCommand
     let client: KoalaClient
@@ -114,6 +118,7 @@ struct Runner {
             case "run": return try await runJob()
             case "attach": return try await attach()
             case "execution-inspect": return try await executionInspect()
+            case "operation-inspect": return try await operationInspect()
             // C32: a job cancelled before it started ends `cancelled`, which
             // is what was asked.
             case "execution-cancel": return try await executionCancel()
@@ -146,6 +151,9 @@ struct Runner {
         } catch let error as ServiceControlError {
             say("koala: \(TerminalText.escape(error.reason))")
             return 1
+        } catch let error as MissingVMError {
+            error.lines.forEach(say)
+            return 1
         } catch let error as KoalaClientError {
             say("koala: \(describe(error))")
             return 1
@@ -171,6 +179,12 @@ struct Runner {
         switch NameResolution.resolve(reference, among: pairs) {
         case .resolved(let id): return id
         case .notFound:
+            // C37 (#413): a name whose create is still running or just failed
+            // says so; anything else (or an older manager) is the plain 404.
+            if let latest = try? await client.recentCreates(name: reference).first,
+               let lines = MissingVMText.lines(name: reference, latest: latest) {
+                throw MissingVMError(lines: lines)
+            }
             throw KoalaClientError.api(status: 404, code: "NOT_FOUND",
                                        message: "no VM has that ID or name", retryable: false,
                                        requestID: nil, details: [:])
@@ -420,6 +434,33 @@ struct Runner {
         return 0
     }
 
+    /// C37 (#412): `koala operation inspect [--wait] [--json] OPERATION`.
+    func operationInspect() async throws -> Int32 {
+        let id = command.arguments[0]
+        let view: [String: Any]
+        do { view = try await client.operation(id: id) }
+        catch KoalaClientError.api(404, _, _, _, _, _) {
+            say("koala: no operation has the ID \(TerminalText.escape(id))"); return 1
+        }
+        if command.wait { return try await waitForOperation(id, receipt: view, done: ["succeeded"]) }
+        if command.json { emit(jsonText(view)); return 0 }
+        let state = view["state"] as? String ?? ""
+        guard ["succeeded", "failed", "cancelled"].contains(state) else {
+            let kind = view["kind"] as? String ?? ""
+            emit("\(TerminalText.escape(state)) \(TerminalText.escape(id))" + (kind.isEmpty ? "" : " (\(TerminalText.escape(kind)))"))
+            return 0
+        }
+        Self.finishedLines(view, id: id).forEach(emit)
+        return state == "succeeded" ? 0 : 1
+    }
+
+    /// The finished line `--wait` prints; W10B: a failed operation can say why.
+    static func finishedLines(_ operation: [String: Any], id: String) -> [String] {
+        let state = operation["state"] as? String ?? ""
+        let reason = state == "failed" ? (operation["result"] as? [String: Any])?["reason"] as? String : nil
+        return OperationText.finished(state: state, id: id, code: operation["errorCode"] as? String, reason: reason)
+    }
+
     /// `koala events [--vm VM] [--follow] [--json]`: SSE audit events.
     func events() async throws -> Int32 {
         var query: [String: String] = [:]
@@ -432,7 +473,16 @@ struct Runner {
                 emit(jsonText(name == "event-gap" ? ["event": name, "data": data] : data))
                 continue
             }
-            let (out, err) = EventRenderer.render(name: name, data: data)
+            // C37 (#413): a failed create's event names the VM it was for,
+            // read from its operation (events themselves hold no names).
+            var shown = data
+            if name == "operation.failed", data["transition"] as? String == "vm.create",
+               let id = data["operationId"] as? String,
+               let result = (try? await client.operation(id: id))?["result"] as? [String: Any],
+               let vmName = result["name"] as? String {
+                shown["vmName"] = vmName
+            }
+            let (out, err) = EventRenderer.render(name: name, data: shown)
             if !out.isEmpty { writeOutput(Data(out.utf8)) }
             if !err.isEmpty { writeError(Data(err.utf8)) }
         }
@@ -896,9 +946,22 @@ struct Runner {
         }
         guard command.wait else {
             if command.json { emit(jsonText(receipt)) }
-            else { emit("\(TerminalText.escape("\(receipt["state"] ?? "")")) \(TerminalText.escape(operationID))") }
+            else {
+                let state = receipt["state"] as? String ?? ""
+                emit("\(TerminalText.escape(state)) \(TerminalText.escape(operationID))")
+                // C37 (#412): where to see how it ends.
+                if ["pending", "running"].contains(state) {
+                    emit("  Follow it: koala operation inspect \(TerminalText.escape(operationID)) --wait")
+                }
+            }
             return receipt["state"] as? String == "failed" ? 1 : 0
         }
+        return try await waitForOperation(operationID, receipt: receipt, done: done)
+    }
+
+    /// Polls an operation until it finishes or `--timeout` passes (C37: shared
+    /// by every mutating command and `operation inspect --wait`).
+    func waitForOperation(_ operationID: String, receipt: [String: Any], done: Set<String>) async throws -> Int32 {
         let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
         var delay = OperationWait.first
         let began = Date()
@@ -921,16 +984,7 @@ struct Runner {
             let state = operation["state"] as? String ?? ""
             if ["succeeded", "failed", "cancelled"].contains(state) {
                 if command.json { emit(jsonText(operation)) }
-                else {
-                    // W10B: a failed operation can say why.
-                    let reason = state == "failed"
-                        ? (operation["result"] as? [String: Any])?["reason"] as? String : nil
-                    for line in OperationText.finished(
-                        state: state, id: operationID,
-                        code: operation["errorCode"] as? String, reason: reason) {
-                        emit(line)
-                    }
-                }
+                else { Self.finishedLines(operation, id: operationID).forEach(emit) }
                 return done.contains(state) ? 0 : 1
             }
             guard Date() < deadline else {

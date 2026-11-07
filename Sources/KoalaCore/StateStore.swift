@@ -3290,6 +3290,24 @@ public actor StateStore {
             .map { try operationSnapshot(id: $0) }
     }
 
+    /// C37 (#413): the latest operations of `kind` whose result names
+    /// `name`, newest first. It reads the latest `scan` rows of that kind and
+    /// filters here, so it needs no SQL JSON functions.
+    public func recentOperations(kind: String, resultName name: String, limit: Int = 5,
+                                 scan: Int = 200) throws -> [OperationSnapshot] {
+        try requireNonempty([kind, name])
+        return try database.rows(
+            """
+            SELECT id,result_json FROM operations WHERE kind=?
+            ORDER BY created_at DESC,id DESC LIMIT ?;
+            """, [.text(kind), .integer(Int64(scan))]).filter { row in
+                guard let text = row.text("result_json"),
+                      let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+                else { return false }
+                return object["name"] as? String == name
+            }.prefix(limit).compactMap { $0.text("id") }.map { try operationSnapshot(id: $0) }
+    }
+
     private func operationSnapshot(id: String) throws -> OperationSnapshot {
         guard let row = try database.rows(
             """

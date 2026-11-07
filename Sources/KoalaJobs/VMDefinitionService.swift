@@ -153,9 +153,11 @@ public actor VMDefinitionService {
                 code: "INVALID_SPEC", pointer: "/mode",
                 message: "Jobs are submitted with POST /v1/jobs.")
         }
+        // C37 (#413): the requested name is kept on the operation, so a
+        // create that fails can be found by it.
         let receipt = try await operations.accept(
             kind: "vm.create", scope: Self.createScope, request: request,
-            resourceID: UUID().uuidString.lowercased())
+            resourceID: UUID().uuidString.lowercased(), resultFields: ["name": validated.spec.name])
         if receipt.replayed { return receipt }
         // Active names are unique (vm_active_name): refuse at once, after the
         // replay check so a keyed retry of a finished create still replays.
@@ -170,12 +172,13 @@ public actor VMDefinitionService {
         if let vmID = receipt.resourceId {
             let canonical = String(decoding: validated.canonicalData, as: UTF8.self)
             let operationID = receipt.operationId
-            Task { await self.runCreate(operationID: operationID, vmID: vmID, spec: canonical) }
+            let name = validated.spec.name
+            Task { await self.runCreate(operationID: operationID, vmID: vmID, name: name, spec: canonical) }
         }
         return receipt
     }
 
-    func runCreate(operationID: String, vmID: String, spec: String) async {
+    func runCreate(operationID: String, vmID: String, name: String? = nil, spec: String) async {
         func id() -> String { UUID().uuidString.lowercased() }
         let now = Self.timestamp(Date())
         let identity = JobIdentity(
@@ -198,6 +201,7 @@ public actor VMDefinitionService {
             // grants. The VM exists by now: a digest that can't be computed
             // is left out, never a failed create.
             var created: [String: Any] = ["vmId": vmID]
+            if let name { created["name"] = name }
             if let stored = try? await state.currentSpec(vmID: vmID) {
                 created["authorityDigest"] = try? SpecAuthority.digest(canonicalSpec: Data(stored.normalizedJSON.utf8))
             }
@@ -206,14 +210,14 @@ public actor VMDefinitionService {
                 resultJSON: try Self.result(created))
         } catch {
             diagnostics?("vm.create \(operationID) failed: \(error)")
-            await failCreate(operationID: operationID, vmID: vmID,
+            await failCreate(operationID: operationID, vmID: vmID, name: name,
                              createOperationID: identity.createOperationID,
                              code: Self.code(error), reason: Self.reason(error))
         }
     }
 
-    private func failCreate(operationID: String, vmID: String, createOperationID: String?,
-                            code: String, reason: String? = nil) async {
+    private func failCreate(operationID: String, vmID: String, name: String? = nil,
+                            createOperationID: String?, code: String, reason: String? = nil) async {
         let now = Self.timestamp(Date())
         _ = try? await state.releaseOperationReservations(operationID: operationID, releasedAt: now)
         if let createOperationID, let vm = try? await state.vm(id: vmID), vm.observedState == .creating {
@@ -221,10 +225,18 @@ public actor VMDefinitionService {
                 vmID: vmID, operationID: createOperationID, errorCode: code, completedAt: now)
         }
         // C32: the reason, when there is one a person can act on, is the
-        // result's `reason`, which `--wait` prints after the code.
+        // result's `reason`, which `--wait` prints after the code. C37: the
+        // result always names the VM (its ID for the audit event, its name for
+        // a later lookup by name), with or without a reason.
+        var result: [String: Any] = ["vmId": vmID]
+        // Recovery doesn't know the name; the accepted result has it.
+        var known = name
+        if known == nil { known = Self.acceptedName(try? await operations.operation(id: operationID)) }
+        if let known { result["name"] = known }
+        if let reason { result["reason"] = reason }
         try? await operations.complete(
             id: operationID, state: .failed, checkpoint: "vm-create-failed",
-            resultJSON: reason.flatMap { try? Self.result(["vmId": vmID, "reason": $0]) }, errorCode: code)
+            resultJSON: try? Self.result(result), errorCode: code)
     }
 
     /// Startup: creation interrupted by a manager stop fails explicitly (its
@@ -525,6 +537,12 @@ public actor VMDefinitionService {
     static func reason(_ error: Error) -> String? {
         if case ProductionJobComponentError.refused(_, let reason) = error { return reason }
         return nil
+    }
+
+    /// C37: the requested name kept in a create operation's result.
+    static func acceptedName(_ view: OperationView?) -> String? {
+        guard case .object(let object)? = view?.result, case .string(let name)? = object["name"] else { return nil }
+        return name
     }
 
     static func result(_ object: [String: Any]) throws -> Data {

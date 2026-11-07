@@ -113,6 +113,21 @@ public struct ControlAPI: Sendable {
             APIRoute(method: "GET", pathPattern: "/v1/system") { request in
                 .json(status: 200, system, headers: ["X-Request-ID": request.requestID])
             },
+            // C37 (#413): a VM name's latest creates, so a name that resolves
+            // to nothing can say its create failed or is still running.
+            APIRoute(method: "GET", pathPattern: "/v1/operations") { request in
+                guard request.query["kind"] == "vm.create", let name = request.query["name"],
+                      !name.isEmpty, name.utf8.count <= 64 else {
+                    return Self.invalid(request)
+                }
+                do {
+                    return .json(
+                        status: 200, ["items": try await operations.recentCreates(name: name)],
+                        headers: ["X-Request-ID": request.requestID])
+                } catch {
+                    return Self.map(error, request: request)
+                }
+            },
             APIRoute(method: "GET", pathPattern: "/v1/operations/{id}") { request in
                 guard let id = request.pathParameters["id"] else {
                     return Self.invalid(request)

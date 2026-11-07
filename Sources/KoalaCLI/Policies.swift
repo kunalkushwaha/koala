@@ -267,7 +267,7 @@ extension Runner {
             return 1
         }
         if command.printOnly {
-            FileHandle.standardOutput.write(document)
+            writeOutput(document)
             return 0
         }
         let names = (try await client.policies())["policies"] as? [[String: Any]] ?? []
@@ -377,7 +377,7 @@ extension Runner {
         let name = command.arguments[0]
         let data = try await client.policy(name: name)
         guard !command.json, let policy = try? BrokerPolicy.parse(data) else {
-            FileHandle.standardOutput.write(data)
+            writeOutput(data)
             if data.last != 0x0a { emit("") }
             return 0
         }

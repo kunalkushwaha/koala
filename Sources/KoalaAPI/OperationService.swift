@@ -55,9 +55,12 @@ public actor OperationService {
         self.cancellationObserver = cancellationObserver
     }
 
+    /// C37: `resultFields` go into the accepted operation's result beside
+    /// `resourceId` (a create's requested `name`).
     public func accept(
         kind: String, scope: String, request: APIRequest,
-        resourceID: String? = nil, vmID: String? = nil, runID: String? = nil,
+        resourceID: String? = nil, resultFields: [String: String] = [:],
+        vmID: String? = nil, runID: String? = nil,
         operationID: String = UUID().uuidString.lowercased(), now: Date = Date()
     ) async throws -> OperationReceipt {
         try await acceptCanonical(
@@ -65,14 +68,14 @@ public actor OperationService {
             idempotencyKey: request.headers["idempotency-key"],
             canonicalRequest: request.body,
             semanticHeaders: request.headers["if-match"].map { ["if-match": $0] } ?? [:],
-            resourceID: resourceID, vmID: vmID, runID: runID,
+            resourceID: resourceID, resultFields: resultFields, vmID: vmID, runID: runID,
             operationID: operationID, now: now)
     }
 
     func acceptCanonical(
         kind: String, scope: String, idempotencyKey: String?, canonicalRequest: Data,
         semanticHeaders: [String: String] = [:], resourceID: String? = nil,
-        vmID: String? = nil, runID: String? = nil,
+        resultFields: [String: String] = [:], vmID: String? = nil, runID: String? = nil,
         operationID: String = UUID().uuidString.lowercased(), now: Date = Date()
     ) async throws -> OperationReceipt {
         let requestDigest = Self.requestDigest(
@@ -81,7 +84,8 @@ public actor OperationService {
         let resultData: Data?
         if let resourceID {
             resultData = try JSONSerialization.data(
-                withJSONObject: ["resourceId": resourceID], options: [.sortedKeys])
+                withJSONObject: resultFields.merging(["resourceId": resourceID]) { _, id in id },
+                options: [.sortedKeys])
         } else {
             resultData = nil
         }
@@ -107,6 +111,11 @@ public actor OperationService {
 
     public func operation(id: String) async throws -> OperationView {
         Self.view(try await store.operation(id: id))
+    }
+
+    /// C37 (#413): a name's latest creates, newest first.
+    public func recentCreates(name: String) async throws -> [OperationView] {
+        try await store.recentOperations(kind: "vm.create", resultName: name).map(Self.view)
     }
 
     public func cancel(id: String) async throws -> CancellationReceipt {

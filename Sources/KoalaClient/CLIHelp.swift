@@ -65,7 +65,7 @@ public enum CLIHelp {
         ("Common commands", ["run", "create", "start", "stop", "exec", "list", "logs", "cp"]),
         ("More VM commands", ["inspect", "rm", "edit", "update", "attach", "console", "stats", "events"]),
         ("Management commands", ["template", "volume", "image", "registry", "secret", "credential", "policy", "execution",
-                                 "system", "config", "runtime"]),
+                                 "operation", "system", "config", "runtime"]),
     ]
 
     public static let groups: [Group] = [
@@ -80,6 +80,7 @@ public enum CLIHelp {
               subcommands: ["templates", "create", "upgrade", "add", "validate", "list", "inspect", "rm", "disable",
                             "enable", "status", "check", "test", "suggest"]),
         Group(name: "execution", summary: "Inspect or cancel commands", subcommands: ["inspect", "cancel"]),
+        Group(name: "operation", summary: "Follow a change koala accepted", subcommands: ["inspect"]),
         Group(name: "system", summary: "Install and run Koala",
               subcommands: ["install", "uninstall", "check", "info", "start", "stop"]),
         Group(name: "config", summary: "Check VM definition files", subcommands: ["validate"]),
@@ -403,6 +404,13 @@ public enum CLIHelp {
         Command(name: "execution inspect", summary: "Show a command's status and result",
                 usage: ["execution inspect EXECUTION"], about: nil, options: [json],
                 examples: ["koala execution inspect EXECUTION_ID"]),
+        Command(name: "operation inspect", summary: "Show a change's status and result, or wait for it",
+                usage: ["operation inspect [--wait] OPERATION"],
+                about: "Without --wait, a command that changes a VM (create, start, stop, rm, update) "
+                    + "returns once koala accepts the change, and prints its operation ID. This shows "
+                    + "whether it is still running, or how it ended and why.",
+                options: [wait, timeout, json],
+                examples: ["koala operation inspect OPERATION_ID", "koala operation inspect OPERATION_ID --wait"]),
         Command(name: "execution cancel", summary: "Cancel a running command",
                 usage: ["execution cancel EXECUTION"], about: nil, options: [wait, timeout],
                 examples: ["koala execution cancel EXECUTION_ID"]),

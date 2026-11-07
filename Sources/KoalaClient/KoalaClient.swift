@@ -213,6 +213,12 @@ public final class KoalaClient: Sendable {
         try await call(method: "GET", path: "/v1/operations/\(Self.segment(id))").json()
     }
 
+    /// C37 (#413): a VM name's latest creates, newest first.
+    public func recentCreates(name: String) async throws -> [[String: Any]] {
+        let page = try await call(method: "GET", path: "/v1/operations?" + Self.encode(["kind": "vm.create", "name": name])).json()
+        return page["items"] as? [[String: Any]] ?? []
+    }
+
     /// Every VM, following cursors.
     public func listVMs() async throws -> [[String: Any]] {
         var items: [[String: Any]] = []

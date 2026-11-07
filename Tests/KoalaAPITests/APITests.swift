@@ -253,3 +253,34 @@ private func errorCode(_ response: APIResponse) throws -> String? {
         SystemInformation(serverBuild: "t", maximumActiveConnections: 1, version: "0.1.0-preview.16"))) as? [String: Any]
     #expect(encoded?["version"] as? String == "0.1.0-preview.16" && encoded?["serverBuild"] as? String == "t")
 }
+
+// C37 (#413): a VM name's latest creates, newest first; only creates for that
+// name, and the requested name is kept beside `resourceId` from acceptance.
+@Test func recentCreatesFindAVMNamesLatestCreates() async throws {
+    let root = try temporaryRoot("recent-creates")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    let service = OperationService(store: store)
+    let start = try #require(ISO8601DateFormatter().date(from: "2026-11-07T00:00:00Z"))
+    func create(_ id: String, name: String, kind: String = "vm.create", at seconds: TimeInterval) async throws {
+        _ = try await service.accept(
+            kind: kind, scope: "POST /v1/vms", request: APIRequest(method: "POST", path: "/v1/vms", body: body("{}")),
+            resourceID: "vm-\(id)", resultFields: ["name": name], operationID: id,
+            now: start.addingTimeInterval(seconds))
+    }
+    try await create("op-1", name: "dev", at: 0)
+    try await create("op-2", name: "other", at: 1)
+    try await create("op-3", name: "dev", at: 2)
+    try await create("op-4", name: "dev", kind: "vm.start", at: 3)
+    try await service.complete(
+        id: "op-3", state: .failed, checkpoint: "vm-create-failed",
+        resultJSON: Data(#"{"name":"dev","reason":"no room","vmId":"vm-op-3"}"#.utf8),
+        errorCode: "RESOURCE_EXHAUSTED", now: start.addingTimeInterval(4))
+
+    let found = try await service.recentCreates(name: "dev")
+    #expect(found.map(\.operationId) == ["op-3", "op-1"])
+    #expect(found[0].state == "failed" && found[0].errorCode == "RESOURCE_EXHAUSTED")
+    #expect(found[1].result == .object(["name": .string("dev"), "resourceId": .string("vm-op-1")]))
+    #expect(try await service.recentCreates(name: "nobody").isEmpty)
+    #expect(try await service.recentCreates(name: "other").map(\.operationId) == ["op-2"])
+}

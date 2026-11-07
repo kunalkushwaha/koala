@@ -45,9 +45,10 @@ private final class Manager: ManagerControl, @unchecked Sendable {
     let unit: URL
     let tools: Tools
     var started: [String] = []
+    var live: [String] = []
     init(unit: URL, tools: Tools) { self.unit = unit; self.tools = tools }
     func reachable() async -> Bool { tools.active }
-    func liveVMs() async throws -> [String] { [] }
+    func liveVMs() async throws -> [String] { live }
     func start(timeoutSeconds: Int) async -> Bool {
         guard let text = try? String(contentsOf: unit, encoding: .utf8), let parsed = try? ManagerServiceUnit.parse(text) else {
             return false
@@ -202,13 +203,31 @@ private struct Fixture {
 
 // C36 (#398): the same version, with the installed runtime damaged: the
 // manager stops, the runtime is pulled and imported again, and it starts.
+private final class Said: @unchecked Sendable { var lines: [String] = [] }
+
 @Test func aDamagedRuntimeIsPulledAgainWithTheSameVersion() async throws {
-    let fixture = try Fixture(); defer { fixture.remove() }
+    var fixture = try Fixture(); defer { fixture.remove() }
+    // C36A: what the repair says while it works, short enough to read.
+    let said = Said()
+    fixture.installer = Installer(layout: fixture.layout, tools: fixture.tools, manager: fixture.manager,
+                                  progress: { said.lines.append($0) })
+    fixture.installer.readiness = { Fixture.ready() }
     _ = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
     fixture.tools.calls.removeAll()
     fixture.tools.damage = "runtime sha256:\(String(repeating: "b", count: 64)): corrupt"
+    // C36A: with a VM running, the refusal says why and names the whole fix;
+    // nothing is pulled or stopped.
+    fixture.manager.live = ["dev"]
+    await #expect(throws: InstallError("INSTALL_VMS_RUNNING", "the installed runtime is damaged and must be pulled "
+        + "again, but VMs are running (dev); nothing was changed. Fix: koala system install --stop-vms")) {
+        _ = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
+    }
+    #expect(!fixture.tools.calls.contains("pull") && fixture.tools.active)
+    fixture.manager.live = []
+    said.lines.removeAll()
     let report = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
     #expect(report.action == "unchanged" && report.runtimePulled && report.runtimeRepaired)
+    #expect(said.lines.first == "the installed runtime is damaged; pulling it again", "\(said.lines)")
     let calls = fixture.tools.calls
     #expect(calls.firstIndex(of: "pull")! < calls.firstIndex(of: "systemctl stop koala-manager.service")!)
     #expect(calls.firstIndex(of: "systemctl stop koala-manager.service")! < calls.firstIndex(of: "import")!)

@@ -183,10 +183,7 @@ public struct Installer {
                 }
             }
             let live = try await manager.liveVMs()
-            if !live.isEmpty && !stopVMs {
-                throw InstallError("INSTALL_VMS_RUNNING",
-                                   "VMs are running (\(live.joined(separator: ", "))); use --stop-vms to stop them")
-            }
+            if !live.isEmpty && !stopVMs { throw vmsRunning(live, repairing: damage != nil && existing == version) }
         }
 
         // Stage binaries and download the runtime while the old version serves.
@@ -203,8 +200,9 @@ public struct Installer {
         if state?.runtimeReference != payload.manifest.runtimeReference || state?.runtime == nil || damage != nil {
             try directory(layout.downloads)
             let output = layout.downloads.appendingPathComponent(UUID().uuidString.lowercased())
-            if let damage, state?.runtimeReference == payload.manifest.runtimeReference {
-                progress("the installed runtime is damaged (\(damage)); pulling it again")
+            if damage != nil, state?.runtimeReference == payload.manifest.runtimeReference {
+                // C36A: what failed (a digest) doesn't help a person; the line stays short.
+                progress("the installed runtime is damaged; pulling it again")
             }
             progress("pulling the runtime \(payload.manifest.runtimeReference)")
             do {
@@ -223,8 +221,7 @@ public struct Installer {
             switch await manager.stop(stopVMs: stopVMs) {
             case .stopped: break
             case .vmsRunning(let names):
-                throw InstallError("INSTALL_VMS_RUNNING",
-                                   "VMs are running (\(names.joined(separator: ", "))); use --stop-vms to stop them")
+                throw vmsRunning(names, repairing: damage != nil && existing == version)
             case .failed(let reason):
                 throw InstallError("INSTALL_MANAGER_UNAVAILABLE", "the installed manager did not stop: \(reason)")
             }
@@ -269,6 +266,17 @@ public struct Installer {
                              action: existing == nil ? "installed" : (existing == version ? "unchanged" : "upgraded"),
                              runtimePulled: download != nil,
                              runtimeRepaired: damage != nil && state?.runtimeReference == payload.manifest.runtimeReference)
+    }
+
+    /// C36A: a repair says why the same version must stop VMs (the Mac's
+    /// check of C36, #405), with what changed and the whole fix.
+    func vmsRunning(_ names: [String], repairing: Bool) -> InstallError {
+        let list = names.joined(separator: ", ")
+        guard repairing else {
+            return InstallError("INSTALL_VMS_RUNNING", "VMs are running (\(list)); use --stop-vms to stop them")
+        }
+        return InstallError("INSTALL_VMS_RUNNING", "the installed runtime is damaged and must be pulled again, "
+                            + "but VMs are running (\(list)); nothing was changed. Fix: koala system install --stop-vms")
     }
 
     /// Puts the previous plist and configuration back and starts them.

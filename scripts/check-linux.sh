@@ -114,6 +114,20 @@ for run in "${KEYRING_TEST[*]}" "${LOCKED_TEST[*]}" "${BUS_TEST[*]}"; do
   fi
 done
 
+# L19A: NetworkHelper's Go tests (koala-net, its vhost-user device, the
+# policy session), with the pinned toolchain that builds koala-net, as the
+# unprivileged test user. Before L19A nothing on Linux ran them.
+if [ -x "$GO_ROOT/go/bin/go" ]; then
+  echo "check-linux: Go tests (NetworkHelper)"
+  GO_TEST="cd '$ROOT/NetworkHelper' && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOCACHE='$BUILD/go-cache' \
+GOMODCACHE='$BUILD/go-mod' '$GO_ROOT/go/bin/go' test -count=1 ./..."
+  if [ "$(id -u)" = 0 ]; then
+    su koala-test -c "umask 022 && HOME=/home/koala-test TMPDIR='$TMPDIR' $GO_TEST"
+  else
+    bash -c "$GO_TEST"
+  fi
+fi
+
 # The D-Bus tests are skipped in the main run and ran just above.
 SKIPPED=$(grep -E 'Test .* skipped: ' "$LOG" | grep -cvE 'KOALA_SECRET_SERVICE(_LOCKED)?=1|KOALA_TEST_BUS=1' || true)
 if [ "$SKIPPED" -gt 0 ]; then

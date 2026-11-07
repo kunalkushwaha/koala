@@ -142,7 +142,19 @@ func TestHelperProcessOwnsListenersAndKillReleasesThem(t *testing.T) {
 	}
 	tcpPort, udpPort := int(published[0]["hostPort"].(float64)), int(published[1]["hostPort"].(float64))
 	pid := helper.cmd.Process.Pid
-	if !lsofOwns(t, pid, tcpPort) || !lsofOwns(t, pid, udpPort) {
+	if runtime.GOOS == "linux" {
+		// L19A: on Linux the policy session is not dumpable (L09D), so even
+		// its own user can't read /proc/PID/fd and lsof sees none of its
+		// sockets. While it lives, the ports can't be bound: it holds them.
+		if listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", tcpPort)); err == nil {
+			_ = listener.Close()
+			t.Fatalf("TCP port %d is free while helper %d runs", tcpPort, pid)
+		}
+		if conn, err := net.ListenPacket("udp4", fmt.Sprintf("127.0.0.1:%d", udpPort)); err == nil {
+			_ = conn.Close()
+			t.Fatalf("UDP port %d is free while helper %d runs", udpPort, pid)
+		}
+	} else if !lsofOwns(t, pid, tcpPort) || !lsofOwns(t, pid, udpPort) {
 		t.Fatalf("lsof does not show helper %d owning %d/%d", pid, tcpPort, udpPort)
 	}
 	if err := helper.cmd.Process.Signal(syscall.SIGKILL); err != nil {

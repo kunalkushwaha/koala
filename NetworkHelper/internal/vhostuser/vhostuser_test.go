@@ -584,3 +584,40 @@ func TestTheDeviceOutlivesItsFramesSocket(t *testing.T) {
 		t.Fatalf("Run: %+v %v", r.stats, r.err)
 	}
 }
+
+// L19: the device offers no virtio-net offload, and refuses one asked for,
+// so every frame the guest sends is whole and checksummed before koala-net
+// reads it (the reason a guest can't reach the host's offload paths, as in
+// the 2026 Firecracker virtio-net escape). The offered set is pinned by its
+// bits, not by the constant, so widening the constant fails here too.
+func TestNoOffloadIsOfferedOrAccepted(t *testing.T) {
+	const mac, protocol, version1 = 1 << 5, 1 << 30, 1 << 32
+	offloads := []struct {
+		name string
+		bit  uint
+	}{
+		{"CSUM", 0}, {"GUEST_CSUM", 1}, {"GUEST_TSO4", 7}, {"GUEST_TSO6", 8}, {"GUEST_ECN", 9},
+		{"GUEST_UFO", 10}, {"HOST_TSO4", 11}, {"HOST_TSO6", 12}, {"HOST_ECN", 13}, {"HOST_UFO", 14},
+		{"GUEST_USO4", 54}, {"GUEST_USO6", 55}, {"HOST_USO", 56},
+	}
+	f := newFrontend(t)
+	f.send(reqGetFeatures, 0, nil)
+	got := binary.LittleEndian.Uint64(f.reply(reqGetFeatures))
+	if got != mac|protocol|version1 {
+		t.Fatalf("offered features %#x, want exactly MAC|PROTOCOL_FEATURES|VERSION_1 (%#x)", got, uint64(mac|protocol|version1))
+	}
+	for _, o := range offloads {
+		if got&(1<<o.bit) != 0 {
+			t.Errorf("VIRTIO_NET_F_%s (bit %d) is offered", o.name, o.bit)
+		}
+	}
+	for _, o := range offloads {
+		t.Run(o.name, func(t *testing.T) {
+			f := newFrontend(t)
+			f.send(reqSetFeatures, 0, le64(version1|1<<o.bit))
+			if r := f.wait(); r.err == nil || !strings.Contains(r.err.Error(), "not offered") {
+				t.Fatalf("SET_FEATURES with VIRTIO_NET_F_%s: Serve returned %v, want a refusal", o.name, r.err)
+			}
+		})
+	}
+}

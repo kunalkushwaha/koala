@@ -18,8 +18,25 @@ final class Interrupt: @unchecked Sendable {
 
 let interrupt = Interrupt()
 
-func say(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
-func emit(_ text: String) { FileHandle.standardOutput.write(Data((text + "\n").utf8)) }
+func say(_ text: String) { writeError(Data((text + "\n").utf8)) }
+func emit(_ text: String) { writeOutput(Data((text + "\n").utf8)) }
+
+/// C39 (#415): every write to stdout and stderr. A reader that went away ends
+/// koala at once and quietly with 141 (128 + SIGPIPE, as a shell reports a
+/// process SIGPIPE ended); any other failure (a full disk) says so on stderr
+/// and ends it with 1.
+func writeOutput(_ data: Data) { finish(OutputWriter.write(data, to: STDOUT_FILENO)) }
+func writeError(_ data: Data) { finish(OutputWriter.write(data, to: STDERR_FILENO)) }
+private func finish(_ outcome: OutputWriter.Outcome) {
+    switch outcome {
+    case .written: return
+    case .closed: exit(141)
+    case .failed(let error):
+        _ = OutputWriter.write(Data("koala: can't write the output: \(String(cString: strerror(error)))\n".utf8),
+                               to: STDERR_FILENO)
+        exit(1)
+    }
+}
 
 func jsonText(_ value: Any) -> String {
     guard JSONSerialization.isValidJSONObject(value),
@@ -259,7 +276,7 @@ struct Runner {
             let lines = id == nil ? StatsRenderer.table(previous: previous, current: current)
                 : InspectRenderer.stats(current, previous: previous)
             if !command.follow { lines.forEach(emit); return 0 }
-            if terminal { FileHandle.standardOutput.write(Data("\u{1b}[H\u{1b}[2J".utf8)) }
+            if terminal { writeOutput(Data("\u{1b}[H\u{1b}[2J".utf8)) }
             lines.forEach(emit)
             if !terminal { emit("") }
             previous = current
@@ -466,8 +483,8 @@ struct Runner {
                 shown["vmName"] = vmName
             }
             let (out, err) = EventRenderer.render(name: name, data: shown)
-            if !out.isEmpty { FileHandle.standardOutput.write(Data(out.utf8)) }
-            if !err.isEmpty { FileHandle.standardError.write(Data(err.utf8)) }
+            if !out.isEmpty { writeOutput(Data(out.utf8)) }
+            if !err.isEmpty { writeError(Data(err.utf8)) }
         }
         return 0
     }
@@ -507,8 +524,8 @@ struct Runner {
         func show(_ object: [String: Any]) {
             if command.json { emit(jsonText(object)); return }
             let (out, err) = LogRenderer.render(object)
-            if !out.isEmpty { FileHandle.standardOutput.write(Data(out.utf8)) }
-            if !err.isEmpty { FileHandle.standardError.write(Data(err.utf8)) }
+            if !out.isEmpty { writeOutput(Data(out.utf8)) }
+            if !err.isEmpty { writeError(Data(err.utf8)) }
         }
         if command.follow {
             for try await data in client.followLogs(vmID: id, query: query) {
@@ -547,7 +564,7 @@ struct Runner {
             case .wait: try await Task.sleep(for: .milliseconds(200))
             case .done: return 0
             case .incomplete:
-                FileHandle.standardError.write(Data("koala: retained output may be incomplete\n".utf8))
+                writeError(Data("koala: retained output may be incomplete\n".utf8))
                 return 1
             }
         }

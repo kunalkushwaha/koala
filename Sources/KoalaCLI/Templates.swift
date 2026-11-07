@@ -91,7 +91,7 @@ extension Runner {
             return report(error, template: command.arguments[0])
         }
         let template = loaded.template
-        if command.json { FileHandle.standardOutput.write(template.source); return 0 }
+        if command.json { writeOutput(template.source); return 0 }
         // Rendered for a VM named after the template, as in its examples.
         let name = template.name.range(of: "^[a-z][a-z0-9-]{0,40}$", options: .regularExpression) != nil
             ? template.name : "agent"

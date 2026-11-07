@@ -379,7 +379,7 @@ enum CopyProgress {
         guard onTerminal else { say("progress \(bytes) bytes"); return }
         lock.withLock {
             guard !ended else { return }
-            FileHandle.standardError.write(Data("\r\u{1b}[Kcopying: \(bytes) bytes".utf8))
+            writeError(Data("\r\u{1b}[Kcopying: \(bytes) bytes".utf8))
             shown = true
         }
     }
@@ -388,7 +388,7 @@ enum CopyProgress {
     static func clear() {
         lock.withLock {
             guard shown else { return }
-            FileHandle.standardError.write(Data("\r\u{1b}[K".utf8))
+            writeError(Data("\r\u{1b}[K".utf8))
             shown = false
         }
     }
@@ -398,7 +398,7 @@ enum CopyProgress {
         lock.withLock {
             ended = true
             guard shown else { return }
-            FileHandle.standardError.write(Data("\r\u{1b}[K".utf8))
+            writeError(Data("\r\u{1b}[K".utf8))
             shown = false
         }
     }

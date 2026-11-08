@@ -35,7 +35,7 @@ public struct ExtractorClient: Sendable {
         if let identifier {
             do { try ExecutableIdentity.verify(path: executable.path, identifier: identifier) } catch {
                 let reason = "koala-image-extractor does not match its installed identity (\(error))"
-                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                ManagerLog.write("refused to start: \(reason)")
                 throw ImageError.extractorFailed(reason)
             }
         }

@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 import KoalaCore
 import KoalaResources
 import KoalaWorker
@@ -138,7 +139,7 @@ public actor LifecycleManager {
             case .definitelyNotStarted(let reason):
                 // L07G2: the reason is kept and logged; without it a refused
                 // launch (a missing tool, a profile error) cannot be told apart.
-                FileHandle.standardError.write(Data("[koala-manager] run \(run.id): worker not started: \(reason)\n".utf8))
+                ManagerLog.write("run \(run.id): worker not started: \(reason)")
                 // C35 (#320): and with the start, so `koala start --wait` says why.
                 return try await confirm(
                     run: run, operationID: request.run.operationID,
@@ -249,7 +250,7 @@ public actor LifecycleManager {
             try await store.replaceRunNetwork(RunNetworkRecord(
                 runID: item.run.id, policyDigest: attachment.policyDigest,
                 publishedJSON: attachment.publishedJSON, attachedAt: Self.timestamp()))
-            FileHandle.standardError.write(Data("[koala-manager] network rebuilt for run \(item.run.id)\n".utf8))
+            ManagerLog.write("network rebuilt for run \(item.run.id)")
             return true
         } catch {
             await network.close(runID: item.run.id)

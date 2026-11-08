@@ -170,7 +170,7 @@ actor DaemonNetworkSessions: RunNetworkSessions {
                 // The broker refused a run it served before (its policy was
                 // removed or disabled meanwhile): that run's grants stay
                 // unavailable until it restarts.
-                FileHandle.standardError.write(Data("[koala-manager] broker grants unavailable for run \(runID) after a broker restart\n".utf8))
+                ManagerLog.write("broker grants unavailable for run \(runID) after a broker restart")
             }
         }
         return await table?.failedRuns() ?? []

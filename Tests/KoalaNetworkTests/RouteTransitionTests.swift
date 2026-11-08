@@ -300,3 +300,175 @@ private func snapshot(_ revision: UInt64, prohibited: [String] = [], protected: 
             "only the newest snapshot (plus one in flight) is applied: \(resumes)")
     #expect(await table.state(runID: "run-a")?.revision == 4)
 }
+
+// MARK: C38 (#217): a missed wake signal
+
+// Platform-neutral: the monitor is driven through `handle(_:)`, with a fixed
+// scan, so neither IOKit nor logind is involved. Linux runs these too.
+
+private actor WakeEvents {
+    var all: [HostRouteEvent] = []
+    func append(_ event: HostRouteEvent) { all.append(event) }
+}
+
+private final class LogLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    func append(_ line: String) { lock.withLock { lines.append(line) } }
+    var all: [String] { lock.withLock { lines } }
+}
+
+/// Polls until `condition` holds or `limit` passes.
+private func eventually(_ limit: Duration = .seconds(5), _ condition: () async -> Bool) async -> Bool {
+    let end = ContinuousClock.now + limit
+    while ContinuousClock.now < end {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return await condition()
+}
+
+/// A monitor that feeds a session table with one active session (`run-a`),
+/// as the manager wires them.
+private func wakeRig(
+    fallback: Duration, slowDelivery: Duration = .seconds(30),
+    awakeSleep: @escaping @Sendable (Duration) async throws -> Void = HostRouteMonitor.sleepAwake,
+    sinkDelay: @escaping @Sendable (HostRouteEvent) -> Duration = { _ in .zero }
+) async throws -> (HostRouteMonitor, NetworkSessionTable, FakeProvider, WakeEvents, LogLines) {
+    let initial = HostRouteClassifier.classify(interfaces: [], routes: [])
+    let provider = FakeProvider()
+    let table = NetworkSessionTable(provider: provider, routes: HostRouteRevisions(initial: initial).current)
+    _ = try await table.open(vmID: "vm-a", runID: "run-a", specGeneration: 1, network: network())
+    let events = WakeEvents(), lines = LogLines()
+    let monitor = HostRouteMonitor(
+        initial: initial, window: .milliseconds(10), wakeFallback: fallback, slowDelivery: slowDelivery,
+        scan: { initial }, awakeSleep: awakeSleep, log: { lines.append($0) }
+    ) { event in
+        let delay = sinkDelay(event)
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        await events.append(event)
+        await table.routeEvent(event)
+    }
+    return (monitor, table, provider, events, lines)
+}
+
+/// Awake time the test controls. It moves only when the test advances it, as
+/// a `SuspendingClock` moves only while the host is awake.
+private final class AwakeTime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now: Duration = .zero
+    func advance(_ by: Duration) { lock.withLock { now += by } }
+    var elapsed: Duration { lock.withLock { now } }
+    func sleep(_ duration: Duration) async throws {
+        let end = elapsed + duration
+        while elapsed < end { try await Task.sleep(for: .milliseconds(5)) }  // throws when cancelled
+    }
+}
+
+private func isSnapshot(_ event: HostRouteEvent) -> Bool {
+    if case .snapshot = event { return true }
+    return false
+}
+
+@Test func aSleepWithNoWakeSignalResumesSessionsAfterTheFallback() async throws {
+    let (monitor, table, provider, events, lines) = try await wakeRig(fallback: .milliseconds(200))
+    await monitor.handle(.sleeping)
+    await table.settle()
+    #expect(await table.state(runID: "run-a")?.phase == .suspended)
+    // No `.woke` ever arrives: the fallback rescans on its own.
+    #expect(await eventually { await events.all.contains(where: isSnapshot) })
+    await table.settle()
+    #expect(lines.all == ["host routes: no wake signal after 0.2 s awake; rescanning"])
+    let all = await events.all
+    #expect(all.first == .uncertain("system sleep") && all.count == 2)
+    if case .snapshot(let snapshot)? = all.last { #expect(snapshot.routeRevision == 2) }
+    #expect(await provider.calls(for: "run-a") == [.open("run-a"), .activate("run-a"), .suspend("run-a"), .resume("run-a", 2)])
+    let state = await table.state(runID: "run-a")
+    #expect(state?.phase == .active && state?.revision == 2)
+}
+
+@Test func timeAsleepDoesNotCountTowardTheFallback() async throws {
+    let awake = AwakeTime()
+    let (monitor, table, provider, events, lines) = try await wakeRig(
+        fallback: .seconds(60), awakeSleep: { try await awake.sleep($0) })
+    await monitor.handle(.sleeping)
+    await table.settle()
+    // Asleep: wall time passes and awake time doesn't; then 59 s awake.
+    try await Task.sleep(for: .milliseconds(300))
+    awake.advance(.seconds(59))
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(lines.all.isEmpty, "not yet: \(lines.all)")
+    #expect(await events.all == [.uncertain("system sleep")])
+    #expect(await table.state(runID: "run-a")?.phase == .suspended)
+    awake.advance(.seconds(1))  // the 60th awake second
+    #expect(await eventually { await events.all.contains(where: isSnapshot) })
+    await table.settle()
+    #expect(lines.all == ["host routes: no wake signal after 60 s awake; rescanning"])
+    #expect(await provider.calls(for: "run-a").last == .resume("run-a", 2))
+    #expect(await table.state(runID: "run-a")?.phase == .active)
+}
+
+@Test func aTimelyWakeCancelsTheFallback() async throws {
+    let (monitor, table, provider, events, lines) = try await wakeRig(fallback: .milliseconds(200))
+    await monitor.handle(.sleeping)
+    try await Task.sleep(for: .milliseconds(20))
+    await monitor.handle(.woke)
+    #expect(await eventually { await events.all.contains(where: isSnapshot) })
+    try await Task.sleep(for: .milliseconds(400))  // past the fallback
+    await table.settle()
+    #expect(lines.all.isEmpty, "the fallback never fires: \(lines.all)")
+    let all = await events.all
+    #expect(all.count == 3)
+    #expect(Array(all.prefix(2)) == [.uncertain("system sleep"), .uncertain("system wake")])
+    #expect(await provider.calls(for: "run-a").last == .resume("run-a", 2))
+    #expect(await table.state(runID: "run-a")?.phase == .active)
+}
+
+@Test func aLateWakeAfterTheFallbackIsStillAWake() async throws {
+    // The fallback can fire in an hours-long dark wake; the full wake can
+    // follow more sleep. So a late wake re-proves the routes, as any wake does.
+    let (monitor, table, provider, events, lines) = try await wakeRig(fallback: .milliseconds(100))
+    await monitor.handle(.sleeping)
+    #expect(await eventually { await events.all.contains(where: isSnapshot) })
+    await table.settle()
+    #expect(await table.state(runID: "run-a")?.revision == 2)
+    await monitor.handle(.woke)
+    #expect(await eventually { await events.all.filter(isSnapshot).count == 2 })
+    try await Task.sleep(for: .milliseconds(200))  // past the old fallback time
+    await table.settle()
+    let all = await events.all
+    #expect(all.count == 4)
+    #expect(all[0] == .uncertain("system sleep") && all[2] == .uncertain("system wake"))
+    if case .snapshot(let snapshot) = all[3] { #expect(snapshot.routeRevision == 3) }
+    #expect(lines.all.count == 1, "the fallback fired once: \(lines.all)")
+    #expect(await provider.calls(for: "run-a") == [
+        .open("run-a"), .activate("run-a"), .suspend("run-a"), .resume("run-a", 2),
+        .suspend("run-a"), .resume("run-a", 3),
+    ])
+    let state = await table.state(runID: "run-a")
+    #expect(state?.phase == .active && state?.revision == 3)
+}
+
+@Test func anEarlierSleepsFallbackCannotEndALaterSleep() async throws {
+    let (monitor, table, _, events, lines) = try await wakeRig(fallback: .seconds(60))
+    await monitor.handle(.sleeping)  // generation 1
+    await monitor.handle(.woke)
+    #expect(await eventually { await events.all.contains(where: isSnapshot) })
+    await monitor.handle(.sleeping)  // generation 2
+    await table.settle()
+    let before = await events.all
+    await monitor.wakeFallbackFired(1)  // generation 1's timer, late
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await events.all == before)
+    #expect(lines.all.isEmpty)
+    #expect(await table.state(runID: "run-a")?.phase == .suspended, "still asleep")
+}
+
+@Test func aSlowRouteEventDeliveryIsLoggedOnce() async throws {
+    let (monitor, _, _, events, lines) = try await wakeRig(
+        fallback: .seconds(60), slowDelivery: .milliseconds(100),
+        sinkDelay: { $0 == .uncertain("system sleep") ? .milliseconds(400) : .zero })
+    await monitor.handle(.sleeping)  // returns once the slow delivery is done
+    #expect(await events.all == [.uncertain("system sleep")])
+    #expect(lines.all == ["host routes: a route event is still being applied after 0.1 s"])
+}

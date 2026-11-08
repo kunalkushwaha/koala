@@ -470,7 +470,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         if let helperIdentifier {
             do { try ExecutableIdentity.verify(path: helper.path, identifier: helperIdentifier) } catch {
                 let reason = "koala-net does not match its installed identity (\(error))"
-                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                ManagerLog.write("refused to start: \(reason)")
                 throw NetworkProviderError.helperFailed(reason)
             }
         }

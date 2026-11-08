@@ -10,12 +10,26 @@ import KoalaSystem
 /// (never an incremental patch). Notification loss, socket
 /// failure, a failed scan and system sleep/wake report `uncertain` before the
 /// next rescan. The monitor holds no helper or packet descriptor.
+///
+/// C38 (#217): a missed wake signal can't leave sessions suspended for good.
+/// After `wakeFallback` of awake time (a `SuspendingClock`, so time asleep
+/// doesn't count) without `.woke`, the monitor rescans as if it had woken. A
+/// route event whose delivery takes longer than `slowDelivery` is logged.
 public actor HostRouteMonitor {
     enum Signal: Sendable { case changed, failed(String), sleeping, woke }
 
     private var revisions: HostRouteRevisions
     private let sink: @Sendable (HostRouteEvent) async -> Void
     private let window: Duration
+    private let wakeFallback: Duration
+    private let slowDelivery: Duration
+    private let scan: @Sendable () throws -> HostRouteClassification
+    /// C38: waits a duration of awake time (default: a `SuspendingClock`).
+    private let awakeSleep: @Sendable (Duration) async throws -> Void
+    private var log: @Sendable (String) -> Void
+    /// C38: counts sleeps, so an earlier sleep's fallback can't end a later one.
+    private var sleepGeneration: UInt64 = 0
+    private var fallback: Task<Void, Never>?
     private let signals: AsyncStream<Signal>
     private let continuation: AsyncStream<Signal>.Continuation
     private var uncertain = false
@@ -27,10 +41,16 @@ public actor HostRouteMonitor {
 
     public init(
         initial: HostRouteClassification, window: Duration = .milliseconds(250),
+        wakeFallback: Duration = .seconds(60), slowDelivery: Duration = .seconds(30),
+        scan: @escaping @Sendable () throws -> HostRouteClassification = { try HostRouteScanner.classify() },
+        awakeSleep: @escaping @Sendable (Duration) async throws -> Void = HostRouteMonitor.sleepAwake,
+        log: @escaping @Sendable (String) -> Void = { _ in },
         sink: @escaping @Sendable (HostRouteEvent) async -> Void
     ) {
         revisions = HostRouteRevisions(initial: initial)
         self.sink = sink; self.window = window
+        self.wakeFallback = wakeFallback; self.slowDelivery = slowDelivery
+        self.scan = scan; self.awakeSleep = awakeSleep; self.log = log
         (signals, continuation) = AsyncStream.makeStream(of: Signal.self, bufferingPolicy: .bufferingNewest(64))
     }
 
@@ -40,6 +60,7 @@ public actor HostRouteMonitor {
     /// `log` hears why power events are missing (Linux without a system bus).
     public func start(log: @escaping @Sendable (String) -> Void = { _ in }) throws {
         guard processor == nil else { return }
+        self.log = log
         reader = try RouteSocketReader(continuation: continuation)
         #if canImport(Darwin)
         power = PowerNotifications(continuation: continuation)
@@ -64,6 +85,7 @@ public actor HostRouteMonitor {
         power?.stop(); power = nil
         continuation.finish()
         processor?.cancel(); processor = nil
+        fallback?.cancel(); fallback = nil
     }
 
     func handle(_ signal: Signal) async {
@@ -75,17 +97,67 @@ public actor HostRouteMonitor {
             scheduleRescan()
         case .sleeping:
             sleeping = true
+            sleepGeneration += 1
+            armFallback(for: sleepGeneration)
             await becomeUncertain("system sleep")
         case .woke:
+            fallback?.cancel(); fallback = nil
             sleeping = false
+            // C38: a wake after the fallback is still a wake. The fallback can
+            // fire in an hours-long dark wake, and the full wake (the only one
+            // macOS reports) can follow more sleep, so routes are re-proved.
             await becomeUncertain("system wake")
             scheduleRescan()
         }
     }
 
+    /// C38: if no wake follows within `wakeFallback` of awake time, rescan.
+    private func armFallback(for generation: UInt64) {
+        fallback?.cancel()
+        let delay = wakeFallback, awakeSleep = awakeSleep
+        fallback = Task { [weak self] in
+            do { try await awakeSleep(delay) } catch { return }
+            await self?.wakeFallbackFired(generation)
+        }
+    }
+
+    /// Awake time only: a `SuspendingClock` stops while the host is asleep.
+    public static let sleepAwake: @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0, clock: SuspendingClock())
+    }
+
+    func wakeFallbackFired(_ generation: UInt64) {
+        guard sleeping, generation == sleepGeneration else { return }
+        fallback = nil
+        sleeping = false
+        log("host routes: no wake signal after \(Self.seconds(wakeFallback)) s awake; rescanning")
+        // Uncertain since the sleep: the next complete snapshot is a new
+        // revision, and the sessions resume.
+        uncertain = true
+        scheduleRescan()
+    }
+
     private func becomeUncertain(_ reason: String) async {
         uncertain = true
-        await sink(.uncertain(reason))
+        await deliver(.uncertain(reason))
+    }
+
+    /// C38: delivers one event; one that takes longer than `slowDelivery` is
+    /// logged once (the other way #217 could happen), and still awaited.
+    private func deliver(_ event: HostRouteEvent) async {
+        let threshold = slowDelivery, log = log, awakeSleep = awakeSleep
+        let watch = Task {
+            // Awake time only: a delivery that spans a sleep isn't slow.
+            do { try await awakeSleep(threshold) } catch { return }
+            log("host routes: a route event is still being applied after \(Self.seconds(threshold)) s")
+        }
+        await sink(event)
+        watch.cancel()
+    }
+
+    private static func seconds(_ duration: Duration) -> String {
+        let (seconds, attoseconds) = duration.components
+        return attoseconds == 0 ? "\(seconds)" : String(format: "%.1f", Double(seconds) + Double(attoseconds) / 1e18)
     }
 
     private func scheduleRescan() {
@@ -102,7 +174,7 @@ public actor HostRouteMonitor {
         rescanScheduled = false
         guard !sleeping else { return }
         let classification: HostRouteClassification
-        do { classification = try HostRouteScanner.classify() } catch {
+        do { classification = try scan() } catch {
             await becomeUncertain("route scan failed: \(error)")
             try? await Task.sleep(for: .seconds(1))
             scheduleRescan()
@@ -116,7 +188,7 @@ public actor HostRouteMonitor {
         let afterUncertainty = uncertain
         guard let snapshot = revisions.next(classification, afterUncertainty: afterUncertainty) else { return }
         uncertain = false
-        await sink(.snapshot(snapshot))
+        await deliver(.snapshot(snapshot))
     }
 }
 

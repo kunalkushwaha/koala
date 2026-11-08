@@ -442,7 +442,7 @@ public actor BrokerSupervisor {
         if let identifier = configuration.helperIdentifier {
             do { try ExecutableIdentity.verify(path: helper, identifier: identifier) } catch {
                 let reason = "koala-broker does not match its installed identity (\(error))"
-                FileHandle.standardError.write(Data("[koala-manager] refused to start: \(reason)\n".utf8))
+                ManagerLog.write("refused to start: \(reason)")
                 throw BrokerHostError.unavailable(reason)
             }
         }

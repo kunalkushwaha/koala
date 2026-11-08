@@ -24,7 +24,7 @@ import KoalaWorker
 // the per-VM worker (`koala-manager worker --run-dir PATH`).
 
 func log(_ message: String) {
-    FileHandle.standardError.write(Data("[koala-manager] \(message)\n".utf8))
+    ManagerLog.write(message)  // C38: each line carries its UTC time
 }
 
 struct Manager {

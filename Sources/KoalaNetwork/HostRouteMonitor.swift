@@ -24,6 +24,8 @@ public actor HostRouteMonitor {
     private let wakeFallback: Duration
     private let slowDelivery: Duration
     private let scan: @Sendable () throws -> HostRouteClassification
+    /// C38: waits a duration of awake time (default: a `SuspendingClock`).
+    private let awakeSleep: @Sendable (Duration) async throws -> Void
     private var log: @Sendable (String) -> Void
     /// C38: counts sleeps, so an earlier sleep's fallback can't end a later one.
     private var sleepGeneration: UInt64 = 0
@@ -41,13 +43,14 @@ public actor HostRouteMonitor {
         initial: HostRouteClassification, window: Duration = .milliseconds(250),
         wakeFallback: Duration = .seconds(60), slowDelivery: Duration = .seconds(30),
         scan: @escaping @Sendable () throws -> HostRouteClassification = { try HostRouteScanner.classify() },
+        awakeSleep: @escaping @Sendable (Duration) async throws -> Void = HostRouteMonitor.sleepAwake,
         log: @escaping @Sendable (String) -> Void = { _ in },
         sink: @escaping @Sendable (HostRouteEvent) async -> Void
     ) {
         revisions = HostRouteRevisions(initial: initial)
         self.sink = sink; self.window = window
         self.wakeFallback = wakeFallback; self.slowDelivery = slowDelivery
-        self.scan = scan; self.log = log
+        self.scan = scan; self.awakeSleep = awakeSleep; self.log = log
         (signals, continuation) = AsyncStream.makeStream(of: Signal.self, bufferingPolicy: .bufferingNewest(64))
     }
 
@@ -111,11 +114,16 @@ public actor HostRouteMonitor {
     /// C38: if no wake follows within `wakeFallback` of awake time, rescan.
     private func armFallback(for generation: UInt64) {
         fallback?.cancel()
-        let delay = wakeFallback
+        let delay = wakeFallback, awakeSleep = awakeSleep
         fallback = Task { [weak self] in
-            do { try await Task.sleep(for: delay, clock: SuspendingClock()) } catch { return }
+            do { try await awakeSleep(delay) } catch { return }
             await self?.wakeFallbackFired(generation)
         }
+    }
+
+    /// Awake time only: a `SuspendingClock` stops while the host is asleep.
+    public static let sleepAwake: @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0, clock: SuspendingClock())
     }
 
     func wakeFallbackFired(_ generation: UInt64) {
@@ -137,10 +145,10 @@ public actor HostRouteMonitor {
     /// C38: delivers one event; one that takes longer than `slowDelivery` is
     /// logged once (the other way #217 could happen), and still awaited.
     private func deliver(_ event: HostRouteEvent) async {
-        let threshold = slowDelivery, log = log
+        let threshold = slowDelivery, log = log, awakeSleep = awakeSleep
         let watch = Task {
             // Awake time only: a delivery that spans a sleep isn't slow.
-            do { try await Task.sleep(for: threshold, clock: SuspendingClock()) } catch { return }
+            do { try await awakeSleep(threshold) } catch { return }
             log("host routes: a route event is still being applied after \(Self.seconds(threshold)) s")
         }
         await sink(event)

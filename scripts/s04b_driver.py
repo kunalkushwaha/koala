@@ -198,7 +198,37 @@ def timed(kind, target, *args, timeout=300, expect=None):
     code, out, err, seconds = koala(*args, timeout=timeout)
     ok = code == 0 and (expect is None or expect(out))
     op(kind, target, ok, seconds, "" if ok else f"exit {code}: {out[-300:]} {err[-300:]}")
+    if not ok and args and args[0] == "exec":
+        sample_worker(target, kind)
     return ok, out, err
+
+
+SAMPLED = set()
+
+
+def sample_worker(name, why):
+    """#423: the first failed exec on a VM samples its worker's stacks
+    (`sample`, 3 s; no root needed for the user's own process) into
+    OUT/samples/, so a hung worker can be diagnosed. Once per VM."""
+    if name in SAMPLED:
+        return
+    SAMPLED.add(name)
+    try:
+        database = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=30)
+        runs = [r for (r,) in database.execute(
+            "SELECT r.id FROM runs r JOIN vms v ON v.id = r.vm_id "
+            "WHERE v.name = ? AND v.deleted_at IS NULL AND r.termination_confirmed_at IS NULL", (name,))]
+        database.close()
+    except sqlite3.Error:
+        runs = []
+    directory = os.path.join(OUT, "samples")
+    os.makedirs(directory, exist_ok=True)
+    for run_id in runs:
+        for p in run_workers(run_id):
+            path = os.path.join(directory, f"{name}-{STAGE['stage']}-{STAGE['minute']}-worker-{p['pid']}.txt")
+            run("sample", str(p["pid"]), "3", "-file", path, timeout=60)
+            append("samples.jsonl", {"time": time.time(), "vm": name, "why": why, "run": run_id,
+                                     "pid": p["pid"], "file": os.path.basename(path), "written": os.path.exists(path)})
 
 
 def run(*args, timeout=60):

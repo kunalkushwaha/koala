@@ -728,6 +728,14 @@ def density(kind, count, minutes):
     for name, (code, out, err, seconds) in zip(names, removed):
         op(f"density.{kind}.rm", name, code == 0 or name not in admitted and "not found" in (out + err).lower(), seconds,
            f"exit {code}: {out[-200:]} {err[-200:]}")
+    # A VM whose stop failed is still being reconciled when its rm comes
+    # (409, #423). The failure stands; one more stop and rm after the
+    # reconcile keeps it from failing every later inventory check as well.
+    for name in [name for name, (code, out, err, _) in zip(names, removed)
+                 if code != 0 and name in states()]:
+        time.sleep(10)
+        code, out, err, seconds = remove(name)
+        op(f"density.{kind}.rm-retry", name, code == 0, seconds, f"exit {code}: {out[-200:]} {err[-200:]}")
     append("density.jsonl", {"kind": kind, "teardownSeconds": round(teardown, 3)})
     check(f"density {kind}: every VM removed, nothing of theirs left",
           wait(lambda: not [v for v in states() if v in names], 120), json.dumps(states()))

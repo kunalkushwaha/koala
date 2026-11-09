@@ -254,12 +254,35 @@ def identity(p):
     return f"{p['pid']} {p['start']}"
 
 
+# A Virtualization process that started after setup is another app's (the
+# Claude desktop app's VM, a Docker Desktop restart) when it holds disk images
+# outside Koala's storage and none inside it. Decided once per process; one
+# that holds neither yet (still starting) stays Koala's and is asked again.
+FOREIGN_VZ = {}
+DISK_IMAGE = re.compile(r"\.(img|raw|ext4|qcow2|dmg|asif)$")
+
+
+def foreign_vz(p, storage):
+    key = f"{p['pid']} {p['start']}"
+    if key in FOREIGN_VZ:
+        return FOREIGN_VZ[key]
+    root = os.path.realpath(storage).rstrip("/") + "/" if storage else None
+    names = [line[1:] for line in subprocess.run(["lsof", "-Fn", "-p", str(p["pid"])], capture_output=True,
+                                                 text=True).stdout.splitlines() if line.startswith("n")]
+    if root and any(os.path.realpath(n).startswith(root) or n.startswith(root) for n in names):
+        FOREIGN_VZ[key] = False
+    elif any(DISK_IMAGE.search(n) for n in names):
+        FOREIGN_VZ[key] = True
+    return FOREIGN_VZ.get(key, False)
+
+
 def koala_kind(p):
     """As s04b_sampler.kind: a Virtualization process is Koala's only when it
-    wasn't running at setup (Docker Desktop runs one too)."""
+    wasn't running at setup (Docker Desktop runs one too) and isn't another
+    app's (foreign_vz)."""
     command = p["command"]
     if VZ in command:
-        return None if identity(p) in set(BASE.get("vz", [])) else "vz"
+        return None if identity(p) in set(BASE.get("vz", [])) or foreign_vz(p, STORAGE) else "vz"
     if command.startswith(K + " "):
         return "cli"
     if "/koala-transfer" in command.split(" --", 1)[0]:

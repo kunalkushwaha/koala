@@ -77,12 +77,35 @@ def processes():
     return found
 
 
-def kind(p, known_vz):
+# A Virtualization process that started after setup is another app's (the
+# Claude desktop app's VM, a Docker Desktop restart) when it holds disk images
+# outside Koala's storage and none inside it. Decided once per process; one
+# that holds neither yet (still starting) stays Koala's and is asked again.
+FOREIGN_VZ = {}
+DISK_IMAGE = re.compile(r"\.(img|raw|ext4|qcow2|dmg|asif)$")
+
+
+def foreign_vz(p, storage):
+    key = f"{p['pid']} {p['start']}"
+    if key in FOREIGN_VZ:
+        return FOREIGN_VZ[key]
+    root = os.path.realpath(storage).rstrip("/") + "/" if storage else None
+    names = [line[1:] for line in subprocess.run(["lsof", "-Fn", "-p", str(p["pid"])], capture_output=True,
+                                                 text=True).stdout.splitlines() if line.startswith("n")]
+    if root and any(os.path.realpath(n).startswith(root) or n.startswith(root) for n in names):
+        FOREIGN_VZ[key] = False
+    elif any(DISK_IMAGE.search(n) for n in names):
+        FOREIGN_VZ[key] = True
+    return FOREIGN_VZ.get(key, False)
+
+
+def kind(p, known_vz, storage=None):
     """The Koala kind of a process, or None. A Virtualization process counts
-    only when it was not running at setup (`known_vz`: "pid start" keys)."""
+    only when it was not running at setup (`known_vz`: "pid start" keys) and
+    isn't another app's (foreign_vz)."""
     command = p["command"]
     if VZ in command:
-        return None if f"{p['pid']} {p['start']}" in known_vz else "vz"
+        return None if f"{p['pid']} {p['start']}" in known_vz or foreign_vz(p, storage) else "vz"
     if KOALA_CLI and command.startswith(KOALA_CLI + " "):
         return "cli"
     if "/koala-transfer" in command.split(" --", 1)[0]:
@@ -256,7 +279,7 @@ def sample(out, minute_counter=0, db_override=None):
     for p in every:
         if p["state"].startswith("Z"):
             continue
-        k = kind(p, known_vz)
+        k = kind(p, known_vz, c.get("storageRoot"))
         if not k:
             continue
         pid_kind[p["pid"]] = k

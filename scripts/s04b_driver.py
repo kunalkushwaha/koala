@@ -417,6 +417,9 @@ def pmset_events(since):
     return events
 
 
+OPEN_ROWS = ("liveRuns", "liveLeases", "liveReservations", "openCleanup", "openOperations")
+
+
 def store():
     """The ownership rows, read-only."""
     database = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=30)
@@ -442,8 +445,10 @@ def vz_owners():
     database = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=30)
     disks = [(vm, os.path.join(storage, path)) for vm, path in
              database.execute("SELECT vm_id, relative_path FROM disks WHERE vm_id IS NOT NULL AND state <> 'deleted'")]
+    # Names from the store, not `koala list`: the manager-kill check asks
+    # while the manager is down.
+    names = dict(database.execute("SELECT id, name FROM vms WHERE deleted_at IS NULL"))
     database.close()
-    names = {v.get("id"): v.get("name") for v in listing()}
     found = {}
     for p in of_kind("vz"):
         files = [line[1:] for line in run("lsof", "-Fn", "-p", str(p["pid"])).splitlines() if line.startswith("n")]
@@ -1037,8 +1042,9 @@ def print_plan(schedule_path, start_text):
     print()
     print(f"Estimates: setup {estimate.get('setupMinutes', 15)} min; density overheads "
           f"{estimate.get('leanOverheadMinutes', 10)} (lean) and {estimate.get('fullOverheadMinutes', 10)} (full) min;")
-    print(f"the fleet {estimate.get('fleetMinutes', 10)} min. The driver places each sleep from its wake time,")
-    print("wherever the run is then; a wake must fall inside the endurance stage.")
+    print(f"the fleet {estimate.get('fleetMinutes', 10)} min. A run that reaches the endurance stage early")
+    print("holds, the fleet running, so the first wake falls at its minute; a late run places each sleep")
+    print("from its wake time, which must still fall inside the endurance stage.")
     if len(wakes) != plan["sleepsScheduled"]:
         print(f"The schedule has {plan['sleepsScheduled']} sleeps; S04B_WAKES gives {len(wakes)}.")
     print()
@@ -1073,6 +1079,27 @@ def lean_digests():
     return {"default": default, "alt": alt, "leanBundles": found}
 
 
+def hold_for_wake(plan, wakes, fleet, skip):
+    """The wakes were scheduled from the plan's estimates. A run that reaches
+    the endurance stage early holds here, the fleet running, so the first
+    wake falls at its schedule minute (the sleep's minute + 3), as the plan
+    printed it. A late run doesn't hold; the plan check then says whether
+    each wake still falls inside the stage."""
+    nominal = sorted(f["at"] for f in plan["faults"] if f["kind"] == "sleep")
+    if skip or not wakes or not nominal:
+        return
+    aligned = wakes[0] - 60 * (nominal[0] + 3)
+    if aligned - time.time() < 1:
+        return
+    stage("endurance-hold")
+    append("schedule.jsonl", {"stage": "endurance-hold", "begin": time.time(), "until": aligned,
+                              "seconds": round(aligned - time.time())})
+    while time.time() < aligned:
+        guard_disk()
+        time.sleep(max(0, min(60, aligned - time.time())))
+    fleet_running("endurance: the fleet is Running after the hold for the first wake", fleet)
+
+
 def endurance(schedule, digests, wakes):
     plan = schedule["endurance"]
     minutes = plan["minutes"]
@@ -1095,8 +1122,9 @@ def endurance(schedule, digests, wakes):
         create_environment(name)
     fleet = [n(f"svc{i}") for i in range(SERVICES)] + [n("env0"), n("env1")]
     check("endurance: the fleet is Running", all(states().get(v) == "Running" for v in fleet), json.dumps(states()))
-    begin = time.time()
     skip = os.environ.get("S04B_SKIP_SLEEP") == "1"
+    hold_for_wake(plan, wakes, fleet, skip)
+    begin = time.time()
     if skip:
         # Each sleep still has its window (the other faults keep clear of it)
         # and its record, marked not run: the validator fails it.
@@ -1239,8 +1267,15 @@ def inventory(label, kept):
     snapshot = store()
     check(f"{label}: the database is sound", snapshot["integrity"] == ["ok"] and not snapshot["foreignKeys"],
           json.dumps(snapshot["integrity"] + snapshot["foreignKeys"]))
-    for key in ("liveRuns", "liveLeases", "liveReservations", "openCleanup", "openOperations"):
-        check(f"{label}: no {key}", not snapshot[key], json.dumps(snapshot[key])[:300])
+    # Rows open before the run (the user's own, or left by an older build)
+    # are recorded, not counted against the run.
+    before = BASE.get("storeOpen", {})
+    for key in OPEN_ROWS:
+        new = [r for r in snapshot[key] if r not in before.get(key, [])]
+        old = [r for r in snapshot[key] if r in before.get(key, [])]
+        if old:
+            append("final.jsonl", {"label": label, "openBeforeTheRun": key, "rows": old})
+        check(f"{label}: no {key} but those open before the run ({len(old)})", not new, json.dumps(new)[:300])
     pids = {p["pid"] for p in every if koala_kind(p) and koala_kind(p) != "cli"}
     mine = [line for args in (["-iTCP", "-sTCP:LISTEN"], ["-iUDP"])
             for line in run("lsof", "-nP", *args).splitlines()[1:]
@@ -1360,6 +1395,7 @@ def take_baseline():
         if os.path.isdir(os.path.join(CONFIG["stateRoot"], "network-diagnostics")) else 0,
         "managerLogBytes": log_size(),
         "freeBytes": free_bytes(),
+        "storeOpen": {key: rows for key, rows in store().items() if key in OPEN_ROWS},
     }
     with open(os.path.join(OUT, "baseline.json"), "w") as handle:
         json.dump(record, handle, indent=1)

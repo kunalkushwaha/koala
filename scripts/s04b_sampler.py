@@ -243,13 +243,16 @@ def host():
 
 # --- one sample ----------------------------------------------------------------------
 
+RUN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
 def sample(out, minute_counter=0, db_override=None):
     c = config()
     base = baseline(out) if out else {}
     known_vz = set(base.get("vz", []))
     known_zombies = set(base.get("zombies", []))
     every = processes()
-    kinds, pid_kind = {}, {}
+    kinds, pid_kind, procs = {}, {}, []
     for p in every:
         if p["state"].startswith("Z"):
             continue
@@ -275,6 +278,13 @@ def sample(out, minute_counter=0, db_override=None):
             entry["fallbacks"] += 1
         if count is not None:
             entry["threads"] += count
+        # Per process (not the Virtualization ones: the bound covers them), so
+        # a growing series can be traced to the process that grew.
+        if k != "vz":
+            run = RUN_ID.search(p["command"])
+            procs.append({"pid": p["pid"], "ppid": p["ppid"], "kind": k, "start": p["start"], "run": run.group(0) if run else None,
+                          "threads": count, "footprintKiB": memory[0] // 1024 if memory else None,
+                          "fds": fds[0] if fds else None})
     state = c["stateRoot"]
     db = db_override or os.path.join(state, "state.sqlite3")
     counts, pages = rows(db)
@@ -298,6 +308,7 @@ def sample(out, minute_counter=0, db_override=None):
         "time": time.time(),
         "stage": stage.get("stage"), "minute": stage.get("minute"),
         "kinds": kinds,
+        "procs": procs,
         "zombies": sum(1 for p in every if p["state"].startswith("Z") and f"{p['pid']} {p['start']}" not in known_zombies),
         "listeners": lsof_listeners(pid_kind),
         "db": {"bytes": size(db), "walBytes": size(db + "-wal"), "pages": pages,

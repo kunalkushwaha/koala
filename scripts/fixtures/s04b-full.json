@@ -1,0 +1,23 @@
+{
+  "lean": {"count": 32, "minutes": 60},
+  "full": {"count": 8, "minutes": 60},
+  "endurance": {
+    "minutes": 480,
+    "sleepLeadMinutes": 5, "sleepClearMinutes": 20, "sleepShiftMinutes": 10,
+    "statsEvery": 5, "attachEvery": 10, "replaceEvery": 10, "fullRestartEvery": 30,
+    "faults": [
+      {"kind": "sleep", "at": 90},
+      {"kind": "update", "at": 120, "service": 3},
+      {"kind": "rollback", "at": 130, "service": 3},
+      {"kind": "manager-kill", "at": 180},
+      {"kind": "helper-loss", "at": 270},
+      {"kind": "worker-loss", "at": 360, "service": 5},
+      {"kind": "update", "at": 390, "service": 6},
+      {"kind": "rollback", "at": 400, "service": 6},
+      {"kind": "sleep", "at": 420}
+    ]
+  },
+  "trend": {"first": [0, 60], "last": [420, 480]},
+  "logsTotalMiB": 256,
+  "planEstimates": {"setupMinutes": 15, "leanOverheadMinutes": 10, "fullOverheadMinutes": 15, "fleetMinutes": 10}
+}

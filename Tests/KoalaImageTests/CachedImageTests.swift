@@ -89,3 +89,64 @@ private func cachedDigest(_ data: Data) -> String {
     }
     #expect(ledger.requests == requests)
 }
+
+/// C41A: records which prepared images are kept for which operation.
+private actor RecordingPreparer: ImagePreparer {
+    var retained: [String] = []
+    func prepare(image: ResolvedImage, operationID: String?) async throws -> PreparedImageInfo {
+        PreparedImageInfo(
+            cacheKey: "c41a", artifactDigest: "sha256:" + String(repeating: "a", count: 64),
+            logicalBytes: 1_048_576, allocatedBytes: 4096,
+            builderVersion: "c41a", formatVersion: "c41a")
+    }
+    func validatePrepared(_ info: PreparedImageInfo) async throws {}
+    func retainPrepared(_ info: PreparedImageInfo, operationID: String) async throws {
+        retained.append(operationID)
+    }
+    func users(for image: ResolvedImage) async -> ImageUserFiles? { nil }
+    func keptFor() -> [String] { retained }
+}
+
+@Test func aCachedImageTheCallerRefusesIsNotKept() async throws {
+    let config = Data("{\"architecture\":\"\(HostPlatform.guestArchitecture)\",\"os\":\"linux\",\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[]}}".utf8)
+    let layer = Data("c41a-layer".utf8)
+    let manifest = Data("""
+        {"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+        "config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"\(cachedDigest(config))","size":\(config.count)},\
+        "layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"\(cachedDigest(layer))","size":\(layer.count)}]}
+        """.utf8)
+    let registry = try StreamingTestRegistry { method, path, _ in
+        if method == "HEAD" { return .data(200, [:], Data()) }
+        if path.hasSuffix("/manifests/v1") {
+            return .data(200, ["Content-Type": "application/vnd.oci.image.manifest.v1+json",
+                               "Docker-Content-Digest": cachedDigest(manifest)], manifest)
+        }
+        if path.hasSuffix(cachedDigest(config)) { return .data(200, [:], config) }
+        if path.hasSuffix(cachedDigest(layer)) { return .data(200, [:], layer) }
+        return .data(404, [:], Data())
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-c41a-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let state = try StateStore(root: root.appendingPathComponent("state"))
+    let content = try ContentStore(root: root.appendingPathComponent("images"), state: state)
+    let preparer = RecordingPreparer()
+    let images = ImagePullService(http: registry.client(), content: content,
+                                  credentials: CredentialUploadService(store: NoRegistryLogins()),
+                                  preparer: preparer)
+    let reference = "\(registry.host)/public/app:v1"
+    let pulled = try await images.pull(reference: reference)
+    #expect(pulled.prepared != nil)
+    #expect(await preparer.keptFor().isEmpty)
+
+    // Refused by the caller: nil, and nothing is kept for the operation.
+    let refused = try await images.resolveCached(
+        reference: reference, operationID: "op-refused", where: { _ in false })
+    #expect(refused == nil)
+    #expect(await preparer.keptFor().isEmpty)
+
+    // Accepted: the same image, kept once for its operation.
+    let accepted = try await images.resolveCached(
+        reference: reference, operationID: "op-accepted", where: { $0 == pulled })
+    #expect(accepted == pulled)
+    #expect(await preparer.keptFor() == ["op-accepted"])
+}

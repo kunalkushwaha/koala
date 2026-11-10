@@ -19,16 +19,19 @@ public protocol ProductionJobImagePulling: Sendable {
     func pullForProductionJob(
         reference: String, operationID: String
     ) async throws -> ResolvedImage
-    /// C41 (#424): the image from the cache, or nil when it isn't cached or
-    /// its cached content doesn't check out (then it is pulled).
+    /// C41 (#424): the image from the cache, or nil when it isn't cached,
+    /// its cached content doesn't check out, or it doesn't `fit` (then it is
+    /// pulled). C41A: only an image that fits is kept for the operation.
     func cachedForProductionJob(
-        reference: String, operationID: String
+        reference: String, operationID: String,
+        fits: @escaping @Sendable (ResolvedImage) -> Bool
     ) async -> ResolvedImage?
 }
 
 extension ProductionJobImagePulling {
     public func cachedForProductionJob(
-        reference: String, operationID: String
+        reference: String, operationID: String,
+        fits: @escaping @Sendable (ResolvedImage) -> Bool
     ) async -> ResolvedImage? { nil }
 }
 
@@ -40,9 +43,10 @@ extension ImagePullService: ProductionJobImagePulling {
     }
 
     public func cachedForProductionJob(
-        reference: String, operationID: String
+        reference: String, operationID: String,
+        fits: @escaping @Sendable (ResolvedImage) -> Bool
     ) async -> ResolvedImage? {
-        try? await resolveCached(reference: reference, operationID: operationID)
+        (try? await resolveCached(reference: reference, operationID: operationID, where: fits)) ?? nil
     }
 }
 
@@ -96,12 +100,17 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
         }
         // C41 (#424): a cached image is used without the registry (the
         // user: as `docker run`; `koala image pull` refreshes a tag). One
-        // that doesn't fit the spec is pulled as before.
+        // that doesn't fit the spec is pulled as before; C41A: and isn't
+        // kept for the operation.
+        let pinned = spec.image.digest
+        let fits: @Sendable (ResolvedImage) -> Bool = { image in
+            image.platform == HostPlatform.guest && image.prepared != nil
+                && (pinned == nil || pinned == image.manifestDigest)
+        }
         let image: ResolvedImage
         if let cached = await images.cachedForProductionJob(
-            reference: spec.image.reference, operationID: intent.identity.operationID),
-           cached.platform == HostPlatform.guest, cached.prepared != nil,
-           spec.image.digest == nil || spec.image.digest == cached.manifestDigest {
+            reference: spec.image.reference, operationID: intent.identity.operationID,
+            fits: fits), fits(cached) {
             image = cached
         } else {
             do {
@@ -115,8 +124,12 @@ public actor OCIProductionJobArtifactResolver: ProductionJobArtifactResolving {
             } catch {
                 // One line: part of an error's text can come from the
                 // registry, so control characters are escaped.
+                // C41A: Docker Hub answers 401 for an image that doesn't
+                // exist, so say that it may not exist.
+                let hint = (error as? ImageError) == .unauthorized
+                    ? " (the image doesn't exist, or it is private and needs a registry login)" : ""
                 let line = "the image \(spec.image.reference) of operation \(intent.identity.operationID) "
-                    + "couldn't be pulled or prepared: \(String(reflecting: error))"
+                    + "couldn't be pulled or prepared: \(String(reflecting: error))\(hint)"
                 report(String(line.unicodeScalars.map {
                     $0.properties.generalCategory == .control
                         ? "\\u{\(String($0.value, radix: 16))}" : String($0)

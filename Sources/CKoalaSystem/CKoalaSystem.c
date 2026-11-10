@@ -109,6 +109,10 @@ int koala_punch_range(int descriptor, long long offset, long long length) {
     return fallocate(descriptor, FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE, (off_t)offset, (off_t)length);
 }
 
+long long koala_seek_data(int descriptor, long long offset) {
+    return (long long)lseek(descriptor, (off_t)offset, SEEK_DATA);
+}
+
 int koala_sparse_copy(int input, int output) {
     struct stat status;
     if (fstat(input, &status) != 0) {

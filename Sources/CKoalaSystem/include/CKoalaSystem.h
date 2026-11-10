@@ -215,6 +215,11 @@ int koala_punch_hole(int descriptor, long long length);
 /// (a hole punched, the size kept). Returns 0, or -1 with errno set.
 int koala_punch_range(int descriptor, long long offset, long long length);
 
+/// C43: the offset of the first byte at or after `offset` that isn't in a
+/// hole (`lseek(SEEK_DATA)`, behind _GNU_SOURCE). Returns it, or -1 with errno
+/// set (ENXIO: only a hole, or nothing, follows).
+long long koala_seek_data(int descriptor, long long offset);
+
 /// L01B1: the birth time of an open file. Returns 0, 1 when the file system
 /// does not report one, or -1 with errno set.
 int koala_birth_time(int descriptor, long long *seconds, long *nanoseconds);

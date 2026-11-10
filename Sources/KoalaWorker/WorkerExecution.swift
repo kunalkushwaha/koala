@@ -264,12 +264,29 @@ public actor WorkerExecutionEngine {
             await publishTerminal(result)
             return result
         }
-        try journal.append(
-            kind: "execution-intent",
-            payload: [
-                "executionId": executionID, "requestDigest": requestDigest,
-                "kind": kind.rawValue,
-            ], durable: true)
+        do {
+            try journal.append(
+                kind: "execution-intent",
+                payload: [
+                    "executionId": executionID, "requestDigest": requestDigest,
+                    "kind": kind.rawValue,
+                ], durable: true)
+        } catch WorkerError.journalFull {
+            // C43 (#427): nothing was asked of the guest, so this execution
+            // definitely didn't start. Answering that at once (not journaled:
+            // there is no room) ends the caller's wait, where a thrown error
+            // left it pending for ever.
+            try? FileHandle.standardError.write(contentsOf: Data(
+                "koala-worker: the run journal is full; execution \(executionID) not started\n".utf8))
+            let entry = Entry(
+                id: executionID, digest: requestDigest, kind: kind, state: .failed,
+                reason: .startFailed, exitCode: nil, signal: nil,
+                observedAt: Self.timestamp())
+            entries[executionID] = entry
+            let result = status(entry)
+            await publishTerminal(result)
+            return result
+        }
         FaultPoints.hit("worker.execution-intent")  // S04A2A: before the guest is asked
         let entry = Entry(
             id: executionID, digest: requestDigest, kind: kind, state: .pending,

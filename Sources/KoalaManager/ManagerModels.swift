@@ -244,12 +244,16 @@ public protocol WorkerJournalReading: Sendable {
     func eventsAfterEnd(
         journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
     ) throws -> [WorkerEventInput]
+    /// C43 (#427): frees the journal's space holding records through
+    /// SEQUENCE, which the store has ingested; the worker keeps appending.
+    func release(from handle: ManagedWorkerHandle, through sequence: Int64) throws
 }
 
 extension WorkerJournalReading {
     public func eventsAfterEnd(
         journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
     ) throws -> [WorkerEventInput] { [] }
+    public func release(from handle: ManagedWorkerHandle, through sequence: Int64) throws {}
 }
 
 public enum PrimaryExecutionOutcome: Equatable, Sendable {

@@ -856,6 +856,10 @@ public actor LifecycleManager {
         guard highWater >= reported else {
             throw ManagerError.journal("journal does not reach authenticated high-water")
         }
+        // C43 (#427): the store holds these records now, so their space in the
+        // journal is freed; without that a run's journal fills after a few
+        // thousand execs. A release that fails only leaves the space in use.
+        try? journal.release(from: handle, through: reported)
     }
 
     /// C21: why the guest wasn't ready, as its worker journaled it, or nil.

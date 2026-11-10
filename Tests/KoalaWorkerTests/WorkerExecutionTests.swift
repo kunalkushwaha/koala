@@ -751,3 +751,78 @@ private func reopened(_ root: URL) throws -> WorkerJournal {
     } == nil)
     #expect(await damaged.count == 1)
 }
+
+// MARK: C43 (#427): a run's journal no longer fills
+
+private func smallJournal(_ name: String, limit: Int) throws -> (URL, WorkerJournal) {
+    let root = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(
+        "kw1-\(name)-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(
+        at: root, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    return (root, try WorkerJournal(
+        url: root.appendingPathComponent("events.jsonl"),
+        runID: "run-execution", workerID: "worker-execution", limit: limit))
+}
+
+/// Appends filler records until the journal refuses one; returns how many fit.
+private func fill(_ journal: WorkerJournal) throws -> Int {
+    var count = 0
+    while true {
+        do {
+            _ = try journal.append(
+                kind: "serial-observed", payload: ["note": String(repeating: "x", count: 200)],
+                durable: false)
+            count += 1
+        } catch WorkerError.journalFull { return count }
+    }
+}
+
+@Test func aStartThatCantBeJournaledAnswersStartFailedAtOnce() async throws {
+    let (root, journal) = try smallJournal("full", limit: 16384)
+    defer { try? FileManager.default.removeItem(at: root) }
+    #expect(try fill(journal) > 0)
+    let backend = ExecutionBackendProbe()
+    let engine = try WorkerExecutionEngine(journal: journal, backend: backend)
+    let id = UUID().uuidString.lowercased()
+    let spec = WorkerExecutionSpec(argv: ["/bin/true"])
+    let digest = try spec.digest()
+    let result = try await engine.start(executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    #expect(result.state == .failed && result.reason == .startFailed && result.observedAt != nil)
+    #expect(await backend.counts() == (0, 0), "nothing was asked of the guest")
+    #expect(!journal.records.contains { $0.kind == "execution-intent" })
+    // The same start again gets the same answer, and still nothing starts.
+    let again = try await engine.start(executionID: id, kind: .exec, requestDigest: digest, spec: spec)
+    #expect(again.state == .failed && again.observedAt == result.observedAt)
+    #expect(await backend.counts() == (0, 0))
+}
+
+@Test func releasedBlocksDontCountAgainstTheJournalsLimit() throws {
+    let (root, journal) = try smallJournal("released", limit: 16384)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try fill(journal)
+    let url = root.appendingPathComponent("events.jsonl")
+    let descriptor = open(url.path, O_RDWR | O_CLOEXEC)
+    try #require(descriptor >= 0)
+    defer { close(descriptor) }
+    var info = stat()
+    try #require(fstat(descriptor, &info) == 0)
+    // What the manager does once it has stored the records: whole blocks freed.
+    let freed = Int64(info.st_size) / 4096 * 4096
+    try #require(punchHole(descriptor, offset: 0, length: freed) == 0)
+    let second = try fill(journal)
+    #expect(second >= first / 2, "the freed space is used again (\(first), then \(second))")
+    try #require(fstat(descriptor, &info) == 0)
+    #expect(Int(info.st_size) > 16384, "the file is longer than the limit; only stored blocks count")
+}
+
+@Test func appendedRecordsKeptInMemoryAreBounded() throws {
+    let (root, journal) = try smallJournal("memory", limit: 4 << 20)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for index in 1...(WorkerJournal.recentRecords + 600) {
+        _ = try journal.append(kind: "serial-observed", payload: ["n": "\(index)"], durable: false)
+    }
+    #expect(journal.records.count <= WorkerJournal.recentRecords)
+    #expect(journal.records.last?.payload["n"] == "\(WorkerJournal.recentRecords + 600)")
+    #expect(journal.highWater == UInt64(WorkerJournal.recentRecords + 600))
+}

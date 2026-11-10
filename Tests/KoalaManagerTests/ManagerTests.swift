@@ -1360,6 +1360,29 @@ private actor Gate {
     #expect(try await value.manager.withReadyWorker(vmID: "refused", runID: "run-refused") { _, _, _ in 2 } == 2)
 }
 
+// C42 (#426): requests at once each ask the worker for its high-water, then
+// ingest. One that asked first can find the journal already ingested past its
+// answer by another; that is the same journal, not an unavailable guest.
+@Test func aStatusOlderThanTheIngestedJournalIsNotAnError() async throws {
+    let value = try await context(
+        "overtaken", statusHighWater: 4, journalKinds: ["starting", "ready", "tick", "tick"])
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("overtaken"), expectedFilesystemDevice: 7))
+    #expect(try await value.manager.withReadyWorker(vmID: "overtaken", runID: "run-overtaken") { _, _, _ in 1 } == 1)
+    #expect(try await value.store.run(id: "run-overtaken").lastIngestedSequence == 4)
+    await value.control.setStatusSequence([response(
+        run: "run-overtaken", worker: "worker-overtaken", phase: .ready, highWater: 2)])
+    #expect(try await value.manager.withReadyWorker(vmID: "overtaken", runID: "run-overtaken") { _, _, _ in 2 } == 2)
+    #expect(try await value.store.run(id: "run-overtaken").lastIngestedSequence == 4)
+    // A worker that vouches for more than its journal holds is still refused.
+    await value.control.setStatusSequence([response(
+        run: "run-overtaken", worker: "worker-overtaken", phase: .ready, highWater: 5)])
+    await #expect(throws: ManagerError.journal("journal does not reach authenticated high-water")) {
+        _ = try await value.manager.withReadyWorker(vmID: "overtaken", runID: "run-overtaken") { _, _, _ in 3 }
+    }
+}
+
 // W08C: an idle VM whose worker died is noticed without any request.
 @Test func livenessReconcilesOnlyConfirmedWorkerLoss() async throws {
     let value = try await context("liveness")

@@ -1417,3 +1417,31 @@ private final class ReportLines: @unchecked Sendable {
     }
     #expect(reports.lines.count == 1)
 }
+
+@Test func anUnavailableGuestIsReportedWithItsCause() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reports = ReportLines()
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker, report: { reports.append($0) })
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let input = AdditionalExecutionInput(runID: run.id, arguments: ["sleep", "100"])
+    let first = try await service.create(vmID: run.vmID, input: input, idempotencyKey: "kept")
+    _ = try await fixture.manager.stop(ManagerStopRequest(
+        vmID: run.vmID, runID: run.id, operationID: "stop-c42"))
+    // A keyed retry answered with its receipt isn't an error, so it isn't reported.
+    let retry = try await service.create(vmID: run.vmID, input: input, idempotencyKey: "kept")
+    #expect(retry.executionId == first.executionId)
+    #expect(reports.lines.isEmpty)
+    await #expect(throws: ExecutionServiceError.guestUnavailable) {
+        try await service.create(vmID: run.vmID, input: input, idempotencyKey: nil)
+    }
+    #expect(reports.lines == [
+        "an execution in VM \(run.vmID) failed with GUEST_UNAVAILABLE: "
+            + "invalid worker identity: run is not current and available",
+    ])
+    #expect(await worker.counts().0 == 1, "nothing was sent to the worker")
+}

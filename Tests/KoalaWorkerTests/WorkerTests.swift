@@ -790,3 +790,48 @@ extension FakeBackend: GuestStatisticsReporting {
     #expect(answer.phase == .ready && client.verifyResponse(answer, nonce: statusNonce))
     _ = await worker.stop(force: true)
 }
+
+/// C45 (#441): a worker socket queues many connects before it accepts any.
+/// With a backlog of 4, macOS refused the fifth at once and Linux made it wait.
+@Test func aWorkerSocketQueuesManyConnectsBeforeAnyAccept() throws {
+    let root = URL(fileURLWithPath: "/tmp/kc45-\(UUID().uuidString.prefix(8))")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let socket = root.appendingPathComponent("execution.sock")
+    let listener = try WorkerControlServer.makeOwnerOnlyListener(at: socket)
+    defer { LibC.close(listener) }
+    var clients: [Int32] = []
+    defer { clients.forEach { LibC.close($0) } }
+    for _ in 0..<16 {
+        clients.append(try WorkerControlServer.connect(to: socket, receiveTimeoutSeconds: 1))
+    }
+    #expect(clients.count == 16)
+}
+
+/// C45 (#441): a connect the socket refuses sent nothing, so it is retried
+/// until the socket listens, and gives up after about a second.
+@Test func aRefusedConnectIsRetriedThenGivesUp() throws {
+    let root = URL(fileURLWithPath: "/tmp/kc45-\(UUID().uuidString.prefix(8))")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("late.sock").path
+    // Bound but not yet listening: a connect is refused (ECONNREFUSED).
+    let server = socket(AF_UNIX, LibC.streamSocket, 0)
+    #expect(server >= 0)
+    defer { LibC.close(server) }
+    var address = try WorkerControlServer.unixAddress(path)
+    let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    #expect(bound == 0)
+    let url = URL(fileURLWithPath: path)
+    let started = Date()
+    #expect(throws: WorkerError.self) { try WorkerControlServer.connect(to: url) }
+    let gaveUp = Date().timeIntervalSince(started)
+    #expect(gaveUp >= 0.9 && gaveUp < 3, "retried for about a second (\(gaveUp) s)")
+    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(200)) { _ = listen(server, 8) }
+    let client = try WorkerControlServer.connect(to: url)
+    LibC.close(client)
+}

@@ -148,7 +148,9 @@ public final class WorkerControlServer: @unchecked Sendable {
             guard chmod(url.path, 0o600) == 0 else {
                 throw posix("set control socket mode")
             }
-            guard listen(descriptor, 4) == 0 else {
+            // C45 (#441): macOS refuses a connect to a full backlog at once
+            // (ECONNREFUSED); with a backlog of 4, execs sent 8 at once failed.
+            guard listen(descriptor, SOMAXCONN) == 0 else {
                 throw posix("listen on control socket")
             }
             return descriptor
@@ -157,7 +159,26 @@ public final class WorkerControlServer: @unchecked Sendable {
         }
     }
 
+    /// C45 (#441): a connect refused or timed out before the worker accepted
+    /// it sent nothing, so it is retried, within about a second in all.
     public static func connect(to url: URL, receiveTimeoutSeconds: Int = 5) throws -> Int32 {
+        let deadline = DispatchTime.now() + .milliseconds(connectRetryMilliseconds)
+        var attempt = 0
+        while true {
+            do { return try connectOnce(to: url, receiveTimeoutSeconds: receiveTimeoutSeconds) }
+            catch ConnectFailure.notAccepted(let error) {
+                attempt += 1
+                guard DispatchTime.now() < deadline else { throw error }
+                usleep(useconds_t(min(attempt, 8) * 25_000))
+            }
+        }
+    }
+
+    static let connectRetryMilliseconds = 1_000
+
+    private enum ConnectFailure: Error { case notAccepted(WorkerError) }
+
+    private static func connectOnce(to url: URL, receiveTimeoutSeconds: Int) throws -> Int32 {
         let descriptor = socket(AF_UNIX, LibC.streamSocket, 0)
         guard descriptor >= 0 else { throw posix("create control client") }
         do {
@@ -175,7 +196,14 @@ public final class WorkerControlServer: @unchecked Sendable {
                     LibC.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             }
-            guard result == 0 else { throw posix("connect control client") }
+            guard result == 0 else {
+                let code = errno
+                let failure = WorkerError.backend("connect control client: errno \(code)")
+                if [ECONNREFUSED, EAGAIN, EWOULDBLOCK].contains(code) {
+                    throw ConnectFailure.notAccepted(failure)
+                }
+                throw failure
+            }
             return descriptor
         } catch { close(descriptor); throw error }
     }
@@ -357,7 +385,7 @@ public final class WorkerControlServer: @unchecked Sendable {
         return data
     }
 
-    private static func unixAddress(_ path: String) throws -> sockaddr_un {
+    static func unixAddress(_ path: String) throws -> sockaddr_un {
         let bytes = Array(path.utf8)
         let capacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
         guard !bytes.isEmpty, bytes.count < capacity else {

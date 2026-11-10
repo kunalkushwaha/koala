@@ -187,9 +187,8 @@ public final class LogsService: @unchecked Sendable {
                   execution.runID == run.id else { throw Failure.notFound }
             finished = finished || execution.finishedAt != nil
         }
-        let streams = try await store.logStreams(runID: run.id).filter {
-            $0.executionID == query.executionID && query.channels.contains($0.channel)
-        }
+        let streams = try await store.logStreams(runID: run.id, executionID: query.executionID)
+            .filter { query.channels.contains($0.channel) }
         var cursor = query.cursor ?? LogCursor(v: 1, uid: query.uid, vm: vm.id, run: run.id,
                                                source: query.source, streams: [:])
         for (channel, position) in cursor.streams {

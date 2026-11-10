@@ -3547,7 +3547,7 @@ public actor StateStore {
     ) throws {
         guard let row = try database.rows(
             """
-            SELECT e.run_id,e.operation_id,e.state,e.started_at,i.request_digest
+            SELECT e.run_id,e.operation_id,e.state,e.reason,e.started_at,i.request_digest
             FROM executions e JOIN execution_intents i ON i.execution_id=e.id
             WHERE e.id=?;
             """, [.text(id)]).first,
@@ -3563,8 +3563,24 @@ public actor StateStore {
             }
             return
         }
-        guard state == .pending else {
-            throw StateStoreError.invalidInput("terminal execution cannot start")
+        // C40 (#423): the worker's direct response can record the start and
+        // the result before the journal's `execution-started` is ingested.
+        // That record is then the same start, already applied; refusing it
+        // stopped journal ingestion for the whole run. A terminal execution
+        // with no start yet keeps the start as an observation; a different
+        // start, or a start for one that failed to start, is still a conflict.
+        if [.completed, .failed].contains(state) {
+            switch row.text("started_at") {
+            case observedAt?:
+                return
+            case nil where row.text("reason") != ExecutionReason.startFailed.rawValue:
+                try database.execute(
+                    "UPDATE executions SET started_at=? WHERE id=? AND started_at IS NULL;",
+                    [.text(observedAt), .text(id)])
+                return
+            default:
+                throw StateStoreError.invalidInput("conflicting execution start evidence")
+            }
         }
         try database.execute(
             "UPDATE executions SET state='running',started_at=? WHERE id=?;",

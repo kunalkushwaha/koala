@@ -17,15 +17,28 @@ private actor CacheAndRegistry: ProductionJobImagePulling {
     let pullError: Error?
     var cachedCalls: [(String, String)] = []
     var pullCalls: [(String, String)] = []
+    /// C41A: the resolver's check, and the operations an image was kept for
+    /// (as `resolveCached` keeps only an image that fits).
+    var lastFits: (@Sendable (ResolvedImage) -> Bool)?
+    var kept: [String] = []
 
     init(state: StateStore, cached: ResolvedImage?, pulled: ResolvedImage, pullError: Error? = nil) {
         self.state = state; self.cachedImage = cached; self.pulledImage = pulled; self.pullError = pullError
     }
 
-    func cachedForProductionJob(reference: String, operationID: String) async -> ResolvedImage? {
+    func cachedForProductionJob(
+        reference: String, operationID: String,
+        fits: @escaping @Sendable (ResolvedImage) -> Bool
+    ) async -> ResolvedImage? {
         cachedCalls.append((reference, operationID))
+        lastFits = fits
+        guard let cachedImage, fits(cachedImage) else { return nil }
+        kept.append(operationID)
         return cachedImage
     }
+
+    func check() -> (@Sendable (ResolvedImage) -> Bool)? { lastFits }
+    func keptFor() -> [String] { kept }
 
     func pullForProductionJob(reference: String, operationID: String) async throws -> ResolvedImage {
         pullCalls.append((reference, operationID))
@@ -170,4 +183,70 @@ private struct Setup {
     #expect(forged.all.count == 1)
     #expect(!(forged.all.first ?? "\n").contains("\n"))
     #expect((forged.all.first ?? "").contains("x\\u{a}2026-11-10"))
+}
+
+// C41A: the resolver's check decides whether a cached image is kept for the
+// operation; one that doesn't fit is pulled and reserves nothing.
+@Test func onlyACachedImageThatFitsIsKeptForTheOperation() async throws {
+    let setup = try await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.root) }
+    let image = setup.image
+    let unprepared = ResolvedImage(
+        reference: image.reference, manifestDigest: image.manifestDigest,
+        configDigest: image.configDigest, layerDigests: [], compressedBytes: 1)
+    let otherPlatform = ResolvedImage(
+        reference: image.reference, manifestDigest: image.manifestDigest,
+        configDigest: image.configDigest, layerDigests: [], platform: "linux/s390x",
+        compressedBytes: 1, prepared: image.prepared)
+
+    // No pin: a fitting image is kept once, for this operation, and not pulled.
+    let fitting = CacheAndRegistry(state: setup.state, cached: image, pulled: image)
+    let (operationID, outcome) = try await setup.resolve(fitting)
+    #expect(outcome == "RUNTIME_NOT_FOUND")
+    #expect(await fitting.keptFor() == [operationID])
+    #expect(await fitting.calls().pulled.isEmpty)
+    let check = try #require(await fitting.check())
+    #expect(check(image))
+    #expect(!check(unprepared))
+    #expect(!check(otherPlatform))
+
+    // Pinned to another digest: the cached image doesn't fit, isn't kept, is
+    // pulled instead.
+    let moved = CacheAndRegistry(state: setup.state, cached: image, pulled: image)
+    _ = try await setup.resolve(moved, digest: "sha256:" + String(repeating: "e", count: 64))
+    #expect(await moved.keptFor().isEmpty)
+    #expect(await moved.calls().pulled.count == 1)
+    let pinnedElsewhere = try #require(await moved.check())
+    #expect(!pinnedElsewhere(image))
+
+    // Pinned to its own digest: it fits.
+    let pinned = CacheAndRegistry(state: setup.state, cached: image, pulled: image)
+    _ = try await setup.resolve(pinned, digest: image.manifestDigest)
+    #expect(await pinned.keptFor().count == 1)
+    #expect(await pinned.calls().pulled.isEmpty)
+
+    // Not prepared, or for another platform: not kept, pulled.
+    for unfit in [unprepared, otherPlatform] {
+        let source = CacheAndRegistry(state: setup.state, cached: unfit, pulled: image)
+        _ = try await setup.resolve(source)
+        #expect(await source.keptFor().isEmpty)
+        #expect(await source.calls().pulled.count == 1)
+    }
+}
+
+// C41A: Docker Hub answers 401 for an image that doesn't exist, so a 401's
+// log line says the image may not exist. Other errors keep their own text.
+@Test func aRefusedLoginSaysTheImageMayNotExist() async throws {
+    let setup = try await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.root) }
+    let reports = Reports()
+    let refused = CacheAndRegistry(
+        state: setup.state, cached: nil, pulled: setup.image, pullError: ImageError.unauthorized)
+    let (operationID, outcome) = try await setup.resolve(refused, report: reports)
+    #expect(outcome == "IMAGE_PREPARATION_FAILED")
+    #expect(reports.all == [
+        "the image fixture/lean of operation \(operationID) couldn't be pulled or prepared: "
+            + "registry authorization failed (the image doesn't exist, or it is private and needs a "
+            + "registry login)",
+    ])
 }

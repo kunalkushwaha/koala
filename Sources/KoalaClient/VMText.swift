@@ -43,7 +43,7 @@ public enum JobText {
         "BOOT_FAILED": "the VM didn't boot",
         "EXEC_START_FAILED": "the command couldn't start; is it in the image?",
         "IMAGE_INCOMPATIBLE": "the image has no variant for this computer",
-        "IMAGE_PREPARATION_FAILED": "the image couldn't be prepared; is it for this computer?",
+        "IMAGE_PREPARATION_FAILED": "the image couldn't be fetched or prepared; the manager's log says why",
         "RESOURCE_ADMISSION_FAILED": "not enough memory or disk for a new VM; see koala system info",
         "GRANT_REQUIRED": "a shared folder wasn't approved",
         "EXECUTION_CANCELLED": "it was cancelled",

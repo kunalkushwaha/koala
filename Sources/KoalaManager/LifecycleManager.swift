@@ -844,12 +844,16 @@ public actor LifecycleManager {
         guard response.lastJournalSequence <= UInt64(Int64.max) else {
             throw ManagerError.journal("worker high-water overflow")
         }
+        // C42 (#426): requests at once each ask for the high-water, then
+        // ingest. Another request's ingest, from a later answer, can already
+        // be past this one; the journal only grows, so that covers it.
+        let reported = Int64(response.lastJournalSequence)
+        guard run.lastIngestedSequence < reported else { return }
         let records = try journal.events(
-            from: handle, after: run.lastIngestedSequence,
-            through: Int64(response.lastJournalSequence))
+            from: handle, after: run.lastIngestedSequence, through: reported)
         let highWater = try await store.ingestWorkerEvents(
             runID: handle.runID, events: records)
-        guard highWater == Int64(response.lastJournalSequence) else {
+        guard highWater >= reported else {
             throw ManagerError.journal("journal does not reach authenticated high-water")
         }
     }

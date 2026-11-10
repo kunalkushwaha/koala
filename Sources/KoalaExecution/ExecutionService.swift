@@ -99,6 +99,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
     private let dispatches: ExecutionDispatches
     /// C20: told the error behind every `RESOURCE_EXHAUSTED` this service
     /// answers for an error it doesn't name (the daemon writes it to its log).
+    /// C42: and behind every `GUEST_UNAVAILABLE` an execution gets.
     private let report: @Sendable (String) -> Void
 
     public init(
@@ -201,7 +202,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
         } catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
         catch StateStoreError.invalidState { throw ExecutionServiceError.invalidState }
         catch ManagerError.operationInProgress { throw ExecutionServiceError.conflict }
-        catch is ManagerError {
+        catch let error as ManagerError {
             // S04A2A: a keyed retry of an execution already accepted gets its
             // original receipt, even with the VM's worker gone. Only a match
             // is answered: an ended run's broker environment is gone, so a
@@ -210,6 +211,8 @@ public actor ExecutionService: LocalWebSocketAttaching {
                 vmID: vmID, input: input, idempotencyKey: idempotencyKey, now: now) {
                 return replay
             }
+            // C42 (#426): the API names no cause, so the log does.
+            report("an execution in VM \(vmID) failed with GUEST_UNAVAILABLE: \(error)")
             throw ExecutionServiceError.guestUnavailable
         }
         catch is ConfigurationError { throw ExecutionServiceError.invalidArgument }

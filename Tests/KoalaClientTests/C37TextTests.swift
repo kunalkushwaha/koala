@@ -26,7 +26,7 @@ private let now = ISO8601DateFormatter().date(from: "2026-11-07T10:00:00Z")!
     bare["errorCode"] = "IMAGE_PREPARATION_FAILED"
     #expect(MissingVMText.lines(name: "dev", latest: bare, now: now) == [
         "koala: no VM is named dev; its create failed 2 min ago: IMAGE_PREPARATION_FAILED (the image couldn't",
-        "  be prepared; is it for this computer?).",
+        "  be fetched or prepared; the manager's log says why).",
         "  See: koala operation inspect op-1",
     ])
     for line in MissingVMText.lines(name: "dev", latest: failed, now: now) ?? [] { #expect(line.count <= 100) }

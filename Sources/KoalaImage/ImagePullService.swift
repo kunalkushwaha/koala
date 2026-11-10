@@ -185,6 +185,19 @@ public actor ImagePullService {
 
     public func cachedImages() async throws -> [ResolvedImage] { try await content.listReferences() }
 
+    /// C41 (#424): a job's or VM's image from the cache, without the
+    /// registry: a tag that was pulled before is used as it was pulled (as
+    /// `docker run` does; `koala image pull` refreshes it). The cached content
+    /// and prepared image are checked as `resolveOffline` checks them, then
+    /// the prepared image is kept for the operation, as `pull` keeps it.
+    public func resolveCached(reference raw: String, operationID: String) async throws -> ResolvedImage {
+        let image = try await resolveOffline(reference: raw)
+        if let prepared = image.prepared, let preparer {
+            try await preparer.retainPrepared(prepared, operationID: operationID)
+        }
+        return image
+    }
+
     private static func validateDescriptor(_ descriptor: OCIDescriptor, maximum: Int64) throws {
         guard OCIReference.validDigest(descriptor.digest), descriptor.size >= 0 else {
             throw ImageError.invalidDescriptor

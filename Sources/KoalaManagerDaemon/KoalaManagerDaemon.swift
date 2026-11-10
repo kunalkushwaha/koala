@@ -187,7 +187,7 @@ struct Manager {
                 oci: c.defaultRuntimeDigests.isEmpty ? nil : try OCIProductionJobArtifactResolver(
                     state: state, images: images, bundles: bundles,
                     defaultRuntimeDigests: c.defaultRuntimeDigests,
-                    storageRoot: url(c.storageRoot), modes: modes),
+                    storageRoot: url(c.storageRoot), modes: modes, report: { log($0) }),
                 catalog: c.catalogDigests.isEmpty ? nil : try CatalogProductionJobArtifactResolver(
                     state: state, catalogs: catalogs, bundles: bundles,
                     catalogDigests: c.catalogDigests,

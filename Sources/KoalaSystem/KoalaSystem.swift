@@ -413,6 +413,20 @@ public func punchHole(_ descriptor: Int32, offset: Int64, length: Int64) -> Int3
     #endif
 }
 
+/// C43: the offset of the first byte of `descriptor` that isn't in a hole
+/// (`lseek(SEEK_DATA)`), or nil when there is none (an empty file, or only a
+/// hole). A file system that can't tell answers 0, which is always safe: the
+/// caller then reads from the start. Moves the file offset.
+public func firstData(_ descriptor: Int32) -> Int64? {
+    #if canImport(Darwin)
+    let offset = Int64(lseek(descriptor, 0, SEEK_DATA))
+    #else
+    let offset = koala_seek_data(descriptor, 0)
+    #endif
+    if offset >= 0 { return offset }
+    return errno == ENXIO ? nil : 0
+}
+
 /// The birth time of the open file `descriptor`, whose `fstat` is `status`:
 /// `st_birthtimespec` on Darwin, `statx` on Linux. Nil when the file system
 /// does not record one, or on error (L01B1).

@@ -153,3 +153,41 @@ private func refusal(_ allow: [VMNetworkGrant]) -> NetworkPolicyError? {
         }
     }
 }
+
+// W19B: domain grants become the activation's `domains`.
+@Test func domainGrantsBecomeActivationDomainsAndChangeTheDigest() throws {
+    let plain = try NetworkPolicyCompiler.compile(network([]), routes: routes)
+    let compiled = try NetworkPolicyCompiler.compile(network([
+        .domain(name: "pypi.org", ports: [443, 80]), .domain(name: "*.example.com", ports: [443]),
+    ]), routes: routes)
+    #expect(compiled.domains == [NetworkDomain(name: "pypi.org", port: 443), NetworkDomain(name: "pypi.org", port: 80),
+                                 NetworkDomain(name: "*.example.com", port: 443)])
+    #expect(compiled.grants.isEmpty && compiled.aliases.isEmpty)
+    #expect(compiled.digest != plain.digest)
+    let reordered = try NetworkPolicyCompiler.compile(network([
+        .domain(name: "*.example.com", ports: [443]), .domain(name: "pypi.org", ports: [80, 443]),
+    ]), routes: routes)
+    #expect(reordered.digest == compiled.digest, "the digest doesn't depend on order")
+
+    let endpoint = NetworkEndpoint(ipv4: "192.168.127.2", mac: "5a:94:ef:e4:0c:ee")
+    let gateway = NetworkEndpoint(ipv4: "192.168.127.1", mac: "5a:94:ef:e4:0c:dd")
+    func activation(_ policy: CompiledNetworkPolicy) throws -> String {
+        let value = policy.activation(vmId: "vm", runId: "run", specGeneration: 1, routes: routes, guest: endpoint,
+                                      gateway: gateway, quotas: NetworkQuotas(maxFlows: 8, maxPendingDials: 2))
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+    #expect(try activation(compiled).contains(#""domains":[{"name":"pypi.org","port":443},{"name":"pypi.org","port":80},{"name":"*.example.com","port":443}]"#))
+    #expect(try !activation(plain).contains("domains"), "omitted when there are none")
+    // Without domains, the digest is what it was before W19B.
+    #expect(plain.digest == NetworkPolicyCompiler.digest(internet: false, grants: [], aliases: []))
+
+    // The parser's rules, again.
+    #expect(throws: NetworkPolicyError.self) {
+        try NetworkPolicyCompiler.compile(network([.domain(name: "pypi.org", ports: [443])], internet: true), routes: routes)
+    }
+    #expect(refusal([.domain(name: "PyPI.org", ports: [443])])?.pointer == "/network/allow/0/name")
+    #expect(refusal([.domain(name: "pypi.org", ports: [443, 443])])?.pointer == "/network/allow/0/ports")
+    #expect(refusal([.domain(name: "pypi.org", ports: [443]), .domain(name: "pypi.org", ports: [443])])?.pointer
+            == "/network/allow/1")
+}

@@ -730,6 +730,19 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                 throw NetworkProviderError.invalidActivation("unsupported or duplicate broker")
             }
         }
+        // W19B: domain grants, only with the internet off (koala-net checks again).
+        if let domains = value.domains {
+            var seen: Set<String> = []
+            guard !domains.isEmpty, domains.count <= DomainName.maximumPairs, !value.internet else {
+                throw NetworkProviderError.invalidActivation("domain grants")
+            }
+            for domain in domains {
+                guard DomainName.isValidGrant(domain.name), domain.port > 0,
+                      seen.insert("\(domain.name):\(domain.port)").inserted else {
+                    throw NetworkProviderError.invalidActivation("unsupported or duplicate domain grant")
+                }
+            }
+        }
     }
 
     private static func validatePrefixes(_ values: [String]) throws {

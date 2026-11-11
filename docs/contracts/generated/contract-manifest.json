@@ -247,8 +247,8 @@
     },
     {
       "path": "fixtures/network/invalid/domains-with-internet.json",
-      "sha256": "39fb81614019a491cd181d93423d8d84fe5aebd5c6c3d7512ef9f17d182db51c",
-      "sizeBytes": 1690
+      "sha256": "ef0dd7378fc60592ecbdd99686649a50e500bbdcc8900762933b04c7d4b31cc6",
+      "sizeBytes": 1685
     },
     {
       "path": "fixtures/network/invalid/lan-grant-with-address.json",
@@ -272,8 +272,8 @@
     },
     {
       "path": "fixtures/network/valid/activation-domains.json",
-      "sha256": "b8fe0b9209dd6cd459ace64dd534dd7334b99b1fa7ab6b983effb821181ee867",
-      "sizeBytes": 1619
+      "sha256": "955cfd3c04be40978b2917644c02c560585ff79ed233804cb9821e8c33e1f753",
+      "sizeBytes": 1614
     },
     {
       "path": "fixtures/network/valid/activation.json",

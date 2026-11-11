@@ -16,7 +16,7 @@
         "port": 443
       },
       {
-        "name": "*.githubusercontent.com",
+        "name": "*.pythonhosted.org",
         "port": 443
       }
     ],

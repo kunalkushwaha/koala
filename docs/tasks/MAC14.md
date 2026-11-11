@@ -1,6 +1,6 @@
 # MAC14: build and package on Xcode 27.2 / Swift 6.4.2
 
-Status: Design
+Status: Complete (Mac); Linux told the pin is the Mac's (#414)
 Phase: 5 — Distribution and acceptance
 Design gate: Passed — 2026-11-11. #445. The user: the Mac fixes it, and the
 Mac pin moves to Xcode 27.2 / Swift 6.4.2.
@@ -78,18 +78,94 @@ broker ninefold. The user: "I dont want to increase size of helper".
 
 ## Acceptance criteria
 
-- [ ] AC1: `swift build --build-system native` builds every product on Xcode
+- [x] AC1: `swift build --build-system native` builds every product on Xcode
   27.2, and `Package.resolved` doesn't change.
-- [ ] AC2: `swift test --build-system native --no-parallel` passes on Xcode
+- [x] AC2: `swift test --build-system native --no-parallel` passes on Xcode
   27.2.
-- [ ] AC3: `scripts/package-release.sh` produces a release archive (RESULT:
+- [x] AC3: `scripts/package-release.sh` produces a release archive (RESULT:
   PASS) on Xcode 27.2. The packaged build installs, and a lean VM is created,
   runs one `koala exec`, stops and is removed.
-- [ ] AC4: the release `koala-broker` is no larger than rc.2's (about 1.2 MB)
+- [x] AC4: the release `koala-broker` is no larger than rc.2's (about 1.2 MB)
   and has no `KoalaSecretFiles` or SwiftNIO symbols. Packaging's guard refuses
   a broker built with `swiftbuild` (mutation check).
-- [ ] AC5: `validate_f01.py --installed-tools` passes on this Mac against the
+- [x] AC5: `validate_f01.py --installed-tools` passes on this Mac against the
   new pin.
-- [ ] AC6: no shared runtime code changes (`Package.swift` and `Sources/`
+- [x] AC6: no shared runtime code changes (`Package.swift` and `Sources/`
   except one test fixture are as on main). Linux is told the pin is the
   Mac's.
+
+## Test
+
+Mac, macOS 27.2, Apple M5 Pro, Xcode 27.2 (27B52), Swift 6.4.2
+(`swiftlang-6.4.2.1.9`), at `d9a7560`.
+
+- **AC1:** `swift build --build-system native` builds every product. `Package.swift`
+  and `Package.resolved` are as on `eb4298f`.
+- **AC2:** `swift test --build-system native --no-parallel`: **963 passed**, no
+  failures.
+- **AC5:** `validate_f01.py --installed-tools`: `F01 configuration validation
+  passed`.
+- **The fixture:** its six string literals are the same, in the same order, as on
+  `eb4298f` (compared by script), so the JSON is unchanged. On `eb4298f` this
+  Xcode refuses the expression ("unable to type-check this expression in
+  reasonable time").
+
+## Verify
+
+Packaged `0.1.0-mac14.665c941` (`RESULT: PASS (6 passed, 0 failed)`; `PASS
+koala-broker: no unused SwiftNIO (1161744 bytes)`).
+
+- **AC3:** installed over rc.2, then restored.
+  - A lean `busybox:1.36` VM was created and started.
+  - `koala exec … -- uname -m` printed `aarch64`, exit 0.
+  - The VM stopped and was removed.
+  - `system install` reported "Every broker policy loaded".
+- **AC4:** the shipped binaries against rc.2's (built with Xcode 26.6):
+
+| binary | rc.2 bytes | MAC14 bytes | `KoalaSecretFiles` / SwiftNIO symbols in MAC14 |
+|---|---|---|---|
+| `koala` | 23,306,432 | 23,054,880 | as before |
+| `koala-transfer` | 89,824 | 71,824 | 0 / 0 |
+| `koala-manager` | 64,979,888 | 64,767,200 | as before |
+| `koala-broker` | 1,195,552 | 1,161,744 | **0 / 0** |
+
+  **Mutation check:** packaging's guard run under the script's own `set -euo
+  pipefail` against a broker built with `swiftbuild` (10,792,960 bytes):
+  `FAIL koala-broker: links SwiftNIO, which it doesn't use`, exit 1. Against
+  MAC14's: PASS.
+- **AC6:** no runtime source changes (`git diff eb4298f -- Package.swift
+  Sources/` touches only the test fixture). `toolchains.json`'s Swift and Xcode
+  pins are the Mac's, so Linux's build image doesn't change. Linux is told on
+  #414.
+
+Evidence (Mac): `.artifacts/mac14/` (test2.out, package3.log, smoke.txt,
+guard-test.sh).
+
+## Review
+
+Self-review: no separate reviewer was assigned.
+
+- **F1 (design, fixed):** the first design made `KoalaBroker`'s dependency on
+  `KoalaSecretFiles` unconditional. That linked, but it grew the sandboxed
+  broker from 1.2 MB to 10.5 MB, because `KoalaSecretFiles` brings `KoalaAPI`,
+  `KoalaCore` and SwiftNIO.
+  - Found in Verify, by comparing the binaries with rc.2's.
+  - The user: "I dont want to increase size of helper".
+  - The design now uses the `native` build system, and `Package.swift` doesn't
+    change.
+- **F2 (fixed):** the guard was first written as `nm … | grep -q NIOCore`.
+  Under the script's `pipefail`, `grep -q` ends the pipe early, `nm` gets
+  SIGPIPE, and the `if` reads that as false, so a broker with SwiftNIO passed.
+  Reproduced, then fixed: `nm` runs on its own and `grep -c` reads all of it.
+  Re-tested both ways (Verify).
+- **F3 (fixed):** the developer guide's new bullet had taken the next line from
+  the pin bullet.
+- **Open, out of scope (findings):**
+  - SwiftPM will remove `native`. Before then, the broker's Linux-only
+    dependency needs a shape that `swiftbuild` links, and links leanly; that
+    is a task of its own.
+  - About 120 per-task harnesses call `swift build`/`swift test` without
+    `--build-system native`. Each gets it when next run on the Mac.
+- **Security:** no runtime code changed. The sandboxed broker is the same size
+  as before or smaller, and packaging now refuses one that grows with unused
+  modules.

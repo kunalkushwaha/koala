@@ -6,6 +6,11 @@ import KoalaWorker
 public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
     public let maximumBytes: Int
 
+    /// C43A (#437): a release never punches the journal's last 64 KiB. While
+    /// the worker appends and fsyncs, APFS refills holes punched near the
+    /// tail with allocated zeros, and `SEEK_DATA` then points at them.
+    public static let releaseMargin: Int64 = 64 * 1024
+
     public init(maximumBytes: Int = 4 << 20) { self.maximumBytes = maximumBytes }
 
     public func events(
@@ -56,9 +61,13 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
         // Whole blocks only, ending at or before the block that holds the
         // record's last byte: a reader skips to the first newline in what is
         // kept, so every record before it must be ingested.
+        // C43A: from the file system's first data, so zeros APFS refilled are
+        // punched again, and never within `releaseMargin` of the tail.
         let block = Int64(max(info.st_blksize, 4096))
-        let from = scan.start / block * block
-        let through = (last.end - 1) / block * block
+        let from = scan.dataStart / block * block
+        let through = min(
+            (last.end - 1) / block * block,
+            (Int64(info.st_size) - Self.releaseMargin) / block * block)
         guard through > from else { return }
         guard punchHole(descriptor, offset: from, length: through - from) == 0 else {
             throw ManagerError.journal("release errno \(errno)")
@@ -118,6 +127,9 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
     private struct Scanned {
         /// Where the kept data starts (0 when nothing was released).
         let start: Int64
+        /// C43A: where the file system's data starts (`SEEK_DATA`), zeros
+        /// that APFS refilled included; a release punches from here.
+        let dataStart: Int64
         /// Each complete record through HIGHWATER, with the offset just past it.
         let records: [(record: WorkerJournalRecord, end: Int64)]
     }
@@ -131,9 +143,10 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
         _ descriptor: Int32, size: Int64, runID: String, workerInstanceID: String,
         through highWater: Int64
     ) throws -> Scanned {
-        guard let start = firstData(descriptor), start < size else {
-            return Scanned(start: size, records: [])
+        guard let dataStart = firstData(descriptor), dataStart < size else {
+            return Scanned(start: size, dataStart: size, records: [])
         }
+        var start = dataStart
         guard size - start <= maximumBytes else {
             throw ManagerError.journal("journal grew beyond limit")
         }
@@ -146,10 +159,19 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
         guard data.count <= maximumBytes else {
             throw ManagerError.journal("journal grew beyond limit")
         }
+        // C43A: released bytes can read as zeros the file system allocated
+        // again (APFS); a record never starts with one, so skip them.
+        guard let first = data.firstIndex(where: { $0 != 0 }) else {
+            return Scanned(start: size, dataStart: dataStart, records: [])
+        }
+        if first > data.startIndex {
+            start += Int64(first - data.startIndex)
+            data = Data(data.suffix(from: first))
+        }
         var offset = start
         if start > 0 {
             guard let newline = data.firstIndex(of: 0x0a) else {
-                return Scanned(start: start, records: [])
+                return Scanned(start: start, dataStart: dataStart, records: [])
             }
             offset += Int64(newline - data.startIndex + 1)
             data = data.suffix(from: newline + 1)
@@ -178,6 +200,6 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
             offset += Int64(line.count + 1)
             output.append((record, offset))
         }
-        return Scanned(start: start, records: output)
+        return Scanned(start: start, dataStart: dataStart, records: output)
     }
 }

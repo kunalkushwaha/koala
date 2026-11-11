@@ -242,3 +242,106 @@ private final class PIDs: @unchecked Sendable {
         }
     }
 }
+
+// MARK: C47 (#421): network diagnostics files
+
+private func diagnosticsFixture(_ script: String) throws -> (root: URL, helper: URL, diagnostics: URL) {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    let helper = root.appendingPathComponent("helper.sh")
+    try Data(script.utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+    return (root, helper, root.appendingPathComponent("diagnostics"))
+}
+
+private func stderrLogs(_ diagnostics: URL) -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: diagnostics.path)) ?? [])
+        .filter { $0.hasSuffix(".stderr.log") }
+}
+
+// A helper that writes its usual line and ends when the manager closes the
+// session leaves nothing behind.
+@Test func aCleanlyClosedSessionLeavesNoDiagnosticsFile() async throws {
+    let fixture = try diagnosticsFixture(
+        "#!/bin/sh\necho 'level=error msg=\"cannot receive packets, disconnecting\"' >&2\ncat <&4 >/dev/null\n")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    #expect(stderrLogs(fixture.diagnostics).count == 1, "the file exists while the session is open")
+    try await provider.closeSession(opened.handle)
+    #expect(stderrLogs(fixture.diagnostics).isEmpty)
+}
+
+// A session that failed keeps what its helper said.
+@Test func aFailedSessionKeepsItsDiagnosticsFile() async throws {
+    let event = #"{"schemaVersion":1,"runId":"run-1","sequence":1,"kind":"closed","routeRevision":1,"#
+        + #""detail":{"reason":"start-failed","error":"bind: address already in use"}}"#
+    let fixture = try diagnosticsFixture(
+        "#!/bin/sh\necho 'level=error msg=\"bind failed\"' >&2\nread line <&4\nprintf '%s\\n' '\(event)' >&4\n")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    await #expect(throws: NetworkProviderError.self) { _ = try await provider.activate(opened.handle) }
+    try? await provider.closeSession(opened.handle)
+    let kept = stderrLogs(fixture.diagnostics)
+    #expect(kept.count == 1)
+    let text = try String(contentsOf: fixture.diagnostics.appendingPathComponent(kept.first ?? "-"), encoding: .utf8)
+    #expect(text.contains("bind failed"))
+}
+
+// A helper that ignores the close and has to be killed keeps its file too.
+@Test func aHelperThatHadToBeKilledKeepsItsDiagnosticsFile() async throws {
+    let fixture = try diagnosticsFixture(
+        "#!/bin/sh\necho 'level=error msg=\"stuck\"' >&2\ntrap '' TERM\nwhile :; do sleep 1; done\n")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    try await provider.closeSession(opened.handle)
+    #expect(stderrLogs(fixture.diagnostics).count == 1)
+}
+
+// The startup sweep removes only expired `*.stderr.log` regular files.
+@Test func expiredDiagnosticsAreRemovedAndNothingElse() throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let old = Date(timeIntervalSinceNow: -48 * 3_600), cutoff = Date(timeIntervalSinceNow: -24 * 3_600)
+    func make(_ name: String, modified: Date) throws {
+        let url = root.appendingPathComponent(name)
+        try Data("x\n".utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+    }
+    try make("old-a.stderr.log", modified: old)
+    try make("old-b.stderr.log", modified: old)
+    try make("new.stderr.log", modified: Date())
+    try make("old-other.log", modified: old)
+    let outside = root.appendingPathComponent("outside")
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+    try make("outside/target.stderr.log", modified: old)
+    #expect(symlink(outside.appendingPathComponent("target.stderr.log").path,
+                    root.appendingPathComponent("link.stderr.log").path) == 0)
+    // The link itself is old too, so only its kind keeps it.
+    var times = [timespec(tv_sec: Int(old.timeIntervalSince1970), tv_nsec: 0),
+                 timespec(tv_sec: Int(old.timeIntervalSince1970), tv_nsec: 0)]
+    #expect(utimensat(AT_FDCWD, root.appendingPathComponent("link.stderr.log").path,
+                      &times, AT_SYMLINK_NOFOLLOW) == 0)
+    try FileManager.default.createDirectory(
+        at: root.appendingPathComponent("dir.stderr.log"), withIntermediateDirectories: false)
+    try FileManager.default.setAttributes(
+        [.modificationDate: old], ofItemAtPath: root.appendingPathComponent("dir.stderr.log").path)
+
+    #expect(DedicatedNetworkSessionProvider.removeExpiredDiagnostics(in: root, olderThan: cutoff) == 2)
+    let left = Set(try FileManager.default.contentsOfDirectory(atPath: root.path))
+    #expect(left == ["new.stderr.log", "old-other.log", "outside", "link.stderr.log", "dir.stderr.log"])
+    #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("target.stderr.log").path))
+    #expect(DedicatedNetworkSessionProvider.removeExpiredDiagnostics(
+        in: root.appendingPathComponent("missing"), olderThan: cutoff) == 0)
+}

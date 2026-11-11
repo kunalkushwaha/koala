@@ -286,6 +286,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         }
         let pid = record.pid
         var exited = await Task.detached { Self.wait(pid, milliseconds: 2_000) }.value
+        // C47 (#421): a helper that ended on its own after the close request.
+        let closedCleanly = exited
         if !exited {
             _ = kill(pid, SIGTERM)
             exited = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
@@ -300,6 +302,39 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         if record.lifecycleFD >= 0 { close(record.lifecycleFD); record.lifecycleFD = -1 }
         release(record)
         sessions.removeValue(forKey: handle)
+        // C47 (#421): a clean close's stderr only says the session ended; a
+        // failed or killed helper's is kept for diagnosis, and expires with
+        // the logs (`removeExpiredDiagnostics`).
+        if closedCleanly && record.phase != .failed {
+            _ = unlink(diagnosticsURL(handle).path)
+        }
+    }
+
+    private func diagnosticsURL(_ handle: NetworkSessionHandle) -> URL {
+        diagnosticsRoot.appendingPathComponent("\(handle.rawValue).stderr.log")
+    }
+
+    /// C47 (#421): removes the helper stderr files in ROOT last modified
+    /// before CUTOFF: regular files named `*.stderr.log` only, never a link
+    /// or a directory. Run before any session opens. Returns how many.
+    public static func removeExpiredDiagnostics(in root: URL, olderThan cutoff: Date) -> Int {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else {
+            return 0
+        }
+        var removed = 0
+        for name in names where name.hasSuffix(".stderr.log") {
+            let path = root.appendingPathComponent(name).path
+            var info = stat()
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { continue }
+            #if canImport(Darwin)
+            let modified = TimeInterval(info.st_mtimespec.tv_sec)
+            #else
+            let modified = TimeInterval(info.st_mtim.tv_sec)
+            #endif
+            guard modified < cutoff.timeIntervalSince1970 else { continue }
+            if unlink(path) == 0 { removed += 1 }
+        }
+        return removed
     }
 
     @_spi(Testing) public func killHelper(_ handle: NetworkSessionHandle) throws {
@@ -501,7 +536,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                     throw NetworkProviderError.system("packet buffer", errno)
                 }
             }
-            let stderrURL = diagnosticsRoot.appendingPathComponent("\(handle.rawValue).stderr.log")
+            let stderrURL = diagnosticsURL(handle)
             let stderr = open(stderrURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
             let null = open("/dev/null", O_RDWR | O_CLOEXEC)
             guard stderr >= 0, null >= 0 else { throw NetworkProviderError.system("open helper IO", errno) }

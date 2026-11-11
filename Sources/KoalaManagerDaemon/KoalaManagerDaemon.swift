@@ -131,6 +131,14 @@ struct Manager {
             initialRoutes = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [])
             initialRouteFailure = "initial route scan failed: \(error)"
         }
+        // C47 (#421): before any session opens, the helper stderr files kept
+        // from failed sessions expire with the logs.
+        let diagnosticsHours = try c.logPolicy().completedRetention / 3_600
+        let expiredDiagnostics = DedicatedNetworkSessionProvider.removeExpiredDiagnostics(
+            in: networkDiagnostics, olderThan: Date().addingTimeInterval(-diagnosticsHours * 3_600))
+        if expiredDiagnostics > 0 {
+            log("removed \(expiredDiagnostics) network diagnostics files older than \(Int(diagnosticsHours)) h")
+        }
         let brokerRoot = url(c.stateRoot).appendingPathComponent("broker")
         let network = try DaemonNetworkSessions(
             helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics,

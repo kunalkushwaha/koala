@@ -18,6 +18,8 @@ public final class LocalAPIServer: @unchecked Sendable {
     private let stateLock = NSLock()
     private let admission: ConnectionAdmission
     private let upgrades = UpgradeReservations()
+    /// C50 (#450): every Swift task's way back to the event loops.
+    private let gate = LoopGate()
     private var group: MultiThreadedEventLoopGroup?
     private var channel: Channel?
     private var starting = false
@@ -64,6 +66,7 @@ public final class LocalAPIServer: @unchecked Sendable {
             throw posix("chmod runtime directory")
         }
         try removeOwnedStaleSocket()
+        gate.reopen()
 
         let eventLoops = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         do {
@@ -104,7 +107,15 @@ public final class LocalAPIServer: @unchecked Sendable {
                 return value
             }
         if let channel = stopped.0 { try? channel.close().wait() }
-        if let group = stopped.1 { Self.shutDown(group) }
+        if let group = stopped.1 {
+            // C50 (#450): requests still being handled get a moment to
+            // answer; then whatever still waits is failed while the loops
+            // run, and a task finishing later never schedules on them.
+            let deadline = Date().addingTimeInterval(Self.stopDrainSeconds)
+            while gate.waiting > 0, Date() < deadline { usleep(10_000) }
+            gate.close()
+            Self.shutDown(group)
+        }
         if let identity = stopped.2 { unlinkSocket(matching: identity) }
     }
 
@@ -112,6 +123,9 @@ public final class LocalAPIServer: @unchecked Sendable {
     /// never runs when every default-QoS thread is blocked here (C02A). A
     /// private serial queue is overcommit and always gets a thread.
     private static let shutdownQueue = DispatchQueue(label: "koala.local-api.shutdown")
+
+    /// C50: how long a stop waits for requests being handled to answer.
+    static let stopDrainSeconds: TimeInterval = 2
 
     private static func shutDown(_ group: MultiThreadedEventLoopGroup) {
         let done = DispatchSemaphore(value: 0)
@@ -183,7 +197,7 @@ public final class LocalAPIServer: @unchecked Sendable {
                     upgrades.reject(channel, response: Self.protocolResponse(error))
                     return channel.eventLoop.makeSucceededFuture(nil)
                 }
-                return channel.eventLoop.makeFutureWithTask { [self] in
+                return gate.makeFutureWithTask(on: channel.eventLoop) { [self] in
                     guard let webSockets else { return nil }
                     switch await webSockets.attach(request) {
                     case .accepted(let session):
@@ -205,7 +219,7 @@ public final class LocalAPIServer: @unchecked Sendable {
                 return channel.pipeline.removeHandler(name: "koala-http")
                     .flatMap {
                         channel.pipeline.addHandler(
-                            WebSocketSessionHandler(session: session))
+                            WebSocketSessionHandler(session: session, gate: self.gate))
                     }
             })
         var limits = NIOHTTPDecoderLimitConfiguration()
@@ -221,7 +235,7 @@ public final class LocalAPIServer: @unchecked Sendable {
             channel.pipeline.addHandler(HTTPRequestHandler(
                 router: self.router, peerUID: peerUID,
                 fixedResponse: fixedResponse, upgrades: self.upgrades,
-                streamWriteDeadline: self.streamWriteDeadline),
+                streamWriteDeadline: self.streamWriteDeadline, gate: self.gate),
                 name: "koala-http")
         }
     }
@@ -451,6 +465,7 @@ private final class HTTPRequestHandler:
     private let fixedResponse: APIResponse?
     private let upgrades: UpgradeReservations
     private let streamWriteDeadline: TimeAmount
+    private let gate: LoopGate
     private var head: HTTPRequestHead?
     private var body = Data()
     private var failed = false
@@ -458,8 +473,9 @@ private final class HTTPRequestHandler:
 
     init(
         router: APIRouter, peerUID: uid_t, fixedResponse: APIResponse?,
-        upgrades: UpgradeReservations, streamWriteDeadline: TimeAmount
+        upgrades: UpgradeReservations, streamWriteDeadline: TimeAmount, gate: LoopGate
     ) {
+        self.gate = gate
         self.streamWriteDeadline = streamWriteDeadline
         self.router = router
         self.peerUID = peerUID
@@ -506,7 +522,7 @@ private final class HTTPRequestHandler:
         } else {
             let current = head!
             let bytes = body
-            response = context.eventLoop.makeFutureWithTask { [router, peerUID] in
+            response = gate.makeFutureWithTask(on: context.eventLoop) { [router, peerUID] in
                 do {
                     return await router.route(try RequestBuilder.make(
                         head: current, body: bytes, peerUID: peerUID))
@@ -573,33 +589,41 @@ private final class HTTPRequestHandler:
         let channel = context.channel
         let deadline = streamWriteDeadline
         let handler = HTTPStreamWriter(handler: self)
+        let gate = self.gate
         Task {
+            // C50 (#450): every step back onto the loop goes through the
+            // gate; once the server is stopping, the stream just ends.
             var finished = false
             do {
                 while channel.isActive, let chunk = try await stream.next() {
                     guard !chunk.isEmpty else { continue }
-                    let flushed = channel.eventLoop.flatSubmit { () -> EventLoopFuture<Void> in
-                        var buffer = channel.allocator.buffer(capacity: chunk.count)
-                        buffer.writeBytes(chunk)
-                        return eventContext.value.writeAndFlush(
-                            handler.wrap(.body(.byteBuffer(buffer))))
-                    }
-                    let timeout = channel.eventLoop.scheduleTask(in: deadline) {
-                        channel.close(promise: nil)
-                    }
-                    defer { timeout.cancel() }
+                    guard let (flushed, timeout) = gate.whileOpen({ () -> (EventLoopFuture<Void>, Scheduled<Void>) in
+                        let flushed = channel.eventLoop.flatSubmit { () -> EventLoopFuture<Void> in
+                            var buffer = channel.allocator.buffer(capacity: chunk.count)
+                            buffer.writeBytes(chunk)
+                            return eventContext.value.writeAndFlush(
+                                handler.wrap(.body(.byteBuffer(buffer))))
+                        }
+                        let timeout = channel.eventLoop.scheduleTask(in: deadline) {
+                            channel.close(promise: nil)
+                        }
+                        return (flushed, timeout)
+                    }) else { break }
+                    defer { _ = gate.whileOpen { timeout.cancel() } }
                     try await flushed.get()
                 }
                 finished = channel.isActive
             } catch {}
-            if finished {
-                _ = try? await channel.eventLoop.flatSubmit {
+            if finished, let ended = gate.whileOpen({
+                channel.eventLoop.flatSubmit {
                     eventContext.value.writeAndFlush(handler.wrap(.end(nil)))
-                }.get()
+                }
+            }) {
+                _ = try? await ended.get()
             } else {
                 await stream.cancel()
             }
-            channel.close(promise: nil)
+            _ = gate.whileOpen { channel.close(promise: nil) }
         }
     }
 
@@ -700,7 +724,11 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
     /// Frames already decoded when reading pauses may still arrive.
     private static let pausedPendingLimit = 64
 
-    init(session: any LocalWebSocketSession) { self.session = session }
+    private let gate: LoopGate
+
+    init(session: any LocalWebSocketSession, gate: LoopGate) {
+        self.session = session; self.gate = gate
+    }
 
     func handlerAdded(context: ChannelHandlerContext) {
         run(context) { try await self.session.attached() }
@@ -785,7 +813,7 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
         operation: @escaping @Sendable () async throws -> LocalWebSocketOutbound
     ) {
         let eventContext = EventLoopContext(context)
-        context.eventLoop.makeFutureWithTask(operation).whenComplete {
+        gate.makeFutureWithTask(on: context.eventLoop, operation).whenComplete {
             [weak self, eventContext] result in
             guard let self else { return }
             let context = eventContext.value
@@ -802,10 +830,11 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
     private func runReceive(_ context: ChannelHandlerContext, _ message: LocalWebSocketInbound) {
         let loop = context.eventLoop
         let session = self.session
+        let gate = self.gate
         let previous = receiveTail ?? loop.makeSucceededVoidFuture()
         var started: EventLoopFuture<[LocalWebSocketOutbound]>!
         runMany(context, start: { operation in
-            started = previous.flatMap { loop.makeFutureWithTask(operation) }
+            started = previous.flatMap { gate.makeFutureWithTask(on: loop, operation) }
             return started
         }) {
             try await session.receive(message)
@@ -831,7 +860,7 @@ private final class WebSocketSessionHandler: ChannelInboundHandler, @unchecked S
             context.channel.setOption(ChannelOptions.autoRead, value: false).whenComplete { _ in }
         }
         let eventContext = EventLoopContext(context)
-        let future = start?(operation) ?? context.eventLoop.makeFutureWithTask(operation)
+        let future = start?(operation) ?? gate.makeFutureWithTask(on: context.eventLoop, operation)
         future.whenComplete {
             [weak self, eventContext] result in
             guard let self else { return }

@@ -77,6 +77,10 @@ scripts/run-experiment.sh example .artifacts/f01/bin/koala-harness self-test
   macOS 26 or newer. It then builds, tests, ad-hoc signs and inspects the Swift
   host harness and the Go helper stub.
 
+On the Mac, pass `--build-system native` to `swift build` and `swift test`.
+SwiftPM 6.4's default build system can't link `koala` and makes the binaries
+larger ([developer guide](docs/developer-guide.md#before-you-start)).
+
 Everything generated goes under `.artifacts/`, which Git ignores. For the
 production binaries, the test suites and the real-VM harnesses, see
 [building and signing](docs/developer-guide.md#building-and-signing) and

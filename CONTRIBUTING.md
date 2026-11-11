@@ -62,7 +62,8 @@ gates and evidence are complete. The full rules are in the
 ## Build and test
 
 On Apple silicon with macOS 26 or newer, and the pinned toolchains
-(Swift 6.3.3, Go 1.26.2; see [config/toolchains.json](config/toolchains.json)):
+(Swift 6.4.2 from Xcode 27.2 on the Mac, Go 1.26.2; see
+[config/toolchains.json](config/toolchains.json)):
 
 ```sh
 scripts/check-portable.sh

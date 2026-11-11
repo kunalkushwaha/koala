@@ -34,7 +34,10 @@ for product in koala koala-transfer koala-manager koala-image-extractor koala-br
   swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
     -c release --product "$product" 2>&1 | tail -1
 done
-REL="$BUILD/arm64-apple-macosx/release"
+# MAC14: the products' directory as SwiftPM reports it (swiftbuild writes
+# out/Products/Release; the native build system wrote arm64-apple-macosx/release).
+REL="$(swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
+  -c release --show-bin-path)"
 
 # 2. The R02A payload layout.
 mkdir -p "$OUTPUT"

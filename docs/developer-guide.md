@@ -38,7 +38,8 @@ win; the D03 record lists the known differences.
   tests run in the pinned build image on an x86-64 KVM host: see
   [Linux host](#linux-host).
 - **Pinned toolchains** ([config/toolchains.json](../config/toolchains.json)):
-  Swift 6.3.3 (Xcode 26.6), Go 1.26.2, Python 3.9 or newer.
+  Swift 6.4.2 (Xcode 27.2) on the Mac, Go 1.26.2, Python 3.9 or newer. Linux
+  builds in its pinned Swift 6.3.3 image.
   `Package.swift` uses tools version 6.2.
 - **Pinned Swift dependencies** (exact versions in
   [Package.swift](../Package.swift) and `Package.resolved`):

@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/koala-vm/koala/networkhelper/internal/policy"
 )
 
 func validActivation() Activation {
@@ -186,5 +188,38 @@ func TestEventWriterPassesCounters(t *testing.T) {
 	detail, _ := event["detail"].(map[string]any)
 	if event["kind"] != "counters" || len(detail) != 4 || detail["guestReceivedBytes"] != float64(20) {
 		t.Fatalf("counters event changed on the way out: %#v", event)
+	}
+}
+
+// W19A: domain grants in the activation, with the internet off only.
+func TestActivationCarriesDomainGrantsOnlyWithTheInternetOff(t *testing.T) {
+	activation := validActivation()
+	activation.Domains = []policy.Domain{{Name: "pypi.org", Port: 443}, {Name: "*.example.com", Port: 443}}
+	raw, _ := json.Marshal(activation)
+	if !strings.Contains(string(raw), `"domains":[{"name":"pypi.org","port":443}`) {
+		t.Fatalf("encoded as %s", raw)
+	}
+	_, compiled, err := ReadActivation(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !compiled.HasDomains() || !compiled.DomainGranted("a.example.com", 443) {
+		t.Fatal("domains not compiled")
+	}
+	activation.Internet = true
+	raw, _ = json.Marshal(activation)
+	if _, _, err := ReadActivation(bytes.NewReader(raw)); err == nil {
+		t.Fatal("domains with the internet on accepted")
+	}
+	activation.Internet = false
+	activation.Domains = []policy.Domain{{Name: "*.com", Port: 443}}
+	raw, _ = json.Marshal(activation)
+	if _, _, err := ReadActivation(bytes.NewReader(raw)); err == nil {
+		t.Fatal("a wildcard top-level domain accepted")
+	}
+	// Without domains, the field is omitted.
+	raw, _ = json.Marshal(validActivation())
+	if strings.Contains(string(raw), "domains") {
+		t.Fatalf("empty domains encoded: %s", raw)
 	}
 }

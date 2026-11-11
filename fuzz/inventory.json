@@ -714,6 +714,17 @@
    "justification": "third-party miekg/dns server; Koala's handler bounds covered by TestMalformedAndAbusiveQueriesAreRefused"
   },
   {
+   "id": "go-domain-peek",
+   "source": "network-helper",
+   "file": "NetworkHelper/internal/session/domains.go",
+   "symbol": "domainNameFrom (crypto/tls ClientHello, net/http request headers)",
+   "decodes": "the first bytes of a guest TCP connection under a domain grant: a TLS server name or an HTTP Host",
+   "kind": "io",
+   "limits": "16 KiB, 5 s; nothing is written to the guest",
+   "expected": "throws or returns an error value",
+   "target": "go:session.FuzzDomainPeek"
+  },
+  {
    "id": "go-control",
    "source": "network-helper",
    "file": "NetworkHelper/internal/session/session.go",

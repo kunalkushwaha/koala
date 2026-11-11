@@ -513,16 +513,16 @@ private func recoverInterruptedJobStop(
     return try await store.execution(id: executionID)
 }
 
-@Test func recoveredPressureStopRecordsExecutionLossOnlyForPressure() async throws {
+// C46 (#422): before C46 an ordinary stop left the execution running for
+// good; any confirmed termination now ends it lost.
+@Test func aRecoveredStopRecordsExecutionLossWhateverItsKind() async throws {
     for workerStopped in [false, true] {
-        let pressure = try await recoverInterruptedJobStop(
-            kind: "pressure-stop", workerStopped: workerStopped)
-        #expect(pressure.state == .failed && pressure.reason == .lost)
-        #expect(pressure.exitCode == nil && pressure.signal == nil)
-
-        let ordinary = try await recoverInterruptedJobStop(
-            kind: "stop", workerStopped: workerStopped)
-        #expect(ordinary.state == .running && ordinary.reason == nil)
+        for kind in ["pressure-stop", "stop"] {
+            let execution = try await recoverInterruptedJobStop(
+                kind: kind, workerStopped: workerStopped)
+            #expect(execution.state == .failed && execution.reason == .lost, "\(kind)")
+            #expect(execution.exitCode == nil && execution.signal == nil)
+        }
     }
 }
 
@@ -1749,4 +1749,114 @@ private func event(_ sequence: Int64, _ type: String, _ fields: [String: String]
         """
     #expect(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
     #expect(try await value.store.latestFailure(vmID: "ranked")?.code == "WORKER_LOST")
+}
+
+// MARK: C46: a run's executions end with it, even when its journal can't be read
+
+private func terminationEvidence(_ value: Context, runID: String) -> String? {
+    var database: OpaquePointer?
+    guard sqlite3_open_v2(value.root.appendingPathComponent("state.sqlite3").path, &database,
+                          SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+    defer { sqlite3_close(database) }
+    var statement: OpaquePointer?
+    guard sqlite3_prepare_v2(database, "SELECT termination_evidence FROM runs WHERE id=?;",
+                             -1, &statement, nil) == SQLITE_OK else { return nil }
+    defer { sqlite3_finalize(statement) }
+    sqlite3_bind_text(statement, 1, runID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+    guard sqlite3_step(statement) == SQLITE_ROW,
+          let text = sqlite3_column_text(statement, 0) else { return nil }
+    return String(cString: text)
+}
+
+// #451: the worker answered `stopped`, but its journal can't be read (it
+// claims a record it doesn't have). The stop is confirmed, not left
+// TerminationUnknown, and the execution the store never got a result for
+// ends lost (#422).
+@Test func aStoppedWorkerWhoseJournalCantBeReadEndsStoppedAndItsExecutionsLost() async throws {
+    let value = try await context("unread")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("unread"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "unread", id: exec, argument: "/bin/inflight")
+    await value.control.setStop(response(
+        run: "run-unread", worker: "worker-unread", phase: .stopped, highWater: 3))
+    let stopped = try await value.manager.stop(ManagerStopRequest(
+        vmID: "unread", runID: "run-unread", operationID: "stop-unread"))
+    #expect(stopped.observedState == .stopped)
+    #expect(try await value.store.operation(id: "stop-unread").state == .succeeded)
+    #expect(try await value.store.run(id: "run-unread").liveReservationBytes == 0)
+    let lost = try await value.store.execution(id: exec)
+    #expect(lost.state == .failed && lost.reason == .lost && lost.exitCode == nil)
+    let evidence = terminationEvidence(value, runID: "run-unread") ?? ""
+    #expect(evidence.contains("journal unreadable"), "\(evidence)")
+    #expect(evidence.contains("\"phase\":\"stopped\""))
+}
+
+// The same journal with an answer that isn't `stopped` proves nothing about
+// the worker: the stop stays unknown, as before, and the execution open.
+@Test func anUnreadableJournalWithoutAStoppedAnswerStaysUnknown() async throws {
+    let value = try await context("unread-live")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("unread-live"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "unread-live", id: exec, argument: "/bin/inflight")
+    await value.control.setStop(response(
+        run: "run-unread-live", worker: "worker-unread-live", phase: .stopping, highWater: 3))
+    let unknown = try await value.manager.stop(ManagerStopRequest(
+        vmID: "unread-live", runID: "run-unread-live", operationID: "stop-unread-live"))
+    #expect(unknown.observedState == .terminationUnknown)
+    #expect(try await value.store.execution(id: exec).state == .pending)
+    #expect(try await value.store.run(id: "run-unread-live").terminationConfirmedAt == nil)
+}
+
+// #422: a normal stop whose worker answers without the execution's result
+// closes it lost; before C46 it stayed running for good.
+@Test func aNormalStopClosesAnExecutionTheWorkerNeverFinished() async throws {
+    let value = try await context("normal-stop")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("normal-stop"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "normal-stop", id: exec, argument: "/bin/open")
+    let stopped = try await value.manager.stop(ManagerStopRequest(
+        vmID: "normal-stop", runID: "run-normal-stop", operationID: "stop-normal-stop"))
+    #expect(stopped.observedState == .stopped)
+    let closed = try await value.store.execution(id: exec)
+    #expect(closed.state == .failed && closed.reason == .lost)
+    #expect(try await value.store.nonterminalExecutions(runID: "run-normal-stop").isEmpty)
+    let evidence = terminationEvidence(value, runID: "run-normal-stop") ?? ""
+    #expect(!evidence.contains("journal unreadable"), "\(evidence)")
+}
+
+// #422: the manager's startup repair, through LifecycleManager.
+@Test func theManagerClosesExecutionsEarlierManagersLeftOpen() async throws {
+    let value = try await context("left-open")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("left-open"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "left-open", id: exec, argument: "/bin/left")
+    _ = try await value.store.beginStop(LifecycleOperationRequest(
+        id: "old-stop", vmID: "left-open", runID: "run-left-open",
+        kind: "stop", createdAt: fixedTime))
+    try await value.store.confirmTermination(
+        runID: "run-left-open", at: fixedTime, evidence: Data("{}".utf8), operationID: "old-stop")
+    #expect(try await value.manager.closeExecutionsOfEndedRuns() == 1)
+    #expect(try await value.store.execution(id: exec).reason == .lost)
+    #expect(try await value.manager.closeExecutionsOfEndedRuns() == 0)
+}
+
+// Only a `stopped` answer outweighs an unreadable journal: a worker found
+// `ready` at recovery, with a journal that can't be read, is still
+// uncertain, as before C46; nothing is confirmed or closed.
+@Test func aReadyWorkerWhoseJournalCantBeReadStaysUncertainAtRecovery() async throws {
+    let value = try await context("unread-ready")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("unread-ready"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "unread-ready", id: exec, argument: "/bin/inflight")
+    await value.control.setStatus(response(
+        run: "run-unread-ready", worker: "worker-unread-ready", phase: .ready, highWater: 3))
+    _ = await value.manager.recover()
+    #expect(try await value.store.vm(id: "unread-ready").observedState == .terminationUnknown)
+    #expect(try await value.store.run(id: "run-unread-ready").terminationConfirmedAt == nil)
+    #expect(try await value.store.execution(id: exec).state == .pending)
 }

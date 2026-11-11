@@ -256,6 +256,11 @@ struct Manager {
         await network.setAudit { event in _ = try? await spool.audit(event) }
         let recovered = await lifecycle.recover()
         log("recovered \(recovered.count) live runs")
+        // C46 (#422): executions earlier managers left open in ended runs.
+        do {
+            let closed = try await lifecycle.closeExecutionsOfEndedRuns()
+            if closed > 0 { log("closed \(closed) executions of ended runs as lost") }
+        } catch { log("closing executions of ended runs failed: \(error)") }
         _ = try await transfers.recover()
         // S04A2B1: image work a crash interrupted, before any pull can start.
         let swept = try await content.recover() + preparation.recover()

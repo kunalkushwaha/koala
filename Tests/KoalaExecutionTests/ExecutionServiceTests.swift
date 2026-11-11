@@ -1445,3 +1445,25 @@ private final class ReportLines: @unchecked Sendable {
     ])
     #expect(await worker.counts().0 == 1, "nothing was sent to the worker")
 }
+
+/// C45 (#441): a start whose receipt is lost is left for reconciliation, and
+/// the log says why (the CLI only sees the outcome, about 30 s later).
+@Test func aStartWithoutAReceiptIsReportedWithItsCause() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil, loseStartReceipt: true)
+    let fixture = try await ExecutionFixture.make(mode: .environment, executions: worker)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reports = ReportLines()
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker, report: { reports.append($0) })
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let receipt = try await service.create(
+        vmID: run.vmID, input: AdditionalExecutionInput(runID: run.id, arguments: ["true"]),
+        idempotencyKey: nil)
+    #expect(receipt.state == "pending")
+    #expect(reports.lines == [
+        "execution \(receipt.executionId) in VM \(run.vmID): no receipt from the worker "
+            + "(\(TestExecutionError.receiptLost)); left for reconciliation",
+    ])
+}

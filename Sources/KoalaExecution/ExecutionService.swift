@@ -180,6 +180,9 @@ public actor ExecutionService: LocalWebSocketAttaching {
                                 kind: .exec, spec: resolved)
                     } catch {
                         // Acceptance is durable. A lost transport receipt is reconciled by W01A.
+                        // C45 (#441): the log says why, since the CLI only sees the outcome.
+                        report("execution \(accepted.execution.id) in VM \(vmID): no receipt "
+                               + "from the worker (\(error)); left for reconciliation")
                         status = nil
                     }
                     if let status {

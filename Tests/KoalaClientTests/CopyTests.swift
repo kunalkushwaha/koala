@@ -133,7 +133,7 @@ private struct RawAttacher: LocalWebSocketAttaching {
         _ = try await client.openTransferStream(transferID: "t-2", runID: "run-1")
         Issue.record("a refused stream opened")
     } catch let error as AttachError {
-        #expect(error == .refused(status: 429, code: "TRANSFER_BUSY", message: "busy"))
+        #expect(error == .refused(status: 429, code: "TRANSFER_BUSY", message: "busy", retryable: true))
     }
 }
 

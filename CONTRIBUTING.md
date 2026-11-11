@@ -62,7 +62,8 @@ gates and evidence are complete. The full rules are in the
 ## Build and test
 
 On Apple silicon with macOS 26 or newer, and the pinned toolchains
-(Swift 6.3.3, Go 1.26.2; see [config/toolchains.json](config/toolchains.json)):
+(Swift 6.4.2 from Xcode 27.2 on the Mac, Go 1.26.2; see
+[config/toolchains.json](config/toolchains.json)):
 
 ```sh
 scripts/check-portable.sh
@@ -75,6 +76,10 @@ scripts/run-experiment.sh example .artifacts/f01/bin/koala-harness self-test
 - `check-integration.sh` refuses to run unless the host is Apple silicon with
   macOS 26 or newer. It then builds, tests, ad-hoc signs and inspects the Swift
   host harness and the Go helper stub.
+
+On the Mac, pass `--build-system native` to `swift build` and `swift test`.
+SwiftPM 6.4's default build system can't link `koala` and makes the binaries
+larger ([developer guide](docs/developer-guide.md#before-you-start)).
 
 Everything generated goes under `.artifacts/`, which Git ignores. For the
 production binaries, the test suites and the real-VM harnesses, see

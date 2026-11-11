@@ -38,8 +38,15 @@ win; the D03 record lists the known differences.
   tests run in the pinned build image on an x86-64 KVM host: see
   [Linux host](#linux-host).
 - **Pinned toolchains** ([config/toolchains.json](../config/toolchains.json)):
-  Swift 6.3.3 (Xcode 26.6), Go 1.26.2, Python 3.9 or newer.
+  Swift 6.4.2 (Xcode 27.2) on the Mac, Go 1.26.2, Python 3.9 or newer. Linux
+  builds in its pinned Swift 6.3.3 image.
   `Package.swift` uses tools version 6.2.
+- **On the Mac, build and test with `--build-system native`** (MAC14, #445).
+  SwiftPM 6.4's default build system can't link `koala` here, and it links
+  modules a product never uses: SwiftNIO and more into the sandboxed
+  `koala-broker`, which grows from 1.2 MB to 10.8 MB. `package-release.sh`
+  refuses a broker that contains SwiftNIO. Older harnesses that read
+  `.build/arm64-apple-macosx/…` need the flag added when they are next run.
 - **Pinned Swift dependencies** (exact versions in
   [Package.swift](../Package.swift) and `Package.resolved`):
   `apple/containerization` 0.47.0, `swift-nio` 2.103.0, `swift-system` 1.6.4.
@@ -277,8 +284,8 @@ harnesses build what they need, and this is the pattern to copy (from
 
 ```sh
 BUILD="$ROOT/.artifacts/w02c/build"   # shared scratch path; KOALA_<TASK>_BUILD overrides
-swift build --disable-sandbox --disable-automatic-resolution --scratch-path "$BUILD" \
-  -c release --product koala-manager
+swift build --build-system native --disable-sandbox --disable-automatic-resolution \
+  --scratch-path "$BUILD" -c release --product koala-manager
 REL="$BUILD/arm64-apple-macosx/release"
 
 GOFLAGS=-mod=readonly go -C NetworkHelper build -trimpath -ldflags '-s -w' \
@@ -450,9 +457,10 @@ as verification, and unavailable checks are blockers, never passes.
 ### Unit tests
 
 ```sh
-swift test --disable-sandbox --disable-automatic-resolution --scratch-path .artifacts/w02c/build
-swift test --disable-sandbox --disable-automatic-resolution --scratch-path .artifacts/w02c/build \
-  --filter KoalaSecretsTests
+swift test --build-system native --disable-sandbox --disable-automatic-resolution \
+  --scratch-path .artifacts/w02c/build
+swift test --build-system native --disable-sandbox --disable-automatic-resolution \
+  --scratch-path .artifacts/w02c/build --filter KoalaSecretsTests
 ```
 
 - All suites use Swift Testing (`import Testing`, `@Test`).

@@ -5,9 +5,9 @@
     "minimumMacOSMajor": 26
   },
   "swift": {
-    "version": "6.3.3",
-    "xcodeVersion": "26.6",
-    "xcodeBuild": "17F113"
+    "version": "6.4.2",
+    "xcodeVersion": "27.2",
+    "xcodeBuild": "27B52"
   },
   "go": {
     "version": "1.26.2"

@@ -501,14 +501,13 @@ private final class Runner {
         let cpu = profile == .lean ? 1 : 2
         let memory = profile == .lean ? 384 : 1024
         let disk = profile == .lean ? 1024 : 8192
-        return Data((
-            "{\"image\":{\"kind\":\"oci\",\"platform\":\"linux/arm64\"," +
-            "\"reference\":\"c10c\"},\"labels\":{\"evidence\":\"c10c\"}," +
-            "\"mode\":\"environment\",\"name\":\"c10c\"," +
-            "\"profile\":\"\(profile.rawValue)\",\"resources\":{" +
-            "\"diskMiB\":\(disk),\"memoryMiB\":\(memory),\"vcpus\":\(cpu)}," +
-            "\"runtime\":{\"bundleDigest\":\"\(digest)\"}}"
-        ).utf8)
+        let text = "{\"image\":{\"kind\":\"oci\",\"platform\":\"linux/arm64\","
+            + "\"reference\":\"c10c\"},\"labels\":{\"evidence\":\"c10c\"},"
+        let more = "\"mode\":\"environment\",\"name\":\"c10c\","
+            + "\"profile\":\"\(profile.rawValue)\",\"resources\":{"
+        let rest = "\"diskMiB\":\(disk),\"memoryMiB\":\(memory),\"vcpus\":\(cpu)},"
+            + "\"runtime\":{\"bundleDigest\":\"\(digest)\"}}"
+        return Data((text + more + rest).utf8)
     }
 
     private func fileIdentity(_ url: URL) throws -> String {

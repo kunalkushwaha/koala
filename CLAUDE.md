@@ -16,7 +16,48 @@ is frozen; the earlier rule that kept Linux work on `dev/linux` (ADR 0006,
 - **Keep a branch current** by merging `main` into it (a merge, not a rebase,
   and no force-push) when its pull request conflicts.
 - **A change to shared code needs both platforms:** Linux evidence on a real
-  KVM host, and a Mac check filed as a GitHub issue labelled `mac`.
+  KVM host and a Mac check, each on the pull request's latest shared-code
+  commit, before it is merged. See
+  [Shared code](#shared-code-draft-until-both-platforms-pass).
 - **Don't branch from or push to `dev/linux`.**
 - Never claim Linux VM behavior from unit tests or a Linux CI job without KVM;
   AGENTS.md's evidence rules apply unchanged.
+
+## Shared code: draft until both platforms pass
+
+The user set this protocol on 2026-11-11, after C43 merged on one platform's
+evidence and broke every Mac VM (#437).
+
+**Shared code** is anything both platforms build or run:
+- `Sources/`, `Tests/`, `Package.swift`, `Package.resolved`, `NetworkHelper/`,
+  and any script both platforms use.
+- Code under `#if os(macOS)` or `#if os(Linux)` only, the Mac's packaging and
+  entitlements, and Linux-only scripts are platform-only.
+- When in doubt, it's shared.
+
+**Labels:**
+- `shared`: the pull request touches shared code.
+- `needs-mac-check`: the Mac hasn't passed its latest shared-code commit yet.
+- `needs-linux-check`: the same for Linux (KVM).
+
+**Flow:**
+1. **The author opens the pull request as a draft,** labelled `shared` and
+   `needs-<other platform>-check`.
+   - The author's own platform evidence goes in the description.
+   - If the author can't produce it, the PR also gets its own platform's
+     label.
+2. **The other platform checks the pull request's head commit.**
+   - It posts `PASS` or `FAIL` on the pull request, naming the commit, with
+     its evidence or a link to it. Long evidence can stay in a Mac-check
+     issue.
+   - On PASS it removes its `needs-*` label.
+3. **A new commit that changes shared code invalidates earlier checks:** its
+   label goes back on.
+   - Docs-only commits don't.
+   - Neither do merges of `main` that leave the pull request's shared files
+     unchanged.
+4. **When no `needs-*` label is left,** the author marks the pull request
+   ready for review.
+5. **The user merges only ready pull requests.** If the user merges earlier
+   (an urgent fix, say), it is noted on the pull request.
+

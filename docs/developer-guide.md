@@ -40,13 +40,13 @@ win; the D03 record lists the known differences.
 - **Pinned toolchains** ([config/toolchains.json](../config/toolchains.json)):
   Swift 6.4.2 (Xcode 27.2) on the Mac, Go 1.26.2, Python 3.9 or newer. Linux
   builds in its pinned Swift 6.3.3 image.
+  `Package.swift` uses tools version 6.2.
 - **On the Mac, build and test with `--build-system native`** (MAC14, #445).
   SwiftPM 6.4's default build system can't link `koala` here, and it links
   modules a product never uses: SwiftNIO and more into the sandboxed
   `koala-broker`, which grows from 1.2 MB to 10.8 MB. `package-release.sh`
   refuses a broker that contains SwiftNIO. Older harnesses that read
   `.build/arm64-apple-macosx/…` need the flag added when they are next run.
-  `Package.swift` uses tools version 6.2.
 - **Pinned Swift dependencies** (exact versions in
   [Package.swift](../Package.swift) and `Package.resolved`):
   `apple/containerization` 0.47.0, `swift-nio` 2.103.0, `swift-system` 1.6.4.

@@ -101,8 +101,11 @@ bash "$SCRIPT_DIR/check-fault-free.sh" "$PREFIX/bin/koala" "$PREFIX/bin/koala-tr
   || { echo "refusing: a shipped binary was built with crash-test switches" >&2; exit 1; }
 # MAC14: the sandboxed broker links only what it uses; SwiftNIO in it means the
 # build linked unused modules (see the build step above).
+# nm runs on its own, so a failure stops the script; grep reads all of it (no
+# grep -q: under pipefail, nm's SIGPIPE would turn a match into a pass).
 BROKER="$PREFIX/libexec/koala/KoalaBroker.app/Contents/MacOS/koala-broker"
-if nm -j "$BROKER" | grep -q 'NIOCore'; then
+BROKER_SYMBOLS="$(nm -j "$BROKER")"
+if [[ "$(grep -c 'NIOCore' <<<"$BROKER_SYMBOLS" || true)" != 0 ]]; then
   echo "FAIL koala-broker: links SwiftNIO, which it doesn't use ($(stat -f %z "$BROKER") bytes)" >&2
   echo "refusing: the broker was built with unused modules" >&2; exit 1
 fi

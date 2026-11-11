@@ -2134,10 +2134,21 @@ public actor StateStore {
             [.text(ownerKind.rawValue), .text(ownerID)])
     }
 
+    /// C51 (#433): an artifact reference protects its artifact, except one
+    /// held by an operation that has ended. A successful `image.pull` and a
+    /// failed `vm.create` never release theirs, so without this their images
+    /// could never be pruned. A reference whose operation row is missing still
+    /// protects (operations are never deleted, so that would be damage).
+    static let protectingReference = """
+        NOT (r.owner_kind='operation' AND EXISTS (
+            SELECT 1 FROM operations o WHERE o.id=r.owner_id
+              AND o.state IN ('succeeded','failed','cancelled')))
+        """
+
     public func protectedArtifactDigests() throws -> Set<String> {
         let rows = try database.rows(
             """
-            SELECT digest FROM artifact_refs
+            SELECT r.digest FROM artifact_refs r WHERE \(Self.protectingReference)
             UNION
             SELECT s.image_digest FROM vm_specs s
             JOIN vms v ON v.id=s.vm_id WHERE v.deleted_at IS NULL
@@ -2152,13 +2163,17 @@ public actor StateStore {
     public func deleteArtifactIfUnreferenced(digest: String) throws -> Bool {
         try database.transaction {
             let referenced = try database.scalarInt(
-                "SELECT count(*) FROM artifact_refs WHERE digest=?;", [.text(digest)])
+                "SELECT count(*) FROM artifact_refs r WHERE r.digest=? AND \(Self.protectingReference);",
+                [.text(digest)])
             let specified = try database.scalarInt(
                 """
                 SELECT count(*) FROM vm_specs s JOIN vms v ON v.id=s.vm_id
                 WHERE v.deleted_at IS NULL AND (s.image_digest=? OR s.runtime_digest=?);
                 """, [.text(digest), .text(digest)])
             guard referenced == 0, specified == 0 else { return false }
+            // C51: what is left are ended operations' references; they go
+            // with the artifact, in the same transaction.
+            try database.execute("DELETE FROM artifact_refs WHERE digest=?;", [.text(digest)])
             return try database.execute("DELETE FROM artifacts WHERE digest=?;", [.text(digest)]) > 0
         }
     }

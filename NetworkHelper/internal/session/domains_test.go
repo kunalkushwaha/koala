@@ -89,6 +89,11 @@ func TestDomainDNSResolvesOnlyGrantedNamesAndHoldsPublicAnswers(t *testing.T) {
 		answer.Answer[0].(*mdns.A).A.String() != "151.101.0.223" {
 		t.Fatalf("pypi.org A = %v", answer)
 	}
+	// The lookup is the checked name, rooted, so the host's search domains
+	// never apply (Linux review of #462, F2).
+	if len(resolver.calls) != 1 || resolver.calls[0] != "pypi.org." {
+		t.Fatalf("resolver asked %q, want the rooted, normalized name", resolver.calls)
+	}
 	if !strings.Contains(events.String(), `"reason":"domain-grant"`) || !strings.Contains(events.String(), `"filtered":4`) {
 		t.Fatalf("event: %s", events.String())
 	}
@@ -361,49 +366,39 @@ func TestDomainConnectionsAreRelayedOnlyForAGrantedNameAndItsAddress(t *testing.
 		t.Fatalf("upstream got %d bytes at %s; the guest sent %d", len(data[0]), dials[0], len(sent))
 	}
 
-	// HTTP with a granted Host (with a port): relayed the same way.
-	request := "GET /simple/ HTTP/1.1\r\nHost: PyPI.org:80\r\nUser-Agent: test\r\n\r\n"
-	h.open(t, "151.101.0.223", 80, func(conn net.Conn) {
-		_, _ = conn.Write([]byte(request))
-		time.Sleep(50 * time.Millisecond)
-	})
-	expect("granted Host", "domain-grant", 2)
-	waitUntil(t, "the request upstream", func() bool {
-		_, data := h.upstream.snapshot()
-		return string(data[1]) == request
-	})
+	// Plain HTTP is refused, even with a granted Host: after its first
+	// request a connection could name any host on a shared address
+	// (keep-alive, pipelining; Linux review of #462, F1).
+	h.open(t, "151.101.0.223", 80, sendThenWait("GET /simple/ HTTP/1.1\r\nHost: pypi.org\r\n\r\n"))
+	expect("plain HTTP with a granted Host", "domain-not-tls", 1)
+	h.open(t, "151.101.0.223", 80, sendThenWait("GET / HTTP/1.1\r\nHost: pypi.org\r\n\r\n"+
+		"GET /x HTTP/1.1\r\nHost: ungranted.example\r\n\r\n"))
+	expect("pipelined plain HTTP", "domain-not-tls", 1)
 
 	// A wildcard name, at the address it resolved to.
 	h.open(t, "93.184.215.14", 443, func(conn net.Conn) { clientHello("a.example.com")(conn) })
-	expect("wildcard SNI", "domain-grant", 3)
+	expect("wildcard SNI", "domain-grant", 2)
 
 	// Refusals: the dialer is never called.
 	h.open(t, "151.101.0.223", 443, func(conn net.Conn) { clientHello("evil.net")(conn) })
-	expect("SNI not granted", "domain-name-not-granted", 3)
+	expect("SNI not granted", "domain-name-not-granted", 2)
 	h.open(t, "151.101.0.223", 443, func(conn net.Conn) { clientHello("other.org")(conn) })
-	expect("granted SNI on another name's address", "domain-address-mismatch", 3)
+	expect("granted SNI on another name's address", "domain-address-mismatch", 2)
 	h.open(t, "151.101.64.10", 443, func(conn net.Conn) { clientHello("pypi.org")(conn) })
-	expect("granted SNI on other.org's address", "domain-address-mismatch", 3)
+	expect("granted SNI on other.org's address", "domain-address-mismatch", 2)
 	h.open(t, "151.101.0.223", 443, func(conn net.Conn) { clientHello("")(conn) })
-	expect("no SNI", "domain-no-name", 3)
-	h.open(t, "151.101.0.223", 80, sendThenWait("GET / HTTP/1.1\r\nHost: 151.101.0.223\r\n\r\n"))
-	expect("IP literal Host", "domain-ip-literal", 3)
-	h.open(t, "151.101.0.223", 80, sendThenWait("GET http://pypi.org/ HTTP/1.1\r\nHost: evil.net\r\n\r\n"))
-	expect("absolute-form request", "domain-absolute-form", 3)
-	h.open(t, "151.101.0.223", 80, sendThenWait("CONNECT pypi.org:80 HTTP/1.1\r\nHost: pypi.org:80\r\n\r\n"))
-	expect("CONNECT", "domain-absolute-form", 3)
-	h.open(t, "151.101.0.223", 80, sendThenWait("SSH-2.0-OpenSSH_9.6\r\n"))
-	expect("neither TLS nor HTTP", "domain-unknown-protocol", 3)
-	h.open(t, "151.101.0.223", 80,
-		sendThenWait("GET / HTTP/1.1\r\nX-Pad: "+strings.Repeat("a", domainPeekLimit)+"\r\nHost: pypi.org\r\n\r\n"))
-	expect("headers past the limit", "domain-peek-limit", 3)
+	expect("no SNI", "domain-no-name", 2)
+	h.open(t, "151.101.0.223", 443, sendThenWait("SSH-2.0-OpenSSH_9.6\r\n"))
+	expect("neither TLS nor HTTP", "domain-not-tls", 2)
+	h.open(t, "151.101.0.223", 443, sendThenWait(string([]byte{0x16, 0x03, 0x01, 0x40, 0x00})+strings.Repeat("a", domainPeekLimit)))
+	expect("a TLS record past the limit", "domain-peek-limit", 2)
 
 	// An address no granted name resolved to is refused before it is accepted.
 	connected := h.open(t, "151.101.128.1", 443, func(conn net.Conn) { clientHello("pypi.org")(conn) })
 	if connected {
 		t.Fatal("a connection to an address not held was accepted")
 	}
-	expect("address not held", "domain-unresolved", 3)
+	expect("address not held", "domain-unresolved", 2)
 
 	// A port no grant has, and UDP, never become candidates.
 	h.open(t, "151.101.0.223", 8443, func(net.Conn) {})
@@ -412,8 +407,8 @@ func TestDomainConnectionsAreRelayedOnlyForAGrantedNameAndItsAddress(t *testing.
 			t.Fatalf("port 8443: %v", event)
 		}
 	}
-	if dials, _ := h.upstream.snapshot(); len(dials) != 3 {
-		t.Fatalf("%d dials, want 3", len(dials))
+	if dials, _ := h.upstream.snapshot(); len(dials) != 2 {
+		t.Fatalf("%d dials, want 2", len(dials))
 	}
 }
 

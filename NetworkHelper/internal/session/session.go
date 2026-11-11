@@ -755,7 +755,9 @@ func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 	defer cancel()
 	lookup := question.Name
 	if domainName != "" {
-		lookup = domainName // the name that was checked, not the guest's spelling
+		// The name that was checked, rooted: a trailing dot keeps the host
+		// resolver's search domains out (Linux review of #462, F2).
+		lookup = domainName + "."
 	}
 	addresses, err := resolver.LookupNetIP(ctx, "ip4", lookup)
 	if err != nil {

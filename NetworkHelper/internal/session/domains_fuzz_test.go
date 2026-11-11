@@ -51,7 +51,7 @@ func helloBytes(serverName string) []byte {
 
 // W19A (S02A1): the first-bytes reader takes any guest bytes without
 // panicking or writing to the guest, never records more than its limit,
-// and a name it returns is a non-empty host, never an IP literal.
+// returns a name only for a TLS ClientHello, and never an IP literal.
 func FuzzDomainPeek(f *testing.F) {
 	for _, seed := range [][]byte{
 		helloBytes("pypi.org"), helloBytes(""), helloBytes("a.b.example.com"),
@@ -74,6 +74,9 @@ func FuzzDomainPeek(f *testing.F) {
 			t.Fatal("recorded bytes are not what the guest sent")
 		}
 		if reason == "" {
+			if len(data) == 0 || data[0] != 0x16 {
+				t.Fatal("a name from bytes that aren't a TLS record")
+			}
 			if name == "" {
 				t.Fatal("no name and no reason")
 			}

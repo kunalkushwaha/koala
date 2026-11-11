@@ -1,15 +1,12 @@
 package session
 
 import (
-	"bufio"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,8 +18,11 @@ import (
 
 // W19A: domain grants. With the internet off, the helper resolves only
 // granted names, holds the public addresses they resolved to, and lets a TCP
-// connection through only when its first bytes name a granted host (TLS
-// server name or HTTP Host) that resolved to the connection's address.
+// connection through only when it opens with a TLS ClientHello whose server
+// name is a granted host that resolved to the connection's address. Plain
+// HTTP is refused: after its first request, a connection could name any host
+// on a shared address (keep-alive, pipelining), and only TLS binds the whole
+// connection to the name checked (Linux review of #462, F1).
 const (
 	domainHold       = 10 * time.Minute
 	maxHeldAddresses = 4096
@@ -169,10 +169,10 @@ func (p *prefixConn) Read(b []byte) (int, error) {
 
 var errHelloRead = errors.New("client hello read")
 
-// readDomainName reads the first bytes of a guest connection, within
-// domainPeekTimeout and domainPeekLimit, and returns the host name they
-// name (a TLS ClientHello's server name, else an HTTP request's Host),
-// every byte read, and a refusal reason ("" when a name was found).
+// readDomainName reads a guest connection's first bytes, within
+// domainPeekTimeout and domainPeekLimit, and returns the server name of the
+// TLS ClientHello they carry, every byte read, and a refusal reason ("" when
+// a name was found).
 func readDomainName(guest net.Conn) (string, []byte, string) {
 	_ = guest.SetReadDeadline(time.Now().Add(domainPeekTimeout))
 	defer func() { _ = guest.SetReadDeadline(time.Time{}) }()
@@ -194,48 +194,25 @@ func domainNameFrom(recorder *recordingConn) (string, string) {
 	}
 	first := make([]byte, 1)
 	if _, err := io.ReadFull(recorder, first); err != nil {
-		return "", failure("domain-unknown-protocol")
+		return "", failure("domain-not-tls")
 	}
-	source := &prefixConn{Conn: recorder, prefix: first}
-	if first[0] == 0x16 { // a TLS handshake record
-		var serverName string
-		saw := false
-		config := &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-			serverName, saw = hello.ServerName, true
-			return nil, errHelloRead
-		}}
-		_ = tls.Server(source, config).Handshake()
-		if !saw {
-			return "", failure("domain-unknown-protocol")
-		}
-		if serverName == "" {
-			return "", "domain-no-name"
-		}
-		return serverName, ""
+	if first[0] != 0x16 { // not a TLS handshake record
+		return "", "domain-not-tls"
 	}
-	request, err := http.ReadRequest(bufio.NewReaderSize(source, 4096))
-	if err != nil {
-		return "", failure("domain-unknown-protocol")
+	var serverName string
+	saw := false
+	config := &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		serverName, saw = hello.ServerName, true
+		return nil, errHelloRead
+	}}
+	_ = tls.Server(&prefixConn{Conn: recorder, prefix: first}, config).Handshake()
+	if !saw {
+		return "", failure("domain-not-tls")
 	}
-	// Only an origin-form request (GET /path): an absolute-form or CONNECT
-	// request line names a host Go reports instead of the Host header,
-	// which a server may route by (domain fronting).
-	if request.URL == nil || request.URL.Host != "" || request.Method == http.MethodConnect {
-		return "", "domain-absolute-form"
-	}
-	host := request.Host
-	if strings.Contains(host, ":") {
-		if split, _, err := net.SplitHostPort(host); err == nil {
-			host = split
-		}
-	}
-	if host == "" {
+	if serverName == "" {
 		return "", "domain-no-name"
 	}
-	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
-		return "", "domain-ip-literal"
-	}
-	return host, ""
+	return serverName, ""
 }
 
 // lateCloser closes what it holds; one added after Close is closed at once.

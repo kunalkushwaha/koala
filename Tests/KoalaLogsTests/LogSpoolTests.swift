@@ -182,7 +182,13 @@ private func gaps(_ result: LogReadResult) -> [(Int64, Int64, LogGapReason, Int6
     let stream = try await spool.createStream(vmID: "vm-a", runID: "run-a", executionID: nil, channel: .stdout)
     #expect(spool.offer(streamID: stream.id, bytes: Data("line-0\nlogs-ok\n".utf8), sourceCursor: 1))
     let taker = Task { await spool.flush() }
-    try await Task.sleep(for: .milliseconds(100))
+    // C48 (#436): wait for the first flush to take the queue, not a fixed
+    // 100 ms; a busy host can start the task later than that. It then stalls
+    // 500 ms writing, so the flush below still runs while it holds the bytes.
+    let deadline = ContinuousClock.now + .seconds(10)
+    while spool.ingress.queuedBytes != 0, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
     #expect(spool.ingress.queuedBytes == 0, "the first flush took the queue")
     await spool.flush()
     try await spool.markTerminal(streamID: stream.id)

@@ -155,6 +155,50 @@ private func object(_ data: Data) throws -> [String: Any] {
     #expect(resources["vcpus"] as? Int == 4 && resources["memoryMiB"] as? Int == 4096 && resources["diskMiB"] as? Int == 6144)
 }
 
+// W14B: --internet / --no-internet.
+@Test func internetOverrideReplacesTheTemplatesChoiceAndNothingElse() throws {
+    let hermes = try #require(VMTemplate.builtIn["hermes"])
+    let plain = try hermes.render(vm: "x", settings: [])
+    #expect(plain.templateInternet == false)
+    let on = try hermes.render(vm: "x", settings: [], overrides: .init(internet: true))
+    #expect(on.templateInternet == false, "the template's own value, not the override")
+    var expected = try object(plain.spec), actual = try object(on.spec)
+    var network = try #require(expected["network"] as? [String: Any])
+    #expect(network["internet"] as? Bool == false)
+    network["internet"] = true
+    expected["network"] = network
+    // Only network.internet differs: the grants, ports, resources and the rest are the template's.
+    #expect(NSDictionary(dictionary: actual).isEqual(to: expected))
+    let off = try hermes.render(vm: "x", settings: [], overrides: .init(internet: false))
+    #expect(off.spec == plain.spec, "--no-internet on a template that has it off changes nothing")
+    // With resources too, both apply.
+    actual = try object(try hermes.render(vm: "x", settings: [], overrides: .init(vcpus: 4, internet: true)).spec)
+    #expect((actual["network"] as? [String: Any])?["internet"] as? Bool == true
+            && (actual["resources"] as? [String: Any])?["vcpus"] as? Int == 4
+            && (actual["resources"] as? [String: Any])?["memoryMiB"] as? Int == 2048)
+
+    // A template with no network has the internet; --no-internet adds a network with nothing else.
+    let bare = try VMTemplate.parse(try data([
+        "format": 1, "name": "bare", "version": 1, "description": "d",
+        "vm": ["mode": "service", "image": ["kind": "oci", "reference": "docker.io/library/alpine:3",
+                                             "platform": HostPlatform.guest],
+               "process": ["arguments": ["sleep", "3600"]]],
+    ]))
+    let open = try bare.render(vm: "b", settings: [])
+    #expect(open.templateInternet == true)
+    let closed = try bare.render(vm: "b", settings: [], overrides: .init(internet: false))
+    #expect(closed.templateInternet == true)
+    let closedSpec = try object(closed.spec), openSpec = try object(open.spec)
+    let closedNetwork = try #require(closedSpec["network"] as? [String: Any])
+    #expect(closedNetwork["internet"] as? Bool == false)
+    #expect((closedNetwork["allow"] as? [Any])?.isEmpty == true && (closedNetwork["publish"] as? [Any])?.isEmpty == true)
+    // An internet override alone adds no default resources.
+    #expect(NSDictionary(dictionary: closedSpec["resources"] as? [String: Any] ?? [:])
+            .isEqual(to: openSpec["resources"] as? [String: Any] ?? [:]))
+    #expect(try object(try bare.render(vm: "b", settings: [], overrides: .init(internet: true)).spec)["network"]
+            .flatMap { ($0 as? [String: Any])?["internet"] as? Bool } == true)
+}
+
 @Test func malformedTemplatesFailWithTheirPointer() throws {
     func pointer(_ data: Data) -> String? {
         let error = failure { try VMTemplate.parse(data) }

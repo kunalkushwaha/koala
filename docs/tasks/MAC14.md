@@ -96,7 +96,7 @@ broker ninefold. The user: "I dont want to increase size of helper".
 
 ## Test
 
-Mac, macOS 27.2, Apple M5 Pro, Xcode 27.2 (27B52), Swift 6.4.2
+Mac, macOS 27.2.1, Apple M5 Pro, Xcode 27.2 (27B52), Swift 6.4.2
 (`swiftlang-6.4.2.1.9`), at `d9a7560`.
 
 - **AC1:** `swift build --build-system native` builds every product. `Package.swift`

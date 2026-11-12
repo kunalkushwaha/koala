@@ -643,7 +643,9 @@ let package = Package(
         ),
         .testTarget(
             name: "KoalaAPITests",
-            dependencies: ["KoalaAPI", "KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto")]
+            dependencies: ["KoalaAPI", "KoalaCore", "KoalaSystem", .product(name: "Crypto", package: "swift-crypto"),
+                           .product(name: "NIOCore", package: "swift-nio"),
+                           .product(name: "NIOPosix", package: "swift-nio")]
         ),
         .testTarget(
             name: "KoalaConfigurationTests",

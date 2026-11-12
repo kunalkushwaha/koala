@@ -28,6 +28,16 @@ METRICS = ("count", "fds", "sockets", "threads", "footprintKiB")
 BOUNDED = {("vz", "footprintKiB")}
 DATA_TRENDS = ("artifacts", "scratch", "state/network-diagnostics", "cli-transfers")
 FILE_TRENDS = ("runDirs", "state/network-diagnostics", "state/logs")
+# The run replaces these kinds' processes (each VM restart starts new ones), so
+# their sums follow how many are young or old at the time, not whether any one
+# grows: each process that lived 30 minutes or more is checked against itself
+# instead (#256's analysis: a helper steps once from 6 to about 14 threads,
+# then stays flat). Their counts are still checked as a sum.
+PER_PROCESS = ("net", "worker")
+PROCESS_METRICS = ("threads", "fds", "footprintKiB")
+# Series that fill up until the log retention starts pruning: their first
+# window starts after the retention period (schedule logsRetentionMinutes).
+RETENTION_FILLED = ("files.state/logs",)
 SERVICES, ENVIRONMENTS = 8, 2
 LEAN, FULL = 256 + 192, 1024 + 256  # MiB: memory and admission overhead
 MIN_FREE_RUN = 25e9
@@ -198,13 +208,44 @@ def validate(schedule, evidence):
           f"telemetry: {len(first)} samples in the first window, {len(last)} in the last")
     if first and last:
         a, b = series(first), series(last)
+        retention = schedule.get("logsRetentionMinutes", 60)
+        width = trend["first"][1] - trend["first"][0]
+        filled = series([t for t in endurance if retention <= t["minute"] < retention + width])
         for key in sorted(a):
-            if tuple(key.split(".", 1)) in BOUNDED:
+            kind, _, metric = key.partition(".")
+            if (kind, metric) in BOUNDED or (kind in PER_PROCESS and metric in PROCESS_METRICS):
                 continue
-            first_max = max(v for _, v in a[key])
+            window, label = (filled, f"the window after the {retention}-minute log retention") \
+                if key in RETENTION_FILLED and filled.get(key) else (a, "the first window")
+            first_max = max(v for _, v in window[key])
             last_median = statistics.median(v for _, v in b[key])
-            check(last_median <= first_max, f"trend {key}: the last window's median {last_median} is within the first "
-                  f"window's maximum {first_max}")
+            check(last_median <= first_max, f"trend {key}: the last window's median {last_median} is within "
+                  f"{label}'s maximum {first_max}")
+        for kind in PER_PROCESS:
+            lives = {}
+            for t in endurance:
+                for p in t.get("procs") or []:
+                    if p.get("kind") == kind:
+                        lives.setdefault((p.get("pid"), p.get("start")), []).append((t["minute"], p))
+            lived = min(30, width)
+            long_lived = [rows for rows in lives.values() if rows[-1][0] - rows[0][0] >= lived]
+            for metric in PROCESS_METRICS:
+                grew = []
+                for rows in long_lived:
+                    values = [p.get(metric, 0) for _, p in rows]
+                    # A process that steps up once or twice under its first
+                    # load and then holds is not growing; one that keeps
+                    # setting new highs into its last quarter is. #256: steps
+                    # came by 73% of a helper's life, at most 2 rises, and the
+                    # last quarter at most 4.8% above the earlier peak.
+                    quarter = max(1, len(values) * 3 // 4)
+                    before, late = max(values[:quarter]), max(values[quarter:] or values[-1:])
+                    highs = sum(1 for i in range(1, len(values)) if values[i] > max(values[:i]))
+                    slack = 0 if metric == "footprintKiB" else 1
+                    if highs >= 3 and late > before * 1.10 + slack:
+                        grew.append(f"pid {rows[0][1].get('pid')}: {before} then {late} ({highs} new highs)")
+                check(not grew, f"trend {kind}.{metric}, per process: none of the {len(long_lived)} that lived {lived} "
+                      f"minutes or more kept growing into its last quarter", grew[:5])
         # The database: retained rows only.
         d0 = statistics.median(t["db"]["bytes"] for t in first)
         d1 = statistics.median(t["db"]["bytes"] for t in last)
@@ -296,7 +337,7 @@ def self_test():
                 "endurance": {"minutes": 20, "statsEvery": 5, "attachEvery": 10, "replaceEvery": 10,
                               "fullRestartEvery": 10,
                               "faults": [{"kind": "manager-kill", "at": 3}, {"kind": "sleep", "at": 12}]},
-                "trend": {"first": [0, 10], "last": [10, 20]}}
+                "trend": {"first": [0, 10], "last": [10, 20]}, "logsRetentionMinutes": 5}
     plan = schedule["endurance"]
 
     def write(directory, name, records):
@@ -305,7 +346,7 @@ def self_test():
                 handle.write(json.dumps(r) + "\n")
 
     def evidence(directory, grow=False, fail_op=False, skip=False, no_wake=False, dropped=False, lid=False,
-                 battery=False, no_marker=False, diagnostics=False):
+                 battery=False, no_marker=False, diagnostics=False, helper_grows=False, logs_grow=False):
         m = plan["minutes"]
         ops = []
         for i in range(m):
@@ -339,16 +380,29 @@ def self_test():
         samples = []
         for i in range(m):
             fds = 50 + (i if grow else i % 3)
+            # Two helpers. One lives the whole run and steps once, then stays flat
+            # (clean) or keeps growing. The other is replaced at minute 10; the
+            # new one steps higher, so in a clean run the sum rises while no
+            # process grows.
+            threads = 6 + i if helper_grows else (6 if i < 3 else 14)
+            second = {"pid": 901, "start": "b", "threads": 6} if i < 10 else \
+                {"pid": 902, "start": "c", "threads": 6 if i < 12 else 15}
+            procs = [{"kind": "net", "pid": 900, "start": "a", "threads": threads, "fds": 7, "footprintKiB": 14000},
+                     {"kind": "net", "fds": 7, "footprintKiB": 14000, **second}]
+            # Log files fill until the retention prunes (minute 5), then hold.
+            logs = 10 * i if logs_grow else (10 * i if i < 5 else 100 + (i % 3) * 10)
             samples.append({"minute": i, "stage": "endurance", "zombies": 0, "listeners": {}, "freeBytes": 1 << 40,
                             "lid": "closed" if lid and i == 12 else "open",
                             "power": {"ac": not (battery and i == 4), "percent": 100}, "thermal": [],
                             "managerLogBytes": 2000, "pressureFreePercent": 80,
                             "kinds": {"manager": {"count": 1, "fds": fds, "sockets": 5, "threads": 9, "footprintKiB": 1000},
-                                      "vz": {"count": 10, "footprintKiB": 1000}},
+                                      "vz": {"count": 10, "footprintKiB": 1000},
+                                      "net": {"count": len(procs), "threads": sum(p["threads"] for p in procs)}},
+                            "procs": procs,
                             "db": {"bytes": 1000 + 100 * i, "walBytes": 0, "rows": 10 + i},
                             "data": {"storage": (1 << 30) + (1 << 20), "state/logs": 1 << 20,
                                      "state/network-diagnostics": 4096 * (1 + (i if diagnostics else 0))},
-                            "files": {"runDirs": 0}})
+                            "files": {"runDirs": 0, "state/logs": logs}})
         write(directory, "telemetry.jsonl", samples)
 
     def logout(directory, leftover=False):
@@ -362,7 +416,9 @@ def self_test():
              "a skipped operation": {"skip": True}, "a sleep without its wake": {"no_wake": True},
              "a fault dropped from the plan": {"dropped": True}, "the lid closed in a sample": {"lid": True},
              "on battery in a sample": {"battery": True}, "a fault without its marker": {"no_marker": True},
-             "growing network diagnostics": {"diagnostics": True}}
+             "growing network diagnostics": {"diagnostics": True},
+             "a helper that keeps growing": {"helper_grows": True},
+             "log files that keep growing after the retention": {"logs_grow": True}}
     results = []
     for label, flags in cases.items():
         with tempfile.TemporaryDirectory() as directory:

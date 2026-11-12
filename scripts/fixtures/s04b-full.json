@@ -19,5 +19,6 @@
   },
   "trend": {"first": [0, 60], "last": [420, 480]},
   "logsTotalMiB": 256,
+  "logsRetentionMinutes": 60,
   "planEstimates": {"setupMinutes": 15, "leanOverheadMinutes": 10, "fullOverheadMinutes": 15, "fleetMinutes": 10}
 }

@@ -88,18 +88,27 @@ public struct OCIReference: Codable, Equatable, Hashable, Sendable {
         var name = String(digestParts[0])
         var selector = "latest"
         var isDigest = false
-        if digestParts.count == 2 {
-            selector = String(digestParts[1])
-            isDigest = true
-            guard validDigest(selector) else { throw ImageError.invalidReference }
-        } else if let slash = name.lastIndex(of: "/"),
-                  let colon = name.lastIndex(of: ":"), colon > slash {
-            selector = String(name[name.index(after: colon)...])
+        var tag: String?
+        if let slash = name.lastIndex(of: "/"),
+           let colon = name.lastIndex(of: ":"), colon > slash {
+            tag = String(name[name.index(after: colon)...])
             name = String(name[..<colon])
         } else if !name.contains("/"), let colon = name.lastIndex(of: ":") {
             // A single-component name may contain a tag but cannot be a host:port.
-            selector = String(name[name.index(after: colon)...])
+            tag = String(name[name.index(after: colon)...])
             name = String(name[..<colon])
+        }
+        if let tag {
+            guard !tag.isEmpty else { throw ImageError.invalidReference }
+            selector = tag
+        }
+        if digestParts.count == 2 {
+            // C56 (#432): `name:tag@digest`, as `docker images --digests` prints
+            // it: the digest decides what is pulled, as in Docker; the tag is
+            // dropped.
+            selector = String(digestParts[1])
+            isDigest = true
+            guard validDigest(selector) else { throw ImageError.invalidReference }
         }
         guard !selector.isEmpty else { throw ImageError.invalidReference }
         let components = name.split(separator: "/", omittingEmptySubsequences: false)

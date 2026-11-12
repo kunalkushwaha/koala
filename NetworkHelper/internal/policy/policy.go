@@ -70,16 +70,18 @@ type Policy struct {
 	ProtectedPrefixes []string `json:"protectedPrefixes"`
 	// HostPrefixes are the host's own addresses: only an exact host-service
 	// grant reaches them, never a LAN grant.
-	HostPrefixes     []string  `json:"hostPrefixes"`
-	Grants           []Grant   `json:"grants"`
-	Aliases          []Alias   `json:"aliases"`
-	Publish          []Publish `json:"publish,omitempty"`
-	Brokers          []Broker  `json:"brokers,omitempty"`
-	MaxActiveFlows   int       `json:"maxActiveFlows"`
-	MaxPendingDials  int       `json:"maxPendingDials,omitempty"`
-	MaxDNSAnswers    int       `json:"maxDNSAnswers"`
-	DNSTimeoutMillis int       `json:"dnsTimeoutMilliseconds,omitempty"`
-	MaxDNSLookups    int       `json:"maxConcurrentLookups,omitempty"`
+	HostPrefixes []string  `json:"hostPrefixes"`
+	Grants       []Grant   `json:"grants"`
+	Aliases      []Alias   `json:"aliases"`
+	Publish      []Publish `json:"publish,omitempty"`
+	Brokers      []Broker  `json:"brokers,omitempty"`
+	// Domains are W19 domain grants (internet off only); omitted when none.
+	Domains          []Domain `json:"domains,omitempty"`
+	MaxActiveFlows   int      `json:"maxActiveFlows"`
+	MaxPendingDials  int      `json:"maxPendingDials,omitempty"`
+	MaxDNSAnswers    int      `json:"maxDNSAnswers"`
+	DNSTimeoutMillis int      `json:"dnsTimeoutMilliseconds,omitempty"`
+	MaxDNSLookups    int      `json:"maxConcurrentLookups,omitempty"`
 }
 
 type compiledGrant struct {
@@ -100,6 +102,7 @@ type Compiled struct {
 	aliases    map[netip.Addr]netip.Addr
 	dnsAliases map[string]netip.Addr
 	brokers    map[netip.Addr]string
+	domains    compiledDomains
 	digest     string
 
 	mu            sync.RWMutex
@@ -254,6 +257,9 @@ func Compile(p Policy) (*Compiled, error) {
 	}
 
 	if err := validatePublish(p.Publish); err != nil {
+		return nil, err
+	}
+	if err := c.compileDomains(p); err != nil {
 		return nil, err
 	}
 
@@ -453,6 +459,13 @@ func (c *Compiled) Authorize(protocol Protocol, guestAddress netip.Addr, port ui
 		return decision
 	}
 	if !c.Internet {
+		// W19: a TCP port some domain grant has is a candidate; the session
+		// allows it only for a held address and a granted name it reads.
+		if protocol == TCP && c.domains.ports[port] {
+			decision.Allowed = true
+			decision.Reason = DomainCandidate
+			return decision
+		}
 		decision.Reason = "internet-disabled"
 		return decision
 	}

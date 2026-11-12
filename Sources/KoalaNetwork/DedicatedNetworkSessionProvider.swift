@@ -66,6 +66,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private let helperIdentifier: String?
     /// W08D3: receives every denial the helper reports, synchronously.
     private let denials: FlowDenialLedger?
+    /// C47 (#454 review, N1): kept stderr files expire after this long,
+    /// swept at most hourly as sessions open; nil keeps them.
+    private var diagnosticsRetention: TimeInterval?
+    private var lastDiagnosticsSweep = Date.distantPast
 
     /// C06A: every helper must be App Sandboxed (`NetworkHelperConfinement`).
     public init(
@@ -151,6 +155,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             throw NetworkProviderError.resourceExhausted("aggregate descriptor limit")
         }
 
+        sweepDiagnosticsIfDue()
         let handle = NetworkSessionHandle(rawValue: UUID().uuidString.lowercased())
         let spawned = try spawn(handle: handle, brokerChannel: brokerChannel)
         let packetEndpoint = NetworkPacketEndpoint(descriptor: spawned.packetFD)
@@ -285,7 +290,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             shutdown(record.lifecycleFD, Int32(SHUT_WR))
         }
         let pid = record.pid
-        var exited = await Task.detached { Self.wait(pid, milliseconds: 2_000) }.value
+        let ending = await Task.detached { Self.reap(pid, milliseconds: 2_000) }.value
+        var exited = ending != .running
         if !exited {
             _ = kill(pid, SIGTERM)
             exited = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
@@ -296,10 +302,72 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         }
         record.reaped = true
         await drainPending(record)
+        // C47 (#421, #454 review B1): clean only when the helper ended on its
+        // own after the close request, with exit status 0, saying it closed
+        // normally (its control channel or its packet path closed). A crash,
+        // a nonzero exit, a kill, a status reaped elsewhere (ECHILD) or any
+        // other close reason keeps the stderr file.
+        let closedCleanly = ending == .exited(0)
+            && [nil, "control-closed", "packet-closed"].contains(record.closeReason)
         try? record.packetEndpoint.fileHandle.close()
         if record.lifecycleFD >= 0 { close(record.lifecycleFD); record.lifecycleFD = -1 }
         release(record)
         sessions.removeValue(forKey: handle)
+        // C47 (#421): a clean close's stderr only says the session ended; a
+        // failed or killed helper's is kept for diagnosis, and expires with
+        // the logs (`removeExpiredDiagnostics`).
+        if closedCleanly && record.phase != .failed {
+            _ = unlink(diagnosticsURL(handle).path)
+        }
+    }
+
+    private func diagnosticsURL(_ handle: NetworkSessionHandle) -> URL {
+        diagnosticsRoot.appendingPathComponent("\(handle.rawValue).stderr.log")
+    }
+
+    /// C47 (#454 review, N1): from now on, kept stderr files older than
+    /// RETENTION are removed as sessions open, at most once an hour, never a
+    /// live session's.
+    public func expireDiagnostics(after retention: TimeInterval) {
+        diagnosticsRetention = retention
+    }
+
+    private func sweepDiagnosticsIfDue(now: Date = Date()) {
+        guard let diagnosticsRetention, now.timeIntervalSince(lastDiagnosticsSweep) >= 3_600 else { return }
+        lastDiagnosticsSweep = now
+        _ = Self.removeExpiredDiagnostics(
+            in: diagnosticsRoot, olderThan: now.addingTimeInterval(-diagnosticsRetention),
+            keeping: Set(sessions.keys.map { "\($0.rawValue).stderr.log" }))
+    }
+
+    /// C47 (#421): removes the helper stderr files in ROOT last modified
+    /// before CUTOFF: regular files named `*.stderr.log` only, never a link
+    /// or a directory, and none named in KEEPING. ROOT itself must be a
+    /// directory of this user, not a link (#454 review, N2). Returns how
+    /// many were removed.
+    public static func removeExpiredDiagnostics(
+        in root: URL, olderThan cutoff: Date, keeping: Set<String> = []
+    ) -> Int {
+        var rootInfo = stat()
+        guard lstat(root.path, &rootInfo) == 0, (rootInfo.st_mode & S_IFMT) == S_IFDIR,
+              rootInfo.st_uid == geteuid(),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else {
+            return 0
+        }
+        var removed = 0
+        for name in names where name.hasSuffix(".stderr.log") && !keeping.contains(name) {
+            let path = root.appendingPathComponent(name).path
+            var info = stat()
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { continue }
+            #if canImport(Darwin)
+            let modified = TimeInterval(info.st_mtimespec.tv_sec)
+            #else
+            let modified = TimeInterval(info.st_mtim.tv_sec)
+            #endif
+            guard modified < cutoff.timeIntervalSince1970 else { continue }
+            if unlink(path) == 0 { removed += 1 }
+        }
+        return removed
     }
 
     @_spi(Testing) public func killHelper(_ handle: NetworkSessionHandle) throws {
@@ -501,7 +569,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                     throw NetworkProviderError.system("packet buffer", errno)
                 }
             }
-            let stderrURL = diagnosticsRoot.appendingPathComponent("\(handle.rawValue).stderr.log")
+            let stderrURL = diagnosticsURL(handle)
             let stderr = open(stderrURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
             let null = open("/dev/null", O_RDWR | O_CLOEXEC)
             guard stderr >= 0, null >= 0 else { throw NetworkProviderError.system("open helper IO", errno) }
@@ -631,14 +699,32 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     }
 
     private static func wait(_ pid: pid_t, milliseconds: Int32) -> Bool {
+        reap(pid, milliseconds: milliseconds) != .running
+    }
+
+    /// How a helper ended, as `waitpid` says.
+    enum Ending: Equatable {
+        case running
+        /// It exited with this status (WIFEXITED).
+        case exited(Int32)
+        /// A signal ended it, or its status was reaped elsewhere (ECHILD).
+        case otherwise
+    }
+
+    /// Waits up to MILLISECONDS for PID to end, and says how.
+    static func reap(_ pid: pid_t, milliseconds: Int32) -> Ending {
         let iterations = max(1, milliseconds / 10)
         for _ in 0..<iterations {
             var status: Int32 = 0
             let value = waitpid(pid, &status, WNOHANG)
-            if value == pid || (value < 0 && errno == ECHILD) { return true }
+            if value == pid {
+                // WIFEXITED / WEXITSTATUS, which Swift doesn't import.
+                return status & 0x7f == 0 ? .exited((status >> 8) & 0xff) : .otherwise
+            }
+            if value < 0 && errno == ECHILD { return .otherwise }
             usleep(10_000)
         }
-        return false
+        return .running
     }
 
     private static func closeOnExec(_ descriptor: Int32) throws {

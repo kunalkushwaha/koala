@@ -363,6 +363,13 @@ public actor ExecutionService: LocalWebSocketAttaching {
             return Self.attachFailure(
                 status: 404, code: "NOT_FOUND",
                 message: "The requested execution was not found.", request: request)
+        } catch ManagerError.journal {
+            // C49 (#452): as C46's exec refusal; reattaching can't help.
+            return Self.attachFailure(
+                status: 409, code: "STREAM_UNAVAILABLE",
+                message: "The VM's run journal can't be read, so this execution can't be followed. "
+                    + "Stop and start the VM; the execution then ends lost.",
+                request: request, retryable: false)
         } catch {
             return Self.attachFailure(
                 status: 409, code: "STREAM_UNAVAILABLE",
@@ -372,10 +379,11 @@ public actor ExecutionService: LocalWebSocketAttaching {
     }
 
     private static func attachFailure(
-        status: Int, code: String, message: String, request: APIRequest
+        status: Int, code: String, message: String, request: APIRequest,
+        retryable: Bool? = nil
     ) -> LocalWebSocketAttachResult {
         .rejected(.failure(
-            status: status, code: code, message: message, retryable: status == 409,
+            status: status, code: code, message: message, retryable: retryable ?? (status == 409),
             requestID: request.requestID))
     }
 

@@ -162,13 +162,15 @@ struct AttachLoop {
                     }
                 }
                 shared.current = nil
-            } catch AttachError.refused(let status, let code, let message) {
+            } catch AttachError.refused(let status, let code, let message, let retryable) {
                 shared.current = nil
                 if let view = await durableTerminal() { return await finish(view: view, shared: shared) }
-                // An unknown execution is final; anything else (a recovering
+                // An unknown execution is final, and so is a refusal the
+                // manager says retrying can't help (C49, #452: a run whose
+                // journal can't be read). Anything else (a recovering
                 // manager's STREAM_UNAVAILABLE, a stale run) is retried within
                 // the window and otherwise ends as uncertain.
-                if status == 404 {
+                if status == 404 || !retryable {
                     say("koala: cannot attach: \(TerminalText.escape(code)): \(TerminalText.escape(message))")
                     return uncertain()
                 }

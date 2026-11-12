@@ -1539,6 +1539,24 @@ private final class BrokenJournal: WorkerJournalReading, WorkerControlCommunicat
     ])
     #expect(await worker.counts().0 == 1, "nothing more was sent to the worker")
 
+    // C49 (#452): following the exec already running is refused the same
+    // way, and not as retryable, so the CLI stops at once instead of
+    // reattaching for 60 s.
+    let attach = await service.attach(APIRequest(
+        method: "GET", path: "/v1/executions/\(receipt.executionId)/attach",
+        query: ["runId": run.id, "write": "false"]))
+    guard case .rejected(let attachRefusal) = attach else {
+        Issue.record("attach was accepted with an unreadable journal"); return
+    }
+    #expect(attachRefusal.status == 409)
+    let attachJSON = try #require(JSONSerialization.jsonObject(with: attachRefusal.body) as? [String: Any])
+    let attachError = try #require(attachJSON["error"] as? [String: Any])
+    #expect(attachError["code"] as? String == "STREAM_UNAVAILABLE")
+    #expect(attachError["retryable"] as? Bool == false)
+    #expect(attachError["message"] as? String
+        == "The VM's run journal can't be read, so this execution can't be followed. "
+            + "Stop and start the VM; the execution then ends lost.")
+
     // The fix it names works: the stop is confirmed, and the execution that
     // was in flight ends lost instead of staying running (#422).
     let stopped = try await fixture.manager.stop(ManagerStopRequest(

@@ -287,7 +287,7 @@ final class CopySession: @unchecked Sendable {
                 let stream = try await client.openTransferStream(transferID: transferID, runID: runID)
                 lock.withLock { self.stream = stream }
                 return stream
-            } catch AttachError.refused(let status, let code, let message) {
+            } catch AttachError.refused(let status, let code, let message, _) {
                 guard code == "TRANSFER_BUSY" || code == "TRANSFER_ATTACHED", Date() < deadline else {
                     throw KoalaClientError.api(status: status, code: code, message: message, retryable: false,
                                                requestID: nil, details: [:])

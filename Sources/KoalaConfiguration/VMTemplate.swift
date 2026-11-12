@@ -65,8 +65,10 @@ public struct VMTemplate: Sendable {
         public var vcpus: Int?
         public var memoryMiB: Int?
         public var diskMiB: Int?
-        public init(vcpus: Int? = nil, memoryMiB: Int? = nil, diskMiB: Int? = nil) {
-            self.vcpus = vcpus; self.memoryMiB = memoryMiB; self.diskMiB = diskMiB
+        /// W14B: `--internet` (true) or `--no-internet` (false).
+        public var internet: Bool?
+        public init(vcpus: Int? = nil, memoryMiB: Int? = nil, diskMiB: Int? = nil, internet: Bool? = nil) {
+            self.vcpus = vcpus; self.memoryMiB = memoryMiB; self.diskMiB = diskMiB; self.internet = internet
         }
     }
 
@@ -79,6 +81,9 @@ public struct VMTemplate: Sendable {
         public let notes: [String]
         /// Every parameter's value, as text, by name (with `vm`).
         public let values: [String: String]
+        /// W14B: the template's own `network.internet` (true when it has no
+        /// `network`), before any override; the plan says when it changed.
+        public let templateInternet: Bool
     }
 
     /// The templates compiled into this binary (`BuiltInVMTemplates.swift`).
@@ -231,7 +236,22 @@ public struct VMTemplate: Sendable {
         labels[Self.versionLabel] = .string(String(version))
         labels[Self.sourceLabel] = .string(source)
         spec["labels"] = .object(labels)
-        if overrides != Overrides() {
+        // W14B: the internet override is applied apart from the resources, so
+        // it alone adds no default resources. A missing `network` is the
+        // parser's default: internet on, nothing else.
+        var templateInternet = true
+        if case .object(let network)? = spec["network"], case .bool(let value)? = network["internet"] {
+            templateInternet = value
+        }
+        if let internet = overrides.internet {
+            if case .object(var network)? = spec["network"] {
+                network["internet"] = .bool(internet)
+                spec["network"] = .object(network)
+            } else if spec["network"] == nil {
+                spec["network"] = .object(["internet": .bool(internet), "allow": .array([]), "publish": .array([])])
+            }
+        }
+        if overrides.vcpus != nil || overrides.memoryMiB != nil || overrides.diskMiB != nil {
             var resources: [String: JSONNode] = [:]
             if case .object(let given)? = spec["resources"] { resources = given }
             if let value = overrides.vcpus { resources["vcpus"] = .integer(Int64(value)) }
@@ -268,7 +288,7 @@ public struct VMTemplate: Sendable {
         return Rendered(spec: canonical, policies: parts.policies, volumes: parts.volumes, setup: parts.setup,
                         notes: parts.notes, values: values.mapValues {
                             switch $0 { case .string(let text): text; case .integer(let number): String(number); default: "" }
-                        })
+                        }, templateInternet: templateInternet)
     }
 
     private struct Parts {

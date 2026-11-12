@@ -296,7 +296,9 @@ public enum FlagSpec {
     /// submission; values are escaped.
     /// An omitted publication scope is loopback: the only scope a spec may
     /// leave implicit (a non-loopback address must state `lan`).
-    public static func authorityLines(_ spec: [String: Any]) -> [String] {
+    /// W14B: `templateInternet` is a template's own choice; when the spec's
+    /// differs, `--internet` or `--no-internet` changed it, and the line says so.
+    public static func authorityLines(_ spec: [String: Any], templateInternet: Bool? = nil) -> [String] {
         func text(_ value: Any?) -> String { TerminalText.escape("\(value ?? "-")") }
         var lines: [String] = []
         for case let entry as [String: Any] in (spec["network"] as? [String: Any])?["publish"] as? [Any] ?? [] {
@@ -312,7 +314,9 @@ public enum FlagSpec {
         }
         // W11: the rest of the VM's reach.
         let network = spec["network"] as? [String: Any]
-        lines.append("internet \((network?["internet"] as? Bool) == false ? "off" : "on")")
+        let internet = (network?["internet"] as? Bool) != false
+        lines.append("internet \(internet ? "on" : "off")" + (templateInternet.map { $0 == internet } == false
+            ? " (\(internet ? "--internet" : "--no-internet"); the template has it \(internet ? "off" : "on"))" : ""))
         for case let entry as [String: Any] in network?["allow"] as? [Any] ?? [] {
             let ports = (entry["ports"] as? [Any] ?? []).map { text($0) }.joined(separator: ",")
             switch entry["kind"] as? String {
@@ -431,6 +435,8 @@ public struct ParsedCommand: Equatable, Sendable {
     /// `create` process, network and secret flags (W11).
     public var entrypoint: String?
     public var noInternet = false
+    /// W14B: `create --template T --internet`.
+    public var internet = false
     public var brokers: [String] = []
     public var hostServices: [String] = []
     /// W19B: `create --domain NAME[:PORTS]`.
@@ -733,6 +739,7 @@ public enum CLIArguments {
             case "--print": command.printOnly = true
             case "--entrypoint": command.entrypoint = try next()
             case "--no-internet": command.noInternet = true
+            case "--internet": command.internet = true
             case "--broker": command.brokers.append(try next())
             case "--host-service": command.hostServices.append(try next())
             case "--domain": command.domains.append(try next())
@@ -804,10 +811,16 @@ public enum CLIArguments {
                          + "| create NAME --template T [--set NAME=VALUE]...")
             try require(command.template == nil || (command.profile == nil && command.mode == nil && command.publish.isEmpty
                          && command.volumes.isEmpty && command.mounts.isEmpty && command.user == nil && command.workdir == nil
-                         && command.environment.isEmpty && command.entrypoint == nil && !command.noInternet
+                         && command.environment.isEmpty && command.entrypoint == nil
                          && command.brokers.isEmpty && command.hostServices.isEmpty && command.domains.isEmpty
                          && command.secretEnv.isEmpty && command.secretFile.isEmpty && !command.json),
-                        "with --template, only --set, --cpus, --memory, --disk, --value-stdin, --yes and --timeout apply")
+                        "with --template, only --set, --cpus, --memory, --disk, --internet, --no-internet, --value-stdin, "
+                        + "--yes and --timeout apply")
+            // W14B: --internet overrides a template's choice; other VMs have
+            // the internet unless --no-internet.
+            try require(!(command.internet && command.noInternet), "--internet and --no-internet exclude each other")
+            try require(!command.internet || command.template != nil,
+                        "--internet applies to create --template; other VMs have the internet unless --no-internet")
             // Authority flags are validated here so a usage error is immediate.
             _ = try command.publish.map(FlagSpec.publish)
             _ = try command.volumes.map(FlagSpec.volume)
@@ -975,6 +988,7 @@ public enum CLIArguments {
         try require((command.entrypoint == nil && !command.noInternet && command.brokers.isEmpty && command.hostServices.isEmpty
                       && command.domains.isEmpty && command.secretEnv.isEmpty && command.secretFile.isEmpty) || verb == "create",
                     "--entrypoint, --no-internet, --broker, --host-service, --domain, --secret-env and --secret-file apply to create")
+        try require(!command.internet || verb == "create", "--internet applies to create --template")
         try require(command.resultFile == nil || ["exec", "run", "attach"].contains(verb),
                     "--result-file applies to exec, run and attach")
         try require(!command.detach || verb == "run", "--detach applies to run")

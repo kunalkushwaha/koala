@@ -333,7 +333,8 @@ private func eventually(_ limit: Duration = .seconds(5), _ condition: () async -
 private func wakeRig(
     fallback: Duration, slowDelivery: Duration = .seconds(30),
     awakeSleep: @escaping @Sendable (Duration) async throws -> Void = HostRouteMonitor.sleepAwake,
-    sinkDelay: @escaping @Sendable (HostRouteEvent) -> Duration = { _ in .zero }
+    sinkDelay: @escaping @Sendable (HostRouteEvent) -> Duration = { _ in .zero },
+    sinkWait: @escaping @Sendable (HostRouteEvent, LogLines) async -> Void = { _, _ in }
 ) async throws -> (HostRouteMonitor, NetworkSessionTable, FakeProvider, WakeEvents, LogLines) {
     let initial = HostRouteClassifier.classify(interfaces: [], routes: [])
     let provider = FakeProvider()
@@ -346,6 +347,7 @@ private func wakeRig(
     ) { event in
         let delay = sinkDelay(event)
         if delay > .zero { try? await Task.sleep(for: delay) }
+        await sinkWait(event, lines)
         await events.append(event)
         await table.routeEvent(event)
     }
@@ -465,9 +467,17 @@ private func isSnapshot(_ event: HostRouteEvent) -> Bool {
 }
 
 @Test func aSlowRouteEventDeliveryIsLoggedOnce() async throws {
+    // C55 (#474): the delivery lasts until the warning is logged (at most
+    // 10 s), not a fixed 400 ms, so a loaded host that starts the watch late
+    // still sees a slow delivery.
     let (monitor, _, _, events, lines) = try await wakeRig(
         fallback: .seconds(60), slowDelivery: .milliseconds(100),
-        sinkDelay: { $0 == .uncertain("system sleep") ? .milliseconds(400) : .zero })
+        sinkDelay: { $0 == .uncertain("system sleep") ? .milliseconds(400) : .zero },
+        sinkWait: { event, lines in
+            guard event == .uncertain("system sleep") else { return }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while lines.all.isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        })
     await monitor.handle(.sleeping)  // returns once the slow delivery is done
     #expect(await events.all == [.uncertain("system sleep")])
     #expect(lines.all == ["host routes: a route event is still being applied after 0.1 s"])

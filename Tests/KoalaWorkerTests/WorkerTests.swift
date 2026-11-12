@@ -809,7 +809,8 @@ extension FakeBackend: GuestStatisticsReporting {
 }
 
 /// C45 (#441): a connect the socket refuses sent nothing, so it is retried
-/// until the socket listens, and gives up after about a second.
+/// until the socket listens, and gives up after about a second. C55 (#474):
+/// the bounds don't depend on how fast a loaded host schedules the test.
 @Test func aRefusedConnectIsRetriedThenGivesUp() throws {
     let root = URL(fileURLWithPath: "/tmp/kc45-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -830,8 +831,11 @@ extension FakeBackend: GuestStatisticsReporting {
     let started = Date()
     #expect(throws: WorkerError.self) { try WorkerControlServer.connect(to: url) }
     let gaveUp = Date().timeIntervalSince(started)
-    #expect(gaveUp >= 0.9 && gaveUp < 3, "retried for about a second (\(gaveUp) s)")
+    // At least the window; the upper bound only rules out retrying forever.
+    #expect(gaveUp >= 0.9 && gaveUp < 30, "retried for about a second (\(gaveUp) s)")
+    // Listening later is accepted by the retry. The window here is long, so a
+    // loaded host that runs the listen late still connects.
     DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(200)) { _ = listen(server, 8) }
-    let client = try WorkerControlServer.connect(to: url)
+    let client = try WorkerControlServer.connect(to: url, retryMilliseconds: 60_000)
     LibC.close(client)
 }

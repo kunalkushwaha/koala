@@ -1,6 +1,8 @@
 import Dispatch
 import KoalaSystem
 import Foundation
+import NIOCore
+import NIOPosix
 import Testing
 @testable import KoalaAPI
 
@@ -186,15 +188,38 @@ private let scheduleWarning = "Cannot schedule tasks on an EventLoop that has al
     let descriptor = try shutdownConnect(root.appendingPathComponent("api.sock").path)
     defer { close(descriptor) }
     var answer = ""
+    var stopped = Duration.zero
     let output = await stderrOf {
         request(descriptor, "/v1/stream")
         try? await Task.sleep(for: .milliseconds(200))
-        server.stop()
+        stopped = ContinuousClock().measure { server.stop() }
         answer = readResponse(descriptor)
         try? await Task.sleep(for: .milliseconds(500))
     }
     #expect(answer.hasPrefix("HTTP/1.1 200") && answer.contains("tick"))
+    // A stream isn't a request to drain: the stop doesn't wait for it.
+    #expect(stopped < .seconds(1), "\(stopped)")
     #expect(!output.contains(scheduleWarning), "\(output)")
+}
+
+// #457 review, B1. In this suite because it captures stderr too: two
+// captures at once would each restore the other's pipe.
+// Once the gate has closed (the loops may be gone), a wait throws at once
+// and registers nothing on the future's loop: a `whenComplete` from off the
+// loop, even on a completed future, would `execute` on the dead loop.
+    @Test func aWaitAfterTheGateClosedTouchesNothing() async throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let gate = LoopGate()
+    let promise = group.next().makePromise(of: Void.self)
+    promise.succeed(())
+    try await promise.futureResult.get()
+    gate.close()
+    try await group.shutdownGracefully()
+    let output = await stderrOf {
+        await #expect(throws: LoopGate.Stopping.self) { try await gate.wait(promise.futureResult) }
+    }
+    #expect(!output.contains(scheduleWarning), "\(output)")
+    #expect(gate.waitingOnLoops == 0)
 }
 }
 
@@ -212,4 +237,37 @@ private let scheduleWarning = "Cannot schedule tasks on an EventLoop that has al
     var buffer = [UInt8](repeating: 0, count: 4096)
     let count = read(descriptor, &buffer, buffer.count)
     #expect(count > 0 && String(decoding: buffer[0..<max(count, 0)], as: UTF8.self).hasPrefix("HTTP/1.1 200"))
+}
+
+// MARK: #457 review, B1: waiting on a loop's future goes through the gate
+
+// A future that completes while the gate is open gives its value.
+@Test func theGateWaitGivesAFuturesValue() async throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let gate = LoopGate()
+    let promise = group.next().makePromise(of: Int.self)
+    group.next().scheduleTask(in: .milliseconds(20)) { promise.succeed(7) }
+    #expect(try await gate.wait(promise.futureResult) == 7)
+    #expect(gate.waitingOnLoops == 0)
+    try await group.shutdownGracefully()
+}
+
+// The writer's case: it waits on a flush its loop never completes, and the
+// server stops. Closing the gate resumes it (it doesn't hang, and nothing
+// is left waiting); the future completing later resumes nothing twice.
+@Test func closingTheGateResumesAWaiterWhoseFutureNeverCompletes() async throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let gate = LoopGate()
+    let promise = group.next().makePromise(of: Void.self)
+    let waiter = Task { () -> Bool in
+        do { try await gate.wait(promise.futureResult); return false } catch { return error is LoopGate.Stopping }
+    }
+    while gate.waitingOnLoops == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(gate.waiting == 0, "a stream's wait doesn't hold up a stop's drain")
+    gate.close()
+    #expect(await waiter.value, "the waiter got Stopping")
+    #expect(gate.waitingOnLoops == 0)
+    promise.succeed(())  // late: must not resume the continuation again
+    try await Task.sleep(for: .milliseconds(50))
+    try await group.shutdownGracefully()
 }

@@ -23,6 +23,8 @@ public final class LocalAPIServer: @unchecked Sendable {
     private var group: MultiThreadedEventLoopGroup?
     private var channel: Channel?
     private var starting = false
+    /// Set while a stop drains and shuts the loops down (#457 review, 2).
+    private var stopping = false
     private var socketIdentity: (device: dev_t, inode: ino_t)?
 
     /// A streamed chunk that cannot be flushed within this closes the connection.
@@ -47,6 +49,12 @@ public final class LocalAPIServer: @unchecked Sendable {
         guard channel == nil, !starting else {
             stateLock.unlock()
             throw failure("Server already running.")
+        }
+        // #457 review, point 2: a start during a stop's drain would reopen
+        // the gate, and the stop would then close it under the new server.
+        guard !stopping else {
+            stateLock.unlock()
+            throw failure("Server is stopping.")
         }
         starting = true
         stateLock.unlock()
@@ -104,8 +112,10 @@ public final class LocalAPIServer: @unchecked Sendable {
                 group = nil
                 socketIdentity = nil
                 starting = false
+                if value.1 != nil { stopping = true }
                 return value
             }
+        defer { if stopped.1 != nil { stateLock.withLock { stopping = false } } }
         if let channel = stopped.0 { try? channel.close().wait() }
         if let group = stopped.1 {
             // C50 (#450): requests still being handled get a moment to
@@ -610,7 +620,7 @@ private final class HTTPRequestHandler:
                         return (flushed, timeout)
                     }) else { break }
                     defer { _ = gate.whileOpen { timeout.cancel() } }
-                    try await flushed.get()
+                    try await gate.wait(flushed)
                 }
                 finished = channel.isActive
             } catch {}
@@ -619,7 +629,7 @@ private final class HTTPRequestHandler:
                     eventContext.value.writeAndFlush(handler.wrap(.end(nil)))
                 }
             }) {
-                _ = try? await ended.get()
+                _ = try? await gate.wait(ended)
             } else {
                 await stream.cancel()
             }

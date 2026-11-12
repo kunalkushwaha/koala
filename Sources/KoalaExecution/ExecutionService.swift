@@ -13,6 +13,9 @@ public enum ExecutionServiceError: Error, Equatable, Sendable {
     case invalidState
     case conflict
     case guestUnavailable
+    /// C46 (#451): the run's journal can't be read, so no execution can be
+    /// recorded until the VM is started again.
+    case journalUnreadable
     case startFailed
     case resourceExhausted
     case idempotencyConflict
@@ -216,6 +219,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
             }
             // C42 (#426): the API names no cause, so the log does.
             report("an execution in VM \(vmID) failed with GUEST_UNAVAILABLE: \(error)")
+            if case .journal = error { throw ExecutionServiceError.journalUnreadable }
             throw ExecutionServiceError.guestUnavailable
         }
         catch is ConfigurationError { throw ExecutionServiceError.invalidArgument }

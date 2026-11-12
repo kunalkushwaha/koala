@@ -10,6 +10,9 @@ public enum ManagerError: Error, Equatable, Sendable, CustomStringConvertible {
     case workerOutcomeUnknown(String)
     case control(String)
     case journal(String)
+    /// C52 (#463): the journal's first kept record is past the read's
+    /// boundary: another request ingested and released those records.
+    case journalReleased(String)
     case grantRequired(String)
 
     public var description: String {
@@ -20,6 +23,7 @@ public enum ManagerError: Error, Equatable, Sendable, CustomStringConvertible {
         case .workerOutcomeUnknown(let value): "worker outcome is unknown: \(value)"
         case .control(let value): "worker control failed: \(value)"
         case .journal(let value): "worker journal failed: \(value)"
+        case .journalReleased(let value): "worker journal failed: \(value)"
         case .grantRequired(let value): "GRANT_REQUIRED: \(value)"
         }
     }

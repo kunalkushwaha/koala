@@ -161,8 +161,11 @@ public final class WorkerControlServer: @unchecked Sendable {
 
     /// C45 (#441): a connect refused or timed out before the worker accepted
     /// it sent nothing, so it is retried, within about a second in all.
-    public static func connect(to url: URL, receiveTimeoutSeconds: Int = 5) throws -> Int32 {
-        let deadline = DispatchTime.now() + .milliseconds(connectRetryMilliseconds)
+    /// C55: tests pass a longer `retryMilliseconds` where a slow host must not
+    /// decide the result.
+    public static func connect(to url: URL, receiveTimeoutSeconds: Int = 5,
+                               retryMilliseconds: Int = connectRetryMilliseconds) throws -> Int32 {
+        let deadline = DispatchTime.now() + .milliseconds(retryMilliseconds)
         var attempt = 0
         while true {
             do { return try connectOnce(to: url, receiveTimeoutSeconds: receiveTimeoutSeconds) }
@@ -174,7 +177,7 @@ public final class WorkerControlServer: @unchecked Sendable {
         }
     }
 
-    static let connectRetryMilliseconds = 1_000
+    public static let connectRetryMilliseconds = 1_000
 
     private enum ConnectFailure: Error { case notAccepted(WorkerError) }
 

@@ -131,6 +131,15 @@ struct Manager {
             initialRoutes = HostRouteClassifier.classify(interfaces: HostRouteScanner.interfaces(), routes: [])
             initialRouteFailure = "initial route scan failed: \(error)"
         }
+        // C47 (#421): before any session opens, the helper stderr files kept
+        // from failed sessions expire with the logs; while the manager runs,
+        // the provider sweeps them hourly as sessions open (#454 review, N1).
+        let diagnosticsHours = try c.logPolicy().completedRetention / 3_600
+        let expiredDiagnostics = DedicatedNetworkSessionProvider.removeExpiredDiagnostics(
+            in: networkDiagnostics, olderThan: Date().addingTimeInterval(-diagnosticsHours * 3_600))
+        if expiredDiagnostics > 0 {
+            log("removed \(expiredDiagnostics) network diagnostics files older than \(Int(diagnosticsHours)) h")
+        }
         let brokerRoot = url(c.stateRoot).appendingPathComponent("broker")
         let network = try DaemonNetworkSessions(
             helper: c.networkHelper.map { URL(fileURLWithPath: $0) }, diagnosticsRoot: networkDiagnostics,
@@ -148,6 +157,7 @@ struct Manager {
                 at: brokerRoot.appendingPathComponent("policies"), withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
         }
+        await network.expireDiagnostics(after: diagnosticsHours * 3_600)
         if c.networkHelper == nil { log("no network helper configured: VMs boot without a NIC") }
         let routeMonitor = HostRouteMonitor(initial: initialRoutes) { event in
             switch event {
@@ -256,6 +266,11 @@ struct Manager {
         await network.setAudit { event in _ = try? await spool.audit(event) }
         let recovered = await lifecycle.recover()
         log("recovered \(recovered.count) live runs")
+        // C46 (#422): executions earlier managers left open in ended runs.
+        do {
+            let closed = try await lifecycle.closeExecutionsOfEndedRuns()
+            if closed > 0 { log("closed \(closed) executions of ended runs as lost") }
+        } catch { log("closing executions of ended runs failed: \(error)") }
         _ = try await transfers.recover()
         // S04A2B1: image work a crash interrupted, before any pull can start.
         let swept = try await content.recover() + preparation.recover()

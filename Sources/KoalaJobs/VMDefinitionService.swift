@@ -299,7 +299,7 @@ public actor VMDefinitionService {
         let vm = try await state.vm(id: id)
         guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
         let spec = try await state.currentSpec(vmID: id)
-        let run = try await state.recoveryInventory().first { $0.vm.id == id }?.run.id
+        let run = try await state.recoveryItem(vmID: id)?.run.id
         var detail = VMDetailView(
             id: vm.id, name: vm.name, mode: vm.mode.rawValue,
             observedState: vm.observedState.rawValue, specGeneration: spec.generation,
@@ -326,7 +326,7 @@ public actor VMDefinitionService {
     public func stats(id: String) async throws -> Data {
         let vm = try await state.vm(id: id)
         guard vm.observedState != .deleted else { throw StateStoreError.notFound("vm \(id)") }
-        let live = try await state.recoveryInventory().first { $0.vm.id == id }
+        let live = try await state.recoveryItem(vmID: id)
         let reservations = live == nil ? [] : try await state.resourceReservations().runs
         var sample: VMUsageSample?
         if let live { sample = await self.sample(vm: vm, run: live.run) }

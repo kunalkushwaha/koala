@@ -145,6 +145,8 @@ public enum CLIHelp {
                        + "Repeatable."),
                 Option("--host-service SPEC", "Reach a service on \(yourHost): ADDR:PORT[,PORT][/udp]. "
                        + "Repeatable."),
+                Option("--domain NAME[:PORTS]", "With --no-internet: reach this host (pypi.org, *.example.com) "
+                       + "over TLS, port 443 unless given. Repeatable."),
                 Option("--secret-env NAME=VAR", "Give a secret as a variable. Repeatable."),
                 Option("--secret-file NAME=/PATH", "Give a secret as a file. Repeatable."),
                 wait, timeout,
@@ -153,6 +155,7 @@ public enum CLIHelp {
                 "koala create dev --image docker.io/library/alpine:3 --wait",
                 "koala create dev --image docker.io/library/alpine:3 --volume data:/data --wait",
                 "koala create bot --image alpine --no-internet --broker ai=openai-main",
+                "koala create dev --image alpine --no-internet --domain pypi.org",
                 "koala create svc --image alpine --mode service --wait -- sleep 3600",
                 "koala create -f web.json --wait",
                 "koala create hermes --template hermes --set model=gpt-4.1-mini",

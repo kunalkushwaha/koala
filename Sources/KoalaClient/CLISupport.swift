@@ -149,7 +149,7 @@ public enum FlagSpec {
         if let user = command.user { process["user"] = user }
         if let workdir = command.workdir { process["workingDirectory"] = workdir }
         if !process.isEmpty { spec["process"] = process }
-        let allow = try command.brokers.map(broker) + command.hostServices.map(hostService)
+        let allow = try command.brokers.map(broker) + command.hostServices.map(hostService) + command.domains.map(domain)
         if !command.publish.isEmpty || command.noInternet || !allow.isEmpty {
             spec["network"] = ["internet": !command.noInternet, "allow": allow,
                                "publish": try command.publish.map(publish)] as [String: Any]
@@ -188,6 +188,30 @@ public enum FlagSpec {
             throw CLIUsageError.invalid("--host-service takes ADDR:PORT[,PORT...][/tcp|/udp], ports 1-65535")
         }
         return ["kind": "host-service", "address": address, "protocol": proto, "ports": ports.map { $0! }]
+    }
+
+    /// W19B: `NAME[:PORT[,PORT…]]`, a host the VM may reach with the internet
+    /// off; the port defaults to 443. The name is lowercased and a trailing
+    /// dot dropped; `*.suffix` names any subdomain.
+    public static func domain(_ text: String) throws -> [String: Any] {
+        let usage = "--domain takes NAME[:PORT[,PORT...]], a host name such as pypi.org or *.example.com, ports 1-65535"
+        var name = text, ports = [443]
+        if let colon = text.lastIndex(of: ":") {
+            name = String(text[..<colon])
+            let values = text[text.index(after: colon)...].split(separator: ",", omittingEmptySubsequences: false)
+                .map { Int($0) }
+            guard !values.isEmpty, values.allSatisfy({ ($0 ?? 0) >= 1 && ($0 ?? 0) <= 65_535 }),
+                  Set(values.map { $0! }).count == values.count else { throw CLIUsageError.invalid(usage) }
+            ports = values.map { $0! }
+        }
+        name = name.lowercased()
+        if name.hasSuffix(".") { name.removeLast() }
+        guard DomainName.isValidGrant(name) else { throw CLIUsageError.invalid(usage) }
+        if let problem = DomainName.publicSuffixProblem(name) {
+            throw CLIUsageError.invalid(
+                "--domain \(name) \(problem); grant a host under it (www.example.co.uk, say); nothing was changed")
+        }
+        return ["kind": "domain", "name": name, "ports": ports]
     }
 
     /// `NAME=VAR`: the secret NAME as the guest environment variable VAR.
@@ -303,6 +327,7 @@ public enum FlagSpec {
             case "broker": lines.append("broker \(text(entry["name"])) -> policy \(text(entry["policy"]))")
             case "host-service": lines.append("host-service \(text(entry["address"])):\(ports)/\(text(entry["protocol"] ?? "tcp"))")
             case "lan": lines.append("lan \(text(entry["cidr"])):\(ports)/\(text(entry["protocol"] ?? "tcp"))")
+            case "domain": lines.append("domain \(text(entry["name"])):\(ports)/tcp")
             default: lines.append("grant \(text(entry["kind"]))")
             }
         }
@@ -418,6 +443,8 @@ public struct ParsedCommand: Equatable, Sendable {
     public var internet = false
     public var brokers: [String] = []
     public var hostServices: [String] = []
+    /// W19B: `create --domain NAME[:PORTS]`.
+    public var domains: [String] = []
     public var secretEnv: [String] = []
     public var secretFile: [String] = []
     /// The words after `--`, also in `arguments` (W11: `create NAME -- ARG…`).
@@ -719,6 +746,7 @@ public enum CLIArguments {
             case "--internet": command.internet = true
             case "--broker": command.brokers.append(try next())
             case "--host-service": command.hostServices.append(try next())
+            case "--domain": command.domains.append(try next())
             case "--secret-env": command.secretEnv.append(try next())
             case "--secret-file": command.secretFile.append(try next())
             case "--export": command.export = true
@@ -788,8 +816,8 @@ public enum CLIArguments {
             try require(command.template == nil || (command.profile == nil && command.mode == nil && command.publish.isEmpty
                          && command.volumes.isEmpty && command.mounts.isEmpty && command.user == nil && command.workdir == nil
                          && command.environment.isEmpty && command.entrypoint == nil
-                         && command.brokers.isEmpty && command.hostServices.isEmpty && command.secretEnv.isEmpty
-                         && command.secretFile.isEmpty && !command.json),
+                         && command.brokers.isEmpty && command.hostServices.isEmpty && command.domains.isEmpty
+                         && command.secretEnv.isEmpty && command.secretFile.isEmpty && !command.json),
                         "with --template, only --set, --cpus, --memory, --disk, --internet, --no-internet, --value-stdin, "
                         + "--yes and --timeout apply")
             // W14B: --internet overrides a template's choice; other VMs have
@@ -803,11 +831,16 @@ public enum CLIArguments {
             _ = try command.mounts.map(FlagSpec.mount)
             _ = try command.brokers.map(FlagSpec.broker)
             _ = try command.hostServices.map(FlagSpec.hostService)
+            _ = try command.domains.map(FlagSpec.domain)
+            // W19B: a domain grant narrows a VM without the internet (the user, 2026-11-11).
+            try require(command.domains.isEmpty || command.noInternet || command.file != nil || command.template != nil,
+                        "--domain needs --no-internet: a domain grant lets a VM without the internet reach a host")
             _ = try command.secretEnv.map(FlagSpec.secretEnvironment)
             _ = try command.secretFile.map(FlagSpec.secretFile)
             try require(command.file == nil || (command.user == nil && command.workdir == nil && command.environment.isEmpty
                          && command.entrypoint == nil && !command.noInternet && command.brokers.isEmpty
-                         && command.hostServices.isEmpty && command.secretEnv.isEmpty && command.secretFile.isEmpty),
+                         && command.hostServices.isEmpty && command.domains.isEmpty && command.secretEnv.isEmpty
+                         && command.secretFile.isEmpty),
                         "process, network and secret flags apply to flag-based creation, not -f FILE")
         case "edit":
             try require(count == 1, "edit VM")
@@ -957,8 +990,8 @@ public enum CLIArguments {
         try require((command.user == nil && command.workdir == nil && command.environment.isEmpty) || verb == "exec" || verb == "create",
                     "--user, --workdir and --env apply to exec and create")
         try require((command.entrypoint == nil && !command.noInternet && command.brokers.isEmpty && command.hostServices.isEmpty
-                      && command.secretEnv.isEmpty && command.secretFile.isEmpty) || verb == "create",
-                    "--entrypoint, --no-internet, --broker, --host-service, --secret-env and --secret-file apply to create")
+                      && command.domains.isEmpty && command.secretEnv.isEmpty && command.secretFile.isEmpty) || verb == "create",
+                    "--entrypoint, --no-internet, --broker, --host-service, --domain, --secret-env and --secret-file apply to create")
         try require(!command.internet || verb == "create", "--internet applies to create --template")
         try require(command.resultFile == nil || ["exec", "run", "attach"].contains(verb),
                     "--result-file applies to exec, run and attach")

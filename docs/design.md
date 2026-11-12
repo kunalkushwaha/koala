@@ -476,7 +476,7 @@ Host-service grants receive controlled aliases in the reserved guest range `198.
 
 DNS goes through a bounded helper resolver. Private answers are not automatically usable; connection policy remains authoritative. When internet access is disabled, no external DNS recursion is permitted. Explicit host-service aliases may still resolve locally; peer-VM aliases are not provided. A configured host DNS server is an infrastructure exception restricted to DNS transactions, not a grant to connect to arbitrary ports on that server.
 
-Internet-enabled guests can communicate with internet services and can use an allowed remote relay. Koala cannot promise to prevent every indirect path to a private service that such a relay exposes. The policy enforces direct host-side connections; stronger application-level egress controls are separate future scope.
+Internet-enabled guests can communicate with internet services and can use an allowed remote relay. Koala cannot promise to prevent every indirect path to a private service that such a relay exposes. The policy enforces direct host-side connections. With the internet off, domain grants ([W19](tasks/W19.md)) allow named hosts: the helper resolves only granted names and relays a TCP connection only when it opens with TLS whose server name is granted and resolved to its address (plain HTTP is refused); a granted service can still carry data out.
 
 ### Publishing and cross-VM access
 

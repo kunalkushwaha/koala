@@ -107,8 +107,8 @@
     },
     {
       "path": "schemas/vm-spec.schema.json",
-      "sha256": "cef152a6e666b8298c824d64f2a037de536b2bb89c51398f797d8c844d11a760",
-      "sizeBytes": 15927
+      "sha256": "7cb5e1a30c22b5c35d34180e22d9172129f536c30fd2a7309bb075ebf07f2932",
+      "sizeBytes": 18155
     },
     {
       "path": "schemas/worker-execution.schema.json",
@@ -186,6 +186,11 @@
       "sizeBytes": 1125
     },
     {
+      "path": "fixtures/configuration/invalid/vm-domain-internet.json",
+      "sha256": "4a01ffaea204bd21228170829638e5004482e0b0d0d2ac6dabc40650df80850d",
+      "sizeBytes": 1434
+    },
+    {
       "path": "fixtures/configuration/valid/daemon.json",
       "sha256": "637eb54a7816f8015d4eabab4cc50fe3a6dba6759e9c4c366d79152ba6d65058",
       "sizeBytes": 521
@@ -199,6 +204,11 @@
       "path": "fixtures/configuration/valid/vm-defaults.json",
       "sha256": "fcebf1192393686e4424625d97e08f400b07e5e6b91e0cf4a15f48d44af68816",
       "sizeBytes": 383
+    },
+    {
+      "path": "fixtures/configuration/valid/vm-domains.json",
+      "sha256": "35152f142ac0fee63d0c42f3f5e175b492190b531f35ad040ac19dc0acfb056c",
+      "sizeBytes": 1354
     },
     {
       "path": "fixtures/configuration/valid/vm.json",

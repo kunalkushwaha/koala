@@ -185,6 +185,10 @@ public enum VMNetworkGrant: Codable, Equatable, Sendable {
     /// B01A2: the guest reaches `NAME.broker.koala.internal:80`, relayed to
     /// koala-broker under `policy`; `limits` may only tighten the policy's.
     case broker(name: String, policy: String, limits: [String: Int])
+    /// W19B: with the internet off, the guest reaches `name` (exact, or
+    /// `*.suffix`) on these TCP ports; koala-net checks the address and the
+    /// name the connection carries (W19A).
+    case domain(name: String, ports: [Int])
 
     private enum CodingKeys: String, CodingKey { case kind, address, cidr, `protocol`, ports, name, policy, limits }
 
@@ -207,6 +211,9 @@ public enum VMNetworkGrant: Codable, Equatable, Sendable {
                 name: try values.decode(String.self, forKey: .name),
                 policy: try values.decode(String.self, forKey: .policy),
                 limits: try values.decodeIfPresent([String: Int].self, forKey: .limits) ?? [:])
+        case "domain":
+            self = .domain(name: try values.decode(String.self, forKey: .name),
+                           ports: try values.decode([Int].self, forKey: .ports))
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind, in: values, debugDescription: "unsupported grant kind")
@@ -231,6 +238,10 @@ public enum VMNetworkGrant: Codable, Equatable, Sendable {
             try values.encode(name, forKey: .name)
             try values.encode(policy, forKey: .policy)
             if !limits.isEmpty { try values.encode(limits, forKey: .limits) }
+        case .domain(let name, let ports):
+            try values.encode("domain", forKey: .kind)
+            try values.encode(name, forKey: .name)
+            try values.encode(ports, forKey: .ports)
         }
     }
 }

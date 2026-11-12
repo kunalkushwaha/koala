@@ -230,6 +230,7 @@ public enum ConfigurationParser {
         _ = try boolean(network["internet"], pointer: pointer + "/internet")
         let grants = try array(network["allow"], pointer: pointer + "/allow", maximum: 128)
         var brokerNames = Set<String>()
+        var domainNames = Set<String>(), domainPairs = 0
         for (index, value) in grants.enumerated() {
             let itemPointer = pointer + "/allow/\(index)"
             guard case .object(let untyped) = value, case .string(let kind)? = untyped["kind"] else {
@@ -241,6 +242,38 @@ public enum ConfigurationParser {
                     throw issue(itemPointer + "/name", "Broker grant name is duplicated.")
                 }
                 guard brokerNames.count <= 8 else { throw issue(itemPointer, "At most 8 broker grants.") }
+                continue
+            }
+            if kind == "domain" {
+                // W19B: TCP to named hosts, only with the internet off (the user, 2026-11-11).
+                let grant = try object(value, pointer: itemPointer, required: ["kind", "name", "ports"], optional: [],
+                                       code: "INVALID_SPEC")
+                let name = try boundedString(grant["name"], pointer: itemPointer + "/name", minimum: 1, maximum: 255)
+                guard DomainName.isValidGrant(name) else {
+                    throw issue(itemPointer + "/name", "A domain grant names a host in lowercase (pypi.org), or *.suffix.")
+                }
+                // W19B F1: koala-net's public-suffix rule, before anything is created.
+                if let problem = DomainName.publicSuffixProblem(name) {
+                    throw issue(itemPointer + "/name",
+                                "A domain grant can't be or cover a public suffix (\(name) \(problem)); grant a host under it.")
+                }
+                guard case .bool(false)? = network["internet"] else {
+                    throw issue(itemPointer, "A domain grant needs \"internet\": false.")
+                }
+                guard domainNames.insert(name).inserted else { throw issue(itemPointer + "/name", "Domain grant is duplicated.") }
+                guard domainNames.count <= DomainName.maximumGrants else {
+                    throw issue(itemPointer, "At most \(DomainName.maximumGrants) domain grants.")
+                }
+                let ports = try array(grant["ports"], pointer: itemPointer + "/ports", minimum: 1, maximum: 64)
+                var seen = Set<Int64>()
+                for (portIndex, port) in ports.enumerated() {
+                    let value = try integer(port, pointer: itemPointer + "/ports/\(portIndex)", range: 1...65_535, code: "INVALID_SPEC")
+                    guard seen.insert(value).inserted else { throw issue(itemPointer + "/ports/\(portIndex)", "Port is duplicated.") }
+                }
+                domainPairs += ports.count
+                guard domainPairs <= DomainName.maximumPairs else {
+                    throw issue(itemPointer + "/ports", "At most \(DomainName.maximumPairs) domain and port pairs.")
+                }
                 continue
             }
             let grant: [String: JSONNode]

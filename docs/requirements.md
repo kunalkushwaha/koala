@@ -119,7 +119,7 @@ These details refine the agreed scope. Resolve them in the design and acceptance
 
 ### Networking and security
 
-- Any finer-grained internet egress restrictions, such as destination allowlists.
+- Any finer-grained internet egress restrictions, such as destination allowlists. (Named-host allowlists with the internet off: [W19](tasks/W19.md).)
 - Interaction between disabled internet access and explicitly granted local connections.
 - Port publishing protocols, address selection, and collision behavior.
 - Grant configuration, scope, persistence, and revocation for host files, credentials, GPU services, and inbound ports.

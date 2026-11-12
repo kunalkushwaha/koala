@@ -1,6 +1,9 @@
 package publicsuffix
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -133,6 +136,74 @@ func TestKnownNames(t *testing.T) {
 		}
 		if got := HasRuleBelow(tc.name); got != tc.ruleBelow {
 			t.Errorf("HasRuleBelow(%q) = %v, want %v", tc.name, got, tc.ruleBelow)
+		}
+	}
+}
+
+// W19B F1: testdata/agreement.json is the fixture the Swift copy
+// (Sources/KoalaSystem/PublicSuffixList.swift) is checked against too, so
+// the manager and koala-net refuse the same grants. KOALA_PSL_FIXTURE=write
+// regenerates it from this copy.
+type agreement struct {
+	Name         string `json:"name"`
+	Suffix       string `json:"suffix"`
+	HasRuleBelow bool   `json:"hasRuleBelow"`
+}
+
+func TestAgreementFixture(t *testing.T) {
+	path := filepath.Join("testdata", "agreement.json")
+	if os.Getenv("KOALA_PSL_FIXTURE") == "write" {
+		names := []string{"pypi.org", "files.pythonhosted.org", "co.uk", "example.co.uk", "github.io",
+			"user.github.io", "githubusercontent.com", "amazonaws.com", "s3.amazonaws.com",
+			"bucket.s3.amazonaws.com", "xn--55qx5d.cn", "example.xn--55qx5d.cn", "xn--fiqs8s",
+			"example.xn--fiqs8s", "foo.ck", "www.ck", "a.b.foo.ck", "cromulent", "a.cromulent", "example.com"}
+		for i, node := range walk(t) {
+			if i%10 == 0 || node.wildcard || node.kind == nodeTypeException {
+				names = append(names, node.name, "koala."+node.name)
+			}
+		}
+		var out []agreement
+		seen := map[string]bool{}
+		for _, name := range names {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			suffix, _ := PublicSuffix(name)
+			out = append(out, agreement{name, suffix, HasRuleBelow(name)})
+		}
+		var data []byte
+		for i, e := range out {
+			line, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = append(data, map[bool]string{true: "[\n", false: ",\n"}[i == 0]...)
+			data = append(data, line...)
+		}
+		data = append(data, "\n]"...)
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []agreement
+	if err := json.Unmarshal(data, &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) < 1500 {
+		t.Fatalf("the fixture has %d entries", len(entries))
+	}
+	for _, e := range entries {
+		if suffix, _ := PublicSuffix(e.Name); suffix != e.Suffix || HasRuleBelow(e.Name) != e.HasRuleBelow {
+			t.Errorf("%q: suffix %q below %v, the fixture says %q %v", e.Name, suffix, HasRuleBelow(e.Name),
+				e.Suffix, e.HasRuleBelow)
 		}
 	}
 }

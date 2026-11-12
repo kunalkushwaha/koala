@@ -61,6 +61,39 @@
         },
         "network": {
           "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "allow": {
+                    "contains": {
+                      "properties": {
+                        "kind": {
+                          "const": "domain"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "allow"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "internet": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "internet"
+                ]
+              }
+            }
+          ],
           "default": {
             "allow": [],
             "internet": true,
@@ -196,6 +229,38 @@
                       "kind",
                       "name",
                       "policy"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "W19B: with the internet off, the guest reaches NAME (exact, or *.suffix for any subdomain) on these TCP ports; koala-net checks the address and the TLS server name or HTTP Host. Names are lowercase host names (the parser checks the full rules).",
+                    "properties": {
+                      "kind": {
+                        "const": "domain"
+                      },
+                      "name": {
+                        "maxLength": 255,
+                        "minLength": 4,
+                        "pattern": "^(\\*\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+$",
+                        "type": "string"
+                      },
+                      "ports": {
+                        "items": {
+                          "maximum": 65535,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "ports"
                     ],
                     "type": "object"
                   }

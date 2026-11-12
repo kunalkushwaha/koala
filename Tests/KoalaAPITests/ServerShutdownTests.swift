@@ -94,14 +94,14 @@ private func stderrOf(_ body: () async throws -> Void) async rethrows -> String 
         }
         drained.signal()
     }
-    fflush(stderr)
+    fflush(nil)
     let saved = dup(2)
     _ = dup2(ends[1], 2)
     close(ends[1])
     do { try await body() } catch {
-        fflush(stderr); _ = dup2(saved, 2); close(saved); blockUntil(drained); close(reader); throw error
+        fflush(nil); _ = dup2(saved, 2); close(saved); blockUntil(drained); close(reader); throw error
     }
-    fflush(stderr)
+    fflush(nil)
     _ = dup2(saved, 2)
     close(saved)
     blockUntil(drained)

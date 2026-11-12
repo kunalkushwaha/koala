@@ -92,7 +92,7 @@ public struct StrictWorkerJournalReader: WorkerJournalReading, Sendable {
         // C43: records before the first kept one were released only once
         // ingested, so none after SEQUENCE may be missing.
         if let first = scan.records.first, first.record.sequence > UInt64(sequence) + 1 {
-            throw ManagerError.journal("journal released past the ingested records")
+            throw ManagerError.journalReleased("journal released past the ingested records")
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let dates = ISO8601DateFormatter()

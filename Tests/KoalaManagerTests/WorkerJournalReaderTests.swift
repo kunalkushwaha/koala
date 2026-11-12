@@ -1,4 +1,5 @@
 import Foundation
+import KoalaSystem
 @testable import KoalaManager
 import KoalaWorker
 import Testing
@@ -176,8 +177,17 @@ private func dataStart(_ url: URL) throws -> Int64 {
     let descriptor = open(url.path, O_RDONLY)
     try #require(descriptor >= 0)
     defer { close(descriptor) }
-    return Int64(lseek(descriptor, 0, SEEK_DATA))
+    // C43B: through KoalaSystem, since Glibc hides SEEK_DATA (_GNU_SOURCE).
+    return firstData(descriptor) ?? -1
 }
+
+// C43B: SEEK_HOLE, which Glibc hides behind _GNU_SOURCE; its value differs
+// between Linux (4) and Darwin.
+#if canImport(Darwin)
+private let seekHole = SEEK_HOLE
+#else
+private let seekHole: Int32 = 4
+#endif
 
 // What APFS does to a released range while the worker appends and fsyncs: it
 // becomes allocated zeros, and SEEK_DATA points at them. Written here with
@@ -238,7 +248,7 @@ private func dataStart(_ url: URL) throws -> Int64 {
     let descriptor = open(url.path, O_RDONLY)
     try #require(descriptor >= 0)
     defer { close(descriptor) }
-    #expect(Int64(lseek(descriptor, size - StrictWorkerJournalReader.releaseMargin, SEEK_HOLE)) == size,
+    #expect(Int64(lseek(descriptor, off_t(size - StrictWorkerJournalReader.releaseMargin), seekHole)) == size,
             "no hole in the last 64 KiB")
 
     let (shortRoot, shortURL, _) = try c43Journal("short", records: 60)

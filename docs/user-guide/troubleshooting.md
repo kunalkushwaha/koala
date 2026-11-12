@@ -140,3 +140,8 @@ in `TerminationUnknown`, or a command that ended `lost` mean something went
 wrong inside Koala or the VM. Check `koala console VM` and `koala events
 --vm VM`. Koala keeps the VM's resources reserved until it is sure the VM
 has stopped, so a `TerminationUnknown` VM may take a while to settle.
+
+`GUEST_UNAVAILABLE` with "The VM's run journal can't be read" means Koala can
+no longer record what runs in that VM. Retrying doesn't help: stop and start
+the VM (`koala stop VM`, then `koala start VM`). Commands that were running
+end `lost`.

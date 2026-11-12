@@ -33,7 +33,6 @@ private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments
         ["create", "x", "--template", "t", "--publish", "8642:8642"],
         ["create", "x", "--template", "t", "--volume", "data:/data"],
         ["create", "x", "--template", "t", "--mount", "/tmp:/tmp"],
-        ["create", "x", "--template", "t", "--no-internet"],
         ["create", "x", "--template", "t", "--broker", "a=b"],
         ["create", "x", "--template", "t", "--host-service", "127.0.0.1:5432"],
         ["create", "x", "--template", "t", "--secret-env", "a=B"],
@@ -71,6 +70,47 @@ private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments
     ] {
         #expect(throws: CLIUsageError.self, "\(bad)") { try parse(bad) }
     }
+}
+
+// W14B: --internet and --no-internet override a template's choice, and only there.
+@Test func createTemplateTakesAnInternetOverride() throws {
+    let on = try parse(["create", "hermes", "--template", "hermes", "--internet", "--yes"])
+    #expect(on.verb == "create" && on.template == "hermes" && on.internet && !on.noInternet && on.yes)
+    let off = try parse(["create", "hermes", "--template", "./t.json", "--no-internet"])
+    #expect(off.template == "./t.json" && off.noInternet && !off.internet)
+    let neither = try parse(["create", "hermes", "--template", "hermes"])
+    #expect(!neither.internet && !neither.noInternet)
+    // Flag-based creation keeps --no-internet.
+    #expect(try parse(["create", "x", "--image", "alpine", "--no-internet"]).noInternet)
+
+    func refusal(_ words: [String]) -> String? {
+        do { _ = try parse(words); return nil } catch let error as CLIUsageError {
+            if case .invalid(let message) = error { return message }
+            return "\(error)"
+        } catch { return "\(error)" }
+    }
+    #expect(refusal(["create", "x", "--template", "t", "--internet", "--no-internet"])
+            == "--internet and --no-internet exclude each other")
+    #expect(refusal(["create", "x", "--template", "t", "--no-internet", "--internet"])
+            == "--internet and --no-internet exclude each other")
+    #expect(refusal(["create", "x", "--image", "alpine", "--internet"])
+            == "--internet applies to create --template; other VMs have the internet unless --no-internet")
+    #expect(refusal(["create", "x", "--catalog", "ubuntu-24.04", "--internet"])
+            == "--internet applies to create --template; other VMs have the internet unless --no-internet")
+    #expect(refusal(["create", "-f", "vm.json", "--internet"])
+            == "--internet applies to create --template; other VMs have the internet unless --no-internet")
+    #expect(refusal(["create", "-f", "vm.json", "--no-internet"])
+            == "process, network and secret flags apply to flag-based creation, not -f FILE")
+    for verb in [["run", "--image", "alpine", "--internet", "--", "true"], ["start", "x", "--internet"],
+                 ["edit", "x", "--internet"], ["template", "inspect", "hermes", "--internet"]] {
+        #expect(refusal(verb) == "--internet applies to create --template", "\(verb)")
+    }
+    #expect(refusal(["template", "inspect", "hermes", "--no-internet"])
+            == "--entrypoint, --no-internet, --broker, --host-service, --secret-env and --secret-file apply to create")
+    // The other flags are still refused with --template, and the message names the new ones.
+    #expect(refusal(["create", "x", "--template", "t", "--broker", "a=b"])
+            == "with --template, only --set, --cpus, --memory, --disk, --internet, --no-internet, --value-stdin, "
+            + "--yes and --timeout apply")
 }
 
 @Test func templateCommandsParse() throws {

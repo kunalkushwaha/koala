@@ -22,6 +22,8 @@ koala exec hermes -- hermes chat -q "Hello"      # ask Hermes
 - `--set model=M` picks another model.
 - `--set origin=URL` picks another OpenAI-compatible provider.
 - `--set port=N` picks another port.
+- `--internet` gives the VM internet access; the model key still stays
+  behind the broker.
 - `koala template inspect hermes` lists the parameters, and what the
   template makes.
 

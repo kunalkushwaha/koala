@@ -70,6 +70,8 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     /// swept at most hourly as sessions open; nil keeps them.
     private var diagnosticsRetention: TimeInterval?
     private var lastDiagnosticsSweep = Date.distantPast
+    /// C57 (#472): where the line saying why a stderr file was kept goes.
+    private let log: @Sendable (String) -> Void
 
     /// C06A: every helper must be App Sandboxed (`NetworkHelperConfinement`).
     public init(
@@ -87,8 +89,9 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         helper: URL, diagnosticsRoot: URL, limits: NetworkProviderLimits = .init(),
         confinement: @escaping @Sendable (pid_t) throws -> Void,
         confineSpawn: Bool = true, spawnSyscalls: [String]? = nil, helperIdentifier: String? = nil,
-        denials: FlowDenialLedger? = nil
+        denials: FlowDenialLedger? = nil, log: @escaping @Sendable (String) -> Void = ManagerLog.write
     ) throws {
+        self.log = log
         self.helperIdentifier = helperIdentifier
         self.denials = denials
         self.confineSpawn = confineSpawn
@@ -317,14 +320,16 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         }
         let pid = record.pid
         let ending = await Task.detached { Self.reap(pid, milliseconds: 2_000) }.value
+        var stoppedWith: String?
         var exited = ending != .running
         if !exited {
-            _ = kill(pid, SIGTERM)
+            _ = kill(pid, SIGTERM); stoppedWith = "SIGTERM"
             exited = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
         }
         if !exited {
             _ = kill(pid, SIGKILL)
-            _ = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
+            let killed = await Task.detached { Self.wait(pid, milliseconds: 1_000) }.value
+            stoppedWith = killed ? "SIGKILL" : "SIGKILL, and it had not ended 1 s later"
         }
         record.reaped = true
         await drainPending(record)
@@ -344,7 +349,48 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         // the logs (`removeExpiredDiagnostics`).
         if closedCleanly && record.phase != .failed {
             _ = unlink(diagnosticsURL(handle).path)
+        } else if FileManager.default.fileExists(atPath: diagnosticsURL(handle).path) {
+            // C57 (#472): a killed or frozen helper often writes nothing, so
+            // the log says why its file was kept.
+            log("network helper for run \(record.activation.runId) " +
+                Self.howItEnded(ending, stoppedWith: stoppedWith, closeReason: record.closeReason,
+                                failure: record.phase == .failed ? record.failure ?? "unknown" : nil) +
+                "; kept its diagnostics file \(diagnosticsURL(handle).path)")
         }
+    }
+
+    /// C57 (#472): how a helper ended, for the line that says why its stderr
+    /// file was kept.
+    static func howItEnded(_ ending: Ending, stoppedWith: String?, closeReason: String?,
+                           failure: String?) -> String {
+        var text: String
+        switch ending {
+        case .running: text = "did not end within 2 s of the close; stopped with \(stoppedWith ?? "SIGKILL")"
+        case .exited(let status): text = "exited \(status)"
+        case .signaled(let signal): text = "ended by signal \(signal)"
+        case .reapedElsewhere: text = "ended, its status collected elsewhere"
+        }
+        if let closeReason, !["control-closed", "packet-closed"].contains(closeReason) {
+            text += ", saying \(logSafe(closeReason))"
+        }
+        if let failure { text += ", after the session failed (\(logSafe(failure)))" }
+        return text
+    }
+
+    /// The helper's own words, on one line of `manager.log`: C0 and C1
+    /// controls, Unicode line and paragraph separators and bidi controls are
+    /// written as `\u{…}` (the CLI's `TerminalText.escape` set, and U+2028 and
+    /// U+2029), so they can't forge a line, drive a terminal reading the log,
+    /// or reorder one.
+    static func logSafe(_ value: String) -> String {
+        let bidi: Set<UInt32> = [0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D,
+                                 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
+        return String(value.prefix(200).unicodeScalars.flatMap { scalar -> [Character] in
+            let v = scalar.value
+            return v < 0x20 || v == 0x7f || (0x80...0x9f).contains(v) || v == 0x2028 || v == 0x2029
+                || bidi.contains(v) || v == 0xfffd
+                ? Array("\\u{\(String(v, radix: 16))}") : [Character(scalar)]
+        })
     }
 
     private func diagnosticsURL(_ handle: NetworkSessionHandle) -> URL {
@@ -733,8 +779,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         case running
         /// It exited with this status (WIFEXITED).
         case exited(Int32)
-        /// A signal ended it, or its status was reaped elsewhere (ECHILD).
-        case otherwise
+        /// A signal ended it (WTERMSIG). C57: the number is kept for the log.
+        case signaled(Int32)
+        /// Its status was reaped elsewhere (ECHILD).
+        case reapedElsewhere
     }
 
     /// Waits up to MILLISECONDS for PID to end, and says how.
@@ -745,9 +793,9 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             let value = waitpid(pid, &status, WNOHANG)
             if value == pid {
                 // WIFEXITED / WEXITSTATUS, which Swift doesn't import.
-                return status & 0x7f == 0 ? .exited((status >> 8) & 0xff) : .otherwise
+                return status & 0x7f == 0 ? .exited((status >> 8) & 0xff) : .signaled(status & 0x7f)
             }
-            if value < 0 && errno == ECHILD { return .otherwise }
+            if value < 0 && errno == ECHILD { return .reapedElsewhere }
             usleep(10_000)
         }
         return .running

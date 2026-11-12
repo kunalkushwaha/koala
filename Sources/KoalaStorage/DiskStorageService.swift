@@ -216,6 +216,33 @@ public actor DiskStorageService {
             case .ready, .deleted: break
             }
         }
+        try await removeUnusedVMDirectories()
+    }
+
+    /// C59 (#480): a deleted VM's `vms/ID` folder, empty once its writable
+    /// disk is gone. `rmdir` removes only an empty directory, so a folder
+    /// with anything left in it stays.
+    private func removeVMDirectory(of disk: DiskSnapshot) {
+        let parts = disk.relativePath.split(separator: "/")
+        guard parts.count == 3, parts[0] == "vms" else { return }
+        _ = rmdir(vms.appendingPathComponent(String(parts[1]), isDirectory: true).path)
+    }
+
+    /// C59 (#480): at start, the empty `vms/ID` folders no live disk uses,
+    /// left by deletions before C59.
+    private func removeUnusedVMDirectories() async throws {
+        let used = Set(try await state.disks(includeDeleted: false).compactMap { disk -> String? in
+            let parts = disk.relativePath.split(separator: "/")
+            return parts.count == 3 && parts[0] == "vms" ? String(parts[1]) : nil
+        })
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: vms.path)) ?? []
+        for name in names where !used.contains(name) {
+            let path = vms.appendingPathComponent(name).path
+            // Not a link: attributesOfItem doesn't follow one.
+            guard (try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType)
+                    == .typeDirectory else { continue }
+            _ = rmdir(path)
+        }
     }
 
     public func attachVolume(
@@ -465,6 +492,7 @@ public actor DiskStorageService {
         _ = try await state.finishDiskDeletion(id: disk.id, completedAt: Self.timestamp())
         try await checkpoint(operationID, .deleted); checkpointHandler?(.deleted)
         try? FileManager.default.removeItem(at: trashDirectory)
+        removeVMDirectory(of: disk)
         _ = fileLease
     }
 

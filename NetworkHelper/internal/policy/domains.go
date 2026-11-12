@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+
+	"github.com/koala-vm/koala/networkhelper/internal/publicsuffix"
 )
 
 // Domain is a W19 domain grant: with the internet off, the guest may open
 // TCP connections on Port to the addresses Name resolves to, when the
-// connection names Name (TLS server name or HTTP Host). Name is exact, or
-// "*.suffix" for any subdomain of suffix (never suffix itself).
+// connection's TLS server name is Name. Name is exact, or "*.suffix" for any
+// subdomain of suffix (never suffix itself), and never a public suffix.
 type Domain struct {
 	Name string `json:"name"`
 	Port uint16 `json:"port"`
@@ -58,6 +60,9 @@ func (c *Compiled) compileDomains(p Policy) error {
 		if !canonicalHostName(name) {
 			return fmt.Errorf("domain %q is not a canonical host name", domain.Name)
 		}
+		if why := publicSuffixProblem(name, wildcard); why != "" {
+			return fmt.Errorf("domain %q %s: grant a host under it", domain.Name, why)
+		}
 		key := domainKey{name, domain.Port}
 		target := c.domains.exact
 		if wildcard {
@@ -72,6 +77,21 @@ func (c *Compiled) compileDomains(p Policy) error {
 		c.domains.names[domain.Name] = true
 	}
 	return nil
+}
+
+// publicSuffixProblem refuses a grant that would cover names other people
+// register (W19A F4): an exact name or a *.suffix that is itself a public
+// suffix (co.uk, github.io), or a *.suffix with a public suffix under it
+// (*.amazonaws.com covers s3.amazonaws.com, so every bucket). Both the PSL's
+// ICANN and private sections count. It returns "" when the grant is fine.
+func publicSuffixProblem(name string, wildcard bool) string {
+	if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
+		return "is a public suffix"
+	}
+	if wildcard && publicsuffix.HasRuleBelow(name) {
+		return "covers a public suffix"
+	}
+	return ""
 }
 
 // canonicalHostName: lowercase LDH labels of 1-63 characters, not starting

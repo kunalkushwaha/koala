@@ -22,8 +22,8 @@ func domainPolicy(internet bool, domains ...Domain) Policy {
 }
 
 func TestDomainGrantsCompileAndRefuseBadForms(t *testing.T) {
-	good := []Domain{{"pypi.org", 443}, {"pypi.org", 80}, {"*.githubusercontent.com", 443},
-		{"*.co.uk", 443}, {"a-b.example-1.com", 8443}, {"x." + strings.Repeat("a", 63) + ".com", 443}}
+	good := []Domain{{"pypi.org", 443}, {"pypi.org", 80}, {"*.pythonhosted.org", 443},
+		{"*.example.co.uk", 443}, {"a-b.example-1.com", 8443}, {"x." + strings.Repeat("a", 63) + ".com", 443}}
 	compiled, err := Compile(domainPolicy(false, good...))
 	if err != nil {
 		t.Fatalf("valid domains refused: %v", err)
@@ -79,6 +79,36 @@ func TestDomainGrantsCompileAndRefuseBadForms(t *testing.T) {
 	}
 	if _, err := Compile(domainPolicy(false, tooMany[:MaxDomains]...)); err != nil {
 		t.Errorf("MaxDomains refused: %v", err)
+	}
+}
+
+// F4 (maintainer, 2026-11-11): a grant never covers a public suffix, from
+// the PSL's ICANN or private section.
+func TestDomainGrantsRefusePublicSuffixes(t *testing.T) {
+	for _, tc := range []struct {
+		grant, why string
+	}{
+		{"*.co.uk", "is a public suffix"},     // ICANN
+		{"co.uk", "is a public suffix"},       // the exact suffix, too
+		{"*.github.io", "is a public suffix"}, // private section
+		{"github.io", "is a public suffix"},   // private section, exact
+		{"*.githubusercontent.com", "is a public suffix"},
+		{"*.xn--55qx5d.cn", "is a public suffix"}, // 公司.cn, punycode
+		{"xn--55qx5d.cn", "is a public suffix"},
+		{"*.amazonaws.com", "covers a public suffix"}, // s3.amazonaws.com is under it
+	} {
+		_, err := Compile(domainPolicy(false, Domain{tc.grant, 443}))
+		want := fmt.Sprintf("domain %q %s: grant a host under it", tc.grant, tc.why)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %q", tc.grant, err, want)
+		}
+	}
+	for _, grant := range []string{"*.pypi.org", "pypi.org", "files.pythonhosted.org",
+		"raw.githubusercontent.com", "user.github.io", "*.user.github.io", "s3.amazonaws.com.example.com",
+		"bucket.s3.amazonaws.com", "*.example.xn--fiqs8s", "example.xn--55qx5d.cn"} {
+		if _, err := Compile(domainPolicy(false, Domain{grant, 443})); err != nil {
+			t.Errorf("%s refused: %v", grant, err)
+		}
 	}
 }
 

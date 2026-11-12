@@ -217,6 +217,12 @@ func TestActivationCarriesDomainGrantsOnlyWithTheInternetOff(t *testing.T) {
 	if _, _, err := ReadActivation(bytes.NewReader(raw)); err == nil {
 		t.Fatal("a wildcard top-level domain accepted")
 	}
+	// F4: a public suffix is refused where the activation is read.
+	activation.Domains = []policy.Domain{{Name: "*.co.uk", Port: 443}}
+	raw, _ = json.Marshal(activation)
+	if _, _, err := ReadActivation(bytes.NewReader(raw)); err == nil || !strings.Contains(err.Error(), `"*.co.uk" is a public suffix`) {
+		t.Fatalf("a public-suffix wildcard: %v", err)
+	}
 	// Without domains, the field is omitted.
 	raw, _ = json.Marshal(validActivation())
 	if strings.Contains(string(raw), "domains") {

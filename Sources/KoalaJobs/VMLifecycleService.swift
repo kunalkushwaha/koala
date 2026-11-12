@@ -269,7 +269,7 @@ public actor VMLifecycleService {
     }
 
     private func currentRun(_ id: String) async throws -> RunSnapshot? {
-        try await state.recoveryInventory().first { $0.vm.id == id }?.run
+        try await state.recoveryItem(vmID: id)?.run
     }
 
     /// A request already satisfied completes its operation at once, so

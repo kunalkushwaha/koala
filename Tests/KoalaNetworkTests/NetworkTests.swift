@@ -423,3 +423,71 @@ private func stderrLogs(_ diagnostics: URL) -> [String] {
     try await provider.closeSession(first.handle)
     try await provider.closeSession(second.handle)
 }
+
+// MARK: C57 (#472): manager.log says why a diagnostics file was kept
+
+private final class KeptLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    func append(_ line: String) { lock.withLock { lines.append(line) } }
+    var all: [String] { lock.withLock { lines } }
+}
+
+/// Opens a session on SCRIPT, runs BEFORE, closes it, and returns the logged
+/// lines and the kept file's path (or nil).
+private func closeAndLog(_ script: String,
+                         before: (DedicatedNetworkSessionProvider, NetworkSessionHandle) async throws -> Void = { _, _ in })
+    async throws -> (lines: [String], kept: String?) {
+    let fixture = try diagnosticsFixture(script)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let lines = KeptLines()
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false, log: { lines.append($0) })
+    let opened = try await provider.openSession(activation())
+    try await before(provider, opened.handle)
+    try await provider.closeSession(opened.handle)
+    return (lines.all, stderrLogs(fixture.diagnostics).first.map { fixture.diagnostics.appendingPathComponent($0).path })
+}
+
+@Test func aKeptDiagnosticsFileIsExplainedInTheLog() async throws {
+    // A clean close: no file, no line.
+    let clean = try await closeAndLog("#!/bin/sh\ncat <&4 >/dev/null\n")
+    #expect(clean.kept == nil && clean.lines.isEmpty)
+
+    // Exited 1 at the close.
+    let nonzero = try await closeAndLog("#!/bin/sh\ncat <&4 >/dev/null\nexit 1\n")
+    let file = try #require(nonzero.kept)
+    #expect(nonzero.lines == ["network helper for run run-1 exited 1; kept its diagnostics file \(file)"])
+
+    // Killed with SIGKILL before the close.
+    let killed = try await closeAndLog("#!/bin/sh\ncat <&4 >/dev/null\n") { provider, handle in
+        try await provider.killHelper(handle)
+    }
+    #expect(killed.lines.count == 1 && killed.kept != nil)
+    #expect(killed.lines.first?.hasPrefix("network helper for run run-1 ended by signal 9; kept its diagnostics file ") == true)
+
+    // Ignored the close and SIGTERM: stopped with SIGKILL.
+    let stuck = try await closeAndLog("#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n")
+    #expect(stuck.lines.count == 1 && stuck.kept != nil)
+    #expect(stuck.lines.first?.contains("did not end within 2 s of the close; stopped with SIGKILL; kept") == true)
+}
+
+@Test func theHelpersOwnWordsCantForgeALogLine() {
+    #expect(DedicatedNetworkSessionProvider.howItEnded(
+        .exited(0), stoppedWith: nil, closeReason: "error\n2026-01-01 [koala-manager] forged", failure: nil)
+        == "exited 0, saying error\\u{a}2026-01-01 [koala-manager] forged")
+    #expect(DedicatedNetworkSessionProvider.howItEnded(
+        .exited(0), stoppedWith: nil, closeReason: "control-closed", failure: "bind\r\tfailed")
+        == "exited 0, after the session failed (bind\\u{d}\\u{9}failed)")
+    // C1 controls (CSI), Unicode line separators and bidi overrides too.
+    #expect(DedicatedNetworkSessionProvider.logSafe("a\u{9b}31mb\u{2028}c\u{202e}d\u{85}e")
+            == "a\\u{9b}31mb\\u{2028}c\\u{202e}d\\u{85}e")
+    #expect(DedicatedNetworkSessionProvider.logSafe(String(repeating: "x", count: 300)).count == 200)
+    #expect(DedicatedNetworkSessionProvider.howItEnded(.reapedElsewhere, stoppedWith: nil,
+                                                       closeReason: nil, failure: nil)
+        == "ended, its status collected elsewhere")
+    #expect(DedicatedNetworkSessionProvider.howItEnded(.running, stoppedWith: "SIGTERM",
+                                                       closeReason: nil, failure: nil)
+        == "did not end within 2 s of the close; stopped with SIGTERM")
+}

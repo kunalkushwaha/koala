@@ -345,3 +345,81 @@ private func stderrLogs(_ diagnostics: URL) -> [String] {
     #expect(DedicatedNetworkSessionProvider.removeExpiredDiagnostics(
         in: root.appendingPathComponent("missing"), olderThan: cutoff) == 0)
 }
+
+// #454 review, B1 (a): a helper that fails while closing (here, exit 1 once
+// its control channel ends) isn't a clean close: its stderr is kept.
+@Test func aHelperThatExitsNonzeroAtCloseKeepsItsDiagnosticsFile() async throws {
+    let fixture = try diagnosticsFixture(
+        "#!/bin/sh\necho 'panic: close failed' >&2\ncat <&4 >/dev/null\nexit 1\n")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    try await provider.closeSession(opened.handle)
+    let kept = stderrLogs(fixture.diagnostics)
+    #expect(kept.count == 1)
+    let text = try String(contentsOf: fixture.diagnostics.appendingPathComponent(kept.first ?? "-"), encoding: .utf8)
+    #expect(text.contains("panic: close failed"))
+}
+
+// #454 review, B1 (b): a helper that died before the close (a crash after
+// the last poll) keeps its stderr, though the session never failed.
+@Test func aHelperThatDiedBeforeTheCloseKeepsItsDiagnosticsFile() async throws {
+    let fixture = try diagnosticsFixture(
+        "#!/bin/sh\necho 'fatal error: unexpected signal' >&2\ncat <&4 >/dev/null\n")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    try await provider.killHelper(opened.handle)
+    try await provider.closeSession(opened.handle)
+    #expect(stderrLogs(fixture.diagnostics).count == 1)
+}
+
+// #454 review, N2: a diagnostics directory that is a link is never swept.
+@Test func theSweepRefusesALinkedDiagnosticsDirectory() throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = root.appendingPathComponent("target")
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+    let file = target.appendingPathComponent("old.stderr.log")
+    try Data("x\n".utf8).write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -48 * 3_600)],
+                                          ofItemAtPath: file.path)
+    let link = root.appendingPathComponent("diagnostics")
+    #expect(symlink(target.path, link.path) == 0)
+    #expect(DedicatedNetworkSessionProvider.removeExpiredDiagnostics(
+        in: link, olderThan: Date(timeIntervalSinceNow: -24 * 3_600)) == 0)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+}
+
+// #454 review, N1: while the manager runs, opening a session sweeps expired
+// files (at most hourly), never a live session's.
+@Test func openingASessionSweepsExpiredDiagnosticsButNotLiveOnes() async throws {
+    let fixture = try diagnosticsFixture("#!/bin/sh\necho 'running' >&2\ncat <&4 >/dev/null\nexit 1\n")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let first = try await provider.openSession(activation())
+    // The live session's file and a leftover one, both a day old.
+    let old = Date(timeIntervalSinceNow: -24 * 3_600)
+    let live = fixture.diagnostics.appendingPathComponent("\(first.handle.rawValue).stderr.log")
+    let leftover = fixture.diagnostics.appendingPathComponent("leftover.stderr.log")
+    try Data("x\n".utf8).write(to: leftover)
+    for url in [live, leftover] {
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
+    }
+    await provider.expireDiagnostics(after: 3_600)
+    let second = try await provider.openSession(activation(run: "run-2"))
+    let names = Set(stderrLogs(fixture.diagnostics))
+    #expect(!names.contains("leftover.stderr.log"))
+    #expect(names.contains(live.lastPathComponent))
+    #expect(names.contains("\(second.handle.rawValue).stderr.log"))
+    try await provider.closeSession(first.handle)
+    try await provider.closeSession(second.handle)
+}

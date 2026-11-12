@@ -17,22 +17,30 @@ actor DaemonNetworkSessions: RunNetworkSessions {
     /// W08D3: the helper's denials, counted per run, reason and minute.
     private let denials: FlowDenialLedger
     private var denialWriter: Task<Void, Never>?
+    /// C47 (#454 review, N1): the provider, for its diagnostics expiry.
+    private let provider: DedicatedNetworkSessionProvider?
 
     init(helper: URL?, diagnosticsRoot: URL, routes: NetworkRouteSnapshot,
          broker: BrokerHostConfiguration? = nil, helperIdentifier: String? = nil) throws {
         self.broker = broker.map { BrokerSupervisor(configuration: $0) }
         let ledger = FlowDenialLedger()
         denials = ledger
-        table = try helper.map {
-            NetworkSessionTable(
-                provider: try DedicatedNetworkSessionProvider(
-                    helper: $0, diagnosticsRoot: diagnosticsRoot,
-                    limits: NetworkProviderLimits(
-                        maxSessions: 64, maxAggregateFlows: 64 * 256, maxAggregatePendingDials: 64 * 32,
-                        maxAggregateSocketBytes: 64 * 2 * (5 << 20), maxAggregateDescriptors: 64 * 5),
-                    helperIdentifier: helperIdentifier, denials: ledger),
-                routes: routes)
+        let provider = try helper.map {
+            try DedicatedNetworkSessionProvider(
+                helper: $0, diagnosticsRoot: diagnosticsRoot,
+                limits: NetworkProviderLimits(
+                    maxSessions: 64, maxAggregateFlows: 64 * 256, maxAggregatePendingDials: 64 * 32,
+                    maxAggregateSocketBytes: 64 * 2 * (5 << 20), maxAggregateDescriptors: 64 * 5),
+                helperIdentifier: helperIdentifier, denials: ledger)
         }
+        self.provider = provider
+        table = provider.map { NetworkSessionTable(provider: $0, routes: routes) }
+    }
+
+    /// C47 (#454 review, N1): kept helper stderr files expire after
+    /// RETENTION while the manager runs, not only at its start.
+    func expireDiagnostics(after retention: TimeInterval) async {
+        await provider?.expireDiagnostics(after: retention)
     }
 
     /// Installed once the log spool is open, before the API serves. Also

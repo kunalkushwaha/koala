@@ -50,6 +50,10 @@ Tick each line with a link to its evidence.
 - [ ] User guide export (`scripts/export-user-guide.py`)
 - [ ] Examples and templates
 - [ ] Site pages: badge, index, how-it-works
+- [ ] The assistant skill (`skills/koala` in homebrew-koala): regenerate
+      `reference/commands.md` with `scripts/skill-commands.py $(which koala)`,
+      move what V released out of "Newer versions", and
+      `scripts/test-skill.py $(which koala)` passes
 - [ ] Mac: upgraded a real install from the previous release (Homebrew)
 - [ ] Linux: upgraded a real install from the previous release (apt)
 - [ ] `UNFREEZE: V` posted; this issue closes

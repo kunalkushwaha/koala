@@ -613,11 +613,14 @@ extension StateStore {
     }
 
     /// Terminal operations not yet projected into audit rows, oldest first.
+    /// C53: candidates come from `audit_pending`, not a scan of history; the
+    /// conditions are v11's, so a stray pending row projects nothing new.
     public func unprojectedOperations(limit: Int) throws -> [OperationSnapshot] {
         try database.rows(
             """
-            SELECT o.id FROM operations o
-            WHERE o.completed_at IS NOT NULL AND o.state IN ('succeeded','failed','cancelled')
+            SELECT o.id FROM audit_pending a JOIN operations o ON o.id=a.id
+            WHERE a.source='operation'
+              AND o.completed_at IS NOT NULL AND o.state IN ('succeeded','failed','cancelled')
               AND NOT EXISTS (SELECT 1 FROM audit_projected p WHERE p.source='operation' AND p.id=o.id)
             ORDER BY o.completed_at, o.id LIMIT ?;
             """, [.integer(Int64(max(1, min(limit, 500))))])
@@ -628,8 +631,8 @@ extension StateStore {
     public func unprojectedExecutions(limit: Int) throws -> [ExecutionSnapshot] {
         try database.rows(
             """
-            SELECT e.id FROM executions e
-            WHERE e.finished_at IS NOT NULL
+            SELECT e.id FROM audit_pending a JOIN executions e ON e.id=a.id
+            WHERE a.source='execution' AND e.finished_at IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM audit_projected p WHERE p.source='execution' AND p.id=e.id)
             ORDER BY e.finished_at, e.id LIMIT ?;
             """, [.integer(Int64(max(1, min(limit, 500))))])
@@ -653,6 +656,9 @@ extension StateStore {
                 }
                 try database.execute(
                     "INSERT INTO audit_projected (source,id) VALUES (?,?);",
+                    [.text(item.source), .text(item.id)])
+                try database.execute(
+                    "DELETE FROM audit_pending WHERE source=? AND id=?;",
                     [.text(item.source), .text(item.id)])
             }
         }

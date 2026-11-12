@@ -197,14 +197,33 @@ private struct MisclassifiedControl: WorkerControlCommunicating {
     }
 }
 
+/// C52: how many reads to answer as released past their boundary.
+private final class ReleasedReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining = 0
+    private(set) var reads = 0
+    func set(_ count: Int) { lock.withLock { remaining = count; reads = 0 } }
+    func take() -> Bool {
+        lock.withLock {
+            reads += 1
+            guard remaining > 0 else { return false }
+            remaining -= 1; return true
+        }
+    }
+}
+
 private struct FakeJournal: WorkerJournalReading {
     let records: [WorkerEventInput]
     /// S04A2A: what an ended worker's journal holds past the last answer.
     var afterEnd: [WorkerEventInput] = []
+    var released = ReleasedReads()
     func events(
         from handle: ManagedWorkerHandle, after sequence: Int64, through highWater: Int64
     ) throws -> [WorkerEventInput] {
-        records.filter { $0.sequence > sequence && $0.sequence <= highWater }
+        if released.take() {
+            throw ManagerError.journalReleased("journal released past the ingested records")
+        }
+        return records.filter { $0.sequence > sequence && $0.sequence <= highWater }
     }
     func eventsAfterEnd(
         journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
@@ -268,7 +287,7 @@ private func context(
     _ id: String, status: WorkerControlPhase = .ready,
     statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"],
     network: (any RunNetworkSessions)? = nil, afterEnd: [WorkerEventInput] = [],
-    journalMetadata: [String: String] = [:]
+    journalMetadata: [String: String] = [:], released: ReleasedReads = ReleasedReads()
 ) async throws -> Context {
     let root = try temporaryRoot(id)
     let store = try StateStore(root: root)
@@ -287,7 +306,8 @@ private func context(
         store: store, root: root, sampler: FixedSampler(), budget: testBudget())
     let manager = LifecycleManager(
         store: store, admission: admission, runtime: runtime, control: control,
-        journal: FakeJournal(records: records(journalKinds, metadata: journalMetadata), afterEnd: afterEnd),
+        journal: FakeJournal(records: records(journalKinds, metadata: journalMetadata), afterEnd: afterEnd,
+                             released: released),
         configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
         network: network)
     return Context(
@@ -1381,6 +1401,94 @@ private actor Gate {
     await #expect(throws: ManagerError.journal("journal does not reach authenticated high-water")) {
         _ = try await value.manager.withReadyWorker(vmID: "overtaken", runID: "run-overtaken") { _, _, _ in 3 }
     }
+}
+
+// C52 (#463): a read whose boundary another request's release passed while
+// it awaited the store reads the boundary again, and succeeds. (The fake's
+// boundary doesn't move; `readPastReleases` below scripts one that does.)
+@Test func aReadOvertakenByAnotherRequestsReleaseReadsItsBoundaryAgain() async throws {
+    let released = ReleasedReads()
+    let value = try await context(
+        "released", statusHighWater: 2, journalKinds: ["starting", "ready", "tick", "tick"],
+        released: released)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("released"), expectedFilesystemDevice: 7))
+    await value.control.setStatusSequence([response(
+        run: "run-released", worker: "worker-released", phase: .ready, highWater: 4)])
+    released.set(1)
+    #expect(try await value.manager.withReadyWorker(vmID: "released", runID: "run-released") { _, _, _ in 1 } == 1)
+    #expect(released.reads == 2)
+    #expect(try await value.store.run(id: "run-released").lastIngestedSequence == 4)
+}
+
+// C52: a release past a boundary that hasn't moved is a real fault.
+@Test func aReadReleasedPastEveryTimeIsAJournalFailure() async throws {
+    let released = ReleasedReads()
+    let value = try await context(
+        "always", statusHighWater: 2, journalKinds: ["starting", "ready", "tick"], released: released)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("always"), expectedFilesystemDevice: 7))
+    await value.control.setStatusSequence([response(
+        run: "run-always", worker: "worker-always", phase: .ready, highWater: 3)])
+    released.set(2)
+    await #expect(throws: ManagerError.journal("journal released past the ingested records")) {
+        _ = try await value.manager.withReadyWorker(vmID: "always", runID: "run-always") { _, _, _ in 2 }
+    }
+    #expect(released.reads == 2)
+    #expect(try await value.store.run(id: "run-always").lastIngestedSequence == 2)
+}
+
+/// C52: scripted store boundaries and journal reads for `readPastReleases`.
+private final class Script: @unchecked Sendable {
+    private let lock = NSLock()
+    private var boundaries: [Int64]
+    private(set) var readsFrom: [Int64] = []
+    let releasedFrom: Set<Int64>
+    init(boundaries: [Int64], releasedFrom: Set<Int64>) {
+        self.boundaries = boundaries; self.releasedFrom = releasedFrom
+    }
+    func boundary() -> Int64 { lock.withLock { boundaries.removeFirst() } }
+    func read(_ after: Int64) throws -> [WorkerEventInput] {
+        lock.withLock { readsFrom.append(after) }
+        if releasedFrom.contains(after) {
+            throw ManagerError.journalReleased("journal released past the ingested records")
+        }
+        return records(["a", "b", "c", "d", "e"]).filter { $0.sequence > after && $0.sequence <= 5 }
+    }
+    func run(through reported: Int64 = 5) async throws -> [WorkerEventInput]? {
+        try await LifecycleManager.readPastReleases(
+            through: reported, boundary: { self.boundary() }, read: { try self.read($0) })
+    }
+}
+
+// C52: the race as it happens: the boundary moved because another request
+// stored the records, so the read starts from the new boundary.
+@Test func aReleaseRaceReadsFromTheBoundaryTheOtherRequestLeft() async throws {
+    let script = Script(boundaries: [1, 3], releasedFrom: [1])
+    #expect(try await script.run()?.map(\.sequence) == [4, 5])
+    #expect(script.readsFrom == [1, 3])
+}
+
+// C52: the other request stored everything this one was asked for.
+@Test func aReleaseRaceWhoseRecordsAreAllStoredReadsNothing() async throws {
+    let script = Script(boundaries: [1, 5], releasedFrom: [1])
+    #expect(try await script.run() == nil)
+    #expect(script.readsFrom == [1])
+}
+
+// C52: each retry needs the boundary to have moved; a busy store can race
+// more than once, and a boundary that stays put is a fault at once.
+@Test func aReleaseRaceRetriesOnlyWhileTheBoundaryMoves() async throws {
+    let busy = Script(boundaries: [1, 2, 3], releasedFrom: [1, 2])
+    #expect(try await busy.run()?.map(\.sequence) == [4, 5])
+    #expect(busy.readsFrom == [1, 2, 3])
+    let stuck = Script(boundaries: [1, 2, 2], releasedFrom: [1, 2])
+    await #expect(throws: ManagerError.journal("journal released past the ingested records")) {
+        _ = try await stuck.run()
+    }
+    #expect(stuck.readsFrom == [1, 2, 2])
 }
 
 // W08C: an idle VM whose worker died is noticed without any request.

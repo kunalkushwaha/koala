@@ -100,6 +100,27 @@ private func validateTar(
     #expect(throws: ImageError.invalidReference) { try OCIReference.parse("host/repo@sha256:ABC") }
 }
 
+/// C56 (#432): `name:tag@digest`, as `docker images --digests` prints it, is
+/// the digest's reference; the tag is dropped, as in Docker.
+@Test func aReferenceWithATagAndADigestIsTheDigests() throws {
+    let digest = "sha256:" + String(repeating: "b", count: 64)
+    for raw in ["alpine:3@\(digest)", "registry-1.docker.io/library/alpine:3@\(digest)",
+                "docker.io/library/alpine:3.20.1@\(digest)"] {
+        let reference = try OCIReference.parse(raw)
+        #expect(reference.normalized == "registry-1.docker.io/library/alpine@\(digest)", "\(raw)")
+        #expect(reference.isDigest && reference.manifestPath == "/v2/library/alpine/manifests/\(digest)")
+    }
+    let local = try OCIReference.parse("localhost:5443/acme/tool:v1@\(digest)")
+    #expect(local.registry == "localhost:5443" && local.repository == "acme/tool" && local.selector == digest)
+    // Still refused: an empty tag, a bad digest, a second digest.
+    for raw in ["alpine:@\(digest)", "alpine:3@sha256:abc", "alpine:3@\(digest)@\(digest)"] {
+        #expect(throws: ImageError.invalidReference, "\(raw)") { try OCIReference.parse(raw) }
+    }
+    // A tag alone, and a digest alone, are as before.
+    #expect(try OCIReference.parse("alpine:3").normalized == "registry-1.docker.io/library/alpine:3")
+    #expect(try OCIReference.parse("alpine@\(digest)").normalized == "registry-1.docker.io/library/alpine@\(digest)")
+}
+
 @Test func challengeAndRedirectRulesAreStrict() throws {
     let challenge = try RegistryChallenge.parse(
         "Bearer realm=\"https://auth.example/token\",service=\"registry\",scope=\"repository:acme/tool:pull\"")

@@ -2,6 +2,22 @@
   "$defs": {
     "Activation": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "domains"
+            ]
+          },
+          "then": {
+            "properties": {
+              "internet": {
+                "const": false
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "aliases": {
           "items": {
@@ -103,6 +119,33 @@
             "maxConcurrentLookups"
           ],
           "type": "object"
+        },
+        "domains": {
+          "description": "W19A: domain grants (TCP); only with internet off; omitted when there are none. A name is exact or *.suffix (any subdomain, not the suffix itself); koala-net checks the full name rules.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "maxLength": 255,
+                "minLength": 4,
+                "pattern": "^(\\*\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+$",
+                "type": "string"
+              },
+              "port": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "port"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
         },
         "gateway": {
           "additionalProperties": false,

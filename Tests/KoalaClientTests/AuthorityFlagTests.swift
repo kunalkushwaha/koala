@@ -93,3 +93,26 @@ private func parse(_ line: String) throws -> ParsedCommand {
                                                         "guestPort": 80]]]]
     #expect(FlagSpec.authorityLines(spec) == ["publish tcp 127.0.0.1:0 -> 80 (loopback)", "internet on"])
 }
+
+// W14B: the plan says when --internet or --no-internet changed a template's choice.
+@Test func theInternetLineSaysWhenAFlagChangedTheTemplate() {
+    let grant: [String: Any] = ["kind": "broker", "name": "openai", "policy": "hermes-openai"]
+    func spec(_ internet: Bool?) -> [String: Any] {
+        guard let internet else { return [:] }
+        return ["network": ["internet": internet, "allow": [grant], "publish": []]]
+    }
+    #expect(FlagSpec.authorityLines(spec(true), templateInternet: false)
+            == ["internet on (--internet; the template has it off)", "broker openai -> policy hermes-openai"])
+    #expect(FlagSpec.authorityLines(spec(false), templateInternet: true)
+            == ["internet off (--no-internet; the template has it on)", "broker openai -> policy hermes-openai"])
+    // The same as the template's, or not from a template: as before.
+    #expect(FlagSpec.authorityLines(spec(true), templateInternet: true)
+            == ["internet on", "broker openai -> policy hermes-openai"])
+    #expect(FlagSpec.authorityLines(spec(false), templateInternet: false)
+            == ["internet off", "broker openai -> policy hermes-openai"])
+    #expect(FlagSpec.authorityLines(spec(false)) == ["internet off", "broker openai -> policy hermes-openai"])
+    // No network is internet on.
+    #expect(FlagSpec.authorityLines(spec(nil), templateInternet: true) == ["internet on"])
+    #expect(FlagSpec.authorityLines(spec(nil), templateInternet: false)
+            == ["internet on (--internet; the template has it off)"])
+}

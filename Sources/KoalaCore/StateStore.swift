@@ -3,7 +3,7 @@ import Crypto
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 11
+    public static let supportedSchemaVersion = 12
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let sql = StateMigrations.sql[1] else {
@@ -17,6 +17,22 @@ public actor StateStore {
             throw StateStoreError.migrationFailed("bundled migration missing")
         }
         return Data(sql.utf8)
+    }
+
+    /// C53: the SQLite virtual-machine steps this store's statements have
+    /// taken: a measure of rows read, whatever the plan.
+    @_spi(Testing) public var statementSteps: Int64 { database.statementSteps }
+
+    /// C53: runs SQL directly, to build large histories and to drop an index
+    /// in tests. Never used outside tests.
+    @_spi(Testing) public func executeForTesting(_ sql: String) throws {
+        try database.executeScript(sql)
+    }
+
+    /// C53: the rows waiting for the audit projector, as "source:id", sorted.
+    @_spi(Testing) public func auditPendingForTesting() throws -> [String] {
+        try database.rows("SELECT source||':'||id AS row FROM audit_pending ORDER BY 1;")
+            .compactMap { $0.text("row") }
     }
 
     public let root: URL
@@ -2134,10 +2150,21 @@ public actor StateStore {
             [.text(ownerKind.rawValue), .text(ownerID)])
     }
 
+    /// C51 (#433): an artifact reference protects its artifact, except one
+    /// held by an operation that has ended. A successful `image.pull` and a
+    /// failed `vm.create` never release theirs, so without this their images
+    /// could never be pruned. A reference whose operation row is missing still
+    /// protects (operations are never deleted, so that would be damage).
+    static let protectingReference = """
+        NOT (r.owner_kind='operation' AND EXISTS (
+            SELECT 1 FROM operations o WHERE o.id=r.owner_id
+              AND o.state IN ('succeeded','failed','cancelled')))
+        """
+
     public func protectedArtifactDigests() throws -> Set<String> {
         let rows = try database.rows(
             """
-            SELECT digest FROM artifact_refs
+            SELECT r.digest FROM artifact_refs r WHERE \(Self.protectingReference)
             UNION
             SELECT s.image_digest FROM vm_specs s
             JOIN vms v ON v.id=s.vm_id WHERE v.deleted_at IS NULL
@@ -2152,13 +2179,17 @@ public actor StateStore {
     public func deleteArtifactIfUnreferenced(digest: String) throws -> Bool {
         try database.transaction {
             let referenced = try database.scalarInt(
-                "SELECT count(*) FROM artifact_refs WHERE digest=?;", [.text(digest)])
+                "SELECT count(*) FROM artifact_refs r WHERE r.digest=? AND \(Self.protectingReference);",
+                [.text(digest)])
             let specified = try database.scalarInt(
                 """
                 SELECT count(*) FROM vm_specs s JOIN vms v ON v.id=s.vm_id
                 WHERE v.deleted_at IS NULL AND (s.image_digest=? OR s.runtime_digest=?);
                 """, [.text(digest), .text(digest)])
             guard referenced == 0, specified == 0 else { return false }
+            // C51: what is left are ended operations' references; they go
+            // with the artifact, in the same transaction.
+            try database.execute("DELETE FROM artifact_refs WHERE digest=?;", [.text(digest)])
             return try database.execute("DELETE FROM artifacts WHERE digest=?;", [.text(digest)]) > 0
         }
     }
@@ -3271,35 +3302,57 @@ public actor StateStore {
             guard let runID = row.text("id") else {
                 throw StateStoreError.sqlite(code: 20, message: "invalid recovery row")
             }
-            let run = try runSnapshot(id: runID)
-            let vm = try vmSnapshot(id: run.vmID)
-            let kinds: [String]
-            switch vm.observedState {
-            case .starting: kinds = ["start"]
-            case .stopping: kinds = ["stop", "cancel-start", "pressure-stop"]
-            default: kinds = ["reconcile"]
-            }
-            let placeholders = kinds.map { _ in "?" }.joined(separator: ",")
-            let arguments = [SQLiteValue.text(run.vmID)] + kinds.map(SQLiteValue.text)
-            let activeRows = try database.rows(
-                """
-                SELECT id FROM operations WHERE vm_id=?
-                  AND kind IN (\(placeholders)) AND state IN ('pending','running')
-                ORDER BY created_at DESC,id DESC;
-                """, arguments)
-            guard activeRows.count <= 1 else {
-                throw StateStoreError.constraint("multiple active lifecycle operations")
-            }
-            let active = try activeRows.first.flatMap { row -> OperationSnapshot? in
-                guard let id = row.text("id") else {
-                    throw StateStoreError.sqlite(code: 20, message: "invalid operation row")
-                }
-                return try operationSnapshot(id: id)
-            }
-            return RecoveryRunSnapshot(
-                vm: vm, run: run, cleanup: try cleanupIntent(vmID: run.vmID),
-                activeOperation: active)
+            return try recoverySnapshot(runID: runID)
         }
+    }
+
+    /// C53: the inventory item of one run not yet confirmed terminated, or
+    /// nil, without building the whole inventory.
+    public func recoveryItem(runID: String) throws -> RecoveryRunSnapshot? {
+        guard try database.rows(
+            "SELECT 1 FROM runs WHERE id=? AND termination_confirmed_at IS NULL;",
+            [.text(runID)]).first != nil else { return nil }
+        return try recoverySnapshot(runID: runID)
+    }
+
+    /// C53: the inventory item of a VM's run not yet confirmed terminated
+    /// (at most one, `one_unterminated_run`), or nil.
+    public func recoveryItem(vmID: String) throws -> RecoveryRunSnapshot? {
+        guard let runID = try database.rows(
+            "SELECT id FROM runs WHERE vm_id=? AND termination_confirmed_at IS NULL;",
+            [.text(vmID)]).first?.text("id") else { return nil }
+        return try recoverySnapshot(runID: runID)
+    }
+
+    private func recoverySnapshot(runID: String) throws -> RecoveryRunSnapshot {
+        let run = try runSnapshot(id: runID)
+        let vm = try vmSnapshot(id: run.vmID)
+        let kinds: [String]
+        switch vm.observedState {
+        case .starting: kinds = ["start"]
+        case .stopping: kinds = ["stop", "cancel-start", "pressure-stop"]
+        default: kinds = ["reconcile"]
+        }
+        let placeholders = kinds.map { _ in "?" }.joined(separator: ",")
+        let arguments = [SQLiteValue.text(run.vmID)] + kinds.map(SQLiteValue.text)
+        let activeRows = try database.rows(
+            """
+            SELECT id FROM operations WHERE vm_id=?
+              AND kind IN (\(placeholders)) AND state IN ('pending','running')
+            ORDER BY created_at DESC,id DESC;
+            """, arguments)
+        guard activeRows.count <= 1 else {
+            throw StateStoreError.constraint("multiple active lifecycle operations")
+        }
+        let active = try activeRows.first.flatMap { row -> OperationSnapshot? in
+            guard let id = row.text("id") else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid operation row")
+            }
+            return try operationSnapshot(id: id)
+        }
+        return RecoveryRunSnapshot(
+            vm: vm, run: run, cleanup: try cleanupIntent(vmID: run.vmID),
+            activeOperation: active)
     }
 
     public func operation(id: String) throws -> OperationSnapshot {

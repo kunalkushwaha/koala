@@ -177,7 +177,7 @@ extension Runner {
                      + "\(text(spec["mode"]))"
                      + (resources.map { ", \(text($0["vcpus"])) CPU\(text($0["vcpus"]) == "1" ? "" : "s"), \(text($0["memoryMiB"])) MiB memory, "
                          + "\(text($0["diskMiB"])) MiB disk" } ?? "")]
-        lines += FlagSpec.authorityLines(spec).map { "    " + $0 }
+        lines += FlagSpec.authorityLines(spec, templateInternet: rendered.templateInternet).map { "    " + $0 }
         for (credential, action) in credentials.sorted(by: { $0.key < $1.key }) {
             lines.append("  credential \(TerminalText.escape(credential)): \(action)")
         }
@@ -262,7 +262,9 @@ extension Runner {
             (template, source) = try loadTemplate(reference)
             rendered = try template.render(vm: name, settings: command.settings.map { ($0.name, $0.value) },
                                            overrides: .init(vcpus: command.cpus, memoryMiB: command.memoryMiB,
-                                                            diskMiB: command.diskMiB),
+                                                            diskMiB: command.diskMiB,
+                                                            internet: command.internet ? true
+                                                                : command.noInternet ? false : nil),
                                            source: source)
             policies = try rendered.policies.map(renderPolicy)
         } catch {

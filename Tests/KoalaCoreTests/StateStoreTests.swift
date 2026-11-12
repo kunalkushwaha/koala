@@ -165,3 +165,46 @@ private func request(
     #expect(try await store.deleteArtifactIfUnreferenced(digest: artifact.digest))
     await #expect(throws: StateStoreError.self) { try await store.artifact(digest: artifact.digest) }
 }
+
+// C51 (#433): an operation's reference protects its artifact only while the
+// operation runs; once it has ended, prune can remove the artifact (and the
+// reference goes with it). Other owners, and a missing operation, still protect.
+@Test func anEndedOperationsReferenceNoLongerProtectsItsArtifact() async throws {
+    let root = try temporaryRoot("artifact-op-refs")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try StateStore(root: root)
+    func artifact(_ fill: Character) async throws -> String {
+        let digest = "sha256:" + String(repeating: fill, count: 64)
+        try await store.recordArtifact(ArtifactRecord(
+            digest: digest, kind: "prepared-ext4", relativePath: "prepared/blobs/sha256/\(fill)",
+            logicalBytes: 4096, verifiedAt: fixedTime))
+        return digest
+    }
+    let pulled = try await artifact("b"), pulling = try await artifact("c")
+    let orphaned = try await artifact("d"), shared = try await artifact("e")
+    _ = try await store.acceptOperation(OperationAcceptance(
+        id: "pull-done", kind: "image.pull", createdAt: fixedTime))
+    _ = try await store.acceptOperation(OperationAcceptance(
+        id: "pull-running", kind: "image.pull", createdAt: fixedTime))
+    try await store.addArtifactReference(digest: pulled, ownerKind: .operation, ownerID: "pull-done")
+    try await store.addArtifactReference(digest: shared, ownerKind: .operation, ownerID: "pull-done")
+    try await store.addArtifactReference(digest: pulling, ownerKind: .operation, ownerID: "pull-running")
+    try await store.addArtifactReference(digest: shared, ownerKind: .rollback, ownerID: "rollback-1")
+    try await store.addArtifactReference(digest: orphaned, ownerKind: .operation, ownerID: "no-such-operation")
+    #expect(try await store.protectedArtifactDigests() == [pulled, pulling, orphaned, shared])
+
+    try await store.advanceOperation(
+        id: "pull-done", state: .succeeded, checkpoint: "done", completedAt: fixedTime)
+    #expect(try await store.protectedArtifactDigests() == [pulling, orphaned, shared])
+    #expect(try await store.deleteArtifactIfUnreferenced(digest: pulling) == false, "a running operation's")
+    #expect(try await store.deleteArtifactIfUnreferenced(digest: orphaned) == false, "a missing operation's")
+    #expect(try await store.deleteArtifactIfUnreferenced(digest: shared) == false, "another owner's")
+    #expect(try await store.deleteArtifactIfUnreferenced(digest: pulled))
+    await #expect(throws: StateStoreError.self) { try await store.artifact(digest: pulled) }
+    #expect(try await store.artifactReferences(ownerKind: .operation, ownerID: "pull-done").map(\.digest) == [shared])
+
+    try await store.advanceOperation(
+        id: "pull-running", state: .failed, checkpoint: "failed",
+        errorCode: "IMAGE_NOT_FOUND", completedAt: fixedTime)
+    #expect(try await store.deleteArtifactIfUnreferenced(digest: pulling))
+}

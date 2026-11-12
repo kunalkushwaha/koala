@@ -53,6 +53,22 @@ for name, message in [
     check(f"{name}: refused with its message", code(name) not in (0, None) and message in text(name),
           text(name).strip()[:200])
 
+# W19B F1: a public suffix is refused at create, before anything exists.
+check("refuse-suffix: --domain *.co.uk is refused in one line",
+      code("refuse-suffix") not in (0, None) and "--domain *.co.uk is a public suffix; grant a host under it" in text("refuse-suffix")
+      # one refusal line, then the CLI's usual "Run 'koala … --help'" hint for any usage error
+      and len([l for l in text("refuse-suffix").strip().splitlines() if not l.startswith("Run 'koala")]) == 1,
+      text("refuse-suffix").strip()[:300])
+check("refuse-suffix-below: --domain *.amazonaws.com is refused (it covers s3.amazonaws.com)",
+      code("refuse-suffix-below") not in (0, None) and "covers a public suffix" in text("refuse-suffix-below"),
+      text("refuse-suffix-below").strip()[:300])
+check("refuse-spec-suffix: a VM definition with *.github.io is refused",
+      code("refuse-spec-suffix") not in (0, None) and "can't be or cover a public suffix" in text("refuse-spec-suffix"),
+      text("refuse-spec-suffix").strip()[:300])
+check("nothing was created for the refused suffix grants",
+      '"badsuffix"' not in text("list-after-suffix") and '"name" : "x"' not in text("list-after-suffix")
+      and '"name":"x"' not in text("list-after-suffix"), text("list-after-suffix")[:300])
+
 # The VM, its plan and inspect.
 host = (evidence / "granted-address.txt").read_text().strip()
 check("create-dom: created", code("create-dom") == 0, text("create-dom")[-300:])

@@ -207,6 +207,10 @@ public enum FlagSpec {
         name = name.lowercased()
         if name.hasSuffix(".") { name.removeLast() }
         guard DomainName.isValidGrant(name) else { throw CLIUsageError.invalid(usage) }
+        if let problem = DomainName.publicSuffixProblem(name) {
+            throw CLIUsageError.invalid(
+                "--domain \(name) \(problem); grant a host under it (www.example.co.uk, say); nothing was changed")
+        }
         return ["kind": "domain", "name": name, "ports": ports]
     }
 

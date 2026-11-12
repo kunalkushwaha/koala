@@ -423,3 +423,45 @@ private func stderrLogs(_ diagnostics: URL) -> [String] {
     try await provider.closeSession(first.handle)
     try await provider.closeSession(second.handle)
 }
+
+// MARK: W19B F1: a helper's refusal reaches the start's error
+
+// A helper that refuses its activation says why on stderr and exits: the
+// activation fails with that line, not "lifecycle EOF".
+@Test func aHelperThatRefusesItsActivationIsQuoted() async throws {
+    let fixture = try diagnosticsFixture(
+        "#!/bin/sh\nread line <&4\n"
+        + "echo 'koala-net: domain \"*.github.io\" is a public suffix: grant a host under it' >&2\nexit 1\n")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: fixture.helper, diagnosticsRoot: fixture.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    await #expect(throws: NetworkProviderError.helperFailed(
+        "refused the activation: domain \"*.github.io\" is a public suffix: grant a host under it")) {
+        _ = try await provider.activate(opened.handle)
+    }
+    try? await provider.closeSession(opened.handle)
+}
+
+// With nothing on stderr the error stays "lifecycle EOF"; controls in the
+// helper's line are replaced, and only the first koala-net line counts.
+@Test func aSilentHelperStillEndsWithLifecycleEOFAndControlsAreReplaced() async throws {
+    let silent = try diagnosticsFixture("#!/bin/sh\nread line <&4\nexit 1\n")
+    defer { try? FileManager.default.removeItem(at: silent.root) }
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: silent.helper, diagnosticsRoot: silent.diagnostics,
+        confinement: NetworkHelperConfinement.verify, confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    await #expect(throws: NetworkProviderError.helperFailed("lifecycle EOF")) {
+        _ = try await provider.activate(opened.handle)
+    }
+    try? await provider.closeSession(opened.handle)
+
+    let file = silent.root.appendingPathComponent("stderr.log")
+    try Data("level=info msg=x\nkoala-net: bad \u{1b}[31mred\u{1b}[0m\u{2028}x\nkoala-net: second\n".utf8).write(to: file)
+    #expect(DedicatedNetworkSessionProvider.refusal(file) == "bad ?[31mred?[0m?x")
+    try Data("level=info msg=only\n".utf8).write(to: file)
+    #expect(DedicatedNetworkSessionProvider.refusal(file) == nil)
+    #expect(DedicatedNetworkSessionProvider.refusal(silent.root.appendingPathComponent("missing")) == nil)
+}

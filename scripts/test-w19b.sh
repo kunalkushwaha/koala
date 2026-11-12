@@ -151,6 +151,9 @@ cli help create --help
 cli refuse-internet create x --image "$IMAGE" --domain "$PROBE_HOST"
 cli refuse-name create x --image "$IMAGE" --no-internet --domain localhost
 cli refuse-run run --image "$IMAGE" --domain "$PROBE_HOST" -- true
+# W19B F1: a public suffix is refused before anything is created.
+cli refuse-suffix create x --image "$IMAGE" --no-internet --domain '*.co.uk'
+cli refuse-suffix-below create x --image "$IMAGE" --no-internet --domain '*.amazonaws.com'
 
 start_manager
 wait_pressure
@@ -163,6 +166,10 @@ cli inspect-dom-json --json inspect dom
 printf '{"apiVersion":"koala.dev/v1alpha1","kind":"VirtualMachine","spec":{"name":"bad","mode":"service","image":{"kind":"oci","reference":"%s","platform":"linux/arm64"},"network":{"internet":true,"allow":[{"kind":"domain","name":"%s","ports":[443]}],"publish":[]},"process":{"arguments":["/bin/busybox","sleep","60"]}}}' \
   "$IMAGE" "$PROBE_HOST" >"$RUN/bad.json"
 cli refuse-spec create -f "$RUN/bad.json"
+printf '{"apiVersion":"koala.dev/v1alpha1","kind":"VirtualMachine","spec":{"name":"badsuffix","mode":"service","image":{"kind":"oci","reference":"%s","platform":"linux/arm64"},"network":{"internet":false,"allow":[{"kind":"domain","name":"*.github.io","ports":[443]}],"publish":[]},"process":{"arguments":["/bin/busybox","sleep","60"]}}}' \
+  "$IMAGE" >"$RUN/badsuffix.json"
+cli refuse-spec-suffix create -f "$RUN/badsuffix.json"
+cli list-after-suffix --json list
 
 # The probes, from inside the VM with the grant. Domain grants are TLS
 # only (W19A, the Linux review of #462): plain HTTP is refused even to the

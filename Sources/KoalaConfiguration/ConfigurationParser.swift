@@ -252,6 +252,11 @@ public enum ConfigurationParser {
                 guard DomainName.isValidGrant(name) else {
                     throw issue(itemPointer + "/name", "A domain grant names a host in lowercase (pypi.org), or *.suffix.")
                 }
+                // W19B F1: koala-net's public-suffix rule, before anything is created.
+                if let problem = DomainName.publicSuffixProblem(name) {
+                    throw issue(itemPointer + "/name",
+                                "A domain grant can't be or cover a public suffix (\(name) \(problem)); grant a host under it.")
+                }
                 guard case .bool(false)? = network["internet"] else {
                     throw issue(itemPointer, "A domain grant needs \"internet\": false.")
                 }

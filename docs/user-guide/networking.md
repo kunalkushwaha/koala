@@ -110,8 +110,12 @@ In a VM definition:
   connection to that name.
 - `*.example.com` covers any subdomain (`a.example.com`, `a.b.example.com`),
   but not `example.com` itself. Grant both if you need both.
-- **Never grant a public suffix** such as `*.co.uk` or `*.github.io`: that
-  grants every site under it.
+- **A public suffix is refused:** `*.co.uk`, `co.uk` or `*.github.io` would
+  grant every site under it, so `koala create` refuses it. So is a wildcard
+  with one under it: `*.amazonaws.com` covers `s3.amazonaws.com`, and so every
+  customer's bucket. Grant the host itself, such as `user.github.io` or
+  `bucket.s3.amazonaws.com`. Koala uses the
+  [public suffix list](https://publicsuffix.org/), both its sections.
 - A domain grant needs the internet off. With the internet on it would do
   nothing, so Koala refuses it.
 - The plan and `koala inspect` show each one as `domain pypi.org:443/tcp`.

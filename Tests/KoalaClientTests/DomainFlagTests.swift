@@ -58,3 +58,18 @@ private func refusal(_ words: [String]) -> String? {
         ["kind": "domain", "name": "a\u{1b}[31m.org", "ports": [443]])])])
     #expect(!shown.joined().contains("\u{1b}"))
 }
+
+// W19B F1: --domain refuses a public suffix in one line, before anything is created.
+@Test func domainFlagRefusesAPublicSuffix() {
+    for (name, why) in [("*.co.uk", "is a public suffix"), ("co.uk", "is a public suffix"),
+                        ("*.github.io", "is a public suffix"), ("*.amazonaws.com", "covers a public suffix"),
+                        ("*.CO.UK.", "is a public suffix")] {
+        let shown = name.lowercased().hasSuffix(".") ? String(name.lowercased().dropLast()) : name.lowercased()
+        #expect(refusal(["create", "x", "--image", "a", "--no-internet", "--domain", name])
+                == "--domain \(shown) \(why); grant a host under it (www.example.co.uk, say); nothing was changed",
+                "\(name)")
+    }
+    for name in ["user.github.io", "*.pypi.org", "bucket.s3.amazonaws.com:443"] {
+        #expect(refusal(["create", "x", "--image", "a", "--no-internet", "--domain", name]) == nil, "\(name)")
+    }
+}

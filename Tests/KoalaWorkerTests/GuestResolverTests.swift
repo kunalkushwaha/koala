@@ -12,10 +12,11 @@ private func scratch() throws -> URL {
     return url
 }
 
-private func ensure(_ file: URL, _ text: String = WorkerBackendChecks.leanResolver) throws -> Int32 {
+private func ensure(_ file: URL, _ text: String = WorkerBackendChecks.leanResolver,
+                    busybox: String = "") throws -> Int32 {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
-    process.arguments = ["-c", "set -e; B=; " + WorkerBackendChecks.ensureFileFunction + "; koala_ensure \"$1\" \"$2\"",
+    process.arguments = ["-c", "set -e; B=\(busybox); " + WorkerBackendChecks.ensureFileFunction + "; koala_ensure \"$1\" \"$2\"",
                          "koala-ready", text, file.path]
     process.standardError = Pipe()
     try process.run(); process.waitUntilExit()
@@ -84,6 +85,8 @@ private func text(_ file: URL) throws -> String { try String(contentsOf: file, e
         #expect(try FileManager.default.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType == .typeRegular,
                 "\(name): no longer a link")
         #expect(try text(link) == WorkerBackendChecks.leanResolver, "\(name)")
+        #expect(try FileManager.default.attributesOfItem(atPath: link.path)[.posixPermissions] as? Int == 0o644,
+                "\(name): readable")
     }
     #expect(try text(target) == "nameserver 127.0.0.53\n")
 }
@@ -118,4 +121,73 @@ private func text(_ file: URL) throws -> String { try String(contentsOf: file, e
     try process.run(); process.waitUntilExit()
     #expect(process.terminationStatus == 0)
     #expect(try text(root.appendingPathComponent("etc/resolv.conf")) == WorkerBackendChecks.leanResolver)
+}
+
+// C54 (#470): an image may ship its own resolver or hostname file readable only by
+// root (curlimages/curl's resolv.conf is 0700), and every user's resolver reads it.
+@Test func anImagesRootOnlyFileBecomesReadableWhateverItHolds() throws {
+    let root = try scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    func mode(_ file: URL) throws -> Int? {
+        try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    }
+    // Other text: rewritten in place, and readable.
+    let other = root.appendingPathComponent("other.conf")
+    try Data().write(to: other)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: other.path)
+    let inode = try identity(other).inode
+    #expect(try ensure(other) == 0)
+    #expect(try identity(other).inode == inode)
+    #expect(try text(other) == WorkerBackendChecks.leanResolver)
+    #expect(try mode(other) == 0o644)
+
+    // The text already there (a VM booted before C54): no write, but readable.
+    let same = root.appendingPathComponent("same.conf")
+    try Data(WorkerBackendChecks.leanResolver.utf8).write(to: same)
+    let past = Date(timeIntervalSince1970: 946_684_800)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600, .modificationDate: past],
+                                          ofItemAtPath: same.path)
+    let before = try identity(same)
+    #expect(try ensure(same) == 0)
+    #expect(try identity(same).inode == before.inode)
+    #expect(try identity(same).modified == past)
+    #expect(try mode(same) == 0o644)
+}
+
+// C54: a file already 0644 gets no chmod (on the overlay root, a chmod of a file still in
+// the image's layer would copy it up, which a full disk can't take), and a directory at
+// the path (only /etc/hostname's call goes on past a failed write) keeps its mode.
+@Test func aFileAlreadyReadableGetsNoChmodAndADirectoryKeepsItsMode() throws {
+    let root = try scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    // `$B` is a wrapper that logs each command it runs, then runs it.
+    let log = root.appendingPathComponent("commands.log")
+    let wrapper = root.appendingPathComponent("busybox")
+    try Data("#!/bin/sh\necho \"$1\" >>'\(log.path)'\nexec \"$@\"\n".utf8).write(to: wrapper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    func chmods() throws -> Int {
+        guard let logged = try? String(contentsOf: log, encoding: .utf8) else { return 0 }
+        return logged.split(separator: "\n").filter { $0 == "chmod" }.count
+    }
+    let ready = root.appendingPathComponent("ready.conf")
+    try Data(WorkerBackendChecks.leanResolver.utf8).write(to: ready)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: ready.path)
+    #expect(try ensure(ready, busybox: wrapper.path) == 0)
+    #expect(try chmods() == 0)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ready.path)
+    #expect(try ensure(ready, busybox: wrapper.path) == 0)
+    #expect(try chmods() == 1)
+
+    // A directory: the write fails, and as hostname's best-effort call (`|| true`)
+    // goes on, the directory isn't made 0644.
+    let directory = root.appendingPathComponent("hostname")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", "set -e; B=; " + WorkerBackendChecks.ensureFileFunction +
+                         "; koala_ensure h \"$1\" || true", "koala-ready", directory.path]
+    process.standardError = Pipe()
+    try process.run(); process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+    #expect(try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int == 0o755)
 }

@@ -39,8 +39,9 @@ public enum AttachControl: Sendable, Equatable {
 }
 
 public enum AttachError: Error, Equatable, Sendable {
-    /// The upgrade was refused with a normal API response.
-    case refused(status: Int, code: String, message: String)
+    /// The upgrade was refused with a normal API response. C49 (#452):
+    /// `retryable` is the response's own; one without it is retryable.
+    case refused(status: Int, code: String, message: String, retryable: Bool)
     case protocolViolation(String)
     case transport(String)
 }
@@ -264,7 +265,8 @@ final class WebSocketHandshake: ChannelInboundHandler, RemovableChannelHandler, 
         let error = object?["error"] as? [String: Any] ?? object ?? [:]
         _ = complete(.refused(
             status: refusal.status, code: error["code"] as? String ?? "UNKNOWN",
-            message: error["message"] as? String ?? "the attach request was refused"))
+            message: error["message"] as? String ?? "the attach request was refused",
+            retryable: error["retryable"] as? Bool ?? true))
         context.close(promise: nil)
     }
 

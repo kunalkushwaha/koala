@@ -2608,6 +2608,60 @@ public actor StateStore {
         }
     }
 
+    /// C46 (#422): every execution still `pending` or `running` whose run's
+    /// termination is confirmed ends `lost`, observed at that termination.
+    /// Managers before C46 closed them only after a failed or pressure
+    /// termination, so a normal stop left them open for good. One whose
+    /// cancel or deadline is still being enforced is left to it, as at a
+    /// termination. Returns the executions closed.
+    public func closeExecutionsOfEndedRuns() throws -> [ExecutionSnapshot] {
+        try database.transaction {
+            let rows = try database.rows(
+                """
+                SELECT DISTINCT r.id AS run_id,r.termination_confirmed_at AS ended_at
+                FROM executions e JOIN runs r ON r.id=e.run_id
+                WHERE e.state IN ('pending','running')
+                  AND r.termination_confirmed_at IS NOT NULL ORDER BY r.id;
+                """)
+            var closed: [ExecutionSnapshot] = []
+            for row in rows {
+                guard let runID = row.text("run_id"), let endedAt = row.text("ended_at") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid ended run row")
+                }
+                closed += try markOpenExecutionsLost(runID: runID, observedAt: endedAt)
+            }
+            return closed
+        }
+    }
+
+    /// Inside a transaction, once `runID`'s termination is confirmed.
+    @discardableResult
+    private func markOpenExecutionsLost(
+        runID: String, observedAt: String
+    ) throws -> [ExecutionSnapshot] {
+        let expiry = try Self.retentionExpiry(after: observedAt)
+        let rows = try database.rows(
+            """
+            SELECT e.id,i.request_digest FROM executions e
+            JOIN execution_intents i ON i.execution_id=e.id
+            WHERE e.run_id=? AND e.state IN ('pending','running') ORDER BY e.id;
+            """, [.text(runID)])
+        var closed: [ExecutionSnapshot] = []
+        for row in rows {
+            guard let id = row.text("id"), let digest = row.text("request_digest") else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid execution loss row")
+            }
+            try applyExecutionResult(
+                id: id, runID: runID, requestDigest: digest,
+                evidence: ExecutionResultEvidence(
+                    reason: .lost, observedAt: observedAt,
+                    idempotencyExpiresAt: expiry), allowLost: true)
+            let snapshot = try executionSnapshot(id: id)
+            if snapshot.state == .failed && snapshot.reason == .lost { closed.append(snapshot) }
+        }
+        return closed
+    }
+
     public func execution(id: String) throws -> ExecutionSnapshot {
         try executionSnapshot(id: id)
     }
@@ -2949,7 +3003,7 @@ public actor StateStore {
         evidence: Data, operationID: String,
         disposition: TerminationDisposition,
         failureCode: String? = nil, idempotencyExpiresAt: String? = nil,
-        markNonterminalExecutionsLost: Bool = false, failureReason: String? = nil
+        failureReason: String? = nil
     ) throws -> VMSnapshot {
         try requireNonempty([runID, ownerInstanceID, timestamp, operationID])
         if disposition == .failed, failureCode?.isEmpty != false {
@@ -2979,14 +3033,6 @@ public actor StateStore {
                     "execution-enforcement", "reconcile",
                 ],
                 states: [.pending, .running])
-            let operationKind = try database.rows(
-                "SELECT kind FROM operations WHERE id=?;", [.text(operationID)])
-                .first?.text("kind")
-            if markNonterminalExecutionsLost,
-               disposition != .failed && operationKind != "pressure-stop" {
-                throw StateStoreError.invalidInput(
-                    "execution loss requires failed or pressure termination")
-            }
             guard let modeRaw = try database.rows(
                 "SELECT mode FROM vms WHERE id=?;", [.text(identity.vmID)])
                 .first?.text("mode"), let mode = VMMode(rawValue: modeRaw) else {
@@ -3002,27 +3048,10 @@ public actor StateStore {
                 "UPDATE reservations SET released_at=? WHERE run_id=? AND released_at IS NULL;",
                 [.text(timestamp), .text(runID)])
 
-            if markNonterminalExecutionsLost {
-                let expiry = try Self.retentionExpiry(after: timestamp)
-                let executions = try database.rows(
-                    """
-                    SELECT e.id,i.request_digest FROM executions e
-                    JOIN execution_intents i ON i.execution_id=e.id
-                    WHERE e.run_id=? AND e.state IN ('pending','running') ORDER BY e.id;
-                    """, [.text(runID)])
-                for execution in executions {
-                    guard let id = execution.text("id"),
-                          let digest = execution.text("request_digest") else {
-                        throw StateStoreError.sqlite(
-                            code: 20, message: "invalid execution loss row")
-                    }
-                    try applyExecutionResult(
-                        id: id, runID: runID, requestDigest: digest,
-                        evidence: ExecutionResultEvidence(
-                            reason: .lost, observedAt: timestamp,
-                            idempotencyExpiresAt: expiry), allowLost: true)
-                }
-            }
+            // C46 (#422): the run has ended, so an execution it didn't
+            // finish never will, whatever ended it. What the worker journaled
+            // is applied before this; what is still open ends `lost`.
+            try markOpenExecutionsLost(runID: runID, observedAt: timestamp)
 
             let destination: VMObservedState
             if mode == .job {

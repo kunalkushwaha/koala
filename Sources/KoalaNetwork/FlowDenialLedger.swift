@@ -15,6 +15,9 @@ public struct NetworkDenial: Equatable, Sendable {
         "internet-disabled", "broker-port", "unsupported-protocol", "unsupported-ipv6",
         "route-uncertain", "stale-route-revision", "malformed-address", "active-flow-limit",
         "pending-dial-limit", "broker-unavailable", "guest-unreachable", "listener-error",
+        // W19A/W19B: domain grants. The name itself is never recorded.
+        "domain-unresolved", "domain-name-not-granted", "domain-address-mismatch", "domain-no-name",
+        "domain-not-tls", "domain-peek-timeout", "domain-peek-limit",
     ]
 
     public init(protocolName: String, port: UInt16, reason: String) {

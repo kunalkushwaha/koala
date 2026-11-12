@@ -130,6 +130,13 @@ public struct NetworkBrokerAlias: Codable, Equatable, Sendable {
     public init(name: String, guestAddress: String) { self.name = name; self.guestAddress = guestAddress }
 }
 
+/// W19B: one domain grant name and port, as koala-net's activation has it (W19A).
+public struct NetworkDomain: Codable, Equatable, Sendable {
+    public let name: String
+    public let port: UInt16
+    public init(name: String, port: UInt16) { self.name = name; self.port = port }
+}
+
 public struct NetworkActivation: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let policySchemaVersion: Int
@@ -155,6 +162,8 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
     public let publish: [NetworkPublishedPort]
     /// B01A2: omitted when there are none, so existing activations are unchanged.
     public let brokers: [NetworkBrokerAlias]?
+    /// W19B: omitted when there are none, so existing activations are unchanged.
+    public let domains: [NetworkDomain]?
     public let descriptors: NetworkDescriptorRoles
 
     public init(
@@ -162,7 +171,8 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
         policyDigest: String, internet: Bool = true, guest: NetworkEndpoint, gateway: NetworkEndpoint,
         prohibitedPrefixes: [String], protectedPrefixes: [String] = [], hostPrefixes: [String] = [],
         grants: [NetworkGrant], aliases: [NetworkAlias], dns: NetworkDNSBounds = NetworkDNSBounds(),
-        quotas: NetworkQuotas, publish: [NetworkPublishedPort] = [], brokers: [NetworkBrokerAlias] = []
+        quotas: NetworkQuotas, publish: [NetworkPublishedPort] = [], brokers: [NetworkBrokerAlias] = [],
+        domains: [NetworkDomain] = []
     ) {
         self.schemaVersion = 2; self.policySchemaVersion = 2
         self.vmId = vmId; self.runId = runId; self.specGeneration = specGeneration
@@ -173,6 +183,7 @@ public struct NetworkActivation: Codable, Equatable, Sendable {
         self.hostPrefixes = hostPrefixes; self.grants = grants
         self.aliases = aliases; self.dns = dns; self.quotas = quotas; self.publish = publish
         self.brokers = brokers.isEmpty ? nil : brokers
+        self.domains = domains.isEmpty ? nil : domains
         self.descriptors = NetworkDescriptorRoles(brokerChannel: brokers.isEmpty ? nil : 5)
     }
 }

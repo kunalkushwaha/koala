@@ -115,6 +115,7 @@ public enum InspectRenderer {
                 + (limits.isEmpty ? "" : ", limits: " + limits.joined(separator: ", "))
         case "host-service": return "host-service \(text(grant["address"]) ?? "-"):\(ports)/\(protocolName)"
         case "lan": return "lan \(text(grant["cidr"]) ?? "-"):\(ports)/\(protocolName)"
+        case "domain": return "domain \(text(grant["name"]) ?? "-"):\(ports)/tcp"
         default: return kind
         }
     }

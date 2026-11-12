@@ -201,9 +201,35 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
             try confinement(record.pid)
             record.phase = .active
             return observation(record)
+        } catch NetworkProviderError.helperFailed("lifecycle EOF") {
+            // W19B F1: a helper that refuses its activation (a public-suffix
+            // grant in a spec made before the CLI refused it, say) says why on
+            // stderr and exits; pass that on, not "lifecycle EOF".
+            let error = Self.refusal(diagnosticsURL(handle)).map {
+                NetworkProviderError.helperFailed("refused the activation: \($0)")
+            } ?? NetworkProviderError.helperFailed("lifecycle EOF")
+            fail(record, error: error); throw error
         } catch {
             fail(record, error: error); throw error
         }
+    }
+
+    /// W19B F1: the first `koala-net: ` line of a helper's stderr file, with
+    /// the prefix dropped: at most 4 KiB is read, the line is cut to 300
+    /// characters, and controls are replaced with `?`. Nil when there's none.
+    static func refusal(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 4096), !data.isEmpty else { return nil }
+        let prefix = "koala-net: "
+        guard let line = String(decoding: data, as: UTF8.self).split(separator: "\n")
+            .first(where: { $0.hasPrefix(prefix) }) else { return nil }
+        let text = String(line.dropFirst(prefix.count).prefix(300)).unicodeScalars.map { scalar -> Character in
+            scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .format
+                || scalar.value == 0x2028 || scalar.value == 0x2029 ? "?" : Character(scalar)
+        }
+        let result = String(text).trimmingCharacters(in: .whitespaces)
+        return result.isEmpty ? nil : result
     }
 
     public func observe(
@@ -862,6 +888,19 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
                   aliases.insert(broker.name.lowercased() + ".broker.koala.internal").inserted,
                   guestAliases.insert(broker.guestAddress).inserted else {
                 throw NetworkProviderError.invalidActivation("unsupported or duplicate broker")
+            }
+        }
+        // W19B: domain grants, only with the internet off (koala-net checks again).
+        if let domains = value.domains {
+            var seen: Set<String> = []
+            guard !domains.isEmpty, domains.count <= DomainName.maximumPairs, !value.internet else {
+                throw NetworkProviderError.invalidActivation("domain grants")
+            }
+            for domain in domains {
+                guard DomainName.isValidGrant(domain.name), domain.port > 0,
+                      seen.insert("\(domain.name):\(domain.port)").inserted else {
+                    throw NetworkProviderError.invalidActivation("unsupported or duplicate domain grant")
+                }
             }
         }
     }

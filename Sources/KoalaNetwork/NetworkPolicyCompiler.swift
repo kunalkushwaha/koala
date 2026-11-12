@@ -1,6 +1,7 @@
 import Crypto
 import Foundation
 import KoalaConfiguration
+import KoalaSystem
 
 // S01A2: one normalized VM spec plus a host route snapshot become a session
 // contract v2 activation. Everything here is derived from the spec; no guest
@@ -56,6 +57,8 @@ public struct CompiledNetworkPolicy: Equatable, Sendable {
     public let publish: [NetworkPublishedPort]
     /// Broker grants in spec order (B01A2).
     public var brokers: [NetworkBrokerGrant] = []
+    /// W19B: domain grants, one per name and port, in spec order.
+    public var domains: [NetworkDomain] = []
     /// `sha256:` over the user policy only (internet, grants, aliases and,
     /// when present, publication).
     public let digest: String
@@ -69,7 +72,8 @@ public struct CompiledNetworkPolicy: Equatable, Sendable {
             policyDigest: digest, internet: internet, guest: guest, gateway: gateway,
             prohibitedPrefixes: routes.prohibitedPrefixes, protectedPrefixes: routes.protectedPrefixes,
             hostPrefixes: routes.hostPrefixes, grants: grants, aliases: aliases, quotas: quotas,
-            publish: publish, brokers: brokers.map { NetworkBrokerAlias(name: $0.name, guestAddress: $0.guestAddress) })
+            publish: publish, brokers: brokers.map { NetworkBrokerAlias(name: $0.name, guestAddress: $0.guestAddress) },
+            domains: domains)
     }
 }
 
@@ -97,6 +101,7 @@ public enum NetworkPolicyCompiler {
         var hosts: [(UInt32, NetworkProtocol, UInt16, String)] = []
         var aliasOrder: [UInt32] = []
         var brokerEntries: [(name: String, policy: String, limits: [String: Int], pointer: String)] = []
+        var domains: [NetworkDomain] = []
         for (index, entry) in network.allow.enumerated() {
             let pointer = "/network/allow/\(index)"
             let protocolName: String, ports: [Int]
@@ -111,6 +116,28 @@ public enum NetworkPolicyCompiler {
                     throw NetworkPolicyError(pointer: pointer + "/name", reason: "duplicate broker grant name")
                 }
                 brokerEntries.append((name, policy, limits, pointer))
+                continue
+            case .domain(let name, let values):
+                // W19B: the parser's rules, repeated so the compiler never
+                // sends what koala-net would refuse.
+                guard !network.internet else {
+                    throw NetworkPolicyError(pointer: pointer, reason: "domain grants need the internet off")
+                }
+                guard DomainName.isValidGrant(name) else {
+                    throw NetworkPolicyError(pointer: pointer + "/name", reason: "not a canonical host name")
+                }
+                guard !values.isEmpty, values.allSatisfy({ (1...65_535).contains($0) }), Set(values).count == values.count
+                else { throw NetworkPolicyError(pointer: pointer + "/ports", reason: "ports must be distinct, 1-65535") }
+                for port in values {
+                    let domain = NetworkDomain(name: name, port: UInt16(port))
+                    guard !domains.contains(domain) else {
+                        throw NetworkPolicyError(pointer: pointer, reason: "duplicate domain grant")
+                    }
+                    domains.append(domain)
+                }
+                guard domains.count <= DomainName.maximumPairs else {
+                    throw NetworkPolicyError(pointer: pointer, reason: "more than \(DomainName.maximumPairs) domain grants")
+                }
                 continue
             }
             guard let proto = NetworkProtocol(rawValue: protocolName) else {
@@ -138,7 +165,7 @@ public enum NetworkPolicyCompiler {
                     hosts.append((address, proto, port, pointer))
                     grants.append(NetworkGrant(protocolName: proto, address: IPv4.format(address), port: port))
                 }
-            case .broker:
+            case .broker, .domain:
                 continue  // handled above
             case .lan(let raw, _, _):
                 guard let prefix = Prefix(raw), prefix.isCanonical else {
@@ -190,8 +217,9 @@ public enum NetworkPolicyCompiler {
         var compiled = CompiledNetworkPolicy(
             internet: network.internet, grants: grants, aliases: aliases, aliasViews: views, publish: publish,
             digest: digest(internet: network.internet, grants: grants, aliases: aliases, publish: publish,
-                           brokers: brokers))
+                           brokers: brokers, domains: domains))
         compiled.brokers = brokers
+        compiled.domains = domains
         return compiled
     }
 
@@ -247,7 +275,8 @@ public enum NetworkPolicyCompiler {
 
     /// Canonical JSON of the user policy: sorted keys and grants.
     static func digest(internet: Bool, grants: [NetworkGrant], aliases: [NetworkAlias],
-                       publish: [NetworkPublishedPort] = [], brokers: [NetworkBrokerGrant] = []) -> String {
+                       publish: [NetworkPublishedPort] = [], brokers: [NetworkBrokerGrant] = [],
+                       domains: [NetworkDomain] = []) -> String {
         // Sorted by an explicit key: dictionary descriptions are unordered.
         let canonicalGrants = grants.sorted {
             ($0.kind.rawValue, $0.protocolName.rawValue, $0.address ?? "", $0.cidr ?? "", $0.port)
@@ -276,6 +305,11 @@ public enum NetworkPolicyCompiler {
                 ["name": $0.name, "guestAddress": $0.guestAddress, "policy": $0.policy, "limits": $0.limits]
                     as [String: Any]
             }
+        }
+        // W19B: likewise absent when there are no domain grants.
+        if !domains.isEmpty {
+            document["domains"] = domains.sorted { ($0.name, $0.port) < ($1.name, $1.port) }
+                .map { ["name": $0.name, "port": Int($0.port)] as [String: Any] }
         }
         let data = (try? JSONSerialization.data(withJSONObject: document, options: [.sortedKeys])) ?? Data()
         return "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

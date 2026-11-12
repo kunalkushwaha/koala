@@ -83,3 +83,13 @@ import Testing
     // Ten windows a reason: at most a first and a closing row each.
     #expect(rows.count <= reasons.count * 11 * 2, "\(rows.count) rows")
 }
+
+// W19B: koala-net's domain refusals are classified; the name is never kept.
+@Test func domainRefusalsAreClassifiedWithoutTheirName() {
+    for reason in ["domain-unresolved", "domain-name-not-granted", "domain-address-mismatch", "domain-no-name",
+                   "domain-not-tls", "domain-peek-timeout", "domain-peek-limit"] {
+        let denial = NetworkDenial(detail: ["originalKind": "dial-decision", "reason": reason, "protocol": "tcp",
+                                            "port": 443, "name": "secret.example.com", "bytes": 517])
+        #expect(denial.transition == "tcp.443.\(reason)")
+    }
+}

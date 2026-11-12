@@ -106,7 +106,7 @@ private func parse(_ words: [String]) throws -> ParsedCommand { try CLIArguments
         #expect(refusal(verb) == "--internet applies to create --template", "\(verb)")
     }
     #expect(refusal(["template", "inspect", "hermes", "--no-internet"])
-            == "--entrypoint, --no-internet, --broker, --host-service, --secret-env and --secret-file apply to create")
+            == "--entrypoint, --no-internet, --broker, --host-service, --domain, --secret-env and --secret-file apply to create")
     // The other flags are still refused with --template, and the message names the new ones.
     #expect(refusal(["create", "x", "--template", "t", "--broker", "a=b"])
             == "with --template, only --set, --cpus, --memory, --disk, --internet, --no-internet, --value-stdin, "

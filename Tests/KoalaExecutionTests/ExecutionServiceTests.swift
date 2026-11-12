@@ -160,7 +160,9 @@ private struct ExecutionFixture {
         primaryTimeoutSeconds: Int? = nil,
         jobIdentity: JobIdentity? = nil,
         id: String = UUID().uuidString.lowercased(),
-        drainer: (any TerminalOutputDraining)? = nil
+        drainer: (any TerminalOutputDraining)? = nil,
+        control: any WorkerControlCommunicating = TestControl(),
+        journal: any WorkerJournalReading = TestJournal()
     ) async throws -> ExecutionFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("koala-w01b-\(id)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -214,7 +216,7 @@ private struct ExecutionFixture {
             : nil
         let manager = LifecycleManager(
             store: store, admission: admission, runtime: TestRuntime(handle),
-            control: TestControl(), journal: TestJournal(), primary: coordinator,
+            control: control, journal: journal, primary: coordinator,
             configuration: ManagerConfiguration(
                 readinessAttempts: 2, readinessPollNanoseconds: 1,
                 primaryPollNanoseconds: 1_000_000))
@@ -1466,4 +1468,100 @@ private final class ReportLines: @unchecked Sendable {
         "execution \(receipt.executionId) in VM \(run.vmID): no receipt from the worker "
             + "(\(TestExecutionError.receiptLost)); left for reconciliation",
     ])
+}
+
+// MARK: C46 (#451): a run whose journal can't be read
+
+/// The worker claims a record past those it started with, and the journal
+/// can't be read from then on (C43 on APFS, #437: `invalid record`).
+private final class BrokenJournal: WorkerJournalReading, WorkerControlCommunicating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var broken = false
+    func breakIt() { lock.withLock { broken = true } }
+    private var highWater: UInt64 { lock.withLock { broken ? 3 : 2 } }
+
+    func events(
+        from handle: ManagedWorkerHandle, after sequence: Int64, through highWater: Int64
+    ) throws -> [WorkerEventInput] {
+        if lock.withLock({ broken }) { throw ManagerError.journal("invalid record") }
+        return try TestJournal().events(from: handle, after: sequence, through: highWater)
+    }
+    func status(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        response(handle, .ready)
+    }
+    func stop(_ handle: ManagedWorkerHandle) async throws -> WorkerControlResponse {
+        response(handle, .stopped)
+    }
+    private func response(
+        _ handle: ManagedWorkerHandle, _ phase: WorkerControlPhase
+    ) -> WorkerControlResponse {
+        WorkerControlResponse(
+            runId: handle.runID, workerInstanceId: handle.workerInstanceID,
+            nonce: String(repeating: "a", count: 64), proof: String(repeating: "b", count: 64),
+            phase: phase, lastJournalSequence: highWater, helperStatus: .ready)
+    }
+}
+
+@Test func anExecRefusedForAnUnreadableJournalSaysSoAndIsntRetryable() async throws {
+    let worker = TestExecutions(initial: .running, reason: nil, exit: nil)
+    let broken = BrokenJournal()
+    let fixture = try await ExecutionFixture.make(
+        mode: .environment, executions: worker, control: broken, journal: broken)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reports = ReportLines()
+    let service = ExecutionService(
+        store: fixture.store, lifecycle: fixture.manager,
+        metadata: FixedImageProcessMetadataProvider(ImageProcessMetadata(process: OCIProcessConfiguration())),
+        worker: worker, report: { reports.append($0) })
+    let router = APIRouter(routes: ExecutionRoutes.make(service: service))
+    let run = try await fixture.store.run(id: fixture.handle.runID)
+    let body = Data("{\"runId\":\"\(run.id)\",\"arguments\":[\"sleep\",\"100\"]}".utf8)
+    let request = APIRequest(
+        method: "POST", path: "/v1/vms/\(run.vmID)/executions",
+        headers: ["content-type": "application/json"], body: body)
+    let inFlight = await router.route(request)
+    #expect(inFlight.status == 202)
+    let receipt = try JSONDecoder().decode(ExecutionReceipt.self, from: inFlight.body)
+    broken.breakIt()
+
+    let refused = await router.route(request)
+    #expect(refused.status == 409)
+    let json = try #require(JSONSerialization.jsonObject(with: refused.body) as? [String: Any])
+    let error = try #require(json["error"] as? [String: Any])
+    #expect(error["code"] as? String == "GUEST_UNAVAILABLE")
+    #expect(error["retryable"] as? Bool == false)
+    #expect(error["message"] as? String
+        == "The VM's run journal can't be read, so no execution can be recorded; "
+            + "nothing was run. Stop and start the VM.")
+    #expect(reports.lines == [
+        "an execution in VM \(run.vmID) failed with GUEST_UNAVAILABLE: "
+            + "worker journal failed: invalid record",
+    ])
+    #expect(await worker.counts().0 == 1, "nothing more was sent to the worker")
+
+    // C49 (#452): following the exec already running is refused the same
+    // way, and not as retryable, so the CLI stops at once instead of
+    // reattaching for 60 s.
+    let attach = await service.attach(APIRequest(
+        method: "GET", path: "/v1/executions/\(receipt.executionId)/attach",
+        query: ["runId": run.id, "write": "false"]))
+    guard case .rejected(let attachRefusal) = attach else {
+        Issue.record("attach was accepted with an unreadable journal"); return
+    }
+    #expect(attachRefusal.status == 409)
+    let attachJSON = try #require(JSONSerialization.jsonObject(with: attachRefusal.body) as? [String: Any])
+    let attachError = try #require(attachJSON["error"] as? [String: Any])
+    #expect(attachError["code"] as? String == "STREAM_UNAVAILABLE")
+    #expect(attachError["retryable"] as? Bool == false)
+    #expect(attachError["message"] as? String
+        == "The VM's run journal can't be read, so this execution can't be followed. "
+            + "Stop and start the VM; the execution then ends lost.")
+
+    // The fix it names works: the stop is confirmed, and the execution that
+    // was in flight ends lost instead of staying running (#422).
+    let stopped = try await fixture.manager.stop(ManagerStopRequest(
+        vmID: run.vmID, runID: run.id, operationID: "stop-c46"))
+    #expect(stopped.observedState == .stopped)
+    let lost = try await fixture.store.execution(id: receipt.executionId)
+    #expect(lost.state == .failed && lost.reason == .lost)
 }

@@ -383,15 +383,12 @@ public actor LifecycleManager {
               item.vm.id == request.vmID else {
             throw ManagerError.invalidIdentity("run is not recoverable")
         }
-        return try await resolveStop(
-            item: item, operationID: request.operationID,
-            markNonterminalExecutionsLost: request.kind == "pressure-stop")
+        return try await resolveStop(item: item, operationID: request.operationID)
     }
 
     private func resolveStop(
         item: RecoveryRunSnapshot, operationID: String,
-        knownHandle: ManagedWorkerHandle? = nil,
-        markNonterminalExecutionsLost: Bool = false
+        knownHandle: ManagedWorkerHandle? = nil
     ) async throws -> VMSnapshot {
         let lookup: WorkerLookupResult
         if let knownHandle { lookup = .found(knownHandle) }
@@ -399,10 +396,11 @@ public actor LifecycleManager {
         switch lookup {
         case .found(let handle):
             let response: WorkerControlResponse
+            let unread: String?
             do {
                 try validate(handle: handle, run: item.run, requireProcessMatch: true)
                 response = try await control.stop(handle)
-                try await ingest(handle: handle, response: response)
+                unread = try await ingestStopped(handle: handle, response: response)
             } catch {
                 return try await makeUnknown(
                     run: item.run, operationID: operationID,
@@ -416,14 +414,13 @@ public actor LifecycleManager {
             FaultPoints.hit("stop.worker-stopped")  // stopped, not yet recorded
             return try await confirm(
                 run: item.run, operationID: operationID,
-                evidence: Self.evidence(source: "worker-control", response: response),
-                disposition: .stopped, failureCode: nil,
-                markNonterminalExecutionsLost: markNonterminalExecutionsLost)
+                evidence: Self.evidence(
+                    source: "worker-control", response: response, detail: unread),
+                disposition: .stopped, failureCode: nil)
         case .confirmedAbsent(let evidence):
             return try await confirm(
                 run: item.run, operationID: operationID, evidence: evidence,
-                disposition: .stopped, failureCode: nil,
-                markNonterminalExecutionsLost: markNonterminalExecutionsLost)
+                disposition: .stopped, failureCode: nil)
         case .uncertain(let reason):
             return try await makeUnknown(
                 run: item.run, operationID: operationID,
@@ -473,8 +470,9 @@ public actor LifecycleManager {
                 }
                 try validate(handle: handle, run: item.run, requireProcessMatch: true)
                 let response = try await control.status(handle)
-                try await ingest(handle: handle, response: response)
-                return try await apply(response: response, to: item, handle: handle)
+                let unread = try await ingestStopped(handle: handle, response: response)
+                return try await apply(
+                    response: response, to: item, handle: handle, unread: unread)
             } catch {
                 return try await reconcileUncertain(
                     item, detail: String(describing: error))
@@ -489,8 +487,7 @@ public actor LifecycleManager {
             return try await confirm(
                 run: item.run, operationID: operation.id, evidence: evidence,
                 disposition: stopped ? .stopped : .failed,
-                failureCode: stopped ? nil : (interrupted ? "START_INTERRUPTED" : "WORKER_LOST"),
-                markNonterminalExecutionsLost: [operation.kind, requestedStop].contains("pressure-stop"))
+                failureCode: stopped ? nil : (interrupted ? "START_INTERRUPTED" : "WORKER_LOST"))
         case .uncertain(let reason):
             return try await reconcileUncertain(item, detail: reason)
         }
@@ -498,7 +495,7 @@ public actor LifecycleManager {
 
     private func apply(
         response: WorkerControlResponse, to item: RecoveryRunSnapshot,
-        handle: ManagedWorkerHandle
+        handle: ManagedWorkerHandle, unread: String? = nil
     ) async throws -> VMSnapshot {
         switch (item.vm.observedState, response.phase) {
         case (.starting, .ready):
@@ -547,10 +544,10 @@ public actor LifecycleManager {
             let stopped = item.vm.observedState == .stopping || requestedStop != nil
             return try await confirm(
                 run: item.run, operationID: operation.id,
-                evidence: Self.evidence(source: "recovery-control", response: response),
+                evidence: Self.evidence(
+                    source: "recovery-control", response: response, detail: unread),
                 disposition: stopped ? .stopped : .failed,
-                failureCode: stopped ? nil : "WORKER_STOPPED_UNEXPECTEDLY",
-                markNonterminalExecutionsLost: [operation.kind, requestedStop].contains("pressure-stop"))
+                failureCode: stopped ? nil : "WORKER_STOPPED_UNEXPECTEDLY")
         default:
             return try await reconcileUncertain(
                 item, detail: "incompatible observed phases")
@@ -565,7 +562,7 @@ public actor LifecycleManager {
         for attempt in 0..<configuration.readinessAttempts {
             try Task.checkCancellation()
             let response = try await control.status(handle)
-            try await ingest(handle: handle, response: response)
+            let unread = try await ingestStopped(handle: handle, response: response)
             switch response.phase {
             case .ready:
                 return try await finishStart(
@@ -573,7 +570,8 @@ public actor LifecycleManager {
             case .stopped:
                 return try await confirm(
                     run: run, operationID: operationID,
-                    evidence: Self.evidence(source: "worker-control", response: response),
+                    evidence: Self.evidence(
+                        source: "worker-control", response: response, detail: unread),
                     disposition: .failed, failureCode: "BOOT_FAILED",
                     failureReason: await bootFailureReason(runID: run.id))
             case .degraded:
@@ -602,9 +600,7 @@ public actor LifecycleManager {
         guard let current = try? await store.recoveryItem(runID: item.run.id),
               let operation = current.activeOperation else { return }
         if current.vm.observedState == .stopping {
-            _ = try? await resolveStop(
-                item: current, operationID: operation.id,
-                markNonterminalExecutionsLost: operation.kind == "pressure-stop")
+            _ = try? await resolveStop(item: current, operationID: operation.id)
             return
         }
         guard current.vm.observedState == .starting else { return }
@@ -689,7 +685,7 @@ public actor LifecycleManager {
         let operationID = try await startOperationID(runID: run.id)
         do {
             let response = try await control.stop(handle)
-            try await ingest(handle: handle, response: response)
+            let unread = try await ingestStopped(handle: handle, response: response)
             guard response.phase == .stopped else {
                 return try await makeUnknown(
                     run: run, operationID: operationID,
@@ -697,7 +693,8 @@ public actor LifecycleManager {
             }
             return try await confirm(
                 run: run, operationID: operationID,
-                evidence: Self.evidence(source: "primary-start", response: response),
+                evidence: Self.evidence(
+                    source: "primary-start", response: response, detail: unread),
                 disposition: .failed, failureCode: "EXEC_START_FAILED",
                 failureReason: await primary?.startFailureReason(runID: run.id))
         } catch {
@@ -789,7 +786,7 @@ public actor LifecycleManager {
         let run = try await store.run(id: runID)
         do {
             let response = try await control.stop(knownHandle)
-            try await ingest(handle: knownHandle, response: response)
+            let unread = try await ingestStopped(handle: knownHandle, response: response)
             guard response.phase == .stopped else {
                 return try await makeUnknown(
                     run: run, operationID: operationID,
@@ -797,7 +794,8 @@ public actor LifecycleManager {
             }
             return try await confirm(
                 run: run, operationID: operationID,
-                evidence: Self.evidence(source: "primary-monitor", response: response),
+                evidence: Self.evidence(
+                    source: "primary-monitor", response: response, detail: unread),
                 disposition: .failed, failureCode: "EXEC_START_FAILED",
                 failureReason: await primary?.startFailureReason(runID: run.id))
         } catch {
@@ -857,6 +855,32 @@ public actor LifecycleManager {
         try? journal.release(from: handle, through: reported)
     }
 
+    /// C46 (#451): `ingest`, after a control answer that may be `stopped`.
+    /// A worker that answered `stopped` has ended, so a journal that can't
+    /// be read doesn't make its termination unknown: the termination is
+    /// confirmed, and the executions the store didn't get end `lost`.
+    /// Returns why the journal couldn't be read, for the evidence. Only the
+    /// journal's own failure (`ManagerError.journal`) counts: a store error
+    /// (`StateStoreError`: a conflict, a gap, SQLite) says nothing about the
+    /// journal, so it is thrown, as is any other answer's ingest failure,
+    /// and the termination stays to be confirmed (#453 review, finding 1).
+    private func ingestStopped(
+        handle: ManagedWorkerHandle, response: WorkerControlResponse
+    ) async throws -> String? {
+        do {
+            try await ingest(handle: handle, response: response)
+            return nil
+        } catch ManagerError.journal(let reason) where response.phase == .stopped {
+            return "journal unreadable: \(reason)"
+        }
+    }
+
+    /// C46 (#422): closes the executions earlier managers left open in runs
+    /// that have ended (startup). Returns how many ended `lost`.
+    public func closeExecutionsOfEndedRuns() async throws -> Int {
+        try await store.closeExecutionsOfEndedRuns().count
+    }
+
     /// C52 (#463): the journal records after the store's boundary through
     /// REPORTED, or nil when the store already holds them. The boundary is read
     /// with an `await`, and another request's ingest can meanwhile store and
@@ -914,19 +938,13 @@ public actor LifecycleManager {
     private func confirm(
         run: RunSnapshot, operationID: String, evidence: Data,
         disposition: TerminationDisposition, failureCode: String?,
-        markNonterminalExecutionsLost: Bool = false, failureReason: String? = nil
+        failureReason: String? = nil
     ) async throws -> VMSnapshot {
-        let confirmedLoss = disposition == .failed
-            && failureCode.map {
-                ["WORKER_LOST", "WORKER_STOPPED_UNEXPECTEDLY"].contains($0)
-            } == true
         await ingestEndedJournal(run)
         let vm = try await store.confirmLifecycleTermination(
             runID: run.id, ownerInstanceID: run.ownerInstanceID,
             at: Self.timestamp(), evidence: evidence, operationID: operationID,
             disposition: disposition, failureCode: failureCode,
-            markNonterminalExecutionsLost:
-                confirmedLoss || markNonterminalExecutionsLost,
             failureReason: failureReason)
         FaultPoints.hit("termination.confirmed")  // recorded; scratch and network not yet released
         await runFinalizer?(run.id)

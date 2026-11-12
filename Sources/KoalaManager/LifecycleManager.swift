@@ -275,9 +275,8 @@ public actor LifecycleManager {
             guard (try? enter(item.vm.id)) != nil else { continue }
             defer { leave(item.vm.id) }
             // Re-read under the hold: the run may have changed meanwhile.
-            guard let current = try? await store.recoveryInventory().first(where: {
-                $0.run.id == item.run.id && watched.contains($0.vm.observedState)
-            }) else { continue }
+            guard let current = try? await store.recoveryItem(runID: item.run.id),
+                  watched.contains(current.vm.observedState) else { continue }
             if (try? await reconcile(current)) != nil { reconciled.append(current.vm.id) }
         }
         return reconciled
@@ -314,9 +313,8 @@ public actor LifecycleManager {
         guard !busyVMs.contains(vmID) else { throw ManagerError.operationInProgress(vmID) }
         readers[vmID, default: 0] += 1
         defer { releaseReader(vmID) }
-        guard let item = try await store.recoveryInventory().first(where: {
-            $0.vm.id == vmID && $0.run.id == runID
-        }), [.running, .degraded].contains(item.vm.observedState) else {
+        guard let item = try await store.recoveryItem(runID: runID), item.vm.id == vmID,
+              [.running, .degraded].contains(item.vm.observedState) else {
             throw ManagerError.invalidIdentity("run is not current and available")
         }
         switch await runtime.locate(item) {
@@ -381,9 +379,10 @@ public actor LifecycleManager {
             id: request.operationID, vmID: request.vmID, runID: request.runID,
             kind: request.kind, createdAt: Self.timestamp()))
         FaultPoints.hit("stop.begun")
-        guard let item = try await store.recoveryInventory().first(where: {
-            $0.run.id == request.runID && $0.vm.id == request.vmID
-        }) else { throw ManagerError.invalidIdentity("run is not recoverable") }
+        guard let item = try await store.recoveryItem(runID: request.runID),
+              item.vm.id == request.vmID else {
+            throw ManagerError.invalidIdentity("run is not recoverable")
+        }
         return try await resolveStop(
             item: item, operationID: request.operationID,
             markNonterminalExecutionsLost: request.kind == "pressure-stop")
@@ -445,9 +444,9 @@ public actor LifecycleManager {
         _ = try await store.beginStop(LifecycleOperationRequest(
             id: cancelID, vmID: run.vmID, runID: run.id,
             kind: "cancel-start", createdAt: now))
-        guard let item = try await store.recoveryInventory().first(where: {
-            $0.run.id == run.id
-        }) else { throw ManagerError.invalidIdentity("cancelled run disappeared") }
+        guard let item = try await store.recoveryItem(runID: run.id) else {
+            throw ManagerError.invalidIdentity("cancelled run disappeared")
+        }
         guard launched else {
             _ = try await confirm(
                 run: item.run, operationID: cancelID,
@@ -600,9 +599,8 @@ public actor LifecycleManager {
     private func resumeInterrupted(_ item: RecoveryRunSnapshot) async {
         guard (try? enter(item.vm.id)) != nil else { return }
         defer { leave(item.vm.id) }
-        guard let current = try? await store.recoveryInventory().first(where: {
-            $0.run.id == item.run.id
-        }), let operation = current.activeOperation else { return }
+        guard let current = try? await store.recoveryItem(runID: item.run.id),
+              let operation = current.activeOperation else { return }
         if current.vm.observedState == .stopping {
             _ = try? await resolveStop(
                 item: current, operationID: operation.id,
@@ -717,10 +715,9 @@ public actor LifecycleManager {
         defer { monitoredPrimaryRuns.remove(runID) }
         guard let primary else { return }
         let current = { [store] () async throws -> RecoveryRunSnapshot? in
-            try await store.recoveryInventory().first(where: {
-                $0.vm.id == vmID && $0.run.id == runID
-                    && [.running, .degraded].contains($0.vm.observedState)
-            })
+            try await store.recoveryItem(runID: runID).flatMap {
+                $0.vm.id == vmID && [.running, .degraded].contains($0.vm.observedState) ? $0 : nil
+            }
         }
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: configuration.primaryPollNanoseconds)
@@ -775,9 +772,9 @@ public actor LifecycleManager {
         _ = try await store.beginStop(LifecycleOperationRequest(
             id: operationID, vmID: vmID, runID: runID,
             kind: "stop", createdAt: Self.timestamp()))
-        guard let item = try await store.recoveryInventory().first(where: {
-            $0.vm.id == vmID && $0.run.id == runID
-        }) else { throw ManagerError.invalidIdentity("primary run disappeared") }
+        guard let item = try await store.recoveryItem(runID: runID), item.vm.id == vmID else {
+            throw ManagerError.invalidIdentity("primary run disappeared")
+        }
         return try await resolveStop(
             item: item, operationID: operationID, knownHandle: knownHandle)
     }
@@ -829,8 +826,7 @@ public actor LifecycleManager {
     }
 
     private func startOperationID(runID: String) async throws -> String {
-        guard let operation = try await store.recoveryInventory()
-            .first(where: { $0.run.id == runID })?.activeOperation,
+        guard let operation = try await store.recoveryItem(runID: runID)?.activeOperation,
               operation.kind == "start" else {
             throw ManagerError.invalidIdentity("running start operation missing")
         }

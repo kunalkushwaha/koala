@@ -261,3 +261,34 @@ private func code(_ object: [String: Any]) -> String? { (object["error"] as? [St
     #expect(again.status == 200)
     #expect(w.service.quota.count(501) == 8)
 }
+
+/// C44 (#435): a query reads only its own execution's streams, or only the
+/// run's serial stream, however many other executions the run has.
+@Test func aQueryReadsOnlyItsOwnExecutionsStreams() async throws {
+    let w = try await World(); defer { w.remove() }
+    let other = "0b3f9d1e-0000-4000-8000-0000000000f1"
+    let canonical = Data("{\"argv\":[\"/bin/true\"]}".utf8)
+    _ = try await w.store.beginExecution(ExecutionAcceptance(
+        id: other, vmID: "vm-a", runID: "run-a", operationID: "0b3f9d1e-0000-4000-8000-0000000000f2",
+        kind: .exec, canonicalRequest: canonical,
+        requestDigest: SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined(),
+        createdAt: "2027-01-01T00:00:05.000Z", deadlineAt: nil, readyGuestChannel: true,
+        idempotencyScope: nil, idempotencyKey: nil))
+    let mine = try await w.stream(.stdout)
+    let theirs = try await w.spool.createStream(vmID: "vm-a", runID: "run-a",
+                                                executionID: other, channel: .stdout)
+    let serial = try await w.stream(.serial)
+    w.spool.offer(streamID: mine.id, bytes: Data("mine\n".utf8))
+    w.spool.offer(streamID: theirs.id, bytes: Data("theirs\n".utf8))
+    w.spool.offer(streamID: serial.id, bytes: Data("console\n".utf8))
+    await w.spool.flush()
+    let (_, a) = await w.get(["runId": "run-a", "executionId": execution])
+    let (_, b) = await w.get(["runId": "run-a", "executionId": other])
+    let (_, s) = await w.get(["runId": "run-a", "source": "serial"])
+    #expect(bytes(a) == Data("mine\n".utf8))
+    #expect(bytes(b) == Data("theirs\n".utf8))
+    #expect(bytes(s) == Data("console\n".utf8))
+    #expect(try await w.store.logStreams(runID: "run-a", executionID: execution).map(\.id) == [mine.id])
+    #expect(try await w.store.logStreams(runID: "run-a", executionID: nil).map(\.id) == [serial.id])
+    #expect(try await w.store.logStreams(runID: "run-b", executionID: execution).isEmpty)
+}

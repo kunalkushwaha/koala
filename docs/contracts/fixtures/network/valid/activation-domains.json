@@ -1,0 +1,77 @@
+{
+  "instance": {
+    "aliases": [],
+    "descriptors": {
+      "network-lifecycle": 4,
+      "packet-socket": 3
+    },
+    "dns": {
+      "maxAnswers": 64,
+      "maxConcurrentLookups": 16,
+      "queryTimeoutMilliseconds": 3000
+    },
+    "domains": [
+      {
+        "name": "pypi.org",
+        "port": 443
+      },
+      {
+        "name": "*.pythonhosted.org",
+        "port": 443
+      }
+    ],
+    "gateway": {
+      "ipv4": "192.0.2.1",
+      "mac": "02:00:00:00:00:01"
+    },
+    "grants": [
+      {
+        "address": "127.0.0.1",
+        "kind": "host-service",
+        "port": 443,
+        "protocol": "tcp"
+      },
+      {
+        "cidr": "192.168.1.0/24",
+        "kind": "lan",
+        "port": 5353,
+        "protocol": "udp"
+      }
+    ],
+    "guest": {
+      "ipv4": "192.0.2.2",
+      "mac": "02:00:00:00:00:02"
+    },
+    "hostPrefixes": [
+      "192.168.1.5/32"
+    ],
+    "internet": false,
+    "policyDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "policySchemaVersion": 2,
+    "prohibitedPrefixes": [
+      "10.0.0.0/8"
+    ],
+    "protectedPrefixes": [
+      "192.0.2.0/24"
+    ],
+    "publish": [
+      {
+        "guestPort": 8080,
+        "hostAddress": "127.0.0.1",
+        "hostPort": 0,
+        "protocol": "tcp",
+        "scope": "loopback"
+      }
+    ],
+    "quotas": {
+      "maxFlows": 256,
+      "maxPendingDials": 32
+    },
+    "routeRevision": 1,
+    "runId": "run-1",
+    "schemaVersion": 2,
+    "specGeneration": 1,
+    "vmId": "vm-1"
+  },
+  "schema": "https://koala.dev/contracts/v1/network-session.schema.json#/$defs/Activation"
+}

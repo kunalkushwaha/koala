@@ -30,7 +30,9 @@ import Testing
         return .unavailable("unreachable")
     }
     #expect(answer == .unavailable("the guest did not answer in time"))
-    #expect(ContinuousClock.now - started < .seconds(2))
+    // C58: it answered without waiting for the 30 s call. A bound this far
+    // below 30 s shows that on a loaded host too; 2 s did not (#477).
+    #expect(ContinuousClock.now - started < .seconds(15))
 }
 
 @Test func aStuckCallStaysTheOnlyOne() async {

@@ -197,14 +197,33 @@ private struct MisclassifiedControl: WorkerControlCommunicating {
     }
 }
 
+/// C52: how many reads to answer as released past their boundary.
+private final class ReleasedReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining = 0
+    private(set) var reads = 0
+    func set(_ count: Int) { lock.withLock { remaining = count; reads = 0 } }
+    func take() -> Bool {
+        lock.withLock {
+            reads += 1
+            guard remaining > 0 else { return false }
+            remaining -= 1; return true
+        }
+    }
+}
+
 private struct FakeJournal: WorkerJournalReading {
     let records: [WorkerEventInput]
     /// S04A2A: what an ended worker's journal holds past the last answer.
     var afterEnd: [WorkerEventInput] = []
+    var released = ReleasedReads()
     func events(
         from handle: ManagedWorkerHandle, after sequence: Int64, through highWater: Int64
     ) throws -> [WorkerEventInput] {
-        records.filter { $0.sequence > sequence && $0.sequence <= highWater }
+        if released.take() {
+            throw ManagerError.journalReleased("journal released past the ingested records")
+        }
+        return records.filter { $0.sequence > sequence && $0.sequence <= highWater }
     }
     func eventsAfterEnd(
         journal: URL, runID: String, workerInstanceID: String, after sequence: Int64
@@ -268,7 +287,8 @@ private func context(
     _ id: String, status: WorkerControlPhase = .ready,
     statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"],
     network: (any RunNetworkSessions)? = nil, afterEnd: [WorkerEventInput] = [],
-    journalMetadata: [String: String] = [:]
+    journalMetadata: [String: String] = [:], journalRecords: [WorkerEventInput]? = nil,
+    released: ReleasedReads = ReleasedReads()
 ) async throws -> Context {
     let root = try temporaryRoot(id)
     let store = try StateStore(root: root)
@@ -287,7 +307,9 @@ private func context(
         store: store, root: root, sampler: FixedSampler(), budget: testBudget())
     let manager = LifecycleManager(
         store: store, admission: admission, runtime: runtime, control: control,
-        journal: FakeJournal(records: records(journalKinds, metadata: journalMetadata), afterEnd: afterEnd),
+        journal: FakeJournal(
+            records: journalRecords ?? records(journalKinds, metadata: journalMetadata), afterEnd: afterEnd,
+            released: released),
         configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
         network: network)
     return Context(
@@ -513,16 +535,16 @@ private func recoverInterruptedJobStop(
     return try await store.execution(id: executionID)
 }
 
-@Test func recoveredPressureStopRecordsExecutionLossOnlyForPressure() async throws {
+// C46 (#422): before C46 an ordinary stop left the execution running for
+// good; any confirmed termination now ends it lost.
+@Test func aRecoveredStopRecordsExecutionLossWhateverItsKind() async throws {
     for workerStopped in [false, true] {
-        let pressure = try await recoverInterruptedJobStop(
-            kind: "pressure-stop", workerStopped: workerStopped)
-        #expect(pressure.state == .failed && pressure.reason == .lost)
-        #expect(pressure.exitCode == nil && pressure.signal == nil)
-
-        let ordinary = try await recoverInterruptedJobStop(
-            kind: "stop", workerStopped: workerStopped)
-        #expect(ordinary.state == .running && ordinary.reason == nil)
+        for kind in ["pressure-stop", "stop"] {
+            let execution = try await recoverInterruptedJobStop(
+                kind: kind, workerStopped: workerStopped)
+            #expect(execution.state == .failed && execution.reason == .lost, "\(kind)")
+            #expect(execution.exitCode == nil && execution.signal == nil)
+        }
     }
 }
 
@@ -1360,6 +1382,117 @@ private actor Gate {
     #expect(try await value.manager.withReadyWorker(vmID: "refused", runID: "run-refused") { _, _, _ in 2 } == 2)
 }
 
+// C42 (#426): requests at once each ask the worker for its high-water, then
+// ingest. One that asked first can find the journal already ingested past its
+// answer by another; that is the same journal, not an unavailable guest.
+@Test func aStatusOlderThanTheIngestedJournalIsNotAnError() async throws {
+    let value = try await context(
+        "overtaken", statusHighWater: 4, journalKinds: ["starting", "ready", "tick", "tick"])
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("overtaken"), expectedFilesystemDevice: 7))
+    #expect(try await value.manager.withReadyWorker(vmID: "overtaken", runID: "run-overtaken") { _, _, _ in 1 } == 1)
+    #expect(try await value.store.run(id: "run-overtaken").lastIngestedSequence == 4)
+    await value.control.setStatusSequence([response(
+        run: "run-overtaken", worker: "worker-overtaken", phase: .ready, highWater: 2)])
+    #expect(try await value.manager.withReadyWorker(vmID: "overtaken", runID: "run-overtaken") { _, _, _ in 2 } == 2)
+    #expect(try await value.store.run(id: "run-overtaken").lastIngestedSequence == 4)
+    // A worker that vouches for more than its journal holds is still refused.
+    await value.control.setStatusSequence([response(
+        run: "run-overtaken", worker: "worker-overtaken", phase: .ready, highWater: 5)])
+    await #expect(throws: ManagerError.journal("journal does not reach authenticated high-water")) {
+        _ = try await value.manager.withReadyWorker(vmID: "overtaken", runID: "run-overtaken") { _, _, _ in 3 }
+    }
+}
+
+// C52 (#463): a read whose boundary another request's release passed while
+// it awaited the store reads the boundary again, and succeeds. (The fake's
+// boundary doesn't move; `readPastReleases` below scripts one that does.)
+@Test func aReadOvertakenByAnotherRequestsReleaseReadsItsBoundaryAgain() async throws {
+    let released = ReleasedReads()
+    let value = try await context(
+        "released", statusHighWater: 2, journalKinds: ["starting", "ready", "tick", "tick"],
+        released: released)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("released"), expectedFilesystemDevice: 7))
+    await value.control.setStatusSequence([response(
+        run: "run-released", worker: "worker-released", phase: .ready, highWater: 4)])
+    released.set(1)
+    #expect(try await value.manager.withReadyWorker(vmID: "released", runID: "run-released") { _, _, _ in 1 } == 1)
+    #expect(released.reads == 2)
+    #expect(try await value.store.run(id: "run-released").lastIngestedSequence == 4)
+}
+
+// C52: a release past a boundary that hasn't moved is a real fault.
+@Test func aReadReleasedPastEveryTimeIsAJournalFailure() async throws {
+    let released = ReleasedReads()
+    let value = try await context(
+        "always", statusHighWater: 2, journalKinds: ["starting", "ready", "tick"], released: released)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(
+        run: runRequest("always"), expectedFilesystemDevice: 7))
+    await value.control.setStatusSequence([response(
+        run: "run-always", worker: "worker-always", phase: .ready, highWater: 3)])
+    released.set(2)
+    await #expect(throws: ManagerError.journal("journal released past the ingested records")) {
+        _ = try await value.manager.withReadyWorker(vmID: "always", runID: "run-always") { _, _, _ in 2 }
+    }
+    #expect(released.reads == 2)
+    #expect(try await value.store.run(id: "run-always").lastIngestedSequence == 2)
+}
+
+/// C52: scripted store boundaries and journal reads for `readPastReleases`.
+private final class Script: @unchecked Sendable {
+    private let lock = NSLock()
+    private var boundaries: [Int64]
+    private(set) var readsFrom: [Int64] = []
+    let releasedFrom: Set<Int64>
+    init(boundaries: [Int64], releasedFrom: Set<Int64>) {
+        self.boundaries = boundaries; self.releasedFrom = releasedFrom
+    }
+    func boundary() -> Int64 { lock.withLock { boundaries.removeFirst() } }
+    func read(_ after: Int64) throws -> [WorkerEventInput] {
+        lock.withLock { readsFrom.append(after) }
+        if releasedFrom.contains(after) {
+            throw ManagerError.journalReleased("journal released past the ingested records")
+        }
+        return records(["a", "b", "c", "d", "e"]).filter { $0.sequence > after && $0.sequence <= 5 }
+    }
+    func run(through reported: Int64 = 5) async throws -> [WorkerEventInput]? {
+        try await LifecycleManager.readPastReleases(
+            through: reported, boundary: { self.boundary() }, read: { try self.read($0) })
+    }
+}
+
+// C52: the race as it happens: the boundary moved because another request
+// stored the records, so the read starts from the new boundary.
+@Test func aReleaseRaceReadsFromTheBoundaryTheOtherRequestLeft() async throws {
+    let script = Script(boundaries: [1, 3], releasedFrom: [1])
+    #expect(try await script.run()?.map(\.sequence) == [4, 5])
+    #expect(script.readsFrom == [1, 3])
+}
+
+// C52: the other request stored everything this one was asked for.
+@Test func aReleaseRaceWhoseRecordsAreAllStoredReadsNothing() async throws {
+    let script = Script(boundaries: [1, 5], releasedFrom: [1])
+    #expect(try await script.run() == nil)
+    #expect(script.readsFrom == [1])
+}
+
+// C52: each retry needs the boundary to have moved; a busy store can race
+// more than once, and a boundary that stays put is a fault at once.
+@Test func aReleaseRaceRetriesOnlyWhileTheBoundaryMoves() async throws {
+    let busy = Script(boundaries: [1, 2, 3], releasedFrom: [1, 2])
+    #expect(try await busy.run()?.map(\.sequence) == [4, 5])
+    #expect(busy.readsFrom == [1, 2, 3])
+    let stuck = Script(boundaries: [1, 2, 2], releasedFrom: [1, 2])
+    await #expect(throws: ManagerError.journal("journal released past the ingested records")) {
+        _ = try await stuck.run()
+    }
+    #expect(stuck.readsFrom == [1, 2, 2])
+}
+
 // W08C: an idle VM whose worker died is noticed without any request.
 @Test func livenessReconcilesOnlyConfirmedWorkerLoss() async throws {
     let value = try await context("liveness")
@@ -1726,4 +1859,136 @@ private func event(_ sequence: Int64, _ type: String, _ fields: [String: String]
         """
     #expect(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
     #expect(try await value.store.latestFailure(vmID: "ranked")?.code == "WORKER_LOST")
+}
+
+// MARK: C46: a run's executions end with it, even when its journal can't be read
+
+private func terminationEvidence(_ value: Context, runID: String) -> String? {
+    var database: OpaquePointer?
+    guard sqlite3_open_v2(value.root.appendingPathComponent("state.sqlite3").path, &database,
+                          SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+    defer { sqlite3_close(database) }
+    var statement: OpaquePointer?
+    guard sqlite3_prepare_v2(database, "SELECT termination_evidence FROM runs WHERE id=?;",
+                             -1, &statement, nil) == SQLITE_OK else { return nil }
+    defer { sqlite3_finalize(statement) }
+    sqlite3_bind_text(statement, 1, runID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+    guard sqlite3_step(statement) == SQLITE_ROW,
+          let text = sqlite3_column_text(statement, 0) else { return nil }
+    return String(cString: text)
+}
+
+// #451: the worker answered `stopped`, but its journal can't be read (it
+// claims a record it doesn't have). The stop is confirmed, not left
+// TerminationUnknown, and the execution the store never got a result for
+// ends lost (#422).
+@Test func aStoppedWorkerWhoseJournalCantBeReadEndsStoppedAndItsExecutionsLost() async throws {
+    let value = try await context("unread")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("unread"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "unread", id: exec, argument: "/bin/inflight")
+    await value.control.setStop(response(
+        run: "run-unread", worker: "worker-unread", phase: .stopped, highWater: 3))
+    let stopped = try await value.manager.stop(ManagerStopRequest(
+        vmID: "unread", runID: "run-unread", operationID: "stop-unread"))
+    #expect(stopped.observedState == .stopped)
+    #expect(try await value.store.operation(id: "stop-unread").state == .succeeded)
+    #expect(try await value.store.run(id: "run-unread").liveReservationBytes == 0)
+    let lost = try await value.store.execution(id: exec)
+    #expect(lost.state == .failed && lost.reason == .lost && lost.exitCode == nil)
+    let evidence = terminationEvidence(value, runID: "run-unread") ?? ""
+    #expect(evidence.contains("journal unreadable"), "\(evidence)")
+    #expect(evidence.contains("\"phase\":\"stopped\""))
+}
+
+// The same journal with an answer that isn't `stopped` proves nothing about
+// the worker: the stop stays unknown, as before, and the execution open.
+@Test func anUnreadableJournalWithoutAStoppedAnswerStaysUnknown() async throws {
+    let value = try await context("unread-live")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("unread-live"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "unread-live", id: exec, argument: "/bin/inflight")
+    await value.control.setStop(response(
+        run: "run-unread-live", worker: "worker-unread-live", phase: .stopping, highWater: 3))
+    let unknown = try await value.manager.stop(ManagerStopRequest(
+        vmID: "unread-live", runID: "run-unread-live", operationID: "stop-unread-live"))
+    #expect(unknown.observedState == .terminationUnknown)
+    #expect(try await value.store.execution(id: exec).state == .pending)
+    #expect(try await value.store.run(id: "run-unread-live").terminationConfirmedAt == nil)
+}
+
+// #453 review, finding 1: a store error while ingesting a `stopped` answer
+// (here a gap: sequence 4 after 2) says nothing about the journal. The stop
+// stays unknown, to be confirmed again, and the execution stays open: a
+// store fault never ends it lost.
+@Test func aStoreErrorOnAStoppedAnswerIsNotAnUnreadableJournal() async throws {
+    let gapped = records(["starting", "ready"]) + [WorkerEventInput(
+        sequence: 4, type: "ready", metadata: Data("{}".utf8), receivedAt: fixedTime)]
+    let value = try await context("store-error", journalRecords: gapped)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("store-error"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "store-error", id: exec, argument: "/bin/inflight")
+    await value.control.setStop(response(
+        run: "run-store-error", worker: "worker-store-error", phase: .stopped, highWater: 4))
+    let unknown = try await value.manager.stop(ManagerStopRequest(
+        vmID: "store-error", runID: "run-store-error", operationID: "stop-store-error"))
+    #expect(unknown.observedState == .terminationUnknown)
+    #expect(try await value.store.execution(id: exec).state == .pending)
+    #expect(try await value.store.run(id: "run-store-error").terminationConfirmedAt == nil)
+    #expect(try await value.store.latestFailure(vmID: "store-error")?.code == "STOP_CONTROL_UNKNOWN")
+}
+
+// #422: a normal stop whose worker answers without the execution's result
+// closes it lost; before C46 it stayed running for good.
+@Test func aNormalStopClosesAnExecutionTheWorkerNeverFinished() async throws {
+    let value = try await context("normal-stop")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("normal-stop"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "normal-stop", id: exec, argument: "/bin/open")
+    let stopped = try await value.manager.stop(ManagerStopRequest(
+        vmID: "normal-stop", runID: "run-normal-stop", operationID: "stop-normal-stop"))
+    #expect(stopped.observedState == .stopped)
+    let closed = try await value.store.execution(id: exec)
+    #expect(closed.state == .failed && closed.reason == .lost)
+    #expect(try await value.store.nonterminalExecutions(runID: "run-normal-stop").isEmpty)
+    let evidence = terminationEvidence(value, runID: "run-normal-stop") ?? ""
+    #expect(!evidence.contains("journal unreadable"), "\(evidence)")
+}
+
+// #422: the manager's startup repair, through LifecycleManager.
+@Test func theManagerClosesExecutionsEarlierManagersLeftOpen() async throws {
+    let value = try await context("left-open")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("left-open"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "left-open", id: exec, argument: "/bin/left")
+    _ = try await value.store.beginStop(LifecycleOperationRequest(
+        id: "old-stop", vmID: "left-open", runID: "run-left-open",
+        kind: "stop", createdAt: fixedTime))
+    try await value.store.confirmTermination(
+        runID: "run-left-open", at: fixedTime, evidence: Data("{}".utf8), operationID: "old-stop")
+    #expect(try await value.manager.closeExecutionsOfEndedRuns() == 1)
+    #expect(try await value.store.execution(id: exec).reason == .lost)
+    #expect(try await value.manager.closeExecutionsOfEndedRuns() == 0)
+}
+
+// Only a `stopped` answer outweighs an unreadable journal: a worker found
+// `ready` at recovery, with a journal that can't be read, is still
+// uncertain, as before C46; nothing is confirmed or closed.
+@Test func aReadyWorkerWhoseJournalCantBeReadStaysUncertainAtRecovery() async throws {
+    let value = try await context("unread-ready")
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("unread-ready"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "unread-ready", id: exec, argument: "/bin/inflight")
+    await value.control.setStatus(response(
+        run: "run-unread-ready", worker: "worker-unread-ready", phase: .ready, highWater: 3))
+    _ = await value.manager.recover()
+    #expect(try await value.store.vm(id: "unread-ready").observedState == .terminationUnknown)
+    #expect(try await value.store.run(id: "run-unread-ready").terminationConfirmedAt == nil)
+    #expect(try await value.store.execution(id: exec).state == .pending)
 }

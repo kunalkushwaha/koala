@@ -118,6 +118,12 @@ public enum ExecutionRoutes {
         case .guestUnavailable:
             (status, code, message, retryable) = (
                 409, "GUEST_UNAVAILABLE", "The guest control channel is unavailable.", true)
+        case .journalUnreadable:
+            // C46 (#451): retrying can't help; only a new run of the VM does.
+            (status, code, message, retryable) = (
+                409, "GUEST_UNAVAILABLE",
+                "The VM's run journal can't be read, so no execution can be recorded; "
+                    + "nothing was run. Stop and start the VM.", false)
         case .startFailed:
             (status, code, message, retryable) = (
                 409, "EXEC_START_FAILED", "The guest rejected process creation.", false)

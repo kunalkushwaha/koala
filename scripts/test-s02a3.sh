@@ -3,7 +3,7 @@
 # least 100,000 inputs and 5 minutes:
 #   Swift: 33 targets under ASan, KOALA_S02A3_JOBS at a time (default 6);
 #   C: the transfer receiver under ASan+UBSan, in 8 shards (seeds 1-8);
-#   Go: 5 targets with go test -fuzz, one at a time.
+#   Go: 6 targets with go test -fuzz, one at a time.
 # Test-only overrides for a dry run: KOALA_S02A3_INPUTS, KOALA_S02A3_SECONDS.
 # Evidence: .artifacts/s02a3/evidence/<time>-<uuid>.
 set -euo pipefail
@@ -100,7 +100,7 @@ for pid in "${C_PIDS[@]}"; do wait "$pid" || true; done
 for shard in $(seq 1 "$C_SHARDS"); do echo "  shard $shard exit=$(cat "$E/c/shard-$shard.exit") $(tail -1 "$E/c/shard-$shard.txt")"; done
 
 echo "== Go fuzz targets (${SECONDS_EACH}s each)"
-for target in session:FuzzFrameGuard shared:FuzzParseManifest shared:FuzzParseControl contract:FuzzReadActivation policy:FuzzParse; do
+for target in session:FuzzFrameGuard session:FuzzDomainPeek shared:FuzzParseManifest shared:FuzzParseControl contract:FuzzReadActivation policy:FuzzParse; do
   package="${target%%:*}"; function="${target##*:}"
   set +e
   (cd NetworkHelper && go test "./internal/$package" -run '^$' -fuzz "^$function\$" -fuzztime="${SECONDS_EACH}s") \

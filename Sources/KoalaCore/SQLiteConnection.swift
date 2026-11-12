@@ -11,6 +11,9 @@ enum SQLiteValue: Sendable {
 
 final class SQLiteConnection: @unchecked Sendable {
     private(set) var handle: OpaquePointer?
+    /// C53: virtual-machine steps of every statement, for tests that check the
+    /// store's hot queries search indexes rather than scan history.
+    private(set) var statementSteps: Int64 = 0
 
     init(path: String, readOnly: Bool = false) throws {
         var database: OpaquePointer?
@@ -63,7 +66,7 @@ final class SQLiteConnection: @unchecked Sendable {
     @discardableResult
     func execute(_ sql: String, _ values: [SQLiteValue] = []) throws -> Int32 {
         let statement = try prepare(sql)
-        defer { sqlite3_finalize(statement) }
+        defer { finalize(statement) }
         try bind(values, to: statement)
         let result = sqlite3_step(statement)
         guard result == SQLITE_DONE else { throw error(result) }
@@ -72,7 +75,7 @@ final class SQLiteConnection: @unchecked Sendable {
 
     func rows(_ sql: String, _ values: [SQLiteValue] = []) throws -> [[String: SQLiteValue]] {
         let statement = try prepare(sql)
-        defer { sqlite3_finalize(statement) }
+        defer { finalize(statement) }
         try bind(values, to: statement)
         var output: [[String: SQLiteValue]] = []
         while true {
@@ -93,6 +96,11 @@ final class SQLiteConnection: @unchecked Sendable {
             }
             output.append(row)
         }
+    }
+
+    private func finalize(_ statement: OpaquePointer?) {
+        statementSteps &+= Int64(sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_VM_STEP, 0))
+        sqlite3_finalize(statement)
     }
 
     func scalarInt(_ sql: String, _ values: [SQLiteValue] = []) throws -> Int64 {

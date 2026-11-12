@@ -24,11 +24,16 @@ public enum WorkerBackendChecks {
     /// only when it doesn't. An atomic write needs a new file, which a full
     /// disk can't take, so other text is rewritten in place (its blocks
     /// reused), and only a symlink or a missing file is replaced. `$B` runs
-    /// busybox.
+    /// busybox. C54: a regular file not already `0644` is made `0644`, since an
+    /// image's own file may be `0700` and every user's resolver reads it. A
+    /// file already `0644` isn't touched: on the overlay root, a `chmod` of a
+    /// file still in the image's layer copies it up, which a full disk can't
+    /// take.
     @_spi(Testing) public static let ensureFileFunction =
         "koala_ensure() { if [ -L \"$2\" ] || [ ! -e \"$2\" ]; then " +
-        "$B rm -f \"$2\"; printf '%s' \"$1\" >\"$2\"; $B chmod 0644 \"$2\"; " +
-        "elif [ \"$($B cat \"$2\"; printf x)\" != \"${1}x\" ]; then printf '%s' \"$1\" >\"$2\"; fi; }"
+        "$B rm -f \"$2\"; printf '%s' \"$1\" >\"$2\"; " +
+        "elif [ \"$($B cat \"$2\"; printf x)\" != \"${1}x\" ]; then printf '%s' \"$1\" >\"$2\"; fi; " +
+        "if [ -f \"$2\" ] && [ -z \"$($B find \"$2\" -prune -perm 0644)\" ]; then $B chmod 0644 \"$2\"; fi; }"
 
     /// C15A: a lean guest's resolver file (`$1`, when it has a network) and
     /// hostname (`$2`), which containerization wrote atomically at every

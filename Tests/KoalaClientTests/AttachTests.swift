@@ -167,7 +167,7 @@ private func startServer(_ directory: URL, session: EchoSession) throws -> (Loca
         _ = try await client.attach(executionID: "e-1", runID: "run-stale", write: true)
         Issue.record("a stale run attached")
     } catch let error as AttachError {
-        #expect(error == .refused(status: 409, code: "STALE_RUN", message: "stale run"))
+        #expect(error == .refused(status: 409, code: "STALE_RUN", message: "stale run", retryable: false))
     }
 }
 

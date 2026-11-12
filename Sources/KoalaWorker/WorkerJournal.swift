@@ -17,9 +17,12 @@ public final class WorkerJournal: @unchecked Sendable {
     private let workerID: String
     private let limit: Int
     private let lock = NSLock()
-    private var bytes: Int
     private var sequence: UInt64
     private var recoveredRecords: [WorkerJournalRecord]
+    /// How many of `recoveredRecords` were found at open.
+    private var recoveredCount = 0
+    /// C43: appended records kept in memory (tests and diagnostics read them).
+    static let recentRecords = 1024
 
     public init(url: URL, runID: String, workerID: String, limit: Int = 4 << 20) throws {
         guard limit > 0 else { throw WorkerError.invalidPlan("journal limit") }
@@ -27,14 +30,14 @@ public final class WorkerJournal: @unchecked Sendable {
         guard opened >= 0 else { throw WorkerError.backend("open journal: \(errno)") }
         descriptor = opened
         self.runID = runID; self.workerID = workerID; self.limit = limit
-        self.bytes = 0; self.sequence = 0; self.recoveredRecords = []
+        self.sequence = 0; self.recoveredRecords = []
         // If recovery throws, deinit closes the descriptor: every stored
         // property is set, so it runs. Closing here as well would close the
         // number twice, after another thread may have reused it.
         let recovered = try Self.recover(
             descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
-        bytes = recovered.bytes; sequence = recovered.sequence
-        recoveredRecords = recovered.records
+        sequence = recovered.sequence
+        recoveredRecords = recovered.records; recoveredCount = recovered.records.count
     }
 
     public init(
@@ -48,20 +51,21 @@ public final class WorkerJournal: @unchecked Sendable {
         guard copied >= 0 else { throw WorkerError.backend("duplicate journal: \(errno)") }
         descriptor = copied
         self.runID = runID; self.workerID = workerID; self.limit = limit
-        self.bytes = 0; self.sequence = 0; self.recoveredRecords = []
+        self.sequence = 0; self.recoveredRecords = []
         // If recovery throws, deinit closes the descriptor: every stored
         // property is set, so it runs. Closing here as well would close the
         // number twice, after another thread may have reused it.
         let recovered = try Self.recover(
             descriptor: descriptor, runID: runID, workerID: workerID, limit: limit)
-        bytes = recovered.bytes; sequence = recovered.sequence
-        recoveredRecords = recovered.records
+        sequence = recovered.sequence
+        recoveredRecords = recovered.records; recoveredCount = recovered.records.count
     }
 
     deinit { close(descriptor) }
 
     public var highWater: UInt64 { lock.withLock { sequence } }
 
+    /// The records found at open, then the most recent appended ones (C43).
     public var records: [WorkerJournalRecord] { lock.withLock { recoveredRecords } }
 
     private static func recover(
@@ -125,7 +129,16 @@ public final class WorkerJournal: @unchecked Sendable {
             let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             var data = try encoder.encode(record); data.append(0x0a)
-            guard bytes + data.count <= limit else { throw WorkerError.journalFull }
+            // C43 (#427): the manager frees the space of records it has
+            // stored (a hole; the size is kept), so only the blocks still
+            // allocated count against the limit, not the file's length.
+            var status = stat()
+            guard fstat(descriptor, &status) == 0 else {
+                throw WorkerError.backend("stat journal: \(errno)")
+            }
+            guard Int(status.st_blocks) * 512 + data.count <= limit else {
+                throw WorkerError.journalFull
+            }
             try data.withUnsafeBytes { raw in
                 var offset = 0
                 while offset < raw.count {
@@ -141,8 +154,13 @@ public final class WorkerJournal: @unchecked Sendable {
             if durable && fsync(descriptor) != 0 {
                 throw WorkerError.backend("fsync journal: \(errno)")
             }
-            bytes += data.count; sequence = record.sequence
+            sequence = record.sequence
+            // C43: the records found at open, then only the most recent ones
+            // appended, so memory doesn't grow with the run.
             recoveredRecords.append(record)
+            if recoveredRecords.count > recoveredCount + Self.recentRecords {
+                recoveredRecords.removeSubrange(recoveredCount..<recoveredCount + 256)
+            }
             return record
         }
     }

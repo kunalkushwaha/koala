@@ -3,7 +3,7 @@ import Crypto
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 11
+    public static let supportedSchemaVersion = 12
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let sql = StateMigrations.sql[1] else {
@@ -17,6 +17,22 @@ public actor StateStore {
             throw StateStoreError.migrationFailed("bundled migration missing")
         }
         return Data(sql.utf8)
+    }
+
+    /// C53: the SQLite virtual-machine steps this store's statements have
+    /// taken: a measure of rows read, whatever the plan.
+    @_spi(Testing) public var statementSteps: Int64 { database.statementSteps }
+
+    /// C53: runs SQL directly, to build large histories and to drop an index
+    /// in tests. Never used outside tests.
+    @_spi(Testing) public func executeForTesting(_ sql: String) throws {
+        try database.executeScript(sql)
+    }
+
+    /// C53: the rows waiting for the audit projector, as "source:id", sorted.
+    @_spi(Testing) public func auditPendingForTesting() throws -> [String] {
+        try database.rows("SELECT source||':'||id AS row FROM audit_pending ORDER BY 1;")
+            .compactMap { $0.text("row") }
     }
 
     public let root: URL
@@ -2134,10 +2150,21 @@ public actor StateStore {
             [.text(ownerKind.rawValue), .text(ownerID)])
     }
 
+    /// C51 (#433): an artifact reference protects its artifact, except one
+    /// held by an operation that has ended. A successful `image.pull` and a
+    /// failed `vm.create` never release theirs, so without this their images
+    /// could never be pruned. A reference whose operation row is missing still
+    /// protects (operations are never deleted, so that would be damage).
+    static let protectingReference = """
+        NOT (r.owner_kind='operation' AND EXISTS (
+            SELECT 1 FROM operations o WHERE o.id=r.owner_id
+              AND o.state IN ('succeeded','failed','cancelled')))
+        """
+
     public func protectedArtifactDigests() throws -> Set<String> {
         let rows = try database.rows(
             """
-            SELECT digest FROM artifact_refs
+            SELECT r.digest FROM artifact_refs r WHERE \(Self.protectingReference)
             UNION
             SELECT s.image_digest FROM vm_specs s
             JOIN vms v ON v.id=s.vm_id WHERE v.deleted_at IS NULL
@@ -2152,13 +2179,17 @@ public actor StateStore {
     public func deleteArtifactIfUnreferenced(digest: String) throws -> Bool {
         try database.transaction {
             let referenced = try database.scalarInt(
-                "SELECT count(*) FROM artifact_refs WHERE digest=?;", [.text(digest)])
+                "SELECT count(*) FROM artifact_refs r WHERE r.digest=? AND \(Self.protectingReference);",
+                [.text(digest)])
             let specified = try database.scalarInt(
                 """
                 SELECT count(*) FROM vm_specs s JOIN vms v ON v.id=s.vm_id
                 WHERE v.deleted_at IS NULL AND (s.image_digest=? OR s.runtime_digest=?);
                 """, [.text(digest), .text(digest)])
             guard referenced == 0, specified == 0 else { return false }
+            // C51: what is left are ended operations' references; they go
+            // with the artifact, in the same transaction.
+            try database.execute("DELETE FROM artifact_refs WHERE digest=?;", [.text(digest)])
             return try database.execute("DELETE FROM artifacts WHERE digest=?;", [.text(digest)]) > 0
         }
     }
@@ -2577,6 +2608,60 @@ public actor StateStore {
         }
     }
 
+    /// C46 (#422): every execution still `pending` or `running` whose run's
+    /// termination is confirmed ends `lost`, observed at that termination.
+    /// Managers before C46 closed them only after a failed or pressure
+    /// termination, so a normal stop left them open for good. One whose
+    /// cancel or deadline is still being enforced is left to it, as at a
+    /// termination. Returns the executions closed.
+    public func closeExecutionsOfEndedRuns() throws -> [ExecutionSnapshot] {
+        try database.transaction {
+            let rows = try database.rows(
+                """
+                SELECT DISTINCT r.id AS run_id,r.termination_confirmed_at AS ended_at
+                FROM executions e JOIN runs r ON r.id=e.run_id
+                WHERE e.state IN ('pending','running')
+                  AND r.termination_confirmed_at IS NOT NULL ORDER BY r.id;
+                """)
+            var closed: [ExecutionSnapshot] = []
+            for row in rows {
+                guard let runID = row.text("run_id"), let endedAt = row.text("ended_at") else {
+                    throw StateStoreError.sqlite(code: 20, message: "invalid ended run row")
+                }
+                closed += try markOpenExecutionsLost(runID: runID, observedAt: endedAt)
+            }
+            return closed
+        }
+    }
+
+    /// Inside a transaction, once `runID`'s termination is confirmed.
+    @discardableResult
+    private func markOpenExecutionsLost(
+        runID: String, observedAt: String
+    ) throws -> [ExecutionSnapshot] {
+        let expiry = try Self.retentionExpiry(after: observedAt)
+        let rows = try database.rows(
+            """
+            SELECT e.id,i.request_digest FROM executions e
+            JOIN execution_intents i ON i.execution_id=e.id
+            WHERE e.run_id=? AND e.state IN ('pending','running') ORDER BY e.id;
+            """, [.text(runID)])
+        var closed: [ExecutionSnapshot] = []
+        for row in rows {
+            guard let id = row.text("id"), let digest = row.text("request_digest") else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid execution loss row")
+            }
+            try applyExecutionResult(
+                id: id, runID: runID, requestDigest: digest,
+                evidence: ExecutionResultEvidence(
+                    reason: .lost, observedAt: observedAt,
+                    idempotencyExpiresAt: expiry), allowLost: true)
+            let snapshot = try executionSnapshot(id: id)
+            if snapshot.state == .failed && snapshot.reason == .lost { closed.append(snapshot) }
+        }
+        return closed
+    }
+
     public func execution(id: String) throws -> ExecutionSnapshot {
         try executionSnapshot(id: id)
     }
@@ -2918,7 +3003,7 @@ public actor StateStore {
         evidence: Data, operationID: String,
         disposition: TerminationDisposition,
         failureCode: String? = nil, idempotencyExpiresAt: String? = nil,
-        markNonterminalExecutionsLost: Bool = false, failureReason: String? = nil
+        failureReason: String? = nil
     ) throws -> VMSnapshot {
         try requireNonempty([runID, ownerInstanceID, timestamp, operationID])
         if disposition == .failed, failureCode?.isEmpty != false {
@@ -2948,14 +3033,6 @@ public actor StateStore {
                     "execution-enforcement", "reconcile",
                 ],
                 states: [.pending, .running])
-            let operationKind = try database.rows(
-                "SELECT kind FROM operations WHERE id=?;", [.text(operationID)])
-                .first?.text("kind")
-            if markNonterminalExecutionsLost,
-               disposition != .failed && operationKind != "pressure-stop" {
-                throw StateStoreError.invalidInput(
-                    "execution loss requires failed or pressure termination")
-            }
             guard let modeRaw = try database.rows(
                 "SELECT mode FROM vms WHERE id=?;", [.text(identity.vmID)])
                 .first?.text("mode"), let mode = VMMode(rawValue: modeRaw) else {
@@ -2971,27 +3048,10 @@ public actor StateStore {
                 "UPDATE reservations SET released_at=? WHERE run_id=? AND released_at IS NULL;",
                 [.text(timestamp), .text(runID)])
 
-            if markNonterminalExecutionsLost {
-                let expiry = try Self.retentionExpiry(after: timestamp)
-                let executions = try database.rows(
-                    """
-                    SELECT e.id,i.request_digest FROM executions e
-                    JOIN execution_intents i ON i.execution_id=e.id
-                    WHERE e.run_id=? AND e.state IN ('pending','running') ORDER BY e.id;
-                    """, [.text(runID)])
-                for execution in executions {
-                    guard let id = execution.text("id"),
-                          let digest = execution.text("request_digest") else {
-                        throw StateStoreError.sqlite(
-                            code: 20, message: "invalid execution loss row")
-                    }
-                    try applyExecutionResult(
-                        id: id, runID: runID, requestDigest: digest,
-                        evidence: ExecutionResultEvidence(
-                            reason: .lost, observedAt: timestamp,
-                            idempotencyExpiresAt: expiry), allowLost: true)
-                }
-            }
+            // C46 (#422): the run has ended, so an execution it didn't
+            // finish never will, whatever ended it. What the worker journaled
+            // is applied before this; what is still open ends `lost`.
+            try markOpenExecutionsLost(runID: runID, observedAt: timestamp)
 
             let destination: VMObservedState
             if mode == .job {
@@ -3242,35 +3302,57 @@ public actor StateStore {
             guard let runID = row.text("id") else {
                 throw StateStoreError.sqlite(code: 20, message: "invalid recovery row")
             }
-            let run = try runSnapshot(id: runID)
-            let vm = try vmSnapshot(id: run.vmID)
-            let kinds: [String]
-            switch vm.observedState {
-            case .starting: kinds = ["start"]
-            case .stopping: kinds = ["stop", "cancel-start", "pressure-stop"]
-            default: kinds = ["reconcile"]
-            }
-            let placeholders = kinds.map { _ in "?" }.joined(separator: ",")
-            let arguments = [SQLiteValue.text(run.vmID)] + kinds.map(SQLiteValue.text)
-            let activeRows = try database.rows(
-                """
-                SELECT id FROM operations WHERE vm_id=?
-                  AND kind IN (\(placeholders)) AND state IN ('pending','running')
-                ORDER BY created_at DESC,id DESC;
-                """, arguments)
-            guard activeRows.count <= 1 else {
-                throw StateStoreError.constraint("multiple active lifecycle operations")
-            }
-            let active = try activeRows.first.flatMap { row -> OperationSnapshot? in
-                guard let id = row.text("id") else {
-                    throw StateStoreError.sqlite(code: 20, message: "invalid operation row")
-                }
-                return try operationSnapshot(id: id)
-            }
-            return RecoveryRunSnapshot(
-                vm: vm, run: run, cleanup: try cleanupIntent(vmID: run.vmID),
-                activeOperation: active)
+            return try recoverySnapshot(runID: runID)
         }
+    }
+
+    /// C53: the inventory item of one run not yet confirmed terminated, or
+    /// nil, without building the whole inventory.
+    public func recoveryItem(runID: String) throws -> RecoveryRunSnapshot? {
+        guard try database.rows(
+            "SELECT 1 FROM runs WHERE id=? AND termination_confirmed_at IS NULL;",
+            [.text(runID)]).first != nil else { return nil }
+        return try recoverySnapshot(runID: runID)
+    }
+
+    /// C53: the inventory item of a VM's run not yet confirmed terminated
+    /// (at most one, `one_unterminated_run`), or nil.
+    public func recoveryItem(vmID: String) throws -> RecoveryRunSnapshot? {
+        guard let runID = try database.rows(
+            "SELECT id FROM runs WHERE vm_id=? AND termination_confirmed_at IS NULL;",
+            [.text(vmID)]).first?.text("id") else { return nil }
+        return try recoverySnapshot(runID: runID)
+    }
+
+    private func recoverySnapshot(runID: String) throws -> RecoveryRunSnapshot {
+        let run = try runSnapshot(id: runID)
+        let vm = try vmSnapshot(id: run.vmID)
+        let kinds: [String]
+        switch vm.observedState {
+        case .starting: kinds = ["start"]
+        case .stopping: kinds = ["stop", "cancel-start", "pressure-stop"]
+        default: kinds = ["reconcile"]
+        }
+        let placeholders = kinds.map { _ in "?" }.joined(separator: ",")
+        let arguments = [SQLiteValue.text(run.vmID)] + kinds.map(SQLiteValue.text)
+        let activeRows = try database.rows(
+            """
+            SELECT id FROM operations WHERE vm_id=?
+              AND kind IN (\(placeholders)) AND state IN ('pending','running')
+            ORDER BY created_at DESC,id DESC;
+            """, arguments)
+        guard activeRows.count <= 1 else {
+            throw StateStoreError.constraint("multiple active lifecycle operations")
+        }
+        let active = try activeRows.first.flatMap { row -> OperationSnapshot? in
+            guard let id = row.text("id") else {
+                throw StateStoreError.sqlite(code: 20, message: "invalid operation row")
+            }
+            return try operationSnapshot(id: id)
+        }
+        return RecoveryRunSnapshot(
+            vm: vm, run: run, cleanup: try cleanupIntent(vmID: run.vmID),
+            activeOperation: active)
     }
 
     public func operation(id: String) throws -> OperationSnapshot {
@@ -3547,7 +3629,7 @@ public actor StateStore {
     ) throws {
         guard let row = try database.rows(
             """
-            SELECT e.run_id,e.operation_id,e.state,e.started_at,i.request_digest
+            SELECT e.run_id,e.operation_id,e.state,e.reason,e.started_at,i.request_digest
             FROM executions e JOIN execution_intents i ON i.execution_id=e.id
             WHERE e.id=?;
             """, [.text(id)]).first,
@@ -3563,8 +3645,24 @@ public actor StateStore {
             }
             return
         }
-        guard state == .pending else {
-            throw StateStoreError.invalidInput("terminal execution cannot start")
+        // C40 (#423): the worker's direct response can record the start and
+        // the result before the journal's `execution-started` is ingested.
+        // That record is then the same start, already applied; refusing it
+        // stopped journal ingestion for the whole run. A terminal execution
+        // with no start yet keeps the start as an observation; a different
+        // start, or a start for one that failed to start, is still a conflict.
+        if [.completed, .failed].contains(state) {
+            switch row.text("started_at") {
+            case observedAt?:
+                return
+            case nil where row.text("reason") != ExecutionReason.startFailed.rawValue:
+                try database.execute(
+                    "UPDATE executions SET started_at=? WHERE id=? AND started_at IS NULL;",
+                    [.text(observedAt), .text(id)])
+                return
+            default:
+                throw StateStoreError.invalidInput("conflicting execution start evidence")
+            }
         }
         try database.execute(
             "UPDATE executions SET state='running',started_at=? WHERE id=?;",

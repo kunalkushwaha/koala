@@ -125,6 +125,7 @@ public enum CLIHelp {
                 Option("--set NAME=VALUE", "With --template: set a template parameter. Repeatable."),
                 Option("--value-stdin", "With --template: read the one missing key from stdin"),
                 Option("--yes", "With --template: don't ask before creating"),
+                Option("--internet", "With --template: give the VM internet access, whatever the template says"),
                 Option("--image REF", "An OCI image (lean profile)"),
                 Option("--catalog NAME", "A Koala catalog entry (full profile)"),
                 Option("--profile P", "The runtime profile: lean or full"),
@@ -139,7 +140,7 @@ public enum CLIHelp {
                 Option("--user U", "Run the process as this guest user"),
                 Option("--workdir DIR", "Start the process in this guest directory"),
                 Option("--entrypoint PATH", "Replace the image's entrypoint"),
-                Option("--no-internet", "No internet access; grants still apply"),
+                Option("--no-internet", "No internet access; grants still apply. Also with --template."),
                 Option("--broker GRANT=POLICY", "Reach a broker policy at GRANT.broker.koala.internal. "
                        + "Repeatable."),
                 Option("--host-service SPEC", "Reach a service on \(yourHost): ADDR:PORT[,PORT][/udp]. "
@@ -155,6 +156,7 @@ public enum CLIHelp {
                 "koala create svc --image alpine --mode service --wait -- sleep 3600",
                 "koala create -f web.json --wait",
                 "koala create hermes --template hermes --set model=gpt-4.1-mini",
+                "koala create hermes --template hermes --internet",
             ]),
         Command(name: "start", summary: "Start a VM", usage: ["start VM [--wait]"], about: nil,
                 options: [wait, timeout], examples: ["koala start dev --wait"]),

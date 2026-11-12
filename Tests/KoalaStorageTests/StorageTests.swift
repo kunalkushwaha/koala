@@ -339,3 +339,42 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
             id: diskID, vmID: vmID, capacityBytes: capacity, operationID: "vm-replay")
     }
 }
+
+/// C59 (#480): deleting a VM's writable disk removes its `vms/ID` folder, and
+/// the start-up reconcile removes empty folders no live disk uses, and
+/// nothing else.
+@Test func aDeletedVMLeavesNoStorageFolderAndStartupClearsOldOnes() async throws {
+    let base = try root("vm-folders"); defer { try? FileManager.default.removeItem(at: base) }
+    let store = try StateStore(root: base.appendingPathComponent("state"))
+    let storage = base.appendingPathComponent("storage")
+    let service = try DiskStorageService(root: storage, state: store)
+    let vms = storage.appendingPathComponent("vms")
+    func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: vms.appendingPathComponent(name).path) }
+
+    // A deleted disk: its folder goes with it.
+    let gone = UUID().uuidString.lowercased(), goneDisk = UUID().uuidString.lowercased()
+    try await vm(store, id: gone, operationID: "create-gone")
+    _ = try await service.createWritableDisk(id: goneDisk, vmID: gone, capacityBytes: capacity, operationID: "create-gone")
+    #expect(exists(gone))
+    try await operation(store, id: "delete-gone")
+    try await service.deleteWritableDisk(id: goneDisk, operationID: "delete-gone")
+    #expect(!exists(gone))
+
+    // A live VM's folder, an old empty folder, one with a file, and a link.
+    let live = UUID().uuidString.lowercased(), liveDisk = UUID().uuidString.lowercased()
+    try await vm(store, id: live, operationID: "create-live")
+    _ = try await service.createWritableDisk(id: liveDisk, vmID: live, capacityBytes: capacity, operationID: "create-live")
+    try FileManager.default.createDirectory(at: vms.appendingPathComponent("old-empty"), withIntermediateDirectories: false)
+    try FileManager.default.createDirectory(at: vms.appendingPathComponent("old-with-file"), withIntermediateDirectories: false)
+    try Data("x".utf8).write(to: vms.appendingPathComponent("old-with-file/note"))
+    let outside = base.appendingPathComponent("outside-empty")
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+    try FileManager.default.createSymbolicLink(at: vms.appendingPathComponent("a-link"), withDestinationURL: outside)
+
+    try await service.reconcile()
+    #expect(!exists("old-empty"), "an empty folder no disk uses is removed")
+    #expect(exists("old-with-file"), "a folder with anything in it stays")
+    #expect(exists(live) && exists("\(live)/writable.ext4"), "a live VM's folder stays")
+    #expect(exists("a-link") && FileManager.default.fileExists(atPath: outside.path), "a link and its target stay")
+    #expect(try await store.disk(id: liveDisk).state == .ready)
+}

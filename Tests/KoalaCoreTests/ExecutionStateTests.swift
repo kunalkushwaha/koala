@@ -158,10 +158,13 @@ private struct ExecutionStateFixture {
         runID: fixture.runID, ownerInstanceID: fixture.workerID,
         at: "2027-01-01T00:00:09.000Z", evidence: Data("{\"confirmed\":true}".utf8),
         operationID: "stop-execution-vm", disposition: .stopped)
-    let lost = try await fixture.store.markNonterminalExecutionsLost(
+    // C46 (#422): a normal stop's confirmation closes it; nothing is left.
+    let lost = try await fixture.store.execution(id: request.id)
+    #expect(lost.state == .failed && lost.reason == .lost && lost.exitCode == nil)
+    #expect(lost.finishedAt == "2027-01-01T00:00:09.000Z")
+    #expect(try await fixture.store.markNonterminalExecutionsLost(
         runID: fixture.runID, observedAt: "2027-01-01T00:00:09.000Z",
-        idempotencyExpiresAt: "2027-01-02T00:00:09.000Z")
-    #expect(lost.count == 1 && lost[0].reason == .lost && lost[0].exitCode == nil)
+        idempotencyExpiresAt: "2027-01-02T00:00:09.000Z").isEmpty)
 
     let pressure = try await ExecutionStateFixture()
     defer { try? FileManager.default.removeItem(at: pressure.root) }
@@ -174,8 +177,7 @@ private struct ExecutionStateFixture {
     _ = try await pressure.store.confirmLifecycleTermination(
         runID: pressure.runID, ownerInstanceID: pressure.workerID,
         at: "2027-01-01T00:00:09.000Z", evidence: Data("{\"confirmed\":true}".utf8),
-        operationID: "pressure-stop-execution-vm", disposition: .stopped,
-        markNonterminalExecutionsLost: true)
+        operationID: "pressure-stop-execution-vm", disposition: .stopped)
     let pressureLost = try await pressure.store.execution(id: pressureRequest.id)
     #expect(pressureLost.state == .failed && pressureLost.reason == .lost)
     #expect(pressureLost.exitCode == nil && pressureLost.signal == nil)
@@ -391,4 +393,211 @@ private struct ExecutionStateFixture {
                 reason: .exited, exitCode: 0, observedAt: "2027-01-01T00:00:07.900Z",
                 idempotencyExpiresAt: "2027-01-02T00:00:07.900Z"))
     }
+}
+
+// C40 (#423): the worker's direct response can record an execution's start
+// and result before the journal's records for it are ingested. Ingesting
+// them afterwards must advance the journal, not stop it for the whole run.
+private func journal(
+    _ request: ExecutionAcceptance, from sequence: Int64, started: String, finished: String,
+    exitCode: String = "0"
+) throws -> [WorkerEventInput] {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    func metadata(_ value: [String: String]) throws -> Data { try encoder.encode(value) }
+    return [
+        WorkerEventInput(
+            sequence: sequence, type: "execution-intent",
+            metadata: try metadata([
+                "executionId": request.id, "requestDigest": request.requestDigest, "kind": "exec",
+            ]), receivedAt: started),
+        WorkerEventInput(
+            sequence: sequence + 1, type: "execution-started",
+            metadata: try metadata([
+                "executionId": request.id, "requestDigest": request.requestDigest,
+                "observedAt": started,
+            ]), receivedAt: started),
+        WorkerEventInput(
+            sequence: sequence + 2, type: "execution-result",
+            metadata: try metadata([
+                "executionId": request.id, "requestDigest": request.requestDigest,
+                "state": "completed", "reason": "exited", "exitCode": exitCode,
+                "signal": "null", "observedAt": finished,
+            ]), receivedAt: finished),
+    ]
+}
+
+@Test func theJournalAdvancesPastAnExecutionTheDirectResponseFinishedFirst() async throws {
+    let fixture = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let started = "2027-01-01T00:00:05.147Z", finished = "2027-01-01T00:00:05.148Z"
+    let first = fixture.acceptance(marker: "first", idempotencyKey: "direct-first")
+    _ = try await fixture.store.beginExecution(first)
+    _ = try await fixture.store.markExecutionRunning(
+        id: first.id, requestDigest: first.requestDigest, observedAt: started)
+    _ = try await fixture.store.finishExecution(
+        id: first.id, requestDigest: first.requestDigest,
+        evidence: ExecutionResultEvidence(
+            reason: .exited, exitCode: 0, observedAt: finished,
+            idempotencyExpiresAt: "2027-01-02T00:00:05.148Z"))
+
+    // Before C40 this threw "terminal execution cannot start" and the
+    // journal stayed at 0, so every later execution on the VM failed.
+    #expect(try await fixture.store.ingestWorkerEvents(
+        runID: fixture.runID,
+        events: try journal(first, from: 1, started: started, finished: finished)) == 3)
+    let execution = try await fixture.store.execution(id: first.id)
+    #expect(execution.state == .completed && execution.exitCode == 0)
+    #expect(execution.startedAt == started && execution.finishedAt == finished)
+    #expect(try await fixture.store.operation(id: first.operationID).state == .succeeded)
+
+    // The next execution on the run goes through the journal as usual.
+    let next = fixture.acceptance(marker: "next", idempotencyKey: "after")
+    _ = try await fixture.store.beginExecution(next)
+    #expect(try await fixture.store.ingestWorkerEvents(
+        runID: fixture.runID,
+        events: try journal(next, from: 4, started: "2027-01-01T00:01:05.000Z",
+                            finished: "2027-01-01T00:01:05.001Z", exitCode: "3")) == 6)
+    let second = try await fixture.store.execution(id: next.id)
+    #expect(second.state == .completed && second.exitCode == 3)
+}
+
+@Test func aJournalStartForAFinishedExecutionMustMatchOrFillTheStart() async throws {
+    let fixture = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let finished = "2027-01-01T00:00:05.148Z"
+    func finish(_ request: ExecutionAcceptance, start: String?, reason: ExecutionReason = .exited) async throws {
+        _ = try await fixture.store.beginExecution(request)
+        if let start {
+            _ = try await fixture.store.markExecutionRunning(
+                id: request.id, requestDigest: request.requestDigest, observedAt: start)
+        }
+        _ = try await fixture.store.finishExecution(
+            id: request.id, requestDigest: request.requestDigest,
+            evidence: ExecutionResultEvidence(
+                reason: reason, exitCode: reason == .exited ? 0 : nil, observedAt: finished,
+                idempotencyExpiresAt: "2027-01-02T00:00:05.148Z"))
+    }
+
+    // A different start for the same execution is still a conflict, and
+    // the journal doesn't advance past it.
+    let conflicting = fixture.acceptance(marker: "conflicting", idempotencyKey: "conflicting")
+    try await finish(conflicting, start: "2027-01-01T00:00:05.147Z")
+    await #expect(throws: StateStoreError.self) {
+        try await fixture.store.ingestWorkerEvents(
+            runID: fixture.runID,
+            events: try journal(conflicting, from: 1, started: "2027-01-01T00:00:05.100Z", finished: finished))
+    }
+    let unchanged = try await fixture.store.execution(id: conflicting.id)
+    #expect(unchanged.startedAt == "2027-01-01T00:00:05.147Z")
+
+    // With the journal's matching start the same records go through. A
+    // result recorded with no start keeps the journal's start as an
+    // observation; the state and result don't change.
+    let unstarted = fixture.acceptance(marker: "unstarted", idempotencyKey: "unstarted")
+    try await finish(unstarted, start: nil)
+    #expect(try await fixture.store.execution(id: unstarted.id).startedAt == nil)
+    #expect(try await fixture.store.ingestWorkerEvents(
+        runID: fixture.runID,
+        events: try journal(conflicting, from: 1, started: "2027-01-01T00:00:05.147Z", finished: finished)
+            + journal(unstarted, from: 4, started: "2027-01-01T00:00:05.120Z", finished: finished)) == 6)
+    let filled = try await fixture.store.execution(id: unstarted.id)
+    #expect(filled.state == .completed && filled.exitCode == 0)
+    #expect(filled.startedAt == "2027-01-01T00:00:05.120Z" && filled.finishedAt == finished)
+
+    // An execution that failed to start can't have started.
+    let rejected = fixture.acceptance(marker: "rejected", idempotencyKey: "rejected")
+    try await finish(rejected, start: nil, reason: .startFailed)
+    await #expect(throws: StateStoreError.self) {
+        try await fixture.store.ingestWorkerEvents(
+            runID: fixture.runID,
+            events: try journal(rejected, from: 7, started: "2027-01-01T00:00:05.130Z", finished: finished))
+    }
+    #expect(try await fixture.store.execution(id: rejected.id).startedAt == nil)
+}
+
+// C46 (#422): once a run's termination is confirmed, none of its executions
+// stays open, whatever ended the run; a result recorded before it stays.
+@Test func aNormalStopEndsTheRunsOpenExecutionsLostAndKeepsRecordedResults() async throws {
+    let fixture = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let primary = fixture.acceptance(kind: .primary, marker: "primary")
+    let finished = fixture.acceptance(marker: "finished", idempotencyKey: "finished")
+    let pending = fixture.acceptance(marker: "pending")
+    for request in [primary, finished, pending] { _ = try await fixture.store.beginExecution(request) }
+    _ = try await fixture.store.markExecutionRunning(
+        id: primary.id, requestDigest: primary.requestDigest,
+        observedAt: "2027-01-01T00:00:05.000Z")
+    _ = try await fixture.store.finishExecution(
+        id: finished.id, requestDigest: finished.requestDigest,
+        evidence: ExecutionResultEvidence(
+            reason: .exited, exitCode: 3, observedAt: "2027-01-01T00:00:06.000Z",
+            idempotencyExpiresAt: "2027-01-02T00:00:06.000Z"))
+    _ = try await fixture.store.beginStop(LifecycleOperationRequest(
+        id: "stop-execution-vm", vmID: fixture.vmID, runID: fixture.runID,
+        kind: "stop", createdAt: "2027-01-01T00:00:08.000Z"))
+    let vm = try await fixture.store.confirmLifecycleTermination(
+        runID: fixture.runID, ownerInstanceID: fixture.workerID,
+        at: "2027-01-01T00:00:09.000Z", evidence: Data("{\"source\":\"worker-control\"}".utf8),
+        operationID: "stop-execution-vm", disposition: .stopped)
+    #expect(vm.observedState == .stopped)
+
+    for request in [primary, pending] {
+        let execution = try await fixture.store.execution(id: request.id)
+        #expect(execution.state == .failed && execution.reason == .lost)
+        #expect(execution.exitCode == nil && execution.signal == nil)
+        #expect(execution.finishedAt == "2027-01-01T00:00:09.000Z")
+        let operation = try await fixture.store.operation(id: request.operationID)
+        #expect(operation.state == .failed && operation.completedAt == "2027-01-01T00:00:09.000Z")
+    }
+    let kept = try await fixture.store.execution(id: finished.id)
+    #expect(kept.state == .completed && kept.reason == .exited && kept.exitCode == 3)
+    #expect(try await fixture.store.nonterminalExecutions(runID: fixture.runID).isEmpty)
+}
+
+// C46 (#422): what managers before C46 left open in ended runs is closed at
+// startup, observed at each run's termination; a live run's executions and
+// one whose cancel is still being enforced are left alone.
+@Test func startupClosesOnlyTheOpenExecutionsOfEndedRuns() async throws {
+    let ended = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: ended.root) }
+    let primary = ended.acceptance(kind: .primary, marker: "primary", idempotencyKey: "primary")
+    let exec = ended.acceptance(marker: "exec")
+    let cancelling = ended.acceptance(marker: "cancelling")
+    for request in [primary, exec, cancelling] { _ = try await ended.store.beginExecution(request) }
+    _ = try await ended.store.markExecutionRunning(
+        id: primary.id, requestDigest: primary.requestDigest,
+        observedAt: "2027-01-01T00:00:05.000Z")
+    _ = try await ended.store.beginExecutionEnforcement(ExecutionEnforcementAcceptance(
+        executionID: cancelling.id, operationID: "22222222-2222-4222-8222-222222222222",
+        reason: .cancelled, requestedAt: "2027-01-01T00:00:06.000Z",
+        idempotencyScope: "execution-cancel:\(cancelling.id)",
+        idempotencyKey: "cancel", requestDigest: String(repeating: "b", count: 64)))
+    // As a manager before C46 ended it: termination confirmed, executions open.
+    _ = try await ended.store.beginStop(LifecycleOperationRequest(
+        id: "stop-execution-vm", vmID: ended.vmID, runID: ended.runID,
+        kind: "stop", createdAt: "2027-01-01T00:00:08.000Z"))
+    try await ended.store.confirmTermination(
+        runID: ended.runID, at: "2027-01-01T00:00:09Z", evidence: Data("{}".utf8),
+        operationID: "stop-execution-vm", idempotencyExpiresAt: "2027-01-02T00:00:09Z")
+    #expect(try await ended.store.nonterminalExecutions(runID: ended.runID).count == 3)
+
+    let closed = try await ended.store.closeExecutionsOfEndedRuns()
+    #expect(Set(closed.map(\.id)) == [primary.id, exec.id])
+    for request in [primary, exec] {
+        let execution = try await ended.store.execution(id: request.id)
+        #expect(execution.state == .failed && execution.reason == .lost)
+        #expect(execution.exitCode == nil && execution.signal == nil)
+        #expect(execution.finishedAt == "2027-01-01T00:00:09Z")
+        #expect(try await ended.store.operation(id: request.operationID).state == .failed)
+    }
+    #expect(try await ended.store.nonterminalExecutions(runID: ended.runID).map(\.id)
+        == [cancelling.id])
+    #expect(try await ended.store.closeExecutionsOfEndedRuns().isEmpty)
+
+    let live = try await ExecutionStateFixture()
+    defer { try? FileManager.default.removeItem(at: live.root) }
+    let running = live.acceptance(marker: "live")
+    _ = try await live.store.beginExecution(running)
+    #expect(try await live.store.closeExecutionsOfEndedRuns().isEmpty)
+    #expect(try await live.store.execution(id: running.id).state == .pending)
 }

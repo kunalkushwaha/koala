@@ -13,6 +13,9 @@ public enum ExecutionServiceError: Error, Equatable, Sendable {
     case invalidState
     case conflict
     case guestUnavailable
+    /// C46 (#451): the run's journal can't be read, so no execution can be
+    /// recorded until the VM is started again.
+    case journalUnreadable
     case startFailed
     case resourceExhausted
     case idempotencyConflict
@@ -99,6 +102,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
     private let dispatches: ExecutionDispatches
     /// C20: told the error behind every `RESOURCE_EXHAUSTED` this service
     /// answers for an error it doesn't name (the daemon writes it to its log).
+    /// C42: and behind every `GUEST_UNAVAILABLE` an execution gets.
     private let report: @Sendable (String) -> Void
 
     public init(
@@ -179,6 +183,9 @@ public actor ExecutionService: LocalWebSocketAttaching {
                                 kind: .exec, spec: resolved)
                     } catch {
                         // Acceptance is durable. A lost transport receipt is reconciled by W01A.
+                        // C45 (#441): the log says why, since the CLI only sees the outcome.
+                        report("execution \(accepted.execution.id) in VM \(vmID): no receipt "
+                               + "from the worker (\(error)); left for reconciliation")
                         status = nil
                     }
                     if let status {
@@ -201,7 +208,7 @@ public actor ExecutionService: LocalWebSocketAttaching {
         } catch StateStoreError.notFound { throw ExecutionServiceError.notFound }
         catch StateStoreError.invalidState { throw ExecutionServiceError.invalidState }
         catch ManagerError.operationInProgress { throw ExecutionServiceError.conflict }
-        catch is ManagerError {
+        catch let error as ManagerError {
             // S04A2A: a keyed retry of an execution already accepted gets its
             // original receipt, even with the VM's worker gone. Only a match
             // is answered: an ended run's broker environment is gone, so a
@@ -210,6 +217,9 @@ public actor ExecutionService: LocalWebSocketAttaching {
                 vmID: vmID, input: input, idempotencyKey: idempotencyKey, now: now) {
                 return replay
             }
+            // C42 (#426): the API names no cause, so the log does.
+            report("an execution in VM \(vmID) failed with GUEST_UNAVAILABLE: \(error)")
+            if case .journal = error { throw ExecutionServiceError.journalUnreadable }
             throw ExecutionServiceError.guestUnavailable
         }
         catch is ConfigurationError { throw ExecutionServiceError.invalidArgument }
@@ -353,6 +363,13 @@ public actor ExecutionService: LocalWebSocketAttaching {
             return Self.attachFailure(
                 status: 404, code: "NOT_FOUND",
                 message: "The requested execution was not found.", request: request)
+        } catch ManagerError.journal {
+            // C49 (#452): as C46's exec refusal; reattaching can't help.
+            return Self.attachFailure(
+                status: 409, code: "STREAM_UNAVAILABLE",
+                message: "The VM's run journal can't be read, so this execution can't be followed. "
+                    + "Stop and start the VM; the execution then ends lost.",
+                request: request, retryable: false)
         } catch {
             return Self.attachFailure(
                 status: 409, code: "STREAM_UNAVAILABLE",
@@ -362,10 +379,11 @@ public actor ExecutionService: LocalWebSocketAttaching {
     }
 
     private static func attachFailure(
-        status: Int, code: String, message: String, request: APIRequest
+        status: Int, code: String, message: String, request: APIRequest,
+        retryable: Bool? = nil
     ) -> LocalWebSocketAttachResult {
         .rejected(.failure(
-            status: status, code: code, message: message, retryable: status == 409,
+            status: status, code: code, message: message, retryable: retryable ?? (status == 409),
             requestID: request.requestID))
     }
 

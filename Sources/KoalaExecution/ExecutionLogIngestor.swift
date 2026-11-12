@@ -67,12 +67,17 @@ public actor ExecutionLogIngestor: TerminalOutputDraining {
         guard let runs = try? await store.recoveryInventory() else { report.failures += 1; return report }
         var visited = 0
         for item in runs where [.running, .degraded].contains(item.vm.observedState) {
-            guard let executions = try? await store.executions(runID: item.run.id) else {
+            // C44 (#435): only unfinished executions are loaded, so a tick's
+            // cost doesn't grow with the run's finished ones.
+            guard let ids = try? await store.executionIDs(runID: item.run.id) else {
                 report.failures += 1; continue
             }
-            for execution in executions where !finished.contains(execution.id) {
+            for id in ids where !finished.contains(id) {
                 guard visited < maximumExecutionsPerTick else { return report }
                 visited += 1
+                guard let execution = try? await store.execution(id: id) else {
+                    report.failures += 1; continue
+                }
                 do {
                     try await ingest(execution, report: &report) { [opener] after in
                         try await opener.open(vmID: execution.vmID, runID: execution.runID,
@@ -111,8 +116,7 @@ public actor ExecutionLogIngestor: TerminalOutputDraining {
         _ execution: ExecutionSnapshot, report: inout ExecutionIngestionReport,
         open: @Sendable (UInt64?) async throws -> any LocalWebSocketSession
     ) async throws {
-        let existing = try await store.logStreams(runID: execution.runID)
-            .filter { $0.executionID == execution.id }
+        let existing = try await store.logStreams(runID: execution.runID, executionID: execution.id)
         var cursors: [LogChannel: Int64] = [:]
         for stream in existing {
             cursors[stream.channel] = max(stream.sourceCursor, offered[stream.id] ?? 0)

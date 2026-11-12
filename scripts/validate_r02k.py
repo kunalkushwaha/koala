@@ -7,6 +7,10 @@ import sys
 
 E, MODE = sys.argv[1], sys.argv[2]
 checks = []
+# The schema the build's embedded migrations end at: the newest
+# Sources/KoalaCore/Resources/state-vN.sql (12 since C53), not a fixed number.
+RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Sources", "KoalaCore", "Resources")
+SCHEMA = str(max(int(m.group(1)) for m in (re.fullmatch(r"state-v(\d+)\.sql", f) for f in os.listdir(RESOURCES)) if m))
 CRASH = "could not load resource bundle"
 
 
@@ -60,8 +64,8 @@ else:
         config = {}
     check(config.get("runtimeTrustKeys") and config.get("defaultRuntimeDigests"),
           "AC2 the runtime import produced the manager's runtime configuration", str(sorted(config))[:200])
-    check(read("state-user-version.txt").strip() == "11",
-          "AC2 the import created the state with the embedded migrations (schema 11)", read("state-user-version.txt"))
+    check(read("state-user-version.txt").strip() == SCHEMA,
+          f"AC2 the import created the state with the embedded migrations (schema {SCHEMA})", read("state-user-version.txt"))
     try:
         listed = json.loads(read("list.out"))
     except ValueError:
@@ -71,7 +75,7 @@ else:
           f"exit={read('list.exit').strip()} {read('list.err')[:200]} {manager_log[-200:]}")
     check("Fatal error" not in manager_log and code("manager.exit") == 0,
           "AC2 the manager stops cleanly on SIGTERM", f"exit={read('manager.exit').strip()} {manager_log[-300:]}")
-    check(read("state-user-version-after-manager.txt").strip() == "11", "the manager keeps schema 11")
+    check(read("state-user-version-after-manager.txt").strip() == SCHEMA, f"the manager keeps schema {SCHEMA}")
 
 # AC5: the user's installation is untouched.
 before, after = read("installation-before.txt"), read("installation-after.txt")

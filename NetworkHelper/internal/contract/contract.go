@@ -64,26 +64,28 @@ type Quotas struct {
 }
 
 type Activation struct {
-	SchemaVersion       int            `json:"schemaVersion"`
-	PolicySchemaVersion int            `json:"policySchemaVersion"`
-	VMID                string         `json:"vmId"`
-	RunID               string         `json:"runId"`
-	SpecGeneration      uint64         `json:"specGeneration"`
-	RouteRevision       uint64         `json:"routeRevision"`
-	PolicyDigest        string         `json:"policyDigest"`
-	Internet            bool           `json:"internet"`
-	Guest               Endpoint       `json:"guest"`
-	Gateway             Endpoint       `json:"gateway"`
-	ProhibitedPrefixes  []string       `json:"prohibitedPrefixes"`
-	ProtectedPrefixes   []string       `json:"protectedPrefixes"`
-	HostPrefixes        []string       `json:"hostPrefixes"`
-	Grants              []Grant        `json:"grants"`
-	DNS                 DNS            `json:"dns"`
-	Aliases             []Alias        `json:"aliases"`
-	Quotas              Quotas         `json:"quotas"`
-	Publish             []Publish      `json:"publish,omitempty"`
-	Brokers             []Broker       `json:"brokers,omitempty"`
-	Descriptors         map[string]int `json:"descriptors"`
+	SchemaVersion       int       `json:"schemaVersion"`
+	PolicySchemaVersion int       `json:"policySchemaVersion"`
+	VMID                string    `json:"vmId"`
+	RunID               string    `json:"runId"`
+	SpecGeneration      uint64    `json:"specGeneration"`
+	RouteRevision       uint64    `json:"routeRevision"`
+	PolicyDigest        string    `json:"policyDigest"`
+	Internet            bool      `json:"internet"`
+	Guest               Endpoint  `json:"guest"`
+	Gateway             Endpoint  `json:"gateway"`
+	ProhibitedPrefixes  []string  `json:"prohibitedPrefixes"`
+	ProtectedPrefixes   []string  `json:"protectedPrefixes"`
+	HostPrefixes        []string  `json:"hostPrefixes"`
+	Grants              []Grant   `json:"grants"`
+	DNS                 DNS       `json:"dns"`
+	Aliases             []Alias   `json:"aliases"`
+	Quotas              Quotas    `json:"quotas"`
+	Publish             []Publish `json:"publish,omitempty"`
+	Brokers             []Broker  `json:"brokers,omitempty"`
+	// Domains are W19A domain grants (internet off only); omitted when none.
+	Domains     []policy.Domain `json:"domains,omitempty"`
+	Descriptors map[string]int  `json:"descriptors"`
 }
 
 var identity = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
@@ -153,6 +155,7 @@ func ReadActivation(reader io.Reader) (Activation, *policy.Compiled, error) {
 		GatewayAddress: activation.Gateway.IPv4, GatewayMAC: activation.Gateway.MAC,
 		ProhibitedPrefixes: activation.ProhibitedPrefixes, ProtectedPrefixes: activation.ProtectedPrefixes,
 		HostPrefixes: activation.HostPrefixes, Grants: grants, Aliases: aliases, Publish: publish, Brokers: brokers,
+		Domains:         activation.Domains,
 		MaxActiveFlows:  activation.Quotas.MaxFlows,
 		MaxPendingDials: activation.Quotas.MaxPendingDials, MaxDNSAnswers: activation.DNS.MaxAnswers,
 		DNSTimeoutMillis: activation.DNS.QueryTimeoutMillis, MaxDNSLookups: activation.DNS.MaxConcurrentLookups,

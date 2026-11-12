@@ -87,8 +87,8 @@
     },
     {
       "path": "schemas/network-session.schema.json",
-      "sha256": "3716dd272c81b48f6e2bc57e563d29b484e6763722c550db0d3af589782adf3b",
-      "sizeBytes": 12078
+      "sha256": "9daf95f6f3ebe5559c49455c3c879a918d1e74d6b9a477d0cd838c53235c5350",
+      "sizeBytes": 13271
     },
     {
       "path": "schemas/public-api.schema.json",
@@ -246,6 +246,11 @@
       "sizeBytes": 1855
     },
     {
+      "path": "fixtures/network/invalid/domains-with-internet.json",
+      "sha256": "ef0dd7378fc60592ecbdd99686649a50e500bbdcc8900762933b04c7d4b31cc6",
+      "sizeBytes": 1685
+    },
+    {
       "path": "fixtures/network/invalid/lan-grant-with-address.json",
       "sha256": "138d54359a17662a02fdadee238cf8a088ddb73cbd5b74e431392b53c1a1a5bd",
       "sizeBytes": 1212
@@ -264,6 +269,11 @@
       "path": "fixtures/network/invalid/publish-without-scope.json",
       "sha256": "bdea8dbb5be0139e49d0436dcae206c7656115c3da47ee08db439018922f098c",
       "sizeBytes": 1495
+    },
+    {
+      "path": "fixtures/network/valid/activation-domains.json",
+      "sha256": "955cfd3c04be40978b2917644c02c560585ff79ed233804cb9821e8c33e1f753",
+      "sizeBytes": 1614
     },
     {
       "path": "fixtures/network/valid/activation.json",

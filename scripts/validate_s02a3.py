@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GO_TARGETS = ["FuzzFrameGuard", "FuzzParseManifest", "FuzzParseControl", "FuzzReadActivation", "FuzzParse"]
+GO_TARGETS = ["FuzzFrameGuard", "FuzzDomainPeek", "FuzzParseManifest", "FuzzParseControl", "FuzzReadActivation", "FuzzParse"]
 
 
 def main():

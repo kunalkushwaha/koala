@@ -75,6 +75,8 @@ type Session struct {
 	// readySent is set once ready is emitted: a session that never got
 	// there closes with closed alone, as the event contract has it.
 	readySent atomic.Bool
+	// domainHolds are the addresses granted names resolved to (W19A).
+	domainHolds domainHolds
 }
 
 const defaultCountersEvery = 5 * time.Second
@@ -383,6 +385,12 @@ func (s *Session) forwardTCP(request *tcp.ForwarderRequest) {
 			// No dial: the connection goes to koala-broker over its channel.
 			pending = false
 			s.relayBroker(request, final, id.LocalPort)
+			return
+		}
+		if decision.Reason == policy.DomainCandidate {
+			// W19A: allowed only for a held address and a granted name.
+			pending = false
+			s.forwardDomain(request, final, id.LocalPort)
 			return
 		}
 		outbound, err := s.dialer.DialContext(s.ctx, "tcp4", net.JoinHostPort(final.String(), fmt.Sprint(id.LocalPort)))
@@ -700,8 +708,16 @@ func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 		}
 		return
 	}
-	if !s.policy.Internet {
-		// No host resolver call is ever made with internet off.
+	// W19A: with the internet off, only a granted name is resolved.
+	domainName := ""
+	if !s.policy.Internet && s.policy.HasDomains() {
+		if normalized := policy.NormalizeDomainName(question.Name); s.policy.DomainNameGranted(normalized) {
+			domainName = normalized
+		}
+	}
+	if !s.policy.Internet && domainName == "" {
+		// No host resolver call is ever made with internet off, but for a
+		// granted name.
 		reply(mdns.RcodeRefused, "internet-disabled", name)
 		return
 	}
@@ -737,7 +753,13 @@ func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	addresses, err := resolver.LookupNetIP(ctx, "ip4", question.Name)
+	lookup := question.Name
+	if domainName != "" {
+		// The name that was checked, rooted: a trailing dot keeps the host
+		// resolver's search domains out (Linux review of #462, F2).
+		lookup = domainName + "."
+	}
+	addresses, err := resolver.LookupNetIP(ctx, "ip4", lookup)
 	if err != nil {
 		if ctx.Err() != nil {
 			reply(mdns.RcodeServerFailure, "lookup-timeout", name)
@@ -753,7 +775,9 @@ func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 	filtered := 0
 	for _, address := range addresses {
 		address = address.Unmap()
-		if !address.Is4() {
+		// A granted name's answers must pass Authorize's destination
+		// checks: no rebinding to the LAN, the host or Koala's ranges.
+		if !address.Is4() || (domainName != "" && !s.policy.DomainAddressAllowed(address)) {
 			filtered++
 			continue
 		}
@@ -762,7 +786,14 @@ func (s *Session) handleDNS(writer mdns.ResponseWriter, request *mdns.Msg) {
 		}
 		response.Answer = append(response.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: question.Name,
 			Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 0}, A: net.IP(address.AsSlice())})
+		if domainName != "" {
+			s.domainHolds.hold(address, domainName)
+		}
 	}
-	reply(mdns.RcodeSuccess, "internet", map[string]any{"name": question.Name,
+	reason := "internet"
+	if domainName != "" {
+		reason = "domain-grant"
+	}
+	reply(mdns.RcodeSuccess, reason, map[string]any{"name": question.Name,
 		"answers": len(response.Answer), "filtered": filtered})
 }

@@ -268,7 +268,7 @@ private func context(
     _ id: String, status: WorkerControlPhase = .ready,
     statusHighWater: UInt64 = 2, journalKinds: [String] = ["starting", "ready"],
     network: (any RunNetworkSessions)? = nil, afterEnd: [WorkerEventInput] = [],
-    journalMetadata: [String: String] = [:]
+    journalMetadata: [String: String] = [:], journalRecords: [WorkerEventInput]? = nil
 ) async throws -> Context {
     let root = try temporaryRoot(id)
     let store = try StateStore(root: root)
@@ -287,7 +287,8 @@ private func context(
         store: store, root: root, sampler: FixedSampler(), budget: testBudget())
     let manager = LifecycleManager(
         store: store, admission: admission, runtime: runtime, control: control,
-        journal: FakeJournal(records: records(journalKinds, metadata: journalMetadata), afterEnd: afterEnd),
+        journal: FakeJournal(
+            records: journalRecords ?? records(journalKinds, metadata: journalMetadata), afterEnd: afterEnd),
         configuration: ManagerConfiguration(readinessAttempts: 2, readinessPollNanoseconds: 1),
         network: network)
     return Context(
@@ -1807,6 +1808,28 @@ private func terminationEvidence(_ value: Context, runID: String) -> String? {
     #expect(unknown.observedState == .terminationUnknown)
     #expect(try await value.store.execution(id: exec).state == .pending)
     #expect(try await value.store.run(id: "run-unread-live").terminationConfirmedAt == nil)
+}
+
+// #453 review, finding 1: a store error while ingesting a `stopped` answer
+// (here a gap: sequence 4 after 2) says nothing about the journal. The stop
+// stays unknown, to be confirmed again, and the execution stays open: a
+// store fault never ends it lost.
+@Test func aStoreErrorOnAStoppedAnswerIsNotAnUnreadableJournal() async throws {
+    let gapped = records(["starting", "ready"]) + [WorkerEventInput(
+        sequence: 4, type: "ready", metadata: Data("{}".utf8), receivedAt: fixedTime)]
+    let value = try await context("store-error", journalRecords: gapped)
+    defer { try? FileManager.default.removeItem(at: value.root) }
+    _ = try await value.manager.start(ManagerStartRequest(run: runRequest("store-error"), expectedFilesystemDevice: 7))
+    let exec = UUID().uuidString.lowercased()
+    try await acceptExec(value, vmID: "store-error", id: exec, argument: "/bin/inflight")
+    await value.control.setStop(response(
+        run: "run-store-error", worker: "worker-store-error", phase: .stopped, highWater: 4))
+    let unknown = try await value.manager.stop(ManagerStopRequest(
+        vmID: "store-error", runID: "run-store-error", operationID: "stop-store-error"))
+    #expect(unknown.observedState == .terminationUnknown)
+    #expect(try await value.store.execution(id: exec).state == .pending)
+    #expect(try await value.store.run(id: "run-store-error").terminationConfirmedAt == nil)
+    #expect(try await value.store.latestFailure(vmID: "store-error")?.code == "STOP_CONTROL_UNKNOWN")
 }
 
 // #422: a normal stop whose worker answers without the execution's result

@@ -864,16 +864,19 @@ public actor LifecycleManager {
     /// A worker that answered `stopped` has ended, so a journal that can't
     /// be read doesn't make its termination unknown: the termination is
     /// confirmed, and the executions the store didn't get end `lost`.
-    /// Returns why the journal couldn't be read, for the evidence. Any other
-    /// answer's ingest failure is thrown, as before.
+    /// Returns why the journal couldn't be read, for the evidence. Only the
+    /// journal's own failure (`ManagerError.journal`) counts: a store error
+    /// (`StateStoreError`: a conflict, a gap, SQLite) says nothing about the
+    /// journal, so it is thrown, as is any other answer's ingest failure,
+    /// and the termination stays to be confirmed (#453 review, finding 1).
     private func ingestStopped(
         handle: ManagedWorkerHandle, response: WorkerControlResponse
     ) async throws -> String? {
         do {
             try await ingest(handle: handle, response: response)
             return nil
-        } catch where response.phase == .stopped {
-            return "journal unreadable: \(error)"
+        } catch ManagerError.journal(let reason) where response.phase == .stopped {
+            return "journal unreadable: \(reason)"
         }
     }
 

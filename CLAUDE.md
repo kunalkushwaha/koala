@@ -106,8 +106,8 @@ check commands are in [docs/developer-guide.md](docs/developer-guide.md)
    `PASS` on the current release commit, no `release-blocker` is open, and
    the draft's checksums are verified. **Agents never publish.**
 8. **After publishing:** the formula, the user guide export, the examples
-   and templates, and the site's pages (badge, index, how-it-works) are
-   updated. Each platform upgrades a real install from the previous release
+   and templates, the site's pages (badge, index, how-it-works) and the
+   assistant skill (`skills/koala` in the tap) are updated. Each platform upgrades a real install from the previous release
    (Homebrew or apt) and posts the result. Then `UNFREEZE: V`, and the issue
    closes when its checklist is complete.
 9. **A published release that breaks:** mark it "not latest", open a

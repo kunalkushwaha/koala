@@ -178,9 +178,19 @@ public actor DiskStorageService {
         try validateOperationID(operationID)
         var disk = try await state.disk(id: id)
         var fileLease: DiskFileLease?
+        var alreadyGone = false
         if disk.state == .ready {
-            fileLease = try DiskFilesystem.acquireLease(
-                root.appendingPathComponent(disk.relativePath), disk: disk)
+            let path = root.appendingPathComponent(disk.relativePath)
+            // C61 (#488): nothing at the disk's path, not even a link, means
+            // its file is already gone, so there is nothing to delete; the
+            // deletion is recorded rather than refused forever. Anything at
+            // the path still goes through the identity check below.
+            var info = stat()
+            if lstat(path.path, &info) != 0 && errno == ENOENT {
+                alreadyGone = true
+            } else {
+                fileLease = try DiskFilesystem.acquireLease(path, disk: disk)
+            }
             if kind == .volume {
                 disk = try await state.beginDiskDeletion(
                     id: id, operationID: operationID, ownerInstanceID: state.managerID,
@@ -192,6 +202,11 @@ public actor DiskStorageService {
             }
             try await checkpoint(operationID, .deleteIntentRecorded)
             checkpointHandler?(.deleteIntentRecorded)
+            if alreadyGone {
+                // As if moved to the trash: nothing is left at the path.
+                try await checkpoint(operationID, .trashed); checkpointHandler?(.trashed)
+                ManagerLog.write("disk \(disk.id)'s file \(disk.relativePath) was already gone; its deletion is recorded")
+            }
         }
         guard disk.state == .deleting else {
             if disk.state == .deleted { return }

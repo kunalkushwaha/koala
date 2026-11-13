@@ -378,3 +378,52 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
     #expect(exists("a-link") && FileManager.default.fileExists(atPath: outside.path), "a link and its target stay")
     #expect(try await store.disk(id: liveDisk).state == .ready)
 }
+
+/// C61 (#488): a writable disk whose file is already gone is deleted (there's
+/// nothing to remove), so its VM can be removed; anything else at its path is
+/// still refused, as before.
+@Test func aDiskWhoseFileIsGoneIsDeletedButAnythingElseAtItsPathIsRefused() async throws {
+    let base = try root("gone"); defer { try? FileManager.default.removeItem(at: base) }
+    let store = try StateStore(root: base.appendingPathComponent("state"))
+    let storage = base.appendingPathComponent("storage")
+    let service = try DiskStorageService(root: storage, state: store)
+    func make(_ label: String) async throws -> (vm: String, disk: String, file: URL) {
+        let vmID = UUID().uuidString.lowercased(), diskID = UUID().uuidString.lowercased()
+        try await vm(store, id: vmID, operationID: "create-\(label)")
+        _ = try await service.createWritableDisk(id: diskID, vmID: vmID, capacityBytes: capacity,
+                                                 operationID: "create-\(label)")
+        return (vmID, diskID, storage.appendingPathComponent("vms/\(vmID)/writable.ext4"))
+    }
+
+    // The file is gone: the deletion is recorded, and the VM's folder goes too.
+    let gone = try await make("gone")
+    try FileManager.default.removeItem(at: gone.file)
+    try await operation(store, id: "delete-gone")
+    try await service.deleteWritableDisk(id: gone.disk, operationID: "delete-gone")
+    #expect(try await store.disk(id: gone.disk).state == .deleted)
+    #expect(!FileManager.default.fileExists(atPath: gone.file.deletingLastPathComponent().path))
+
+    // A different file at the path: refused, and nothing changes.
+    let other = try await make("other")
+    try FileManager.default.removeItem(at: other.file)
+    try Data(count: Int(capacity)).write(to: other.file)
+    try await operation(store, id: "delete-other")
+    await #expect(throws: StorageError.self) {
+        try await service.deleteWritableDisk(id: other.disk, operationID: "delete-other")
+    }
+    #expect(try await store.disk(id: other.disk).state == .ready)
+    #expect(FileManager.default.fileExists(atPath: other.file.path))
+
+    // A link at the path: refused, and its target is untouched.
+    let linked = try await make("linked")
+    try FileManager.default.removeItem(at: linked.file)
+    let target = base.appendingPathComponent("elsewhere.ext4")
+    try Data("keep".utf8).write(to: target)
+    try FileManager.default.createSymbolicLink(at: linked.file, withDestinationURL: target)
+    try await operation(store, id: "delete-linked")
+    await #expect(throws: StorageError.self) {
+        try await service.deleteWritableDisk(id: linked.disk, operationID: "delete-linked")
+    }
+    #expect(try await store.disk(id: linked.disk).state == .ready)
+    #expect(try String(contentsOf: target, encoding: .utf8) == "keep")
+}

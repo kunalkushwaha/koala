@@ -20,9 +20,7 @@ struct CLIManagerControl: ManagerControl {
     func reachable() async -> Bool { await runner.reachable() != nil }
 
     func liveVMs() async throws -> [String] {
-        let quiet: Set<String> = ["Stopped", "Failed", "Deleted"]
-        return try await runner.client.listVMs()
-            .filter { !quiet.contains($0["observedState"] as? String ?? "") }
+        VMLiveness.live(try await runner.client.listVMs())
             .map { "\($0["name"] ?? $0["id"] ?? "?")" }
     }
 

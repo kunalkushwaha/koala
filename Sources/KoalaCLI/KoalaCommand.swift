@@ -827,8 +827,7 @@ struct Runner {
             _ = try KoalaServiceController().verify()
             emit("manager not running"); return 0
         }
-        let quiet: Set<String> = ["Stopped", "Failed", "Deleted"]
-        let live = try await client.listVMs().filter { !quiet.contains($0["observedState"] as? String ?? "") }
+        let live = VMLiveness.live(try await client.listVMs())
         if !live.isEmpty {
             let names = live.map { TerminalText.escape("\($0["name"] ?? "")") }.joined(separator: ", ")
             guard command.stopVMs else {
@@ -856,7 +855,7 @@ struct Runner {
             // Wait until no VM is live, so no worker is left behind the manager.
             let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
             while true {
-                let still = try await client.listVMs().filter { !quiet.contains($0["observedState"] as? String ?? "") }
+                let still = VMLiveness.live(try await client.listVMs())
                 if still.isEmpty { break }
                 guard Date() < deadline else {
                     let names = still.map { TerminalText.escape("\($0["name"] ?? "")") }.joined(separator: ", ")

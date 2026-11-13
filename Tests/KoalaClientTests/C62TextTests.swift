@@ -8,14 +8,17 @@ import Testing
         "koala: pipbox is running; nothing was changed.",
         "  Stop it first: koala stop pipbox --wait, then koala rm pipbox",
     ])
-    #expect(VMText.notRemovable(vm: "pipbox", state: "Starting")?.first == "koala: pipbox is starting; nothing was changed.")
+    #expect(VMText.notRemovable(vm: "pipbox", state: "Starting") == [
+        "koala: pipbox is starting; nothing was changed.",
+        "  When koala list shows it Running: koala stop pipbox --wait, then koala rm pipbox",
+    ])
     #expect(VMText.notRemovable(vm: "pipbox", state: "Degraded")?.first == "koala: pipbox is degraded; nothing was changed.")
 }
 
 @Test func eachStateTheManagerRefusesHasItsOwnFix() {
     #expect(VMText.notRemovable(vm: "web", state: "Stopping") == [
         "koala: web is stopping; nothing was changed.",
-        "  When it has stopped: koala rm web (koala stop web --wait waits for it)",
+        "  When koala list shows it Stopped: koala rm web",
     ])
     #expect(VMText.notRemovable(vm: "web", state: "TerminationUnknown") == [
         "koala: web's end is unknown; nothing was changed.",

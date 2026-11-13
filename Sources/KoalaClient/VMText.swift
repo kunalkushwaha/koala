@@ -20,11 +20,14 @@ public enum VMText {
         let stopFirst = "  Stop it first: koala stop \(name) --wait, then koala rm \(name)"
         let (what, fix): (String, String)
         switch state {
-        case "Running", "Starting", "Degraded":
+        case "Running", "Degraded":
             (what, fix) = ("\(name) is \(state.lowercased())", stopFirst)
+        case "Starting":  // the manager doesn't stop a VM until it has started
+            (what, fix) = ("\(name) is starting",
+                           "  When koala list shows it Running: koala stop \(name) --wait, then koala rm \(name)")
         case "Stopping":
             (what, fix) = ("\(name) is stopping",
-                           "  When it has stopped: koala rm \(name) (koala stop \(name) --wait waits for it)")
+                           "  When koala list shows it Stopped: koala rm \(name)")
         case "TerminationUnknown":
             (what, fix) = ("\(name)'s end is unknown", stopFirst)
         case "Deleting":

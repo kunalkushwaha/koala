@@ -12,6 +12,30 @@ public enum VMText {
             + CLIHelp.wrapLine("  To end it now: " + fix, indent: 4)
     }
 
+    /// C62 (#496): `koala rm` of a VM the manager won't remove (only `Stopped`
+    /// and `Failed` are removable); nil when it would, or when the state is one
+    /// this CLI doesn't know, which leaves the decision to the manager.
+    public static func notRemovable(vm: String, state: String) -> [String]? {
+        let name = TerminalText.escape(vm)
+        let stopFirst = "  Stop it first: koala stop \(name) --wait, then koala rm \(name)"
+        let (what, fix): (String, String)
+        switch state {
+        case "Running", "Starting", "Degraded":
+            (what, fix) = ("\(name) is \(state.lowercased())", stopFirst)
+        case "Stopping":
+            (what, fix) = ("\(name) is stopping",
+                           "  When it has stopped: koala rm \(name) (koala stop \(name) --wait waits for it)")
+        case "TerminationUnknown":
+            (what, fix) = ("\(name)'s end is unknown", stopFirst)
+        case "Deleting":
+            (what, fix) = ("\(name) is already being removed", "  See it go: koala list")
+        default:
+            return nil
+        }
+        return CLIHelp.wrapLine("koala: \(what); nothing was changed.", indent: 2)
+            + CLIHelp.wrapLine(fix, indent: 4)
+    }
+
     /// `koala logs VM` of a running VM with no main command (an environment).
     public static func noMainCommand(vm: String) -> [String] {
         let vm = TerminalText.escape(vm)

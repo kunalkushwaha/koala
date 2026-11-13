@@ -5,7 +5,7 @@ on a Linux machine. It explains how to run jobs, services, development
 environments and AI agents in Koala VMs. The commands are the same on both;
 the pages show a Mac, and [Koala on Linux](linux.md) covers what differs.<!-- source-only --> For how Koala is built, see the [design](../design.md) instead.<!-- /source-only -->
 
-The latest release is `0.1.0-rc.2`, the second release candidate for Koala
+The latest release is `0.1.0-rc.3`, the third release candidate for Koala
 0.1.0.
 This guide describes what works today.
 

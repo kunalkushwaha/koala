@@ -226,8 +226,10 @@ extension Runner {
             emit("  \(entry.kind.rawValue) \(entry.name) v\(entry.version): \(relation)")
         }
         for (entry, reason) in skipped {
-            emit("  skipped \(entry.kind.rawValue) \(entry.name) v\(entry.version): this koala can't read it "
-                 + "(\(TerminalText.escape(reason))); a newer koala may")
+            TemplateText.skipped(kind: entry.kind.rawValue, name: entry.name, version: entry.version,
+                                 declared: TemplateText.declaredFormat(snapshot.files[entry]),
+                                 readable: entry.kind == .vm ? VMTemplate.format : PolicyTemplate.format,
+                                 builtIn: builtIn(entry), reason: reason).forEach(emit)
         }
         return 0
     }

@@ -10,6 +10,8 @@ import KoalaCore
 /// policies are returned as requests for the caller to render with the
 /// broker's policy templates.
 public struct VMTemplate: Sendable {
+    /// The only format this koala reads.
+    public static let format = 1
     public static let maximumBytes = 65_536
     /// Labels W14 adds to every VM it renders; a template can't set them.
     public static let templateLabel = "koala.dev/template"
@@ -104,7 +106,7 @@ public struct VMTemplate: Sendable {
         catch { throw invalid("", "Not valid UTF-8 JSON.") }
         let root = try object(document.root, "", required: ["format", "name", "version", "description", "vm"],
                               optional: ["parameters", "policies", "volumes", "setup", "notes"])
-        guard case .integer(1)? = root["format"] else { throw invalid("/format", "The format must be 1.") }
+        guard case .integer(let format)? = root["format"], format == Int64(Self.format) else { throw invalid("/format", "The format must be 1.") }
         let name = try string(root["name"], "/name")
         guard matches(name, "^[a-z0-9][a-z0-9._-]{0,63}$") else {
             throw invalid("/name", "A name is 1-64 lower-case letters, digits, '.', '_' or '-'.")

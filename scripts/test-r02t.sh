@@ -1,11 +1,12 @@
 #!/bin/bash
-# R02T: what 0.1.0-preview.11 adds, from an installed release archive. The
-# archive is installed into a test root (`system install --root`), which pulls
-# its runtime from ghcr.io as a user's install does, then:
-#   runtime  the test root's manager.json names the lean runtime unchanged,
-#            the full runtime and the catalog entry ubuntu-24.04
-#   full     a full VM from `--catalog ubuntu-24.04`: systemd running, kernel
-#            6.18.5, Docker 29.8.2 answering, `koala cp` in and out, a file
+# R02T: the full profile, from an installed release archive (first written for
+# 0.1.0-preview.11). The archive is installed into a test root (`system install
+# --root`), which pulls its runtime from ghcr.io as a user's install does, then:
+#   runtime  the test root's manager.json names the lean runtime, the full
+#            runtime and the catalog entry ubuntu-24.04 of the expected Mac
+#            runtime (scripts/fixtures/r02t-runtime-macos.json)
+#   full     a full VM from `--catalog ubuntu-24.04`: systemd running, the
+#            fixture's kernel, Docker 29.8.2 answering, `koala cp` in and out, a file
 #            kept across a stop and start, its runtime the full one; removed
 #   lean     a lean job still runs
 # With --control (an older archive) the full create must fail with

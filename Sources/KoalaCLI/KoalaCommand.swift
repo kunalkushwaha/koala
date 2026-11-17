@@ -756,9 +756,22 @@ struct Runner {
             refusal.forEach(say); return 1
         }
         // The removal is bound to the generation just resolved.
-        let (_, etag) = try await client.inspectVM(id: id)
-        return try await mutate(resource: id) { _ in
-            try await client.removeVM(id: id, ifMatch: etag)
+        let (vm, etag) = try await client.inspectVM(id: id)
+        let name = vm["name"] as? String ?? command.arguments[0]
+        // C62 (#496): a VM the manager won't remove gets what to do, not a bare 409.
+        if let refusal = VMText.notRemovable(vm: name, state: vm["observedState"] as? String ?? "") {
+            refusal.forEach(say); return 1
+        }
+        do {
+            return try await mutate(resource: id) { _ in
+                try await client.removeVM(id: id, ifMatch: etag)
+            }
+        } catch let error as KoalaClientError {
+            // Its state changed since it was read: say what it is now.
+            guard case .api(409, "INVALID_STATE", _, _, _, _) = error,
+                  let now = (try? await client.inspectVM(id: id).vm)?["observedState"] as? String,
+                  let refusal = VMText.notRemovable(vm: name, state: now) else { throw error }
+            refusal.forEach(say); return 1
         }
     }
 

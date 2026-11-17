@@ -1,6 +1,6 @@
 # MAC16: chunked file reads don't keep every chunk (the manager's multi-GB peak)
 
-Status: In review: Mac evidence below; shared code, so it needs the Linux check on the pull request
+Status: Mac and Linux PASS (#508); waiting for the merge
 Phase: 5 — Distribution and acceptance
 Design gate: Passed — 2026-11-17. #507, found in the fresh-Mac long run of published rc.3 (#499).
 Dependencies: none

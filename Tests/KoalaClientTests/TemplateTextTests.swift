@@ -6,16 +6,14 @@ import Testing
 @Test func aTemplateForAnOlderKoalaSaysSoAndThatTheBuiltInIsUsed() {
     let lines = TemplateText.skipped(kind: "policy", name: "openai", version: 1, declared: 1, readable: 2,
                                      builtIn: 2, reason: "template.format: 2")
-    #expect(lines == ["  skipped policy openai v1: written for an older koala (format 1; this koala reads 2); built-in v2",
-                      "    is used"])
+    #expect(lines == ["  skipped policy openai v1: written for an older koala (format 1, not 2); built-in v2 is used"])
     #expect(lines.allSatisfy { $0.count <= 100 })
 }
 
 @Test func aTemplateForANewerKoalaSaysToUpgrade() {
     let lines = TemplateText.skipped(kind: "vm", name: "hermes", version: 3, declared: 2, readable: 1,
                                      builtIn: 1, reason: "/format: The format must be 1.")
-    #expect(lines == ["  skipped vm hermes v3: written for a newer koala (format 2; this koala reads 1); upgrade koala to",
-                      "    use it"])
+    #expect(lines == ["  skipped vm hermes v3: written for a newer koala (format 2, not 1); upgrade koala to use it"])
     #expect(lines.allSatisfy { $0.count <= 100 })
 }
 

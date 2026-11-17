@@ -14,10 +14,9 @@ public enum TemplateText {
         let fallback = builtIn.map { "built-in v\($0) is used" } ?? "it isn't used"
         switch declared {
         case let format? where format < readable:
-            text = head + "written for an older koala (format \(format); this koala reads \(readable)); " + fallback
+            text = head + "written for an older koala (format \(format), not \(readable)); " + fallback
         case let format? where format > readable:
-            text = head + "written for a newer koala (format \(format); this koala reads \(readable)); "
-                + "upgrade koala to use it"
+            text = head + "written for a newer koala (format \(format), not \(readable)); upgrade koala to use it"
         default:
             text = head + "this koala can't read it (\(TerminalText.escape(reason)))"
         }

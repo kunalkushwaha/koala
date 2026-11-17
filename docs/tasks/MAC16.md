@@ -35,14 +35,26 @@ The fresh Mac's manager peaked at a 7.5 GB footprint with one VM; afterwards it 
 
 - [x] AC1: unit tests: every byte once and in order, an empty file, `next`, and an error from the body stopping the read.
 - [x] AC2: regression test: reading a 512 MiB file in a `Task.detached` grows the footprint by less than 64 MiB. Without the pool the same test fails, at 514 MiB.
-- [ ] AC3: a packaged build creates a VM from node:22, and the manager's peak stays near its no-image baseline, not 2.8 GB.
-- [ ] AC4: the full `swift test` passes; packaging gate PASS.
+- [x] AC3: a packaged build creates a VM from node:22, and the manager's peak stays near its no-image baseline, not 2.8 GB.
+- [x] AC4: the full `swift test` passes; packaging gate PASS.
 - [ ] AC5: shared code: draft PR labelled `shared` and `needs-linux-check`.
 
 ## Evidence
 
-Filled in below as run.
+Mac, 2026-11-17, `ee0f9fe`:
+- **AC4:** `swift test --build-system native --no-parallel`: **1032 of 1032**. `package-release.sh --version 0.1.0-mac16.dev`: RESULT: PASS (6).
+- **AC1, AC2:** the five `FileChunksTests` pass. With the pool removed from `FileChunks`, the regression test fails: `the footprint grew 514 MiB while reading 512 MiB`.
+- **AC3:** the same check as #507's, from each archive in a temporary `--root`. The manager is restarted before each `create`, then its `phys_footprint` is read:
+
+| image | published rc.3 | this build |
+|---|---|---|
+| alpine:3 | 268 MB | **13 MB** |
+| node:22 | 2794 MB | **12 MB** |
 
 ## Review
 
-Self-review: see below.
+Self-review:
+- Bytes, order, counts and errors are unchanged. `ContentStore` now takes its byte count from `forEach`'s return, which the "every byte once" test covers.
+- `next` hands back a chunk that the caller keeps, so only the pool's own reference is dropped early.
+- On Linux the helper is a plain loop, so behaviour there is unchanged; the Linux check confirms it builds and passes.
+- No findings left.

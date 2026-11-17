@@ -4,6 +4,7 @@ import Compression
 import zlib
 #endif
 import Foundation
+import KoalaSystem
 #if canImport(Darwin)
 import Darwin
 #else
@@ -216,7 +217,7 @@ public enum ReleaseOCI {
                 offset += take; currentBytes += take
             }
         }
-        try stream(.encode) { _ in try input.read(upToCount: 1 << 20) ?? Data() } output: { try emit($0) }
+        try stream(.encode) { _ in try FileChunks.next(input, size: 1 << 20) } output: { try emit($0) }  // MAC16
         try current?.close()
         return chunks
     }
@@ -258,7 +259,8 @@ public enum ReleaseOCI {
         var handle: FileHandle? = chunks.isEmpty ? nil : try FileHandle(forReadingFrom: chunks[0])
         try stream(.decode) { _ in
             while let current = handle {
-                if let data = try current.read(upToCount: 1 << 20), !data.isEmpty { return data }
+                let data = try FileChunks.next(current, size: 1 << 20)  // MAC16
+                if !data.isEmpty { return data }
                 try current.close(); index += 1
                 handle = index < chunks.count ? try FileHandle(forReadingFrom: chunks[index]) : nil
             }

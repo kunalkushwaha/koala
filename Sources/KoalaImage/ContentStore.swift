@@ -211,10 +211,8 @@ public actor ContentStore {
             throw ImageError.contentUnavailable(url.lastPathComponent)
         }
         defer { try? handle.close() }
-        var hash = SHA256(), count: Int64 = 0
-        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
-            hash.update(data: data); count += Int64(data.count)
-        }
+        var hash = SHA256()
+        let count = try FileChunks.forEach(handle, size: 1024 * 1024) { hash.update(data: $0) }  // MAC16
         return ("sha256:" + hash.finalize().hex, count)
     }
 

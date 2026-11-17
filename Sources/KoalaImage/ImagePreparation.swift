@@ -363,7 +363,7 @@ public actor ImagePreparationService: ImagePreparer {
               status.st_uid == geteuid() else { throw ImageError.contentUnavailable(url.lastPathComponent) }
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         var hash = SHA256()
-        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty { hash.update(data: data) }
+        try FileChunks.forEach(handle, size: 1024 * 1024) { hash.update(data: $0) }  // MAC16: one chunk live at a time
         return ("sha256:" + hash.finalize().hex, Int64(status.st_size), Int64(status.st_blocks) * 512)
     }
 

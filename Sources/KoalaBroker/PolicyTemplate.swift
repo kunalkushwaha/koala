@@ -8,6 +8,8 @@ import KoalaSystem
 /// records the template in the policy's `template` key; the result must pass
 /// `BrokerPolicy.parse`. Parsed strictly from JSON; unknown fields fail.
 public struct PolicyTemplate: Sendable {
+    /// The only format this koala reads (since C28F).
+    public static let format = 2
     public let name: String
     public let version: Int
     public let description: String
@@ -60,7 +62,7 @@ public struct PolicyTemplate: Sendable {
         guard data.count <= 64 * 1024, let root = try? BrokerJSON.object(data) as? [String: Any] else {
             throw PolicyError("template: a JSON object of at most 64 KiB")
         }
-        guard jsonInteger(root["format"]) == 2 else { throw PolicyError("template.format: 2") }
+        guard jsonInteger(root["format"]) == Self.format else { throw PolicyError("template.format: \(Self.format)") }
         try exactKeys(root, required: ["format", "name", "version", "description", "groups", "defaultGroups", "policy"],
                       optional: ["modelField", "groupPermissions", "options"], "template")
         guard let name = root["name"] as? String, validName(name) else { throw PolicyError("template.name: 1-64 of A-Z a-z 0-9 . _ -") }

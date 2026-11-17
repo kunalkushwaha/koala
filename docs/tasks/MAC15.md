@@ -1,6 +1,6 @@
 # MAC15: `template update` says which way a skipped template's format differs
 
-Status: In review: Mac evidence below; shared code, so it needs the Linux check on the pull request
+Status: In review: Mac evidence below; shared code, so it needs the Linux check on the pull request (#492 item 3)
 Phase: 5 — Distribution and acceptance
 Design gate: Passed — 2026-11-17. #492 item 3, found in rc.3's Mac candidate checks (#486).
 Dependencies: [W15](W15.md)
@@ -37,8 +37,28 @@ The tap's templates were serial 1, format 1: **older** than this koala, which re
 
 ## Evidence
 
-See the pull request; filled in below once run.
+Mac, 2026-11-17, `0eb392d`:
+- `swift test --build-system native --no-parallel`: **1032 of 1032**, including the five `TemplateTextTests`.
+- `package-release.sh --version 0.1.0-mac15.dev`: packaging gate RESULT: PASS (6).
+- **AC2, the packaged binary** against the tap's previous tree (serial 1, from homebrew-koala `08b8582`, signed by `koala-release-1`), in a temporary home:
+
+```
+updated the templates from /tmp/kold-…
+serial 1, signed by koala-release-1
+  vm hermes v1: same as built-in
+  skipped policy anthropic v1: written for an older koala (format 1, not 2); built-in v2 is used
+  skipped policy discord v1: written for an older koala (format 1, not 2); built-in v2 is used
+  skipped policy github v1: written for an older koala (format 1, not 2); built-in v2 is used
+  skipped policy openai v1: written for an older koala (format 1, not 2); built-in v2 is used
+  skipped policy slack v1: written for an older koala (format 1, not 2); built-in v2 is used
+  skipped policy telegram v1: written for an older koala (format 1, not 2); built-in v2 is used
+```
+
+  Every line is within 100 columns. `--json`'s `skipped[]` is unchanged (`"reason": "template.format: 2"`). The current tap (serial 2) then updates as before.
 
 ## Review
 
-Self-review: see below.
+Self-review:
+- The format constants are now the parsers' own checks, so the line can't disagree with what was refused.
+- A file whose `format` matches but fails for another reason keeps the parser's reason, escaped.
+- One finding, fixed: the first wording wrapped every line mid-phrase; it was shortened (`0eb392d`), and the tests and the package were run again on that commit.

@@ -9,11 +9,10 @@ import sys
 E = sys.argv[1]
 checks = []
 
-# The 0.1.0-preview.11 runtime (R02T): the lean bundle is the one published
-# since preview.1; the full bundle and catalog entry are R01A build 3's.
-LEAN = "sha256:5027622946efd338976be89e2802e2fed8e39f8a1091c1c77f208f444ed452b5"
-FULL = "sha256:c12f69623a4e01be7a86c7df1a8b18b4ca455fa018ab9c3d00a00256f776923d"
-CATALOG = "sha256:6d739a23177642f11723242f5e54f0066b78cc89b1daec5c65fcc6714cb3514f"
+# The runtime a release installs, from scripts/fixtures/r02t-runtime-macos.json
+# (updated with each Mac runtime, #492). R02T first checked preview.11's.
+RUNTIME = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "r02t-runtime-macos.json")))
+LEAN, FULL, CATALOG, KERNEL = RUNTIME["lean"], RUNTIME["full"], RUNTIME["catalog"], RUNTIME["kernel"]
 
 
 def check(cond, label, detail=""):
@@ -48,8 +47,9 @@ except ValueError:
 
 check(ok("version") and out("version") == f"koala {expected}", f"the archive's koala is {expected}", out("version"))
 check(ok("install"), "system install --root succeeded", both("install"))
-check(configuration.get("defaultRuntimeDigests", {}).get("lean") == LEAN,
-      "the lean runtime is the one published since preview.1", str(configuration.get("defaultRuntimeDigests")))
+if not control:
+    check(configuration.get("defaultRuntimeDigests", {}).get("lean") == LEAN,
+          f"the lean runtime is {RUNTIME['runtime']}'s", str(configuration.get("defaultRuntimeDigests")))
 
 if control:
     check(configuration.get("catalogDigests") == {} and configuration.get("runtimeDigestsByFamily") == {},
@@ -58,9 +58,9 @@ if control:
           "control: a full VM from the catalog fails with IMAGE_INCOMPATIBLE", both("full-create"))
 else:
     check(configuration.get("catalogDigests") == {"ubuntu-24.04": CATALOG},
-          "the catalog has ubuntu-24.04, signed in this release", str(configuration.get("catalogDigests")))
+          f"the catalog has ubuntu-24.04, {RUNTIME['runtime']}'s", str(configuration.get("catalogDigests")))
     check(configuration.get("runtimeDigestsByFamily") == {"ubuntu-24.04-full-v1": FULL},
-          "the full runtime is installed", str(configuration.get("runtimeDigestsByFamily")))
+          f"the full runtime is {RUNTIME['runtime']}'s", str(configuration.get("runtimeDigestsByFamily")))
     try:
         report = json.loads(out("install") or "{}")
     except ValueError:
@@ -70,7 +70,7 @@ else:
     check(ok("full-create"), "create --catalog ubuntu-24.04 succeeded", both("full-create"))
     check(ok("full-start"), "the full VM started", both("full-start"))
     check(ok("full-systemd") and out("full-systemd") == "running", "systemd is running", both("full-systemd"))
-    check(ok("full-kernel") and out("full-kernel").startswith("6.18.5"), "the kernel is 6.18.5", both("full-kernel"))
+    check(ok("full-kernel") and (out("full-kernel") + "-").startswith(KERNEL + "-"), f"the kernel is {KERNEL}", both("full-kernel"))
     check(ok("full-docker") and out("full-docker") == "29.8.2", "Docker Engine 29.8.2 answers", both("full-docker"))
     check(ok("cp-in") and ok("cp-out") and read("cp-roundtrip.txt").strip() == "same",
           "koala cp copies a file in and back out unchanged", both("cp-in") + both("cp-out"))

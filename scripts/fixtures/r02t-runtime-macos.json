@@ -1,0 +1,9 @@
+{
+  "comment": "The Mac runtime that test-r02t.sh expects a release to install: update it with each new Mac runtime (MAC13 recorded 0.1.0-macos-arm64.1; packaging/changes names the runtime of each release).",
+  "runtime": "0.1.0-macos-arm64.1",
+  "reference": "ghcr.io/kunalkushwaha/koala-runtime@sha256:6226cf0cc95709d227d6a4a4debd2d2e234fb5e468f796089fad0cf2a9777be1",
+  "lean": "sha256:b04e163ebdca7807ae124a2e4f7474548e8f3c1b42e57d019f8fbf143c6317e8",
+  "full": "sha256:89d970565c0e3af1817d79b92b0fbce558c688deb1c5b5865bc613454c0e6883",
+  "catalog": "sha256:cf0c0896b6bffcec8e847327cd6760cf41b674c37743b2ead639dd692bbaa90f",
+  "kernel": "6.18.60"
+}

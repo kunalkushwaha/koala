@@ -30,9 +30,13 @@ DATA_TRENDS = ("artifacts", "scratch", "state/network-diagnostics", "cli-transfe
 FILE_TRENDS = ("runDirs", "state/network-diagnostics", "state/logs")
 # The run replaces these kinds' processes (each VM restart starts new ones), so
 # their sums follow how many are young or old at the time, not whether any one
-# grows: each process that lived 30 minutes or more is checked against itself
-# instead (#256's analysis: a helper steps once from 6 to about 14 threads,
-# then stays flat). Their counts are still checked as a sum.
+# grows: each process that lived PROCESS_MIN_MINUTES or more is checked against
+# itself instead (#256's analysis: a helper steps once from 6 to about 14
+# threads, then stays flat). Their counts are still checked as a sum.
+# A koala-net warms up from about 14.5 to 20 MB over its first 30-40 minutes
+# under load, then holds (#495): a younger process is still warming up, so it
+# isn't judged. The schedule can lower it (processMinMinutes) for made-up data.
+PROCESS_MIN_MINUTES = 40
 PER_PROCESS = ("net", "worker")
 PROCESS_METRICS = ("threads", "fds", "footprintKiB")
 # Series that fill up until the log retention starts pruning: their first
@@ -227,8 +231,14 @@ def validate(schedule, evidence):
                 for p in t.get("procs") or []:
                     if p.get("kind") == kind:
                         lives.setdefault((p.get("pid"), p.get("start")), []).append((t["minute"], p))
-            lived = min(30, width)
+            lived = schedule.get("processMinMinutes", PROCESS_MIN_MINUTES)
             long_lived = [rows for rows in lives.values() if rows[-1][0] - rows[0][0] >= lived]
+            young = len(lives) - len(long_lived)
+            if young:
+                notes.append(f"trend {kind}, per process: {young} lived under {lived} minutes, still warming up; "
+                             f"not judged")
+            if not long_lived:
+                continue
             for metric in PROCESS_METRICS:
                 grew = []
                 for rows in long_lived:
@@ -337,7 +347,8 @@ def self_test():
                 "endurance": {"minutes": 20, "statsEvery": 5, "attachEvery": 10, "replaceEvery": 10,
                               "fullRestartEvery": 10,
                               "faults": [{"kind": "manager-kill", "at": 3}, {"kind": "sleep", "at": 12}]},
-                "trend": {"first": [0, 10], "last": [10, 20]}, "logsRetentionMinutes": 5}
+                "trend": {"first": [0, 10], "last": [10, 20]}, "logsRetentionMinutes": 5,
+                "processMinMinutes": 10}
     plan = schedule["endurance"]
 
     def write(directory, name, records):
@@ -346,7 +357,8 @@ def self_test():
                 handle.write(json.dumps(r) + "\n")
 
     def evidence(directory, grow=False, fail_op=False, skip=False, no_wake=False, dropped=False, lid=False,
-                 battery=False, no_marker=False, diagnostics=False, helper_grows=False, logs_grow=False):
+                 battery=False, no_marker=False, diagnostics=False, helper_grows=False, logs_grow=False,
+                 warmup_cut=False):
         m = plan["minutes"]
         ops = []
         for i in range(m):
@@ -385,10 +397,13 @@ def self_test():
             # new one steps higher, so in a clean run the sum rises while no
             # process grows.
             threads = 6 + i if helper_grows else (6 if i < 3 else 14)
-            second = {"pid": 901, "start": "b", "threads": 6} if i < 10 else \
+            # warmup_cut: the first replaced helper climbs for its whole short life
+            # (9 minutes, under processMinMinutes), as a koala-net warming up does.
+            climb = {"footprintKiB": 14000 + 500 * i, "threads": 6 + i} if warmup_cut else {}
+            second = {"pid": 901, "start": "b", "threads": 6, **climb} if i < 10 else \
                 {"pid": 902, "start": "c", "threads": 6 if i < 12 else 15}
             procs = [{"kind": "net", "pid": 900, "start": "a", "threads": threads, "fds": 7, "footprintKiB": 14000},
-                     {"kind": "net", "fds": 7, "footprintKiB": 14000, **second}]
+                     {"kind": "net", "fds": 7, "footprintKiB": 14000} | second]
             # Log files fill until the retention prunes (minute 5), then hold.
             logs = 10 * i if logs_grow else (10 * i if i < 5 else 100 + (i % 3) * 10)
             samples.append({"minute": i, "stage": "endurance", "zombies": 0, "listeners": {}, "freeBytes": 1 << 40,
@@ -412,7 +427,9 @@ def self_test():
         write(directory, "logout-left.jsonl", [{"managerByItself": False, "left": [],
                                                 "leftVMSide": ["worker 123 x"] if leftover else []}])
 
-    cases = {"clean": {}, "a growing series": {"grow": True}, "an unexpected failure": {"fail_op": True},
+    clean_cases = ("clean", "a helper cut off while warming up", "logout clean")
+    cases = {"clean": {}, "a helper cut off while warming up": {"warmup_cut": True},
+             "a growing series": {"grow": True}, "an unexpected failure": {"fail_op": True},
              "a skipped operation": {"skip": True}, "a sleep without its wake": {"no_wake": True},
              "a fault dropped from the plan": {"dropped": True}, "the lid closed in a sample": {"lid": True},
              "on battery in a sample": {"battery": True}, "a fault without its marker": {"no_marker": True},
@@ -432,7 +449,7 @@ def self_test():
             results.append((label, [c[1] for c in checks if not c[0]]))
     passed = 0
     for label, failed in results:
-        good = (not failed) if label in ("clean", "logout clean") else bool(failed)
+        good = (not failed) if label in clean_cases else bool(failed)
         passed += good
         print(("PASS " if good else "FAIL ") + f"self-test, {label}: "
               + ("no failure" if not failed else f"FAIL on {failed[:2]}"))

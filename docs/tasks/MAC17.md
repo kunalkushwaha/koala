@@ -1,6 +1,6 @@
 # MAC17: W19B follow-ups — the start-time refusal race, the table check, the hint, a stored suffix grant
 
-Status: Mac evidence below; draft PR, waiting for the Linux check
+Status: Mac and Linux PASS (#510); waiting for the merge
 Phase: 5 — Distribution and acceptance
 Design gate: Passed — 2026-11-18. #485 (the Linux review of W19B, #465), planned for rc.4 on #414.
 Dependencies: none
@@ -35,7 +35,7 @@ Follow the mandatory [development loop](../development.md).
 - [x] AC4 (N3): the hint names a host under the refused suffix, and that host is itself a grant `--domain` takes. Shown with the real binary.
 - [x] AC5 (N4): a stored spec with `*.co.uk` reports `policyError` at `/network/allow/0/name`. The test fails without the fix.
 - [x] AC6: `check-portable.sh` and the full `swift test` pass.
-- [ ] AC7: shared code: draft PR labelled `shared` and `needs-linux-check`.
+- [x] AC7: shared code: draft PR labelled `shared` and `needs-linux-check`. Linux PASS on `ae0d8c5`: check-linux 1187 tests, `NetworkHelperRefusalTests` ran unconfined and passed, `-race` clean (#510).
 
 ## Evidence
 

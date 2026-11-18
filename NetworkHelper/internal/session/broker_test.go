@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -119,25 +120,78 @@ func TestBrokerConnectTimesOutWithoutAck(t *testing.T) {
 	_, _ = broker.Write([]byte(`{"ack":1}`))
 }
 
+// readerBlocked returns once the channel's reader has handled a datagram and
+// gone back to its read: the broker acks a waiter the test registers, and the
+// reader releases it.
+func readerBlocked(t *testing.T, channel *brokerChannel, broker *net.UnixConn) {
+	t.Helper()
+	done := make(chan struct{})
+	channel.mu.Lock()
+	channel.waiting[1000] = done
+	channel.mu.Unlock()
+	if _, err := broker.Write([]byte(`{"ack":1000}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(generous):
+		t.Fatal("the reader never handled the broker's ack")
+	}
+	// The reader loops straight back to its read; give it a moment to block.
+	time.Sleep(50 * time.Millisecond)
+}
+
+// #491: the broker's end closes while the channel's reader is blocked in its
+// read, the case that used to fail now and then. A Linux sequenced-packet
+// pair wakes that read with EOF, so the channel notices at once. A Darwin
+// datagram pair never wakes a blocked read (the kernel sends no event for the
+// peer's close), so there the next Connect's send finds the loss
+// ("connection reset by peer") and refuses at once. Either way a lost channel
+// refuses quickly, and stays closed.
 func TestBrokerChannelLossRefusesAtOnce(t *testing.T) {
 	helper, broker := channelPair(t)
 	channel := newBrokerChannel(helper)
 	defer channel.Close()
+	readerBlocked(t, channel, broker)
 	_ = broker.Close()
-	// S01E: wait until the channel has seen the loss, however slow the run.
-	lost := func() bool { channel.mu.Lock(); defer channel.mu.Unlock(); return channel.closed }
-	for deadline := time.Now().Add(generous); !lost() && time.Now().Before(deadline); {
+	if runtime.GOOS == "linux" {
+		// S01E: wait until the channel has seen the loss, however slow the run.
+		for deadline := time.Now().Add(generous); !channel.isClosed() && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !channel.isClosed() {
+			t.Fatal("the channel never noticed the broker's end closing")
+		}
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		started := time.Now()
+		if _, err := channel.Connect("openai"); err != errBrokerUnavailable {
+			t.Fatalf("attempt %d: expected unavailable, got %v", attempt, err)
+		}
+		if time.Since(started) > time.Second {
+			t.Fatalf("attempt %d: a lost channel should refuse quickly, took %v", attempt, time.Since(started))
+		}
+		if !channel.isClosed() {
+			t.Fatalf("attempt %d: the refusal left the channel open", attempt)
+		}
+	}
+}
+
+// #491: the same loss before the reader's first read: either platform's read
+// fails at once (Darwin: "connection reset by peer"), and the channel notices.
+func TestBrokerChannelLossBeforeTheFirstReadIsNoticed(t *testing.T) {
+	helper, broker := channelPair(t)
+	_ = broker.Close()
+	channel := newBrokerChannel(helper)
+	defer channel.Close()
+	for deadline := time.Now().Add(generous); !channel.isClosed() && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !lost() {
+	if !channel.isClosed() {
 		t.Fatal("the channel never noticed the broker's end closing")
 	}
-	started := time.Now()
 	if _, err := channel.Connect("openai"); err != errBrokerUnavailable {
 		t.Fatalf("expected unavailable, got %v", err)
-	}
-	if time.Since(started) > time.Second {
-		t.Fatal("a lost channel should refuse quickly")
 	}
 }
 

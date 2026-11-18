@@ -42,6 +42,26 @@ private func view(_ allow: String) throws -> [String: Any] {
     #expect(error["pointer"] == "/network/allow/0/cidr" && (network["aliases"] as? [Any])?.isEmpty == true)
 }
 
+// #485 N4: a stored spec today's parser refuses, such as one made before W19B
+// F1 with a public-suffix grant, reports that refusal rather than an empty
+// network.
+@Test func inspectReportsAStoredSpecTheParserNowRefuses() throws {
+    let stored = Data("""
+    {"name":"box","mode":"environment","image":{"kind":"oci","reference":"alpine","platform":"\(HostPlatform.guest)"},
+     "network":{"internet":false,"allow":[{"kind":"domain","name":"*.co.uk","ports":[443]}],"publish":[]}}
+    """.utf8)
+    #expect(throws: ConfigurationError.self) { try ConfigurationParser.validateVMSpec(stored) }
+    let detail = VMDetailView(id: "vm-1", name: "box", mode: "environment", observedState: "Stopped",
+                              specGeneration: 1, currentRunId: nil, cleanupPolicy: "retain", spec: stored,
+                              etag: "\"k1.x\"")
+    let object = try #require(try JSONSerialization.jsonObject(with: detail.json()) as? [String: Any])
+    let network = try #require(object["network"] as? [String: Any])
+    let error = try #require(network["policyError"] as? [String: String])
+    #expect(error["pointer"] == "/network/allow/0/name", "\(error)")
+    #expect(error["reason"]?.contains("public suffix") == true, "\(error)")
+    #expect((network["aliases"] as? [Any])?.isEmpty == true)
+}
+
 // S01B2B: published listeners appear only while the session is attached.
 private func attachedView(attached: Bool) throws -> [String: Any] {
     let spec = try ConfigurationParser.validateVMSpec(Data("""

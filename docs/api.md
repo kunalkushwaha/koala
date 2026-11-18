@@ -115,7 +115,7 @@ These examples are separate from the VM example above. Host-service grants map t
 
 `GET /v1/vms/{id}` reports the VM's network in `network`:
 
-- `aliases`: the host-service aliases the guest sees, derived from the spec. A spec the compiler refuses reports `policyError` (`pointer`, `reason`) instead.
+- `aliases`: the host-service aliases the guest sees, derived from the spec. A spec the compiler refuses, or a stored spec today's parser refuses (a public-suffix domain grant in a VM made before Koala refused them, say), reports `policyError` (`pointer`, `reason`) instead.
 - `brokers`: present only with broker grants. One entry per grant: `name` (`NAME.broker.koala.internal`), `grant`, `guestAddress`, `port` (80), `policy` and `limits`.
 - `attached`: true only while the live run has a network session in the running manager.
 - `published`: while `attached`, the bound listeners (`protocol`, `scope`, `hostAddress`, `hostPort`, `guestPort`). A requested port `0` is shown as the port the host actually bound. Otherwise `published` is `[]`.

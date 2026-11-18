@@ -61,13 +61,17 @@ private func refusal(_ words: [String]) -> String? {
 
 // W19B F1: --domain refuses a public suffix in one line, before anything is created.
 @Test func domainFlagRefusesAPublicSuffix() {
-    for (name, why) in [("*.co.uk", "is a public suffix"), ("co.uk", "is a public suffix"),
-                        ("*.github.io", "is a public suffix"), ("*.amazonaws.com", "covers a public suffix"),
-                        ("*.CO.UK.", "is a public suffix")] {
+    // #485 N3: the example host is under the refused suffix, and is itself a grant --domain takes.
+    for (name, why, example) in [("*.co.uk", "is a public suffix", "www.example.co.uk"),
+                                 ("co.uk", "is a public suffix", "www.example.co.uk"),
+                                 ("*.github.io", "is a public suffix", "www.example.github.io"),
+                                 ("*.amazonaws.com", "covers a public suffix", "www.example.amazonaws.com"),
+                                 ("*.CO.UK.", "is a public suffix", "www.example.co.uk")] {
         let shown = name.lowercased().hasSuffix(".") ? String(name.lowercased().dropLast()) : name.lowercased()
         #expect(refusal(["create", "x", "--image", "a", "--no-internet", "--domain", name])
-                == "--domain \(shown) \(why); grant a host under it (www.example.co.uk, say); nothing was changed",
+                == "--domain \(shown) \(why); grant a host under it (\(example), say); nothing was changed",
                 "\(name)")
+        #expect(refusal(["create", "x", "--image", "a", "--no-internet", "--domain", example]) == nil, "\(example)")
     }
     for name in ["user.github.io", "*.pypi.org", "bucket.s3.amazonaws.com:443"] {
         #expect(refusal(["create", "x", "--image", "a", "--no-internet", "--domain", name]) == nil, "\(name)")

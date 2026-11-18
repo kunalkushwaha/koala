@@ -48,9 +48,18 @@ public struct VMDetailView: Sendable {
     /// S01A2: the host-service aliases the guest will see, derived from the
     /// spec alone; a policy the compiler refuses is reported instead.
     func network(_ specObject: [String: Any]) -> [String: Any] {
-        guard let network = (try? ConfigurationParser.validateVMSpec(spec))?.spec.network else {
+        // #485 N4: a stored spec today's parser refuses (a public-suffix grant
+        // in a spec made before W19B F1, say) reports that refusal, not an
+        // empty network.
+        let validated: ValidatedVMSpec
+        do {
+            validated = try ConfigurationParser.validateVMSpec(spec)
+        } catch let error as ConfigurationError {
+            return ["aliases": [], "policyError": ["pointer": error.pointer, "reason": error.message]]
+        } catch {
             return ["aliases": []]
         }
+        let network = validated.spec.network
         do {
             let compiled = try NetworkPolicyCompiler.compile(network, routes: NetworkRouteSnapshot(
                 routeRevision: 1, prohibitedPrefixes: [], protectedPrefixes: [], hostPrefixes: []))

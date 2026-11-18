@@ -25,6 +25,13 @@ CONSTANTS = ["nodesBits", "nodesBitsChildren", "nodesBitsICANN", "nodesBitsTextO
 
 def render():
     table = (GO / "table.go").read_text()
+    # #485 N2: every integer constant in table.go is one the Swift reader
+    # knows, so an x/net update that changes the layout fails --check rather
+    # than leaving the Swift reader decoding the old layout.
+    found = set(re.findall(r"^\s*(?:const\s+)?(\w+)\s*=\s*\d+\s*$", table, re.M))
+    if found != set(CONSTANTS):
+        sys.exit(f"table.go's constants changed: new {sorted(found - set(CONSTANTS))}, "
+                 f"gone {sorted(set(CONSTANTS) - found)}; update PublicSuffixList.swift and this script")
     values = {}
     for name in CONSTANTS:
         match = re.search(rf"^\s*(?:const\s+)?{name}\s*=\s*(\d+)\s*$", table, re.M)

@@ -501,6 +501,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [MAC14](MAC14.md) | Mac builds on Xcode 27.2 / Swift 6.4.2 (#445): the Mac pin moves there; packaging builds with SwiftPM's `native` build system, since the new default can't link `koala` and grows the sandboxed broker 1.2 → 10.8 MB; packaging refuses a broker with SwiftNIO in it; one fixture expression split. 963 tests; packaged build installs and runs a VM; every binary the same size as rc.2's or smaller. Complete (Mac) | [F01](F01.md), [R02A](R02A.md) |
 | [MAC15](MAC15.md) | `template update` says which way a skipped template's format differs (#492 item 3): "written for an older koala … built-in vN is used" or "written for a newer koala … upgrade koala"; format constants shared with the parsers. Complete (Mac and Linux PASS, #506) | [W15](W15.md) |
 | [MAC16](MAC16.md) | Chunked file reads don't keep every chunk (#507): hashing a prepared root disk took the manager to several GB (node:22 2.8 GB; 7.5 GB on the fresh Mac); `FileChunks` reads each chunk in its own autorelease pool. Mac and Linux PASS (#508) | — |
+| [MAC17](MAC17.md) | W19B follow-ups (#485): koala-net says a refusal on stderr before its lifecycle closes; the platform checks run the public suffix table check, and every constant is compared; the hint names the refused suffix; inspect shows a stored spec's parser refusal. Mac and Linux PASS (#510) | — |
 
 ## Requirement traceability
 

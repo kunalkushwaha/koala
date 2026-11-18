@@ -208,8 +208,10 @@ public enum FlagSpec {
         if name.hasSuffix(".") { name.removeLast() }
         guard DomainName.isValidGrant(name) else { throw CLIUsageError.invalid(usage) }
         if let problem = DomainName.publicSuffixProblem(name) {
+            // #485 N3: the example is a host under the refused suffix itself.
+            let suffix = name.hasPrefix("*.") ? String(name.dropFirst(2)) : name
             throw CLIUsageError.invalid(
-                "--domain \(name) \(problem); grant a host under it (www.example.co.uk, say); nothing was changed")
+                "--domain \(name) \(problem); grant a host under it (www.example.\(suffix), say); nothing was changed")
         }
         return ["kind": "domain", "name": name, "ports": ports]
     }

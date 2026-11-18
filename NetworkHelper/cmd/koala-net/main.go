@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -94,7 +95,7 @@ func run(arguments []string) error {
 	return networkSession.Run(control)
 }
 
-func runProduction(packetFD, lifecycleFD int) error {
+func runProduction(packetFD, lifecycleFD int) (err error) {
 	if packetFD != 3 || lifecycleFD != 4 {
 		return fmt.Errorf("production descriptors must be packet=3 lifecycle=4")
 	}
@@ -103,7 +104,17 @@ func runProduction(packetFD, lifecycleFD int) error {
 	if packetFile == nil || lifecycle == nil {
 		return fmt.Errorf("invalid production descriptor")
 	}
-	defer lifecycle.Close()
+	// #485 N1: the failure is on stderr before the lifecycle closes. The
+	// manager reads the stderr file as soon as it sees the lifecycle end, so
+	// a line printed after the close (by main, say) can come too late, and
+	// the manager would report a bare "lifecycle EOF".
+	defer func() {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "koala-net: %v\n", err)
+			err = reported{err}
+		}
+		_ = lifecycle.Close()
+	}()
 	packet, err := net.FileConn(packetFile)
 	_ = packetFile.Close()
 	if err != nil {
@@ -202,9 +213,24 @@ func reportStartFailure(events io.Writer, err error) {
 	}
 }
 
+// reported is a failure runProduction already put on stderr (#485 N1).
+type reported struct{ error }
+
+func (r reported) Unwrap() error { return r.error }
+
+// sayFailure puts koala-net's failure on stderr, the helper's diagnostics
+// log, unless runProduction already did.
+func sayFailure(err error) {
+	var already reported
+	if errors.As(err, &already) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "koala-net: %v\n", err)
+}
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "koala-net: %v\n", err)
+		sayFailure(err)
 		os.Exit(1)
 	}
 }

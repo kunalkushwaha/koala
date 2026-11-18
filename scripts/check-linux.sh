@@ -44,6 +44,8 @@ mkdir -p "$TMPDIR" && chmod 1777 "$TMPDIR"
 # a run (below), and git refuses a repository another user owns when the
 # pin moves; this throwaway container trusts them.
 [ "$(id -u)" = 0 ] && git config --global --add safe.directory '*'
+# #485 N2: the Swift public suffix table is koala-net's.
+python3 scripts/generate-publicsuffix-swift.py --check
 swift build --build-path "$BUILD"
 swift build --build-tests --build-path "$BUILD"
 

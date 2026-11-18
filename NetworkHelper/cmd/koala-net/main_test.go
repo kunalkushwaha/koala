@@ -26,7 +26,11 @@ func TestMain(m *testing.M) {
 			verifyConfinement = func(string) error { return nil }
 		}
 		if err := run(os.Args[1:]); err != nil {
-			fmt.Fprintf(os.Stderr, "koala-net: %v\n", err)
+			// #485 N1: a late exit, as a loaded host may give the real one.
+			if os.Getenv("KOALA_NET_TEST_LATE_EXIT") == "1" {
+				time.Sleep(200 * time.Millisecond)
+			}
+			sayFailure(err)
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -226,5 +230,70 @@ func TestAnUnconfinedHelperRefusesBeforeReadingGuestInput(t *testing.T) {
 	}
 	if err != nil || !strings.Contains(line, `"reason":"start-failed"`) || !strings.Contains(line, "koala-net is not confined") {
 		t.Fatalf("event %q (%v), stderr %q", line, err, helper.stderr.String())
+	}
+}
+
+// #485 N1: a helper that refuses its activation says why on stderr before
+// its lifecycle closes, so the manager, which reads the stderr file as soon
+// as it sees the lifecycle end, never finds it empty. Stderr is a plain file
+// here, as the manager's diagnostics log is, so no copy goroutine hides the
+// order.
+// The helper exits late here, as a loaded host may make it, which is the
+// window the manager used to lose.
+func TestARefusedActivationIsOnStderrBeforeTheLifecycleEnds(t *testing.T) {
+	for round := 0; round < 5; round++ {
+		packet, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lifecycle, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Only the child's descriptors 3 and 4 may hold the helper's ends, as
+		// the manager's spawn makes sure; macOS's socketpair has no CLOEXEC.
+		for _, fd := range []int{packet[0], packet[1], lifecycle[0], lifecycle[1]} {
+			syscall.CloseOnExec(fd)
+		}
+		stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := []*os.File{os.NewFile(uintptr(packet[1]), "packet"), os.NewFile(uintptr(lifecycle[1]), "lifecycle")}
+		cmd := exec.Command(os.Args[0], "--production")
+		cmd.Env = append(os.Environ(), "KOALA_NET_TEST_HELPER=1", "KOALA_NET_TEST_LATE_EXIT=1")
+		cmd.ExtraFiles = child
+		cmd.Stderr = stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range child {
+			_ = file.Close()
+		}
+		packetHost := os.NewFile(uintptr(packet[0]), "packet-host")
+		host := os.NewFile(uintptr(lifecycle[0]), "lifecycle-host")
+		// A refused activation: its schema is one koala-net doesn't read.
+		refused := strings.Replace(string(activationLine("[]")), `"schemaVersion":2`, `"schemaVersion":9`, 1)
+		if _, err := host.Write([]byte(refused)); err != nil {
+			t.Fatal(err)
+		}
+		_ = host.SetReadDeadline(time.Now().Add(10 * time.Second))
+		rest, err := bufio.NewReader(host).ReadBytes('\n')
+		if err == nil || len(rest) != 0 {
+			t.Fatalf("round %d: expected the lifecycle to end with no event, got %q (%v)", round, rest, err)
+		}
+		// Read at once, before the exit: the manager doesn't wait for it.
+		seen, _ := os.ReadFile(stderr.Name())
+		_ = cmd.Wait()
+		_ = host.Close()
+		_ = packetHost.Close()
+		_ = stderr.Close()
+		if !strings.Contains(string(seen), "koala-net: unsupported activation schema\n") {
+			t.Fatalf("round %d: stderr at the lifecycle's end was %q", round, seen)
+		}
+		after, _ := os.ReadFile(stderr.Name())
+		if strings.Count(string(after), "koala-net: ") != 1 {
+			t.Fatalf("round %d: the refusal should be said once, stderr %q", round, after)
+		}
 	}
 }

@@ -1,6 +1,6 @@
 # MAC18: the broker channel's loss test on Darwin (#491)
 
-Status: Mac evidence below; draft PR, waiting for the Linux check
+Status: Mac and Linux PASS (#511); waiting for the merge
 Phase: 5 — Distribution and acceptance
 Design gate: Passed — 2026-11-18. #491, planned for rc.4 on #414.
 Dependencies: none
@@ -31,7 +31,7 @@ Follow the mandatory [development loop](../development.md).
 - [x] AC2: the new tests pass 20 times in a row, and 30 times with every core busy; the whole `internal/session` package passes 3 times under that load.
 - [x] AC3: the in-flight case is as the comment says: measured, not assumed.
 - [x] AC4: `check-portable.sh` passes.
-- [ ] AC5: shared code (a test both platforms run): draft PR labelled `shared` and `needs-linux-check`. Linux runs the sequenced-packet branch.
+- [x] AC5: shared code (a test both platforms run): draft PR labelled `shared` and `needs-linux-check`. Linux runs the sequenced-packet branch. Linux PASS on `b33bed1`: 80 of 80 broker-channel runs, the channel notices the loss by itself; Darwin vet clean (#511).
 
 ## Evidence
 

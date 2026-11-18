@@ -502,6 +502,7 @@ was closed on the user's decision, for 0.1.0-preview.15 ([R02U](R02U.md)).
 | [MAC15](MAC15.md) | `template update` says which way a skipped template's format differs (#492 item 3): "written for an older koala … built-in vN is used" or "written for a newer koala … upgrade koala"; format constants shared with the parsers. Complete (Mac and Linux PASS, #506) | [W15](W15.md) |
 | [MAC16](MAC16.md) | Chunked file reads don't keep every chunk (#507): hashing a prepared root disk took the manager to several GB (node:22 2.8 GB; 7.5 GB on the fresh Mac); `FileChunks` reads each chunk in its own autorelease pool. Mac and Linux PASS (#508) | — |
 | [MAC17](MAC17.md) | W19B follow-ups (#485): koala-net says a refusal on stderr before its lifecycle closes; the platform checks run the public suffix table check, and every constant is compared; the hint names the refused suffix; inspect shows a stored spec's parser refusal. Mac and Linux PASS (#510) | — |
+| [MAC18](MAC18.md) | The broker channel's loss test on Darwin (#491): not a timing flake; a Darwin datagram pair never wakes a blocked read on the peer's close, so the test now blocks the reader first and checks that `Connect` refuses at once. Mac and Linux PASS (#511) | — |
 
 ## Requirement traceability
 

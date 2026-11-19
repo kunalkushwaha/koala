@@ -39,6 +39,51 @@ public enum VMText {
             + CLIHelp.wrapLine(fix, indent: 4)
     }
 
+    /// #501: `koala stop` of a VM the manager won't stop now: it stops only
+    /// `Running`, `Degraded` and `TerminationUnknown` VMs, and a `Stopped` or
+    /// `Failed` one succeeds without effect. Nil for those, and for a state
+    /// this CLI doesn't know, which leaves the answer to the manager.
+    /// `Stopping` without `--wait` (with it, the stop under way is waited for).
+    public static func notStoppable(vm: String, state: String) -> [String]? {
+        let name = TerminalText.escape(vm)
+        let whenRunning = "  When koala list shows it Running: koala stop \(name) --wait"
+        let (what, fix): (String, String)
+        switch state {
+        case "Stopping": (what, fix) = ("\(name) is already stopping", "  Wait for it: koala stop \(name) --wait")
+        case "Starting": (what, fix) = ("\(name) is starting", whenRunning)
+        case "Creating": (what, fix) = ("\(name) is being created", whenRunning)
+        case "Deleting": (what, fix) = ("\(name) is being removed", "  See it go: koala list")
+        default: return nil
+        }
+        return CLIHelp.wrapLine("koala: \(what); nothing was changed.", indent: 2)
+            + CLIHelp.wrapLine(fix, indent: 4)
+    }
+
+    /// #501: `koala stop VM --wait` of a VM already stopping: said when the
+    /// wait for that stop begins.
+    public static func waitingForStop(vm: String) -> String {
+        "koala: \(TerminalText.escape(vm)) is already stopping; waiting for that stop."
+    }
+
+    /// #501: how that stop ended, from the VM's state; "" when the VM is gone.
+    public static func stopUnderWayEnded(vm: String, state: String) -> (lines: [String], status: Int32) {
+        let name = TerminalText.escape(vm)
+        switch state {
+        case "Stopped": return (["\(name) stopped"], 0)
+        // A VM whose cleanup policy is `remove` is removed once stopped.
+        case "Deleting", "Deleted", "": return (["\(name) stopped and was removed (its cleanup policy)"], 0)
+        case "TerminationUnknown":
+            return (CLIHelp.wrapLine("koala: \(name)'s stop ended with its end unknown.", indent: 2)
+                + CLIHelp.wrapLine("  Stop it again: koala stop \(name) --wait", indent: 4), 1)
+        case "Failed":
+            return (CLIHelp.wrapLine("koala: \(name) failed while stopping.", indent: 2)
+                + CLIHelp.wrapLine("  Why: koala inspect \(name)", indent: 4), 1)
+        default:
+            return (CLIHelp.wrapLine("koala: \(name) is \(TerminalText.escape(state)) now, not Stopped.", indent: 2)
+                + CLIHelp.wrapLine("  See it: koala inspect \(name)", indent: 4), 1)
+        }
+    }
+
     /// `koala logs VM` of a running VM with no main command (an environment).
     public static func noMainCommand(vm: String) -> [String] {
         let vm = TerminalText.escape(vm)

@@ -118,8 +118,13 @@ extension Runner {
 /// safe to call while `run` is unwinding.
 final class CopySession: @unchecked Sendable {
     static var stateDirectory: URL {
+        #if os(Linux)
+        // L21 (#509): `$XDG_DATA_HOME/koala/cli-transfers` on Linux.
+        UserDataDirectory.koala().appendingPathComponent("cli-transfers", isDirectory: true)
+        #else
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Koala/cli-transfers", isDirectory: true)
+        #endif
     }
     /// A lost to-guest stream is reattached within this window.
     static let reattachWindow: TimeInterval = 60

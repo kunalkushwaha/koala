@@ -273,3 +273,13 @@ private func snapshot(_ published: Published, mirror: TemplateMirror) throws -> 
     let older = TemplatePrecedence.choose(builtIn: builtIn, downloaded: ["openai": 1]) { $0 }
     #expect(older["openai"]?.template == 2 && older["openai"]?.downloaded == false)
 }
+
+#if os(Linux)
+/// L21 (#509): on Linux the templates live in Koala's XDG data folder, the
+/// default install root (so `--purge` removes them), never under `~/Library`.
+@Test func linuxKeepsDownloadedTemplatesInKoalasDataFolder() {
+    let directory = TemplateMirror.standardDirectory
+    #expect(directory == UserDataDirectory.koala().appendingPathComponent("templates", isDirectory: true))
+    #expect(!directory.path.contains("/Library/"))
+}
+#endif

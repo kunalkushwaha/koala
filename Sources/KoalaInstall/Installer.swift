@@ -139,6 +139,11 @@ public struct Installer {
     #if os(Linux)
     /// L06F2: the host's readiness checks (L06F1); tests script them.
     public var readiness: @Sendable () -> [ReadinessCheck] = { HostReadiness.checks() }
+    /// L21 (#509): the Mac-style folder where rc.3 and earlier kept the CLI's
+    /// templates and transfer state on Linux. A default root's purge deletes
+    /// Koala's entries in it. Nil (the default) leaves it alone; the CLI sets
+    /// it for the standard layout.
+    public var legacyCLIRoot: URL?
     #endif
 
     public init(layout: InstallLayout, tools: InstallTools, manager: ManagerControl,
@@ -302,6 +307,9 @@ public struct Installer {
             #if os(Linux)
             if let keys = layout.keyRoot { doomed.append(keys.path) }
             if layout.isDefaultRoot { doomed.append("Koala registry logins and guest secrets in your keyring") }
+            if layout.isDefaultRoot, let base = legacyCLIRoot, legacyCLIEntries()?.isEmpty == false {
+                doomed.append("rc.3's \(base.path) (templates, copy state)")
+            }
             #else
             if layout.isDefaultRoot {
                 doomed.append("Koala registry logins, guest secrets and broker API keys in the login keychain")
@@ -349,12 +357,40 @@ public struct Installer {
         if let keys = layout.keyRoot, FileManager.default.fileExists(atPath: keys.path) {
             try FileManager.default.removeItem(at: keys); removed.append(keys.path)
         }
+        #if os(Linux)
+        // L21 (#509): rc.3's Mac-style folder for the CLI's state.
+        if layout.isDefaultRoot, let legacy = legacyCLIEntries(), let base = legacyCLIRoot {
+            for url in legacy {
+                try FileManager.default.removeItem(at: url); removed.append(url.path)
+            }
+            // The folder and its parents go only if nothing else is in them.
+            var folder = base
+            for _ in 0..<3 {
+                guard rmdir(folder.path) == 0 else { break }
+                removed.append(folder.path)
+                folder = folder.deletingLastPathComponent()
+            }
+        }
+        #endif
         guard layout.isDefaultRoot else {
             return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: nil,
                                    note: "keychain items are kept: they belong to the default root, not \(layout.root.path)")
         }
         return UninstallReport(removed: removed, retained: [], keychainItemsDeleted: keychainItemsDeleted, note: nil)
     }
+
+    #if os(Linux)
+    /// L21: the legacy folder's entries that are there (an entry that is a
+    /// link is the link), or nil without a legacy root. A legacy folder that
+    /// isn't a real directory (a link, say) has none: nothing is followed.
+    func legacyCLIEntries() -> [URL]? {
+        guard let base = legacyCLIRoot else { return nil }
+        var status = stat()
+        guard lstat(base.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { return [] }
+        return UserDataDirectory.legacyCLIEntries.map { base.appendingPathComponent($0) }
+            .filter { lstat($0.path, &status) == 0 }
+    }
+    #endif
 
     // MARK: Steps
 

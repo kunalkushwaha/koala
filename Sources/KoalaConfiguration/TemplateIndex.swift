@@ -182,8 +182,13 @@ public struct TemplateMirror: Sendable {
     }
 
     public static var standardDirectory: URL {
+        #if os(Linux)
+        // L21 (#509): `$XDG_DATA_HOME/koala/templates` on Linux.
+        UserDataDirectory.koala().appendingPathComponent("templates", isDirectory: true)
+        #else
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Koala/templates", isDirectory: true)
+        #endif
     }
 
     /// A signed index and the bytes of every file it lists, each matching

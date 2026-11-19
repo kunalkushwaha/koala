@@ -238,8 +238,10 @@ serial 7, signed by koala-release-1
 - **What you already made doesn't change.** A policy made from an older
   template is updated with `koala policy upgrade`, which shows the change
   first ([Day to day](broker.md#day-to-day)).
-- **The templates are kept in `~/Library/Application Support/Koala/templates`**,
-  and checked again each time koala uses them. If they were changed, koala
+- **The templates are kept in `~/Library/Application Support/Koala/templates`**
+  on a Mac, and in `~/.local/share/koala/templates` on Linux
+  (`$XDG_DATA_HOME/koala/templates` if you set it). They are checked again
+  each time koala uses them. If they were changed, koala
   says so, ignores them and uses its built-ins. `koala template update`
   downloads them again.
 - **`--source URL`** reads another copy of Koala's Homebrew tap:

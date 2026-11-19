@@ -291,4 +291,66 @@ private final class Said: @unchecked Sendable { var lines: [String] = [] }
     #expect(!FileManager.default.fileExists(atPath: fixture.layout.root.path) && !FileManager.default.fileExists(atPath: keys.path))
     #expect(fixture.tools.calls.contains("keyring"))
 }
+// L21 (#509): rc.3 kept the CLI's templates and transfer state in the Mac's
+// `~/Library/Application Support/Koala` on Linux. A default root's purge
+// deletes Koala's entries there and the folders it leaves empty; nothing else.
+private func plantLegacy(_ home: URL, extra: Bool) throws -> URL {
+    let base = home.appendingPathComponent("Library/Application Support/Koala")
+    for entry in ["templates/vm", "cli-transfers"] {
+        try FileManager.default.createDirectory(at: base.appendingPathComponent(entry), withIntermediateDirectories: true)
+    }
+    try Data("{}".utf8).write(to: base.appendingPathComponent("templates/index.json"))
+    if extra { try Data("mine".utf8).write(to: base.appendingPathComponent("../notes.txt").standardizedFileURL) }
+    return base
+}
+
+@Test func purgeRemovesRc3sLegacyFolderAndOnlyKoalasEntries() async throws {
+    var fixture = try Fixture(); defer { fixture.remove() }
+    let base = try plantLegacy(fixture.home, extra: false)
+    fixture.installer.legacyCLIRoot = base
+    _ = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
+    var refusal: InstallError?
+    do { _ = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: false) } catch let e as InstallError { refusal = e }
+    #expect(refusal?.message.contains(base.appendingPathComponent("templates").path) == true, "the confirmation names it")
+    let report = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
+    #expect(!FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("Library").path))
+    #expect(report.removed.contains(base.appendingPathComponent("templates").path))
+    #expect(report.removed.contains(fixture.home.appendingPathComponent("Library").path))
+    #expect(FileManager.default.fileExists(atPath: fixture.home.path), "the home folder stays")
+}
+
+@Test func purgeKeepsWhatElseIsInTheLegacyFolders() async throws {
+    var fixture = try Fixture(); defer { fixture.remove() }
+    let base = try plantLegacy(fixture.home, extra: true)
+    fixture.installer.legacyCLIRoot = base
+    _ = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
+    #expect(!FileManager.default.fileExists(atPath: base.path), "Koala's folder is empty, so it goes")
+    let notes = base.deletingLastPathComponent().appendingPathComponent("notes.txt")
+    #expect(FileManager.default.fileExists(atPath: notes.path), "someone else's file stays, and its folder")
+}
+
+@Test func theLegacyFolderStaysWithAPlainUninstallOrWithoutALegacyRoot() async throws {
+    var fixture = try Fixture(); defer { fixture.remove() }
+    let base = try plantLegacy(fixture.home, extra: false)
+    fixture.installer.legacyCLIRoot = base
+    _ = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
+    _ = try await fixture.installer.uninstall(stopVMs: false, purge: false, confirmed: false)
+    #expect(FileManager.default.fileExists(atPath: base.appendingPathComponent("templates/index.json").path))
+    fixture.installer.legacyCLIRoot = nil
+    _ = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
+    #expect(FileManager.default.fileExists(atPath: base.appendingPathComponent("templates/index.json").path))
+}
+
+@Test func aLinkedLegacyFolderIsNotFollowed() async throws {
+    var fixture = try Fixture(); defer { fixture.remove() }
+    let elsewhere = fixture.home.appendingPathComponent("elsewhere")
+    try FileManager.default.createDirectory(at: elsewhere.appendingPathComponent("templates"), withIntermediateDirectories: true)
+    let parent = fixture.home.appendingPathComponent("Library/Application Support")
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    let base = parent.appendingPathComponent("Koala")
+    try FileManager.default.createSymbolicLink(at: base, withDestinationURL: elsewhere)
+    fixture.installer.legacyCLIRoot = base
+    _ = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
+    #expect(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("templates").path))
+}
 #endif

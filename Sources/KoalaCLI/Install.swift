@@ -80,10 +80,19 @@ struct CLIManagerControl: ManagerControl {
 
 extension Runner {
     func installer() -> Installer {
+        #if os(Linux)
+        var installer = Installer(
+            layout: InstallLayout.standard(root: command.root), tools: SystemInstallTools(),
+            manager: CLIManagerControl(runner: self),
+            progress: { for line in CLIHelp.wrapLine("koala: \($0)", indent: 2) { say(line) } })
+        installer.legacyCLIRoot = UserDataDirectory.legacyCLIRoot()  // L21 (#509)
+        return installer
+        #else
         Installer(layout: InstallLayout.standard(root: command.root), tools: SystemInstallTools(),
                   manager: CLIManagerControl(runner: self),
                   // C36A: wrapped at 100 columns; a runtime reference stays whole.
                   progress: { for line in CLIHelp.wrapLine("koala: \($0)", indent: 2) { say(line) } })
+        #endif
     }
 
     func systemInstall() async -> Int32 {

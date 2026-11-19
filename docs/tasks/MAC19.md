@@ -1,6 +1,6 @@
 # MAC19: `koala stop` on a VM in transition says what to do (#501)
 
-Status: Mac evidence below; draft PR, waiting for the Linux check
+Status: Complete — Mac and Linux (KVM) evidence below; both platforms passed `17822f5`
 Phase: 5 — Distribution and acceptance
 Design gate: Passed — 2026-11-19. #501 (found by Linux while checking C62), planned for rc.4 on #414 and taken by the Mac with the user's OK.
 Dependencies: none
@@ -37,7 +37,7 @@ koala: error 409 INVALID_STATE: The resource's state does not permit this reques
 - [x] AC1: unit tests check each state's text exactly, the states left to the manager, how a stop under way ends, and escaping.
 - [x] AC2: a packaged build on real VMs: `stop` while stopping (with and without `--wait`), while starting, `--json` while stopping, then running and stopped as before.
 - [x] AC3: the full `swift test` passes; packaging gate PASS.
-- [ ] AC4: shared code: draft PR labelled `shared` and `needs-linux-check`.
+- [x] AC4: shared code: draft PR labelled `shared` and `needs-linux-check`; Linux posted PASS on `17822f5`.
 
 ## Evidence
 
@@ -59,6 +59,11 @@ Mac, 2026-11-19, `803c8b3` (code as in this PR; only this record and the index r
   - `stop --json` while stopping: exit 1, `koala: error 409 INVALID_STATE: …`, as before.
   - Running then stopped: `succeeded …`, exit 0, as before.
   - `Creating` and `Deleting` are covered by the unit tests only: they're too brief to catch from a script.
+
+Linux, 2026-11-19, PASS on `17822f5` (#512, KVM):
+- `scripts/check-linux.sh`: exit 0, 1191 tests passed (`main`'s 1187 plus `StopTextTests`' 4), 9 Go packages ok.
+- Package: `0.1.0-mac19.dev` `.deb`, gate 9 of 9.
+- KVM: the `.deb` on a clean Ubuntu 24.04 machine, three rounds of each case, `RESULT: PASS (5 passed, 0 failed)`. `stop` while stopping (exit 0, still Stopping), `stop --wait` while stopping (waits, `v stopped`, exit 0), `stop` while starting (exit 1, still Starting); `--json` unchanged (409, exit 1); running and stopped unchanged.
 
 ## Review
 

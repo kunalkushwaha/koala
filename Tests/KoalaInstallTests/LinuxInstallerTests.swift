@@ -311,7 +311,7 @@ private func plantLegacy(_ home: URL, extra: Bool) throws -> URL {
     _ = try await fixture.installer.install(try fixture.payload("1.0.0"), stopVMs: false, registryLeafSHA256: nil)
     var refusal: InstallError?
     do { _ = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: false) } catch let e as InstallError { refusal = e }
-    #expect(refusal?.message.contains(base.appendingPathComponent("templates").path) == true, "the confirmation names it")
+    #expect(refusal?.message.contains("rc.3's \(base.path) (templates, copy state)") == true, "the confirmation names it")
     let report = try await fixture.installer.uninstall(stopVMs: false, purge: true, confirmed: true)
     #expect(!FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("Library").path))
     #expect(report.removed.contains(base.appendingPathComponent("templates").path))

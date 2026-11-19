@@ -307,8 +307,8 @@ public struct Installer {
             #if os(Linux)
             if let keys = layout.keyRoot { doomed.append(keys.path) }
             if layout.isDefaultRoot { doomed.append("Koala registry logins and guest secrets in your keyring") }
-            if layout.isDefaultRoot, let legacy = legacyCLIEntries(), !legacy.isEmpty {
-                doomed.append(contentsOf: legacy.map(\.path))
+            if layout.isDefaultRoot, let base = legacyCLIRoot, legacyCLIEntries()?.isEmpty == false {
+                doomed.append("rc.3's \(base.path) (templates, copy state)")
             }
             #else
             if layout.isDefaultRoot {

@@ -657,9 +657,47 @@ struct Runner {
         if action == "stop", let refusal = try await jobOwned(id: id, reference: reference) {
             refusal.forEach(say); return 1
         }
-        return try await mutate(resource: id) { key in
-            try await client.lifecycle(action, id: id, idempotencyKey: key)
+        do {
+            return try await mutate(resource: id) { key in
+                try await client.lifecycle(action, id: id, idempotencyKey: key)
+            }
+        } catch let error as KoalaClientError {
+            // #501: a VM the manager won't stop now gets what it is doing and
+            // what to run, not a bare 409. `--json` keeps the API's error.
+            guard action == "stop", !command.json, case .api(409, "INVALID_STATE", _, _, _, _) = error,
+                  let vm = try? await client.inspectVM(id: id).vm,
+                  let state = vm["observedState"] as? String else { throw error }
+            let name = vm["name"] as? String ?? reference
+            if state == "Stopping", command.wait { return try await waitForStopUnderWay(id: id, name: name) }
+            guard let refusal = VMText.notStoppable(vm: name, state: state) else { throw error }
+            refusal.forEach(say)
+            return state == "Stopping" ? 0 : 1
         }
+    }
+
+    /// #501: `koala stop VM --wait` of a VM that is already stopping waits for
+    /// that stop, as the user asked to wait for a stop, until `--timeout`.
+    func waitForStopUnderWay(id: String, name: String) async throws -> Int32 {
+        say(VMText.waitingForStop(vm: name))
+        let deadline = Date().addingTimeInterval(TimeInterval(command.timeoutSeconds))
+        while !interrupt.raised {
+            var state: String?
+            do { state = try await client.inspectVM(id: id).vm["observedState"] as? String }
+            catch KoalaClientError.api(404, _, _, _, _, _) { state = "" }  // removed once stopped
+            catch {}  // a manager restart: ask again until the deadline
+            if let state, state != "Stopping" {
+                let ended = VMText.stopUnderWayEnded(vm: name, state: state)
+                (ended.status == 0 ? emit : say)(ended.lines.joined(separator: "\n"))
+                return ended.status
+            }
+            guard Date() < deadline else {
+                say("koala: \(TerminalText.escape(name)) is still stopping after \(command.timeoutSeconds)s; see koala list")
+                return 3
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        say("koala: stopped waiting; \(TerminalText.escape(name))'s stop continues")
+        return 130
     }
 
     /// `koala update VM -f FILE [--wait]`: replaces a stopped VM's spec

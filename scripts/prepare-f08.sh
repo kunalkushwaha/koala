@@ -32,6 +32,7 @@ if [[ -z "${KOALA_F08_FORCE:-}" && -f "$ARTIFACT_DIR/manifest.json" && -f "$INPU
   "$BIN" validate --artifact-dir "$ARTIFACT_DIR"
   exit 0
 fi
+[[ -n "${KOALA_F08_NO_REBUILD:-}" ]] && { echo "refusing: the F08 inputs changed (input sha $INPUT_SHA); not rebuilding the root (KOALA_F08_NO_REBUILD)" >&2; exit 1; }  # local guard, rc.4 security pass
 rm -rf "$ARTIFACT_DIR"
 
 # shellcheck disable=SC2086  # KOALA_F08_DOCKER_FLAGS is a word list, e.g. --no-cache (R01A)

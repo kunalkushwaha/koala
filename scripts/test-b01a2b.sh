@@ -151,13 +151,14 @@ json.dump(c, open(sys.argv[1], "w"), indent=2, sort_keys=True)
 PY
 cp "$RUN/manager.json" "$EVIDENCE/manager.json"
 STATE_ROOT="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["stateRoot"])' "$RUN/manager.json")"
-# The policy, in the manager's broker policy directory (B01A2c adds the CLI).
-mkdir -p -m 700 "$STATE_ROOT/broker/policies"
-python3 - "$STATE_ROOT/broker/policies/b01a2b-test.json" "$ORIGIN" "$PIN" "$ACCOUNT" <<'PY'
+# The policy, as a version-2 file added through the manager (`koala policy add`)
+# once the key is stored (rc.4 security pass: policies are no longer read from
+# a directory; the manager pushes its stored set to the broker).
+python3 - "$RUN/b01a2b-test.json" "$ORIGIN" "$PIN" "$ACCOUNT" <<'PY'
 import json, os, sys
 path, origin, pin, account = sys.argv[1:5]
-policy = {"version": 1, "name": "b01a2b-test", "upstream": {"origin": origin, "tlsPinSHA256": pin},
-  "auth": {"scheme": "bearer", "credential": account},
+policy = {"version": 2, "name": "b01a2b-test", "upstream": {"origin": origin, "tlsPinSHA256": pin},
+  "keys": {"api": account}, "add": [{"header": "authorization", "value": "Bearer {key:api}"}],
   "rules": [{"method": "POST", "path": "/v1/chat/completions"}, {"method": "GET", "path": "/v1/models"}],
   "requestHeaders": ["content-type", "accept"], "responseHeaders": ["content-type", "x-request-id"],
   "body": {"maxKiB": 64, "contentTypes": ["application/json"], "fieldAllow": {"model": ["model-a"]}},
@@ -166,7 +167,7 @@ policy = {"version": 1, "name": "b01a2b-test", "upstream": {"origin": origin, "t
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.write(fd, json.dumps(policy, indent=1).encode()); os.close(fd)
 PY
-cp "$STATE_ROOT/broker/policies/b01a2b-test.json" "$EVIDENCE/broker/policy.json"
+cp "$RUN/b01a2b-test.json" "$EVIDENCE/broker/policy.json"
 
 python3 - "$PLIST" "$MANAGER" "$RUN/manager.json" "$EVIDENCE/launchd-manager.log" <<'PY'
 import plistlib, sys
@@ -200,6 +201,7 @@ CANARY_MADE=1
 set +e; K credential set "$ACCOUNT" --value-stdin --json <"$PRIV/canary" >"$EVIDENCE/cases/credential-set.out" 2>"$EVIDENCE/cases/credential-set.err"
 echo $? >"$EVIDENCE/cases/credential-set.exit"; set -e
 kcase credential-inspect -- credential inspect "$ACCOUNT" --json
+kcase policy-add -- policy add -f "$RUN/b01a2b-test.json"
 security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1 && echo present >"$EVIDENCE/keychain-during.txt"
 
 python3 - "$RUN" "$REGISTRY/tools/busybox:v1" <<'PY'

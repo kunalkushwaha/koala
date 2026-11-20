@@ -150,9 +150,9 @@ try:
 except ValueError:
     created = {}
 if not template_mode:
-    check(created.get("credentialStored") is True and created.get("template") == {"name": "openai", "version": 1,
+    check(created.get("credentialStored") is True and created.get("template") == {"name": "openai", "version": 2,
                                                                                  "groups": ["chat", "models"]},
-          "B01B1 `policy create` stored the key from stdin and the policy from openai v1 (chat, models)", str(created))
+          "B01B1 `policy create` stored the key from stdin and the policy from openai v2 (chat, models)", str(created))
 stored = read("cases", "policy-inspect.out")
 check(stored and stored == read("cases", "policy-print.out"),
       "B01B1 the stored policy is byte for byte what the page's `policy create --print` renders"
@@ -163,23 +163,24 @@ except ValueError:
     policy_doc = {}
 check(policy_doc.get("body", {}).get("fieldAllow") == {"model": [model]}
       and [r["path"] for r in policy_doc.get("rules", [])] == ["/v1/chat/completions", "/v1/models", "/v1/models/{model}"]
-      and policy_doc.get("auth", {}).get("credential", "").startswith("b01a3-"),
+      and policy_doc.get("version") == 2 and policy_doc.get("keys", {}).get("api", "").startswith("b01a3-")
+      and {"header": "authorization", "value": "Bearer {key:api}"} in policy_doc.get("add", []),
       "B01B1 the policy has the template's chat and model rules, the page's model pin and the run's credential",
       stored[:300])
 human = read("cases", "policy-inspect-human.out")
 check(ok("policy-inspect-human") and all(text in human for text in (
-          "  template   openai v1 (groups: chat, models)", "  allows     POST /v1/chat/completions",
+          "  template   openai v2 (groups: chat, models)", "  allows     POST /v1/chat/completions",
           f"  models     {model}", "  state      enabled")),
       "B01B1 `policy inspect` describes the policy in words", human[:400])
 check(case("policy-create-again")[0] == "1" and "exists; use --replace" in case("policy-create-again")[1],
       "B01B1 creating it again is refused without --replace", case("policy-create-again")[1][-200:])
-check(re.search(r"^hermes-openai\s+enabled\s+openai v1$", read("cases", "policy-list.out"), re.M) is not None,
+check(re.search(r"^hermes-openai\s+enabled\s+openai v2$", read("cases", "policy-list.out"), re.M) is not None,
       "B01B1 `policy list` shows the template", read("cases", "policy-list.out"))
 listed = [p for p in json.loads(read("cases", "policy-list-json.out") or '{"policies": []}')["policies"]
           if p.get("name") == "hermes-openai"]
-check(listed and listed[0].get("template") == {"name": "openai", "version": 1, "groups": ["chat", "models"]},
+check(listed and listed[0].get("template") == {"name": "openai", "version": 2, "groups": ["chat", "models"]},
       "B01B1 the manager's list reply carries the template", str(listed))
-check(ok("policy-upgrade") and "is up to date (openai v1)" in case("policy-upgrade")[1],
+check(ok("policy-upgrade") and "is up to date (openai v2)" in case("policy-upgrade")[1],
       "B01B1 `policy upgrade` reports the policy up to date", case("policy-upgrade")[1][-200:])
 
 # --- AC4: M3 on the real image.
@@ -356,7 +357,7 @@ if template_mode:
           "W14 the run ends with `hermes is running` and the template's notes", out[-500:])
     check(all(text in err for text in (
               "Template hermes v1 (built in):", f"credential {account}: set from stdin",
-              f"policy hermes-openai: openai v1, {origin}, models {model}, key {account}",
+              f"policy hermes-openai: openai v2, {origin}, models {model}, key {account}",
               "volume hermes-data: 2048 MiB, new", "runs in the VM: hermes config set model.provider custom",
               "runs in the VM: hermes config set model.api_key koala-brokered", "then restarts the VM",
               "waiting until the VM is ready", "restarting VM hermes")),
@@ -420,7 +421,7 @@ check(ok("inspect-human-running") and all(text in running for text in (
           "  shares     none", "  secrets    none")) and "not listening" not in running,
       "W12 `inspect` of the running VM shows every section, with its live listener", running[:900])
 failed_view = read("cases", "inspect-human-failed.out")
-check(ok("inspect-human-failed") and "  state      Failed: GRANT_REQUIRED at " in failed_view and ", not listening" in failed_view,
+check(ok("inspect-human-failed") and re.search(r"^  state      Failed: GRANT_REQUIRED( \(broker grant hermes-openai refused: [a-z_]+\))? at ", failed_view, re.M) is not None and ", not listening" in failed_view,
       "W12 `inspect` of the Failed VM names the failure and its time", failed_view[:400])
 stats_view = read("cases", "stats-human.out")
 check(ok("stats-human") and "  state      Running, run " in stats_view and "2 GiB for the guest, plus " in stats_view

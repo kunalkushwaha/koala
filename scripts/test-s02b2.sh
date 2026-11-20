@@ -133,7 +133,8 @@ PY
 # ---- Profile-specific setup (as S02B1) --------------------------------------
 if [[ "$PROFILE" == lean ]]; then
   VERSION="0.1.0-s02b2"
-  REFERENCE="$(python3 -c "import json;print(json.load(open('.artifacts/release/0.1.0-preview.1/publish.json'))['reference'])")"
+  # rc.4 security pass: the shipped Mac runtime (0.1.0-macos-arm64.1), as package-release uses for rc.4
+  REFERENCE="${KOALA_S02B_RUNTIME_REFERENCE:-ghcr.io/kunalkushwaha/koala-runtime@sha256:6226cf0cc95709d227d6a4a4debd2d2e234fb5e468f796089fad0cf2a9777be1}"
   OUT="$ROOT/.artifacts/s02b2/package-${TOKEN:0:8}"
   INSTALL_ROOT="/tmp/koala-s02b2-inst-${TOKEN:0:8}"
   bash scripts/package-release.sh --version "$VERSION" --runtime-reference "$REFERENCE" \

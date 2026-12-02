@@ -169,6 +169,69 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     try? await provider.closeSession(opened.handle)
 }
 
+// C65 (#522, #517): W17's `counters` event can be queued ahead of an
+// acknowledgement too. It used to end the wait with "expected suspended, got
+// counters", and the manager killed the helper. Now it's skipped like the flow
+// events, and still recorded.
+@Test func suspendAndResumeSkipQueuedCounters() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    func event(_ sequence: Int, _ kind: String, revision: Int = 1, detail: String = "") -> String {
+        #"{"schemaVersion":1,"runId":"run-1","sequence":\#(sequence),"kind":"\#(kind)","routeRevision":\#(revision)"#
+            + (detail.isEmpty ? "}" : #","detail":\#(detail)}"#)
+    }
+    func counters(_ bytes: Int) -> String {
+        #"{"guestSentBytes":\#(bytes),"guestReceivedBytes":\#(bytes * 2),"guestSentPackets":\#(bytes / 100),"#
+            + #""guestReceivedPackets":\#(bytes / 50)}"#
+    }
+    let script = """
+        #!/bin/sh
+        read line <&4
+        printf '%s\\n' '\(event(1, "ready", detail: #"{"published":[]}"#))' >&4
+        printf '%s\\n' '\(event(2, "counters", detail: counters(1000)))' >&4
+        printf '%s\\n' '\(event(3, "flow-open", detail: #"{"id":1}"#))' >&4
+        read line <&4
+        printf '%s\\n' '\(event(4, "counters", detail: counters(2000)))' >&4
+        printf '%s\\n' '\(event(5, "flow-close", detail: #"{"id":1}"#))' >&4
+        printf '%s\\n' '\(event(6, "suspended"))' >&4
+        read line <&4
+        printf '%s\\n' '\(event(7, "counters", detail: counters(3000)))' >&4
+        printf '%s\\n' '\(event(8, "resumed", revision: 2))' >&4
+        read line <&4
+        """
+    let helper = root.appendingPathComponent("helper.sh")
+    try Data(script.utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"), confinement: { _ in },
+        confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    _ = try await provider.activate(opened.handle)
+    let suspended = try await provider.suspendEgress(opened.handle, reason: "route-change")
+    #expect(suspended.phase == .suspended && suspended.helperAlive && suspended.failure == nil)
+    #expect(suspended.openedFlows == 1 && suspended.closedFlows == 1 && suspended.activeFlows == 0)
+    #expect(suspended.counters.guestSentBytes == 2000 && suspended.counters.guestReceivedBytes == 4000)
+    let resumed = try await provider.resumeEgress(
+        opened.handle, routeRevision: 2, prohibitedPrefixes: ["0.0.0.0/0"], protectedPrefixes: [],
+        hostPrefixes: [], policyDigest: activation().policyDigest)
+    #expect(resumed.phase == .active && resumed.routeRevision == 2 && resumed.lastSequence == 8)
+    #expect(resumed.counters.guestSentBytes == 3000 && resumed.counters.guestReceivedPackets == 60)
+    try? await provider.closeSession(opened.handle)
+}
+
+// C65: every event kind the manager accepts is either skipped while it waits
+// for an acknowledgement or ends that wait. A new kind fails here until it is
+// put in one group, so it can't end a suspend by accident (#522).
+@Test func everyEventKindIsInformationalOrEndsAnAcknowledgementWait() {
+    let ending: Set<String> = ["ready", "suspended", "resumed", "closed"]
+    let informational = DedicatedNetworkSessionProvider.informationalEvents
+    #expect(informational.isDisjoint(with: ending))
+    #expect(informational.union(ending) == NetworkEventState.kinds)
+    #expect(informational == ["flow-open", "flow-close", "frame-denied", "counters"])
+}
+
 // C06A: a helper that is not App Sandboxed is refused after its `ready`
 // event and before the session is active. The script helper here is run by
 // /bin/sh: the wrong code identity, and no sandbox.

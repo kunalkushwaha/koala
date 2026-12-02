@@ -464,11 +464,18 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         return value
     }
 
-    /// Reads events until EXPECTED, within one deadline. Flow events queued
-    /// before the control, and the flow closes a suspension itself causes,
-    /// arrive first on the same channel; they are ingested (counters, sequence)
-    /// rather than mistaken for the acknowledgement (S01C3). Any other event
-    /// is returned for the caller to reject.
+    /// C65: events that may be queued ahead of an acknowledgement. They're
+    /// recorded and skipped while `acknowledgement` waits; any other kind ends
+    /// the wait. W17's `counters` was missing here, and a queued one killed
+    /// the helper at every suspend (#522, #517).
+    static let informationalEvents: Set<String> = ["flow-open", "flow-close", "frame-denied", "counters"]
+
+    /// Reads events until EXPECTED, within one deadline. Informational events
+    /// queued before the control (flows, denials, counters), and the flow
+    /// closes a suspension itself causes, arrive first on the same channel;
+    /// they are ingested (counters, sequence) rather than mistaken for the
+    /// acknowledgement (S01C3). Any other event is returned for the caller to
+    /// reject.
     private func acknowledgement(
         _ record: LiveNetworkSession, expected: String, withinMilliseconds limit: Int32
     ) async throws -> String {
@@ -476,7 +483,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         while true {
             let remaining = Int32(max(1, deadline.timeIntervalSinceNow * 1_000))
             let event = try await readEvent(record, timeoutMilliseconds: remaining)
-            guard ["flow-open", "flow-close", "frame-denied"].contains(event) else { return event }
+            guard Self.informationalEvents.contains(event) else { return event }
             guard Date() < deadline else { throw NetworkProviderError.helperFailed("event timeout") }
         }
     }
@@ -962,6 +969,11 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
 /// S02A2B2: what a helper lifecycle event may change, and the checked
 /// transition `DedicatedNetworkSessionProvider` applies to each event line.
 struct NetworkEventState: Equatable, Sendable {
+    /// Every event kind a helper may send.
+    static let kinds: Set<String> = [
+        "ready", "flow-open", "flow-close", "frame-denied", "suspended", "resumed", "closed", "counters",
+    ]
+
     let runId: String
     let maxFlows: Int
     let requested: [NetworkPublishedPort]
@@ -995,8 +1007,7 @@ struct NetworkEventState: Equatable, Sendable {
               sequence == lastSequence + 1,
               let revision = positive(object["routeRevision"]),
               let kind = object["kind"] as? String,
-              ["ready", "flow-open", "flow-close", "frame-denied", "suspended", "resumed", "closed", "counters"]
-                .contains(kind),
+              Self.kinds.contains(kind),
               object["detail"] == nil || object["detail"] is [String: Any],
               kind == "resumed" ? revision > routeRevision : revision == routeRevision else {
             throw NetworkProviderError.protocolViolation("invalid event envelope")

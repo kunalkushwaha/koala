@@ -215,6 +215,94 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     try? await provider.closeSession(opened.handle)
 }
 
+// C63 (#522, found on KVM): while `suspendEgress` waits for `suspended`, an
+// `observe` must not read the same descriptor (each would get part of a
+// line), and a line written in two parts is not lost when a read times out
+// between them. The helper writes `suspended` in two halves, 300 ms apart,
+// while the test observes throughout. (A regression check: it passes on the
+// code before C63 too, whose suspend reader took each byte as it came. The
+// one-reader rule's evidence is C63's KVM run; the dropped half is caught
+// by `aLineWrittenInTwoPartsIsNotLostBetweenObserves`.)
+@Test func observeDuringASuspendNeitherSplitsNorDropsALine() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let ready = #"{"schemaVersion":1,"runId":"run-1","sequence":1,"kind":"ready","routeRevision":1,"detail":{"published":[]}}"#
+    let suspended = #"{"schemaVersion":1,"runId":"run-1","sequence":2,"kind":"suspended","routeRevision":1}"#
+    let half = suspended.index(suspended.startIndex, offsetBy: suspended.count / 2)
+    let script = """
+        #!/bin/sh
+        read line <&4
+        printf '%s\\n' '\(ready)' >&4
+        read line <&4
+        sleep 0.2
+        printf '%s' '\(suspended[..<half])' >&4
+        sleep 0.3
+        printf '%s\\n' '\(suspended[half...])' >&4
+        read line <&4
+        """
+    let helper = root.appendingPathComponent("helper.sh")
+    try Data(script.utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"), confinement: { _ in },
+        confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    _ = try await provider.activate(opened.handle)
+    let suspending = Task { try await provider.suspendEgress(opened.handle, reason: "route-change") }
+    for _ in 0..<60 {
+        let seen = try await provider.observe(opened.handle)
+        #expect(seen.phase != .failed, "\(seen)")
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    let result = try await suspending.value
+    #expect(result.phase == .suspended && result.helperAlive)
+    let after = try await provider.observe(opened.handle)
+    #expect(after.phase == .suspended)
+    try? await provider.closeSession(opened.handle)
+}
+
+// C63: `observe` reads without waiting. A line the helper is still writing
+// when a read finds no more bytes is kept for the next read, not dropped:
+// before C63 the next read began mid-line and failed the session ("Invalid
+// value around character 2", seen on KVM after 210 route changes).
+@Test func aLineWrittenInTwoPartsIsNotLostBetweenObserves() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let ready = #"{"schemaVersion":1,"runId":"run-1","sequence":1,"kind":"ready","routeRevision":1,"detail":{"published":[]}}"#
+    let open = #"{"schemaVersion":1,"runId":"run-1","sequence":2,"kind":"flow-open","routeRevision":1,"detail":{"id":1}}"#
+    let half = open.index(open.startIndex, offsetBy: open.count / 2)
+    let script = """
+        #!/bin/sh
+        read line <&4
+        printf '%s\\n' '\(ready)' >&4
+        sleep 0.2
+        printf '%s' '\(open[..<half])' >&4
+        sleep 0.3
+        printf '%s\\n' '\(open[half...])' >&4
+        read line <&4
+        """
+    let helper = root.appendingPathComponent("helper.sh")
+    try Data(script.utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"), confinement: { _ in },
+        confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    _ = try await provider.activate(opened.handle)
+    var seen = try await provider.observe(opened.handle)
+    for _ in 0..<80 where seen.openedFlows == 0 && seen.phase == .active {
+        try await Task.sleep(nanoseconds: 10_000_000)
+        seen = try await provider.observe(opened.handle)
+    }
+    #expect(seen.phase == .active && seen.helperAlive, "\(seen)")
+    #expect(seen.openedFlows == 1 && seen.activeFlows == 1)
+    try? await provider.closeSession(opened.handle)
+}
+
 // C06A: a helper that is not App Sandboxed is refused after its `ready`
 // event and before the session is active. The script helper here is run by
 // /bin/sh: the wrong code identity, and no sandbox.

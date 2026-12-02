@@ -474,17 +474,17 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         return value
     }
 
-    /// Reads events until EXPECTED, within one deadline. Flow events queued
-    /// before the control, and the flow closes a suspension itself causes,
-    /// arrive first on the same channel; they are ingested (counters, sequence)
-    /// rather than mistaken for the acknowledgement (S01C3). Any other event
-    /// is returned for the caller to reject.
     /// Events a helper sends on its own while the provider waits for an
     /// acknowledgement: they are applied as usual and skipped. C63 (#522):
     /// `counters` (W17C, every 5 s) was missing, so a report that crossed a
     /// `suspend` failed the session and killed its helper.
     static let routineEvents: Set<String> = ["flow-open", "flow-close", "frame-denied", "counters"]
 
+    /// Reads events until EXPECTED, within one deadline. Flow events queued
+    /// before the control, and the flow closes a suspension itself causes,
+    /// arrive first on the same channel; they are ingested (counters, sequence)
+    /// rather than mistaken for the acknowledgement (S01C3). Any other event
+    /// is returned for the caller to reject.
     private func acknowledgement(
         _ record: LiveNetworkSession, expected: String, withinMilliseconds limit: Int32
     ) async throws -> String {

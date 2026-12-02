@@ -469,6 +469,12 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     /// arrive first on the same channel; they are ingested (counters, sequence)
     /// rather than mistaken for the acknowledgement (S01C3). Any other event
     /// is returned for the caller to reject.
+    /// Events a helper sends on its own while the provider waits for an
+    /// acknowledgement: they are applied as usual and skipped. C63 (#522):
+    /// `counters` (W17C, every 5 s) was missing, so a report that crossed a
+    /// `suspend` failed the session and killed its helper.
+    static let routineEvents: Set<String> = ["flow-open", "flow-close", "frame-denied", "counters"]
+
     private func acknowledgement(
         _ record: LiveNetworkSession, expected: String, withinMilliseconds limit: Int32
     ) async throws -> String {
@@ -476,7 +482,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         while true {
             let remaining = Int32(max(1, deadline.timeIntervalSinceNow * 1_000))
             let event = try await readEvent(record, timeoutMilliseconds: remaining)
-            guard ["flow-open", "flow-close", "frame-denied"].contains(event) else { return event }
+            guard Self.routineEvents.contains(event) else { return event }
             guard Date() < deadline else { throw NetworkProviderError.helperFailed("event timeout") }
         }
     }

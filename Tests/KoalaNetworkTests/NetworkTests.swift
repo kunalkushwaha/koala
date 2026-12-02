@@ -169,6 +169,52 @@ private func activation(run: String = "run-1") -> NetworkActivation {
     try? await provider.closeSession(opened.handle)
 }
 
+// C63 (#522): the helper's periodic `counters` report can cross a `suspend`
+// or a `resume`. It is applied and skipped like a flow event: the session is
+// suspended and resumed, not failed with "expected suspended, got counters".
+@Test func suspendAndResumeSkipACountersReportThatCrossesThem() async throws {
+    let root = URL(fileURLWithPath: "/tmp/kn-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    func event(_ sequence: Int, _ kind: String, revision: Int = 1, detail: String = "") -> String {
+        #"{"schemaVersion":1,"runId":"run-1","sequence":\#(sequence),"kind":"\#(kind)","routeRevision":\#(revision)"#
+            + (detail.isEmpty ? "}" : #","detail":\#(detail)}"#)
+    }
+    func counters(_ bytes: Int) -> String {
+        #"{"guestSentBytes":\#(bytes),"guestReceivedBytes":\#(bytes),"guestSentPackets":1,"guestReceivedPackets":1}"#
+    }
+    let script = """
+        #!/bin/sh
+        read line <&4
+        printf '%s\\n' '\(event(1, "ready", detail: #"{"published":[]}"#))' >&4
+        read line <&4
+        printf '%s\\n' '\(event(2, "counters", detail: counters(100)))' >&4
+        printf '%s\\n' '\(event(3, "suspended"))' >&4
+        read line <&4
+        printf '%s\\n' '\(event(4, "counters", detail: counters(200)))' >&4
+        printf '%s\\n' '\(event(5, "resumed", revision: 2))' >&4
+        read line <&4
+        """
+    let helper = root.appendingPathComponent("helper.sh")
+    try Data(script.utf8).write(to: helper)
+    #expect(chmod(helper.path, 0o700) == 0)
+    let provider = try DedicatedNetworkSessionProvider(
+        helper: helper, diagnosticsRoot: root.appendingPathComponent("diagnostics"), confinement: { _ in },
+        confineSpawn: false)
+    let opened = try await provider.openSession(activation())
+    _ = try await provider.activate(opened.handle)
+    let suspended = try await provider.suspendEgress(opened.handle, reason: "system sleep")
+    #expect(suspended.phase == .suspended && suspended.helperAlive)
+    #expect(suspended.counters.guestSentBytes == 100)
+    let resumed = try await provider.resumeEgress(
+        opened.handle, routeRevision: 2, prohibitedPrefixes: ["0.0.0.0/0"], protectedPrefixes: [],
+        hostPrefixes: [], policyDigest: activation().policyDigest)
+    #expect(resumed.phase == .active && resumed.routeRevision == 2)
+    #expect(resumed.counters.guestSentBytes == 200)
+    try? await provider.closeSession(opened.handle)
+}
+
 // C06A: a helper that is not App Sandboxed is refused after its `ready`
 // event and before the session is active. The script helper here is run by
 // /bin/sh: the wrong code identity, and no sandbox.

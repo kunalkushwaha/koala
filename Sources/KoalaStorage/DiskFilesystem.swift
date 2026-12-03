@@ -233,8 +233,10 @@ enum DiskFilesystem {
         } else if Int64(value.st_size) != disk.capacityBytes {
             refusal = "its size changed"
         } else if let observed = try? identity(value, descriptor: descriptor) {
-            refusal = try disk.fileIdentity.map { try mismatch(observed, recorded: $0, root: root) }
-                ?? "it has no recorded identity"
+            do {
+                refusal = try disk.fileIdentity.map { try mismatch(observed, recorded: $0, root: root) }
+                    ?? "it has no recorded identity"
+            } catch { close(descriptor); throw error }
         } else {
             refusal = "its filesystem doesn't record creation times"
         }

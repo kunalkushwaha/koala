@@ -29,9 +29,12 @@ public enum ShareAllocationScanner {
         let root = open(record.sourcePath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard root >= 0 else { throw ShareAllocationError.rootUnavailable(record.sourcePath) }
         var status = stat()
+        // C64 (#521): the grant's folder by inode and birth time; the
+        // recorded device number isn't stable across boots.
         guard fstat(root, &status) == 0,
-              deviceNumber(status.st_dev) == record.device,
-              status.st_ino == record.inode else {
+              record.matches(
+                  inode: UInt64(status.st_ino),
+                  birth: birthTime(root, status).map { "\($0.seconds):\($0.nanoseconds)" }) else {
             close(root)
             throw ShareAllocationError.rootUnavailable(record.sourcePath)
         }

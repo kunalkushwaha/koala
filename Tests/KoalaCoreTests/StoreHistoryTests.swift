@@ -204,6 +204,7 @@ private func makeV11Store(at root: URL) async throws -> ExecutionAcceptance {
         DROP TABLE audit_pending;
         DROP INDEX operations_live; DROP INDEX operations_run;
         DROP INDEX executions_run_state; DROP INDEX executions_live_deadline;
+        ALTER TABLE share_grants DROP COLUMN birth;
         PRAGMA user_version = 11;
         """)
     return finished
@@ -216,7 +217,7 @@ private func makeV11Store(at root: URL) async throws -> ExecutionAcceptance {
     let finished = try await makeV11Store(at: root)   // its store is released here
 
     let store = try StateStore(root: root)
-    #expect(try await store.inspect().schemaVersion == 12)
+    #expect(try await store.inspect().schemaVersion == StateStore.supportedSchemaVersion)
     // Exactly the finished exec and its operation: not the 6,000 projected
     // rows, and not the running operation.
     #expect(try await store.auditPendingForTesting()

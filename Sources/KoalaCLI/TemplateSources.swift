@@ -65,8 +65,8 @@ struct TemplateCatalog: Sendable {
 }
 
 /// Where `koala template update` reads from: https, http on this computer
-/// only (loopback), or a local folder. Requests are bounded, send no credentials or cookies,
-/// and don't follow redirects.
+/// only (loopback), or a local folder. Requests are bounded, send no
+/// credentials or cookies, and don't follow redirects.
 private struct TemplateSource {
     static let standard = "https://raw.githubusercontent.com/kunalkushwaha/homebrew-koala/main/"
     let base: URL

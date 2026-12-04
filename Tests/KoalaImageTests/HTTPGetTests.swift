@@ -122,4 +122,16 @@ private func url(_ server: TestHTTPServer, _ path: String, scheme: String = "htt
     await #expect(throws: CancellationError.self) { _ = try await fetch.value }
     #expect(Date().timeIntervalSince(start) < 2)
 }
+
+@Test func aFailedConnectIsOneReadableClause() async throws {
+    let closed = try TestHTTPServer(plain: true)
+    let port = closed.port
+    closed.close()  // nothing listens there now
+    await #expect(throws: HTTPExchange.Failure.connect("127.0.0.1:\(port): connection refused")) {
+        _ = try await HTTPGet.fetch(URL(string: "http://127.0.0.1:\(port)/x")!, maximumBytes: 1024, trust: nil,
+                                    allowPlainHTTP: true, timeout: 10)
+    }
+    // "can't resolve HOST" is checked on a real host (C66's evidence): a
+    // build container's resolver may answer even .invalid names.
+}
 #endif

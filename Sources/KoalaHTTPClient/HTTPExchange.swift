@@ -171,9 +171,29 @@ public final class HTTPExchange: @unchecked Sendable {
         case _ where HTTPClientTLS.isTLSError(error): return Failure.tls(HTTPClientTLS.reason(error))
         case let parser as HTTPParserError: return parser == .invalidEOFState ? Failure.truncated : Failure.malformed
         case ChannelError.connectTimeout: return Failure.connect("timed out")
+        case let connection as NIOConnectionError: return Failure.connect(Self.reason(connection))
         case let channel as ChannelError where channel == .eof || channel == .ioOnClosedChannel: return Failure.truncated
         default: return Failure.connect(String(describing: error))
         }
+    }
+}
+
+extension HTTPExchange {
+    /// C66: one readable clause for a failed connect, not NIO's nested
+    /// description: "can't resolve HOST", or "HOST:PORT: connection refused"
+    /// (the system's text for the first attempt's errno).
+    static func reason(_ error: NIOConnectionError) -> String {
+        if error.dnsAError != nil || error.dnsAAAAError != nil, error.connectionErrors.isEmpty {
+            return "can't resolve \(error.host)"
+        }
+        let target = (error.host.contains(":") ? "[\(error.host)]" : error.host) + ":\(error.port)"
+        guard let first = error.connectionErrors.first else { return "\(target): no address to connect to" }
+        if let io = first.error as? IOError {
+            let text = String(cString: strerror(io.errnoCode))
+            return "\(target): " + text.prefix(1).lowercased() + text.dropFirst()
+        }
+        if case ChannelError.connectTimeout = first.error { return "\(target): timed out" }
+        return "\(target): \(first.error)"
     }
 }
 

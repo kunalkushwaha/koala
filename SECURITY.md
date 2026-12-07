@@ -17,8 +17,8 @@ Please include:
 - what a guest, a local user or a network peer can do that it shouldn't;
 - the steps to reproduce it, and a proof of concept if you have one.
 
-You'll get a reply within a week. Once a fix is released, the release notes
-describe the problem, and credit you if you want to be named.
+Once a fix is released, the release notes describe the problem, and credit
+you if you want to be named.
 
 ## Supported versions
 
@@ -44,8 +44,3 @@ only, so please test the latest one before reporting.
 Bugs in the hypervisor itself (Apple's Virtualization framework, KVM or Cloud
 Hypervisor) should go to those projects. Please tell us as well if Koala
 makes one reachable.
-
-## Known limits
-
-- **There is no way yet to revoke a release key.** An install keeps trusting
-  a key a newer package drops ([#252](https://github.com/kunalkushwaha/koala/issues/252)).

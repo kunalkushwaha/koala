@@ -23,6 +23,15 @@ private final class LiveNetworkSession: @unchecked Sendable {
     var closeReason: String?
     var reserved = true
     var reaped = false
+    /// C63: one reader of `lifecycleFD` at a time. The provider is an actor,
+    /// and it awaits each read: without this, an `observe` could read the
+    /// same descriptor while `suspendEgress` waits for its acknowledgement,
+    /// and each would get part of a line. Actor-isolated.
+    var reading = false
+    var readWaiters: [CheckedContinuation<Void, Never>] = []
+    /// C63: the bytes of a line not yet complete when a read timed out; the
+    /// next read continues it.
+    var carry = Data()
 
     init(
         handle: NetworkSessionHandle, activation: NetworkActivation,
@@ -238,9 +247,10 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         let record = try live(handle)
         do {
             while true {
-                let result = await Task.detached {
-                    Self.readLine(record.lifecycleFD, timeoutMilliseconds: 0)
-                }.value
+                // C63: if another call is reading, it ingests the events.
+                guard let result = await nextLine(record, timeoutMilliseconds: 0, unlessBusy: true) else {
+                    return checkProcess(record)
+                }
                 switch result {
                 case .line(let data): _ = try ingest(data, record: record)
                 case .timeout: return checkProcess(record)
@@ -464,6 +474,12 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         return value
     }
 
+    /// Events a helper sends on its own while the provider waits for an
+    /// acknowledgement: they are applied as usual and skipped. C63 (#522):
+    /// `counters` (W17C, every 5 s) was missing, so a report that crossed a
+    /// `suspend` failed the session and killed its helper.
+    static let routineEvents: Set<String> = ["flow-open", "flow-close", "frame-denied", "counters"]
+
     /// Reads events until EXPECTED, within one deadline. Flow events queued
     /// before the control, and the flow closes a suspension itself causes,
     /// arrive first on the same channel; they are ingested (counters, sequence)
@@ -476,7 +492,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         while true {
             let remaining = Int32(max(1, deadline.timeIntervalSinceNow * 1_000))
             let event = try await readEvent(record, timeoutMilliseconds: remaining)
-            guard ["flow-open", "flow-close", "frame-denied"].contains(event) else { return event }
+            guard Self.routineEvents.contains(event) else { return event }
             guard Date() < deadline else { throw NetworkProviderError.helperFailed("event timeout") }
         }
     }
@@ -484,9 +500,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private func readEvent(
         _ record: LiveNetworkSession, timeoutMilliseconds: Int32
     ) async throws -> String {
-        let result = await Task.detached {
-            Self.readLine(record.lifecycleFD, timeoutMilliseconds: timeoutMilliseconds)
-        }.value
+        let result = await nextLine(record, timeoutMilliseconds: timeoutMilliseconds) ?? .timeout
         guard sessions[record.handle] === record else { throw NetworkProviderError.staleHandle }
         switch result {
         case .line(let data): return try ingest(data, record: record)
@@ -522,9 +536,7 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
     private func drainPending(_ record: LiveNetworkSession) async {
         guard record.lifecycleFD >= 0 else { return }
         for _ in 0..<4_096 {
-            let result = await Task.detached {
-                Self.readLine(record.lifecycleFD, timeoutMilliseconds: 0)
-            }.value
+            let result = await nextLine(record, timeoutMilliseconds: 0)
             guard case .line(let data) = result, (try? ingest(data, record: record)) != nil else { return }
         }
     }
@@ -737,25 +749,53 @@ public actor DedicatedNetworkSessionProvider: NetworkSessionProvider {
         return value
     }
 
-    private static func readLine(_ descriptor: Int32, timeoutMilliseconds: Int32) -> ReadResult {
-        var output = Data(), remaining = timeoutMilliseconds
+    /// C63: reads the session's next line, one reader at a time: a caller
+    /// waits its turn, in order, or with `unlessBusy` gets nil at once. A
+    /// line cut by the timeout is kept in `carry` for the next read.
+    private func nextLine(
+        _ record: LiveNetworkSession, timeoutMilliseconds: Int32, unlessBusy: Bool = false
+    ) async -> ReadResult? {
+        if record.reading {
+            if unlessBusy { return nil }
+            await withCheckedContinuation { record.readWaiters.append($0) }
+        }
+        record.reading = true
+        defer {
+            if record.readWaiters.isEmpty { record.reading = false }
+            else { record.readWaiters.removeFirst().resume() }
+        }
+        guard record.lifecycleFD >= 0 else { return .eof }
+        let descriptor = record.lifecycleFD, carry = record.carry
+        let (result, rest) = await Task.detached {
+            Self.readLine(descriptor, timeoutMilliseconds: timeoutMilliseconds, carry: carry)
+        }.value
+        record.carry = rest
+        return result
+    }
+
+    /// Reads up to a newline. On a timeout, the bytes read so far are
+    /// returned as the carry (C63), not dropped.
+    private static func readLine(
+        _ descriptor: Int32, timeoutMilliseconds: Int32, carry: Data
+    ) -> (ReadResult, Data) {
+        var output = carry, remaining = timeoutMilliseconds
         let start = Date()
         while output.count <= 1 << 20 {
             var item = pollfd(fd: descriptor, events: Int16(POLLIN | POLLHUP), revents: 0)
             let result = poll(&item, 1, remaining)
-            if result == 0 { return .timeout }
-            if result < 0 { if errno == EINTR { continue }; return .eof }
+            if result == 0 { return (.timeout, output) }
+            if result < 0 { if errno == EINTR { continue }; return (.eof, Data()) }
             var byte: UInt8 = 0
             let count = LibC.read(descriptor, &byte, 1)
-            if count == 0 { return .eof }
-            if count < 0 { if errno == EINTR { continue }; return .eof }
-            if byte == 0x0a { return .line(output) }
+            if count == 0 { return (.eof, Data()) }
+            if count < 0 { if errno == EINTR { continue }; return (.eof, Data()) }
+            if byte == 0x0a { return (.line(output), Data()) }
             output.append(byte)
             if timeoutMilliseconds > 0 {
                 remaining = max(0, timeoutMilliseconds - Int32(Date().timeIntervalSince(start) * 1000))
             }
         }
-        return .eof
+        return (.eof, Data())
     }
 
     private static func writeAll(_ descriptor: Int32, _ data: Data) throws {

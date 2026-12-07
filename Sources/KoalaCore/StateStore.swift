@@ -3,7 +3,7 @@ import Crypto
 import Foundation
 
 public actor StateStore {
-    public static let supportedSchemaVersion = 12
+    public static let supportedSchemaVersion = 13
 
     @_spi(Testing) public static func bundledSchemaData() throws -> Data {
         guard let sql = StateMigrations.sql[1] else {
@@ -343,7 +343,7 @@ public actor StateStore {
         }
         return try database.rows(
             """
-            SELECT source_path,destination,read_only,device,inode,owner_uid,mode,authorized_at
+            SELECT source_path,destination,read_only,device,inode,owner_uid,mode,authorized_at,birth
             FROM share_grants WHERE vm_id=? AND generation=? ORDER BY destination;
             """, [.text(vmID), .integer(resolved)]).map { row in
                 guard let source = row.text("source_path"),
@@ -358,7 +358,8 @@ public actor StateStore {
                     sourcePath: source, destination: destination, readOnly: readOnly == 1,
                     device: UInt64(bitPattern: device), inode: UInt64(bitPattern: inode),
                     ownerUID: UInt32(truncatingIfNeeded: owner),
-                    mode: UInt16(truncatingIfNeeded: mode), authorizedAt: authorizedAt)
+                    mode: UInt16(truncatingIfNeeded: mode), authorizedAt: authorizedAt,
+                    birth: row.text("birth"))
             }
     }
 
@@ -396,14 +397,14 @@ public actor StateStore {
                 """
                 INSERT INTO share_grants
                   (vm_id,generation,destination,source_path,read_only,device,inode,
-                   owner_uid,mode,authorized_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?);
+                   owner_uid,mode,authorized_at,birth)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?);
                 """, [.text(vmID), .integer(generation), .text(grant.destination),
                        .text(grant.sourcePath), .integer(grant.readOnly ? 1 : 0),
                        .integer(Int64(bitPattern: grant.device)),
                        .integer(Int64(bitPattern: grant.inode)),
                        .integer(Int64(grant.ownerUID)), .integer(Int64(grant.mode)),
-                       .text(grant.authorizedAt)])
+                       .text(grant.authorizedAt), optional(grant.birth)])
         }
     }
 

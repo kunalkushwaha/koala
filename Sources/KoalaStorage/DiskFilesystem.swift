@@ -217,17 +217,31 @@ enum DiskFilesystem {
         _ = try filesystemUUID(url)
     }
 
-    static func acquireLease(_ url: URL, disk: DiskSnapshot) throws -> DiskFileLease {
+    /// C64 (#521): `root` is the storage root; the file must be on its
+    /// filesystem, and is matched without the recorded device number.
+    static func acquireLease(_ url: URL, disk: DiskSnapshot, root: URL) throws -> DiskFileLease {
         let descriptor = open(url.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
             if errno == ELOOP { throw StorageError.unsafePath(url.path) }
             throw mappedPOSIX("open disk lease")
         }
         var value = stat()
-        guard fstat(descriptor, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG,
-              value.st_uid == geteuid(), Int64(value.st_size) == disk.capacityBytes,
-              (try? identity(value, descriptor: descriptor)) == disk.fileIdentity else {
-            close(descriptor); throw StorageError.identityMismatch(disk.id)
+        let refusal: String?
+        if fstat(descriptor, &value) != 0 || (value.st_mode & S_IFMT) != S_IFREG
+            || value.st_uid != geteuid() {
+            refusal = "it isn't a regular file Koala owns"
+        } else if Int64(value.st_size) != disk.capacityBytes {
+            refusal = "its size changed"
+        } else if let observed = try? identity(value, descriptor: descriptor) {
+            do {
+                refusal = try disk.fileIdentity.map { try mismatch(observed, recorded: $0, root: root) }
+                    ?? "it has no recorded identity"
+            } catch { close(descriptor); throw error }
+        } else {
+            refusal = "its filesystem doesn't record creation times"
+        }
+        if let refusal {
+            close(descriptor); throw StorageError.identityMismatch("\(label(disk)): \(refusal)")
         }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor); throw StorageError.diskBusy(disk.id)
@@ -283,6 +297,55 @@ enum DiskFilesystem {
             throw StorageError.unsupportedFilesystem("file birth time")
         }
         return "v1:\(value.st_dev):\(value.st_ino):\(born.seconds):\(born.nanoseconds)"
+    }
+
+    /// C64 (#521): why the file `observed` (an `identity` read now) isn't
+    /// the disk recorded as `recorded`, or nil when it is.
+    /// - The recorded device number is ignored: it isn't stable across boots
+    ///   (macOS numbers APFS volumes in mount order; Linux's device-mapper and
+    ///   NVMe numbers can move too).
+    /// - The same version, inode and birth time (to the nanosecond) are
+    ///   required.
+    /// - The file must be on the storage root's filesystem, read now.
+    static func mismatch(_ observed: String, recorded: String, root: URL) throws -> String? {
+        guard sameFile(observed, as: recorded) else {
+            return "it isn't the file Koala recorded (its inode or creation time changed)"
+        }
+        guard device(of: observed) == (try rootDevice(root)) else {
+            return "it is on another filesystem than Koala's storage"
+        }
+        return nil
+    }
+
+    /// Two `v1` identities name the same file: inode and birth time equal,
+    /// whatever their device numbers.
+    static func sameFile(_ observed: String, as recorded: String) -> Bool {
+        let a = observed.split(separator: ":", omittingEmptySubsequences: false)
+        let b = recorded.split(separator: ":", omittingEmptySubsequences: false)
+        guard a.count == 5, b.count == 5, a[0] == "v1", b[0] == "v1" else { return false }
+        return a[2...] == b[2...]
+    }
+
+    /// The device field of a `v1` identity, as `identity` writes it.
+    static func device(of identity: String) -> String? {
+        let fields = identity.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 5, fields[0] == "v1" else { return nil }
+        return String(fields[1])
+    }
+
+    /// The storage root's `st_dev`, formatted as `identity` formats a file's.
+    static func rootDevice(_ root: URL) throws -> String {
+        var value = stat()
+        guard stat(root.path, &value) == 0 else { throw mappedPOSIX("inspect storage root") }
+        return "\(value.st_dev)"
+    }
+
+    /// How a refusal names a disk.
+    static func label(_ disk: DiskSnapshot) -> String {
+        switch disk.kind {
+        case .volume: "volume \(disk.name ?? "") (\(disk.id))"
+        case .writable: "writable disk of VM \(disk.vmID ?? "") (\(disk.id))"
+        }
     }
 
     static func mapped(_ error: Error, _ operation: String) -> StorageError {

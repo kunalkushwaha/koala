@@ -1,0 +1,18 @@
+Koala
+Copyright 2026 Kunal Kushwaha
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository includes software from other projects, each under its own
+licence in the directory named:
+
+- NetworkHelper/internal/publicsuffix: a copy of golang.org/x/net/publicsuffix,
+  Copyright 2009 The Go Authors, BSD-style licence (its LICENSE file). Its
+  table is generated from the Public Suffix List (publicsuffix.org), under the
+  Mozilla Public License 2.0. Sources/KoalaSystem/PublicSuffixTable.swift is
+  generated from the same copy.
+- Experiments/L02/kernel/kata-3.17.0: kernel configuration from the Kata
+  Containers project, under its LICENSE file.
+
+Koala's release packages carry their own NOTICE, generated at packaging time,
+with the licence of every third-party package and runtime component they ship.

@@ -3,6 +3,7 @@ name: koala-ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,7 +29,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: scripts/check-linux.sh
 
+  # R06: a self-hosted runner must never run a pull request's code (a public
+  # repository takes pull requests from anyone's fork). This job runs only on
+  # a push to main or when the maintainer starts it.
   macos-26-arm64-integration:
+    if: github.repository == 'kunalkushwaha/koala' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
     runs-on: [self-hosted, macOS, ARM64, koala-integration]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

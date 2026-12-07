@@ -5,9 +5,12 @@
 # share/koala/install.json still verifies them; /usr/bin/koala links to
 # /usr/lib/koala/bin/koala (the CLI finds its payload through the link).
 # Depends: the system libraries the payload needs (system-libraries.json's
-# packages), and systemd with a user bus (Koala's manager is a systemd user
-# service). L09F: /etc/apparmor.d/koala, loaded on install and unloaded on
-# removal. Deterministic: one fixed time, root ownership.
+# packages), systemd with a user bus (Koala's manager is a systemd user
+# service), and ca-certificates (C66: the trust store every https fetch
+# checks: template update, image pulls, the broker; Recommends alone left
+# it out with --no-install-recommends). L09F: /etc/apparmor.d/koala, loaded
+# on install and unloaded on removal. Deterministic: one fixed time, root
+# ownership.
 #   package-deb.sh PREFIX VERSION LIBRARIES OUTPUT_DIR
 # Output: OUTPUT_DIR/koala_VERSION_amd64.deb (+ .sha256), its path printed.
 set -euo pipefail
@@ -35,7 +38,7 @@ License: Apache-2.0
  The full licence is /usr/lib/koala/LICENSE. The third-party software in the
  package, and its licences, are listed in /usr/lib/koala/NOTICE.
 EOF
-DEPENDS="$(python3 -c 'import json,sys;print(", ".join(sorted(set(json.load(open(sys.argv[1])).values()) | {"systemd", "dbus-user-session"})))' "$LIBRARIES")"
+DEPENDS="$(python3 -c 'import json,sys;print(", ".join(sorted(set(json.load(open(sys.argv[1])).values()) | {"systemd", "dbus-user-session", "ca-certificates"})))' "$LIBRARIES")"
 SIZE="$(du -sk --apparent-size "$ROOT/usr" | cut -f1)"
 cat >"$ROOT/DEBIAN/control" <<EOF
 Package: koala

@@ -54,7 +54,8 @@ KEY_ID="$(python3 -c 'import json,sys;print(next(iter(json.load(open(sys.argv[1]
 FINGERPRINT="$(python3 -c 'import base64,hashlib,json,sys;print(hashlib.sha256(base64.b64decode(next(iter(json.load(open(sys.argv[1])).values())))).hexdigest())' "$MAC_TRUST")"
 # As package-release-linux.sh: both keys, the libraries and the VM tools' pins.
 KEYS="$("${P[@]}" key-lines "$ROOT/packaging/trust/koala-release-1.json" "$ROOT/packaging/trust/koala-release-2.json")"
-PACKAGES_LINE="$(python3 -c 'import json,sys;print(" ".join(sorted(set(json.load(open(sys.argv[1])).values()))))' \
+# C66: and the trust store https needs (as the .deb Depends on it).
+PACKAGES_LINE="$(python3 -c 'import json,sys;print(" ".join(sorted(set(json.load(open(sys.argv[1])).values()) | {"ca-certificates"})))' \
   "$ROOT/packaging/linux/system-libraries.json")"
 pin() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]]["version"])' "$ROOT/packaging/linux/vm-tools.json" "$1"; }
 # What changed, from packaging/changes/V.md (or --changes), as both platforms' scripts read it.

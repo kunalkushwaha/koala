@@ -487,7 +487,8 @@ and NIOSSL.
 
 L06G2. Image pulls, the broker's relay and its token minting use the
 manager's `HTTPS_PROXY` and `NO_PROXY`, as Linux tools do; macOS uses the
-system's proxy settings. Set them for the service with:
+system's proxy settings. `koala template update` (C66) runs in the CLI, so
+it reads them from your shell. Set them for the service with:
 
 ```
 systemctl --user set-environment HTTPS_PROXY=http://proxy.corp:3128 NO_PROXY=.corp

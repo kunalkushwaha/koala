@@ -4,6 +4,9 @@ import KoalaBroker
 import KoalaClient
 import KoalaConfiguration
 import KoalaInstall
+#if !canImport(Darwin)
+import KoalaHTTPClient
+#endif
 
 // W15: the templates published in the Homebrew tap. `koala template update`
 // fetches them only when asked, and keeps them only if the release key of
@@ -61,15 +64,15 @@ struct TemplateCatalog: Sendable {
     }
 }
 
-/// Where `koala template update` reads from: https, http on this Mac only,
-/// or a local folder. Requests are bounded, send no credentials or cookies,
-/// and don't follow redirects.
+/// Where `koala template update` reads from: https, http on this computer
+/// only (loopback), or a local folder. Requests are bounded, send no
+/// credentials or cookies, and don't follow redirects.
 private struct TemplateSource {
     static let standard = "https://raw.githubusercontent.com/kunalkushwaha/homebrew-koala/main/"
     let base: URL
 
     init(_ text: String) throws {
-        let usage = "--source takes https://…, http://127.0.0.1… (this Mac only) or file:///…"
+        let usage = "--source takes https://…, http://127.0.0.1… (\(CLIHelp.thisHost) only) or file:///…"
         guard let url = URL(string: text.hasSuffix("/") ? text : text + "/"), let scheme = url.scheme?.lowercased(),
               url.query == nil, url.fragment == nil, url.user == nil, url.password == nil else {
             throw UpdateFailure(message: usage)
@@ -78,7 +81,8 @@ private struct TemplateSource {
         switch scheme {
         case "https" where !host.isEmpty: break
         case "http" where ["127.0.0.1", "::1", "[::1]", "localhost"].contains(host): break
-        case "http": throw UpdateFailure(message: "an http:// source must be on this Mac (127.0.0.1, ::1 or localhost); use https://")
+        case "http": throw UpdateFailure(message: "an http:// source must be on \(CLIHelp.thisHost) (127.0.0.1, ::1 or localhost); "
+                                          + "use https://")
         case "file" where host.isEmpty || host == "localhost": break
         default: throw UpdateFailure(message: usage)
         }
@@ -93,20 +97,35 @@ private struct TemplateSource {
             do { return try TemplateMirror.readFile(url.path, maximumBytes: maximumBytes) }
             catch { throw UpdateFailure(message: "\(relative): \(message(error))") }
         }
+        let larger = UpdateFailure(message: "\(relative): larger than \(maximumBytes) bytes")
+        func status(_ code: Int) -> UpdateFailure {
+            UpdateFailure(message: "\(relative): HTTP \(code)" + ((300...399).contains(code) ? " (redirects are not followed)" : ""))
+        }
         #if !canImport(Darwin)
-        // L01C4: no URLSession networking on Linux until L06 (as L01B2).
-        throw UpdateFailure(message: "\(relative): fetching templates over the network is not supported on this host yet")
+        // C66: Koala's Linux HTTP client (as the registry and the broker): the
+        // system trust store for https, plain http only to loopback (init
+        // refuses any other http host), HTTPS_PROXY, no redirects followed.
+        let https = url.scheme?.lowercased() == "https"
+        do {
+            switch try await HTTPGet.fetch(url, maximumBytes: maximumBytes, trust: https ? .system(additionalRoots: []) : nil,
+                                           allowPlainHTTP: !https, timeout: 30) {
+            case .ok(let data): return data
+            case .status(let code): throw status(code)
+            }
+        } catch let error as UpdateFailure {
+            throw error
+        } catch HTTPGet.Failure.tooLarge {
+            throw larger
+        } catch let error as HTTPExchange.Failure {
+            throw UpdateFailure(message: "\(relative): \(Self.reason(error))")
+        }
         #else
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
-        let larger = UpdateFailure(message: "\(relative): larger than \(maximumBytes) bytes")
         do {
             let (bytes, response) = try await Self.session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { throw UpdateFailure(message: "\(relative): not an HTTP response") }
-            guard http.statusCode == 200 else {
-                throw UpdateFailure(message: "\(relative): HTTP \(http.statusCode)"
-                                    + ((300...399).contains(http.statusCode) ? " (redirects are not followed)" : ""))
-            }
+            guard http.statusCode == 200 else { throw status(http.statusCode) }
             guard http.expectedContentLength <= Int64(maximumBytes) else { throw larger }
             var data = Data()
             for try await byte in bytes {
@@ -121,6 +140,21 @@ private struct TemplateSource {
         }
         #endif
     }
+
+    #if !canImport(Darwin)
+    /// One clause for a failed Linux fetch.
+    static func reason(_ failure: HTTPExchange.Failure) -> String {
+        switch failure {
+        case .connect(let why): return "can't connect (\(why))"
+        case .tls(let why): return "the TLS connection failed (\(why))"
+        case .timeout: return "timed out after 30 seconds"
+        case .truncated: return "the connection closed before the end of the response"
+        case .malformed: return "not an HTTP response"
+        case .cancelled: return "cancelled"
+        case .refusedURL: return "not an https:// address"
+        }
+    }
+    #endif
 
     #if canImport(Darwin)
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {

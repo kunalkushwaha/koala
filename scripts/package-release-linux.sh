@@ -118,7 +118,8 @@ DEB_SHA="$(cut -d' ' -f1 "$DEB.sha256")"
 CHANGES=""
 [[ -f "$ROOT/packaging/changes/$VERSION.md" ]] && CHANGES=$'\n'"$(cat "$ROOT/packaging/changes/$VERSION.md")"$'\n'
 KEYS="$(python3 "$SCRIPT_DIR/release_payload.py" key-lines "${TRUST[@]}")"
-PACKAGES_LINE="$(python3 -c 'import json,sys;print(" ".join(sorted(set(json.load(open(sys.argv[1])).values()))))' \
+# C66: and the trust store https needs (as the .deb Depends on it).
+PACKAGES_LINE="$(python3 -c 'import json,sys;print(" ".join(sorted(set(json.load(open(sys.argv[1])).values()) | {"ca-certificates"})))' \
   "$ROOT/packaging/linux/system-libraries.json")"
 pin() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]]["version"])' "$ROOT/packaging/linux/vm-tools.json" "$1"; }
 python3 "$SCRIPT_DIR/release_payload.py" render "$ROOT/packaging/release-notes-linux.md.in" "$OUTPUT/RELEASE_NOTES.md" \

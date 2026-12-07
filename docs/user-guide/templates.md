@@ -246,10 +246,13 @@ serial 7, signed by koala-release-1
   downloads them again.
 - **`--source URL`** reads another copy of Koala's Homebrew tap:
   - an `https://` address;
-  - `http://` on this Mac only (`127.0.0.1`, `::1` or `localhost`);
+  - `http://` on this computer only (`127.0.0.1`, `::1` or `localhost`);
   - a folder, as `file:///path/to/homebrew-koala/`.
 
   The signature is still required, so a copy can't change what you get.
+- **Through a proxy:** on a Mac, the download uses the system's proxy
+  settings. On Linux, it goes through `HTTPS_PROXY` (from your shell) when
+  that is set, except to the hosts `NO_PROXY` names.
 - **It needs a released koala** (Homebrew or a release archive), which
   carries the release key. A koala built from source has none, and refuses.
 

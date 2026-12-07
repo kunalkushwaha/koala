@@ -373,6 +373,8 @@ let package = Package(
             dependencies: [
                 "KoalaBroker", "KoalaClient", "KoalaConfiguration", "KoalaCore", "KoalaInstall", "KoalaSystem",
                 "KoalaTransferHost",
+                // C66: `koala template update`'s https fetch on Linux.
+                .target(name: "KoalaHTTPClient", condition: .when(platforms: [.linux])),
             ]
         ),
         .target(

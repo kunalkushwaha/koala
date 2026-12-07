@@ -630,9 +630,9 @@ public enum CLIHelp {
     /// L06F1, L09B: the host in help text: "your Mac", "this Mac" and "Mac"
     /// on macOS; "this computer" for both phrases and "host" on Linux (L01C4).
     #if canImport(Darwin)
-    static let hostWord = "Mac", yourHost = "your Mac", thisHost = "this Mac"
+    public static let hostWord = "Mac", yourHost = "your Mac", thisHost = "this Mac"
     #else
-    static let hostWord = "host", yourHost = "this computer", thisHost = "this computer"
+    public static let hostWord = "host", yourHost = "this computer", thisHost = "this computer"
     #endif
 
     static func table(_ options: [Option]) -> [String] {

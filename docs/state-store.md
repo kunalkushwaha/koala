@@ -67,8 +67,16 @@ gaps, unlink intents and audit rows ([W08A1](tasks/W08A1.md)); `state-v9.sql`
 adds producer source cursors ([W08A2](tasks/W08A2.md)); `state-v10.sql` keys
 the audit projection by source row ([W08A3](tasks/W08A3.md)). `state-v11.sql`
 adds `run_networks`, the network session each run started with
-([S01B2A](tasks/S01B2A.md)). The generated contract manifest covers all eleven
-migration files. `audit_cursors` (from `state-v9.sql`, unused by W08A3) holds
+([S01B2A](tasks/S01B2A.md)). `state-v12.sql` adds the indexes and
+`audit_pending` table that keep per-exec queries off the store's history
+([C53](tasks/C53.md)). `state-v13.sql` adds `share_grants.birth`, the shared
+folder's birth time ([C64](tasks/C64.md)): start recognises a folder by its
+canonical path, inode, owner and birth time, not its device number, which
+isn't stable across boots; grants from before v13 have no birth time and are
+recognised by path, inode and owner. Disks are recognised the same way (inode
+and birth time from their recorded identity, on the storage root's
+filesystem), with no schema change. The generated contract manifest covers
+all thirteen migration files. `audit_cursors` (from `state-v9.sql`, unused by W08A3) holds
 one row since [W08D4](tasks/W08D4.md): `unified-log`, the last audit sequence
 the manager copied to the unified log (syslog on Linux). No migration was
 needed.

@@ -22,14 +22,27 @@ public struct ShareGrantRecord: Codable, Equatable, Sendable {
     public let ownerUID: UInt32
     public let mode: UInt16
     public let authorizedAt: String
+    /// C64 (#521): the folder's birth time, `<seconds>:<nanoseconds>`. Nil
+    /// for a grant recorded before state v13. `device` is kept for inspection
+    /// but no longer compared across boots: it isn't stable.
+    public let birth: String?
 
     public init(
         sourcePath: String, destination: String, readOnly: Bool, device: UInt64,
-        inode: UInt64, ownerUID: UInt32, mode: UInt16, authorizedAt: String
+        inode: UInt64, ownerUID: UInt32, mode: UInt16, authorizedAt: String,
+        birth: String? = nil
     ) {
         self.sourcePath = sourcePath; self.destination = destination
         self.readOnly = readOnly; self.device = device; self.inode = inode
         self.ownerUID = ownerUID; self.mode = mode; self.authorizedAt = authorizedAt
+        self.birth = birth
+    }
+
+    /// C64 (#521): `current` (the folder opened now at this grant's path)
+    /// is the folder this grant authorized: the same inode, and the same
+    /// birth time when the grant recorded one. The device number is ignored.
+    public func matches(inode current: UInt64, birth currentBirth: String?) -> Bool {
+        current == inode && (birth == nil || currentBirth == birth)
     }
 
     public var request: ShareGrantRequest {
@@ -69,6 +82,7 @@ public enum ShareGrantError: Error, Equatable, Sendable, CustomStringConvertible
     case conflictingAlias(String)
     case identityChanged(String)
     case missingGrant(String)
+    case noBirthTime(String)
 
     public var code: String { "GRANT_REQUIRED" }
 
@@ -84,6 +98,7 @@ public enum ShareGrantError: Error, Equatable, Sendable, CustomStringConvertible
             "GRANT_REQUIRED: source aliases another share with different access: \(path)"
         case .identityChanged(let path): "GRANT_REQUIRED: source identity changed: \(path)"
         case .missingGrant(let path): "GRANT_REQUIRED: no recorded grant: \(path)"
+        case .noBirthTime(let path): "GRANT_REQUIRED: source filesystem has no birth time: \(path)"
         }
     }
 
@@ -101,6 +116,9 @@ public enum ShareGrantError: Error, Equatable, Sendable, CustomStringConvertible
         case .conflictingAlias(let path): "the same folder is shared twice with different access: \(path)"
         case .identityChanged(let path): "the shared folder was replaced after it was approved: \(path)"
         case .missingGrant(let path): "the shared folder was never approved: \(path)"
+        case .noBirthTime(let path):
+            "the shared folder's filesystem doesn't record when the folder was created, "
+                + "so Koala can't recognise it later. Share a folder on another filesystem: \(path)"
         }
     }
 
@@ -144,6 +162,9 @@ public enum ShareGrantAuthorizer {
             let opened = try open(share, userID: userID, authorizedAt: timestamp)
             defer { opened.close() }
             let source = opened.record.sourcePath
+            // C64 (#521): the birth time, with the inode, recognises the
+            // folder after a reboot changes its device number.
+            guard opened.record.birth != nil else { throw ShareGrantError.noBirthTime(source) }
             for root in roots where overlaps(source, root) {
                 throw ShareGrantError.koalaRoot(source)
             }
@@ -169,8 +190,9 @@ public enum ShareGrantAuthorizer {
                 let current = try open(
                     record.request, userID: userID, authorizedAt: record.authorizedAt)
                 opened.append(current)
-                guard current.record.device == record.device,
-                      current.record.inode == record.inode,
+                // C64 (#521): `open` required the recorded canonical path;
+                // the device number isn't compared, as it changes across boots.
+                guard record.matches(inode: current.record.inode, birth: current.record.birth),
                       current.record.ownerUID == record.ownerUID else {
                     throw ShareGrantError.identityChanged(record.sourcePath)
                 }
@@ -233,7 +255,8 @@ public enum ShareGrantAuthorizer {
                     sourcePath: source, destination: share.destination,
                     readOnly: share.readOnly, device: deviceNumber(status.st_dev),
                     inode: UInt64(status.st_ino), ownerUID: status.st_uid,
-                    mode: UInt16(status.st_mode), authorizedAt: authorizedAt),
+                    mode: UInt16(status.st_mode), authorizedAt: authorizedAt,
+                    birth: birthTime(descriptor, status).map { "\($0.seconds):\($0.nanoseconds)" }),
                 descriptor: descriptor)
         } catch {
             LibC.close(descriptor)

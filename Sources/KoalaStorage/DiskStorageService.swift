@@ -99,8 +99,8 @@ public actor DiskStorageService {
         let metrics = try DiskFilesystem.metrics(
             root.appendingPathComponent(existing.relativePath),
             expectedCapacity: capacityBytes)
-        guard metrics.fileIdentity == recorded else {
-            throw StorageError.identityMismatch("writable disk replay file \(id)")
+        if let refusal = try DiskFilesystem.mismatch(metrics.fileIdentity, recorded: recorded, root: root) {
+            throw StorageError.identityMismatch("writable disk replay file \(id): \(refusal)")
         }
         return ManagedDiskResult(disk: existing, metrics: metrics, strategy: .existing)
     }
@@ -189,7 +189,7 @@ public actor DiskStorageService {
             if lstat(path.path, &info) != 0 && errno == ENOENT {
                 alreadyGone = true
             } else {
-                fileLease = try DiskFilesystem.acquireLease(path, disk: disk)
+                fileLease = try DiskFilesystem.acquireLease(path, disk: disk, root: root)
             }
             if kind == .volume {
                 disk = try await state.beginDiskDeletion(
@@ -308,7 +308,7 @@ public actor DiskStorageService {
             throw StorageError.diskBusy(diskID)
         }
         return try DiskFilesystem.acquireLease(
-            root.appendingPathComponent(disk.relativePath), disk: disk)
+            root.appendingPathComponent(disk.relativePath), disk: disk, root: root)
     }
 
     public func acquireWritableLaunchBinding(
@@ -328,7 +328,7 @@ public actor DiskStorageService {
         guard url.path.hasPrefix(root.path + "/") else {
             throw StorageError.unsafePath("writable disk escaped storage root")
         }
-        let lease = try DiskFilesystem.acquireLease(url, disk: disk)
+        let lease = try DiskFilesystem.acquireLease(url, disk: disk, root: root)
         var value = stat()
         guard fstat(lease.descriptor, &value) == 0,
               (value.st_mode & S_IFMT) == S_IFREG,
@@ -364,7 +364,7 @@ public actor DiskStorageService {
             guard url.path.hasPrefix(root.path + "/") else {
                 throw StorageError.unsafePath("volume escaped storage root")
             }
-            let lease = try DiskFilesystem.acquireLease(url, disk: disk)
+            let lease = try DiskFilesystem.acquireLease(url, disk: disk, root: root)
             var value = stat()
             guard fstat(lease.descriptor, &value) == 0,
                   (value.st_mode & S_IFMT) == S_IFREG,
@@ -474,14 +474,14 @@ public actor DiskStorageService {
         let fileLease: DiskFileLease?
         if let existingLease { fileLease = existingLease }
         else if FileManager.default.fileExists(atPath: final.path) {
-            fileLease = try DiskFilesystem.acquireLease(final, disk: disk)
+            fileLease = try DiskFilesystem.acquireLease(final, disk: disk, root: root)
         } else if FileManager.default.fileExists(atPath: discarded.path) {
-            fileLease = try DiskFilesystem.acquireLease(discarded, disk: disk)
+            fileLease = try DiskFilesystem.acquireLease(discarded, disk: disk, root: root)
         } else { fileLease = nil }
         if FileManager.default.fileExists(atPath: final.path) {
             let observed = try DiskFilesystem.metrics(final, expectedCapacity: disk.capacityBytes)
-            guard observed.fileIdentity == identity else {
-                throw StorageError.identityMismatch(disk.id)
+            if let refusal = try DiskFilesystem.mismatch(observed.fileIdentity, recorded: identity, root: root) {
+                throw StorageError.identityMismatch("\(DiskFilesystem.label(disk)): \(refusal)")
             }
             guard renameNoReplace(final.path, discarded.path) == 0 else {
                 throw DiskFilesystem.mappedPOSIX("move disk to trash")
@@ -497,8 +497,8 @@ public actor DiskStorageService {
         }
         if FileManager.default.fileExists(atPath: discarded.path) {
             let observed = try DiskFilesystem.metrics(discarded, expectedCapacity: disk.capacityBytes)
-            guard observed.fileIdentity == identity else {
-                throw StorageError.identityMismatch(disk.id)
+            if let refusal = try DiskFilesystem.mismatch(observed.fileIdentity, recorded: identity, root: root) {
+                throw StorageError.identityMismatch("\(DiskFilesystem.label(disk)): \(refusal)")
             }
             try faultHandler?(.unlink)
             guard unlink(discarded.path) == 0 else { throw DiskFilesystem.mappedPOSIX("unlink disk") }

@@ -311,3 +311,150 @@ private func creation(_ id: String, shares: [ShareGrantRequest], grants: [ShareG
     #expect(try StateStore.bundledMigrationData(version: 6) == Data(
         contentsOf: repository.appendingPathComponent("docs/contracts/state-v6.sql")))
 }
+
+// C64 (#521): a grant is its folder by inode and birth time (and the
+// canonical path it is opened by); the recorded device number isn't compared,
+// because it isn't stable across boots.
+
+private func record(
+    _ base: ShareGrantRecord, device: UInt64? = nil, inode: UInt64? = nil,
+    birth: String?? = .none
+) -> ShareGrantRecord {
+    ShareGrantRecord(
+        sourcePath: base.sourcePath, destination: base.destination, readOnly: base.readOnly,
+        device: device ?? base.device, inode: inode ?? base.inode, ownerUID: base.ownerUID,
+        mode: base.mode, authorizedAt: base.authorizedAt,
+        birth: birth ?? base.birth)
+}
+
+private func folderBirth(_ url: URL) throws -> String {
+    let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    try #require(descriptor >= 0); defer { close(descriptor) }
+    var status = stat()
+    try #require(fstat(descriptor, &status) == 0)
+    let born = try #require(birthTime(descriptor, status))
+    return "\(born.seconds):\(born.nanoseconds)"
+}
+
+@Test func aGrantRecordsItsFoldersBirthTimeAndIsRecognisedUnderAnotherDeviceNumber() throws {
+    let fixture = try GrantFixture(); defer { fixture.remove() }
+    let source = try fixture.directory("output", mode: 0o700)
+    let granted = try #require(try ShareGrantAuthorizer.authorize(
+        [share(source)], koalaRoots: [], at: grantTime).first)
+    #expect(granted.birth == (try folderBirth(source)))
+
+    // Recorded under another device number (a reboot renumbered the volume).
+    let renumbered = record(granted, device: granted.device &+ 2)
+    #expect(revalidationError([renumbered]) == nil)
+    let opened = try ShareGrantAuthorizer.revalidate([renumbered])
+    // The launch gets the folder as it is now, not the recorded number.
+    #expect(opened[0].record.device == granted.device && opened[0].record.birth == granted.birth)
+    opened.forEach { $0.close() }
+    #expect(try ShareAllocationScanner.scan(renumbered).directories == 1)
+    #expect(ShareInspectionView.inspect(renumbered).allocationError == nil)
+}
+
+@Test func aGrantWithAnotherInodeOrBirthTimeIsRefused() throws {
+    let fixture = try GrantFixture(); defer { fixture.remove() }
+    let source = try fixture.directory("output", mode: 0o700)
+    let granted = try #require(try ShareGrantAuthorizer.authorize(
+        [share(source)], koalaRoots: [], at: grantTime).first)
+    let birth = try #require(granted.birth)
+    let parts = birth.split(separator: ":").map { Int64($0)! }
+    for changed in [
+        record(granted, device: granted.device &+ 2, inode: granted.inode &+ 1),
+        record(granted, birth: "\(parts[0] - 1):\(parts[1])"),
+        record(granted, birth: "\(parts[0]):\((parts[1] + 1) % 1_000_000_000)"),
+    ] {
+        #expect(revalidationError([changed]) == .identityChanged(source.path))
+        #expect(throws: ShareAllocationError.rootUnavailable(source.path)) {
+            _ = try ShareAllocationScanner.scan(changed)
+        }
+    }
+
+    // The folder removed and made again at the same path is a new folder,
+    // even when Linux gives it the old inode number at once.
+    try FileManager.default.removeItem(at: source)
+    _ = try fixture.directory("output", mode: 0o700)
+    #expect(revalidationError([granted]) == .identityChanged(source.path))
+}
+
+@Test func aGrantFromBeforeC64IsRecognisedByInodeAndPathWithoutTheDevice() throws {
+    let fixture = try GrantFixture(); defer { fixture.remove() }
+    let source = try fixture.directory("legacy", mode: 0o700)
+    let granted = try #require(try ShareGrantAuthorizer.authorize(
+        [share(source)], koalaRoots: [], at: grantTime).first)
+    let legacy = record(granted, device: granted.device &+ 2, birth: .some(nil))
+    #expect(legacy.birth == nil)
+    #expect(revalidationError([legacy]) == nil)
+    #expect(try ShareAllocationScanner.scan(legacy).directories == 1)
+    let otherInode = record(legacy, inode: granted.inode &+ 1)
+    #expect(revalidationError([otherInode]) == .identityChanged(source.path))
+    // Its path is still required to be the folder's own.
+    let away = fixture.root.appendingPathComponent("legacy-away")
+    try FileManager.default.moveItem(at: source, to: away)
+    try FileManager.default.createSymbolicLink(at: source, withDestinationURL: away)
+    #expect(revalidationError([legacy]) == .notCanonical(source.path))
+}
+
+#if os(Linux)
+@Test func aFolderOnAFilesystemWithNoBirthTimeIsRefusedAtGrantTime() throws {
+    // procfs records no birth time (statx leaves STATX_BTIME out).
+    let descriptor = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    try #require(descriptor >= 0)
+    var status = stat()
+    try #require(fstat(descriptor, &status) == 0)
+    let born = birthTime(descriptor, status)
+    close(descriptor)
+    try #require(born == nil, "this kernel reports a birth time for /proc")
+    #expect(authorizationError([share(URL(fileURLWithPath: "/proc"), readOnly: true)])
+            == .noBirthTime("/proc"))
+    #expect(ShareGrantError.noBirthTime("/proc").code == "GRANT_REQUIRED")
+    #expect(ShareGrantError.noBirthTime("/proc").reason.hasPrefix(
+        "the shared folder's filesystem doesn't record when the folder was created"))
+}
+#endif
+
+/// C64: a v12 store's grants migrate with no birth time, and still boot.
+@Test func aV12StoresGrantsMigrateToV13WithNoBirthTimeAndStillRevalidate() async throws {
+    let fixture = try GrantFixture(); defer { fixture.remove() }
+    let source = try fixture.directory("project")
+    let shares = [share(source, "/project", readOnly: true)]
+    let grants = try ShareGrantAuthorizer.authorize(shares, koalaRoots: [], at: grantTime)
+    let stateRoot = fixture.root.appendingPathComponent("state")
+    do {
+        let store = try StateStore(root: stateRoot)
+        _ = try await store.createVM(creation("vm", shares: shares, grants: grants))
+        _ = try await store.completeCreation(vmID: "vm", operationID: "create-vm", completedAt: grantTime)
+    }
+    // Make it the v12 store rc.4 wrote: no birth column, and a device number
+    // from an earlier boot.
+    var database: OpaquePointer?
+    #expect(sqlite3_open(stateRoot.appendingPathComponent("state.sqlite3").path, &database) == SQLITE_OK)
+    #expect(sqlite3_exec(database, """
+        ALTER TABLE share_grants DROP COLUMN birth;
+        UPDATE share_grants SET device=device+2;
+        PRAGMA user_version = 12;
+        """, nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(database)
+
+    let store = try StateStore(root: stateRoot)
+    let inspection = try await store.inspect()
+    #expect(inspection.schemaVersion == 13 && inspection.integrityCheck == "ok")
+    #expect(inspection.backupCount == 1)
+    let migrated = try await store.bootShareGrants(vmID: "vm")
+    #expect(migrated == [record(grants[0], device: grants[0].device &+ 2, birth: .some(nil))])
+    let opened = try ShareGrantAuthorizer.revalidate(migrated)
+    opened.forEach { $0.close() }
+    // The column only takes '<seconds>:<nanoseconds>'.
+    await #expect(throws: (any Error).self) {
+        try await store.executeForTesting("UPDATE share_grants SET birth='yesterday';")
+    }
+}
+
+@Test func stateV13MatchesFrozenContract() throws {
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    #expect(try StateStore.bundledMigrationData(version: 13) == Data(
+        contentsOf: repository.appendingPathComponent("docs/contracts/state-v13.sql")))
+}

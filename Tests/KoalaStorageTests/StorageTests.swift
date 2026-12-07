@@ -2,7 +2,7 @@ import KoalaSystem
 import Crypto
 import Foundation
 import KoalaAPI
-import KoalaCore
+@_spi(Testing) import KoalaCore
 import Testing
 @testable import KoalaStorage
 
@@ -426,4 +426,128 @@ private func catalogTemplate(_ base: URL) throws -> WritableDiskTemplateBinding 
     }
     #expect(try await store.disk(id: linked.disk).state == .ready)
     #expect(try String(contentsOf: target, encoding: .utf8) == "keep")
+}
+
+// C64 (#521): a disk is its file by inode and birth time, on the storage
+// root's filesystem; the device number recorded with it is ignored, because
+// it isn't stable across boots (macOS numbers APFS volumes in mount order).
+private func recordDevice(
+    _ store: StateStore, disk id: String, as device: String
+) async throws -> String {
+    let recorded = try #require(try await store.disk(id: id).fileIdentity)
+    var fields = recorded.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    #expect(fields.count == 5 && fields[1] != device)
+    fields[1] = device
+    try await store.executeForTesting(
+        "UPDATE disks SET file_identity='\(fields.joined(separator: ":"))' WHERE id='\(id)';")
+    return recorded
+}
+
+private func recordIdentity(_ store: StateStore, disk id: String, _ identity: String) async throws {
+    try await store.executeForTesting("UPDATE disks SET file_identity='\(identity)' WHERE id='\(id)';")
+}
+
+@Test func aDiskRecordedUnderAnotherDeviceNumberIsStillLeasedReplayedAndDeleted() async throws {
+    let base = try root("device"); defer { try? FileManager.default.removeItem(at: base) }
+    let store = try StateStore(root: base.appendingPathComponent("state"))
+    let storage = base.appendingPathComponent("storage")
+    let service = try DiskStorageService(root: storage, state: store)
+
+    // A volume: leased (as every launch and file lease is), then deleted.
+    let volumeID = UUID().uuidString.lowercased()
+    try await operation(store, id: "volume-create")
+    _ = try await service.createVolume(
+        id: volumeID, name: "data", capacityBytes: capacity, operationID: "volume-create")
+    _ = try await recordDevice(store, disk: volumeID, as: "16777231")
+    _ = try await service.acquireFileLease(diskID: volumeID)
+
+    // A VM's writable disk: an identical replay returns it unchanged.
+    let vmID = UUID().uuidString.lowercased(), writableID = UUID().uuidString.lowercased()
+    try await vm(store, id: vmID, operationID: "vm-create")
+    _ = try await service.createWritableDisk(
+        id: writableID, vmID: vmID, capacityBytes: capacity, operationID: "vm-create")
+    _ = try await recordDevice(store, disk: writableID, as: "4294967295")
+    let replay = try await service.createWritableDisk(
+        id: writableID, vmID: vmID, capacityBytes: capacity, operationID: "vm-create")
+    #expect(replay.strategy == .existing)
+
+    try await operation(store, id: "volume-delete")
+    try await service.deleteVolume(id: volumeID, operationID: "volume-delete")
+    #expect(try await store.disk(id: volumeID).state == .deleted)
+    try await operation(store, id: "writable-delete")
+    try await service.deleteWritableDisk(id: writableID, operationID: "writable-delete")
+    #expect(try await store.disk(id: writableID).state == .deleted)
+}
+
+@Test func aDiskWithAnotherInodeOrBirthTimeIsRefusedAndNamed() async throws {
+    let base = try root("other-file"); defer { try? FileManager.default.removeItem(at: base) }
+    let store = try StateStore(root: base.appendingPathComponent("state"))
+    let storage = base.appendingPathComponent("storage")
+    let service = try DiskStorageService(root: storage, state: store)
+    let volumeID = UUID().uuidString.lowercased()
+    try await operation(store, id: "volume-create")
+    _ = try await service.createVolume(
+        id: volumeID, name: "data", capacityBytes: capacity, operationID: "volume-create")
+    let recorded = try #require(try await store.disk(id: volumeID).fileIdentity)
+    let fields = recorded.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+
+    func variant(_ index: Int, _ value: String) -> String {
+        var copy = fields; copy[index] = value; return copy.joined(separator: ":")
+    }
+    let expected = StorageError.identityMismatch(
+        "volume data (\(volumeID)): it isn't the file Koala recorded (its inode or creation time changed)")
+    for (index, changed) in [
+        variant(2, String(UInt64(fields[2])! + 1)),             // another inode
+        variant(3, String(Int64(fields[3])! - 1)),              // born a second earlier
+        variant(4, String((Int64(fields[4])! + 1) % 1_000_000_000)),  // a nanosecond apart
+        "v2:" + fields.dropFirst().joined(separator: ":"),       // an unknown version
+    ].enumerated() {
+        try await recordIdentity(store, disk: volumeID, changed)
+        await #expect(throws: expected) { _ = try await service.acquireFileLease(diskID: volumeID) }
+        try await operation(store, id: "delete-\(index)")
+        await #expect(throws: expected) {
+            try await service.deleteVolume(id: volumeID, operationID: "delete-\(index)")
+        }
+        #expect(try await store.disk(id: volumeID).state == .ready)
+    }
+
+    // The writable replay names the disk's file and the reason too.
+    let vmID = UUID().uuidString.lowercased(), writableID = UUID().uuidString.lowercased()
+    try await vm(store, id: vmID, operationID: "vm-create")
+    _ = try await service.createWritableDisk(
+        id: writableID, vmID: vmID, capacityBytes: capacity, operationID: "vm-create")
+    let writable = try #require(try await store.disk(id: writableID).fileIdentity)
+    var other = writable.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    other[2] = String(UInt64(other[2])! + 1)
+    try await recordIdentity(store, disk: writableID, other.joined(separator: ":"))
+    await #expect(throws: StorageError.identityMismatch(
+        "writable disk replay file \(writableID): it isn't the file Koala recorded "
+            + "(its inode or creation time changed)")) {
+        _ = try await service.createWritableDisk(
+            id: writableID, vmID: vmID, capacityBytes: capacity, operationID: "vm-create")
+    }
+}
+
+@Test func aDiskFileOnAnotherFilesystemThanTheStorageRootIsRefused() throws {
+    let base = try root("root-device"); defer { try? FileManager.default.removeItem(at: base) }
+    let file = base.appendingPathComponent("disk.ext4")
+    try Data(count: 4096).write(to: file)
+    let descriptor = open(file.path, O_RDONLY | O_CLOEXEC)
+    #expect(descriptor >= 0); defer { close(descriptor) }
+    var status = stat()
+    #expect(fstat(descriptor, &status) == 0)
+    let observed = try DiskFilesystem.identity(status, descriptor: descriptor)
+    // Its own root: the same file, on the root's filesystem.
+    #expect(try DiskFilesystem.mismatch(observed, recorded: observed, root: base) == nil)
+    // Recorded under another device number: still the same file.
+    var moved = observed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    moved[1] = "12345"
+    #expect(try DiskFilesystem.mismatch(observed, recorded: moved.joined(separator: ":"), root: base) == nil)
+    // A root on another filesystem (/dev is devfs or a tmpfs on both
+    // platforms): the file isn't on Koala's storage any more.
+    var dev = stat(), here = stat()
+    #expect(stat("/dev", &dev) == 0 && stat(base.path, &here) == 0)
+    try #require(dev.st_dev != here.st_dev)
+    #expect(try DiskFilesystem.mismatch(observed, recorded: observed, root: URL(fileURLWithPath: "/dev"))
+            == "it is on another filesystem than Koala's storage")
 }

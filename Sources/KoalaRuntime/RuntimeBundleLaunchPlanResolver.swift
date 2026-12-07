@@ -117,7 +117,8 @@ public struct RuntimeBundleLaunchPlanResolver: WorkerLaunchPlanResolving {
             volumeBindings = try await storage.acquireVolumeLaunchBindings(
                 vmID: request.vm.id, runID: request.run.id)
         } catch {
-            throw RuntimeProcessError.invalidConfiguration("storage launch binding")
+            // C64 (#521): say which disk and why, not only where.
+            throw RuntimeProcessError.invalidConfiguration("storage launch binding: \(error)")
         }
         let requestedVolumes = try Self.volumes(
             normalizedJSON: request.spec.normalizedJSON)

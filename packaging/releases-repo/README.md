@@ -32,7 +32,7 @@ VM. The same `koala` commands, VM specs and policies work on both hosts.
 > release candidate for Koala 0.1.0. It is tested hard, on real VMs, on both platforms
 > ([how](#how-koala-is-tested)). Each release's notes say what changed.
 
-**Documentation:** <https://kunalkushwaha.github.io/homebrew-koala/>
+**Website:** <https://koala.zorvumi.dev/> · **Documentation:** <https://kunalkushwaha.github.io/homebrew-koala/guide/>
 
 This repository holds Koala's
 [releases](https://github.com/kunalkushwaha/homebrew-koala/releases), its

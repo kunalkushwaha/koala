@@ -1,0 +1,29 @@
+name: Feature request
+description: Something Koala should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The task or workload, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+      description: How you imagine it working, for example the `koala` command you'd run.
+  - type: textarea
+    id: access
+    attributes:
+      label: Access it needs
+      description: If the idea gives a VM new access (files, network, keys, devices), what it needs and why. Koala denies everything by default, so this is the first thing we'll discuss.
+  - type: dropdown
+    id: host
+    attributes:
+      label: Host
+      multiple: true
+      options:
+        - macOS (Apple silicon)
+        - Linux (x86-64, KVM)

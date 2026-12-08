@@ -15,6 +15,7 @@
 ⠀⠀⠀⠀⠈⠻⠷⠤⠬⠿⠛⠛⠛⠛⠿⠥⠤⠾⠟⠁
 ```
 
+[![Latest release](https://img.shields.io/github/v/release/kunalkushwaha/homebrew-koala?include_prereleases&label=release)](https://github.com/kunalkushwaha/homebrew-koala/releases) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![macOS on Apple silicon](https://img.shields.io/badge/macOS-26%2B%20·%20Apple%20silicon-black) ![Linux on x86-64 with KVM](https://img.shields.io/badge/Linux-x86--64%20·%20KVM-orange)
 
 **Run AI agents and other Linux workloads, each in its own lightweight
 virtual machine, on your Mac or on a Linux machine at home or in your lab.**
@@ -35,47 +36,6 @@ commands, VM specs and policies work on both hosts.
 > [releases page](https://github.com/kunalkushwaha/homebrew-koala/releases).
 > It is tested hard, on real VMs, on both platforms
 > ([how](#how-koala-is-tested)).
-
-## Platforms
-
-| | macOS | Linux |
-| --- | --- | --- |
-| Status | Release candidate: [0.1.0-rc.4](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-rc.4) | Release candidate: [0.1.0-rc.4](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-rc.4) ([what works](docs/linux-status.md)) |
-| Host | Apple silicon, macOS 26 or newer | x86-64 Ubuntu 24.04, kernel 6.12 or newer ([why](docs/linux-host.md#why-the-kernel-floor-is-612)), access to `/dev/kvm` |
-| Hypervisor | Apple's Virtualization framework | KVM, through Cloud Hypervisor |
-| Images | `linux/arm64` | `linux/amd64` |
-| Install | Homebrew | A Debian package, or a release archive |
-| Background manager | A launchd agent | A systemd user service |
-| Sandboxes | App Sandbox for the helpers, a Seatbelt profile per VM run | Landlock and seccomp, and namespaces where Koala's AppArmor profile is loaded |
-| Secrets | The login Keychain | The desktop keyring (Secret Service), or encrypted files |
-
-Both platforms share one code base: the same CLI, `/v1` API, VM specs,
-policy templates and security model. Only the parts the host provides
-differ. See the [Linux host design](docs/linux-host.md) and
-[ADR 0006](docs/decisions/0006-linux-host.md).
-
-## What you can do
-
-- **Run a throwaway job:** a command in a fresh VM that is removed when the
-  command ends.
-- **Keep an environment or a service:** a VM that keeps running after your
-  terminal closes. Run commands in it, open a shell, and copy files in and out.
-- **Host agents at home or in a lab:** on a Linux server, Koala's manager
-  is a systemd user service, and with lingering on your VMs keep running
-  with nobody logged in (see
-  [Koala on Linux](docs/user-guide/linux.md#logging-out)). Nothing starts by
-  itself after the machine restarts: run `koala system start`, then
-  `koala start` for each VM. On a Mac, VMs run while you are logged in.
-- **Run an AI agent without giving it your keys:** the
-  [broker](docs/user-guide/broker.md) adds your API key to the requests your
-  policy allows, so the key never enters the VM.
-- **Use the images you already have:** Docker-style (OCI) images from Docker
-  Hub or a private registry.
-- **Choose a profile:** *lean* VMs run one image with a minimal init; *full*
-  VMs run a Linux distribution with systemd and Docker Engine.
-- **Grant access explicitly:** share a host folder, publish a port, allow a
-  service on your computer, or give a secret to one VM.
-- **No `sudo`:** a background manager that runs as you keeps track of your VMs.
 
 ## Install
 
@@ -121,6 +81,47 @@ koala exec -it dev -- /bin/sh        # an interactive shell; type exit to leave
 koala stop dev --wait
 ```
 
+## Platforms
+
+| | macOS | Linux |
+| --- | --- | --- |
+| Status | Release candidate: [0.1.0-rc.4](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-rc.4) | Release candidate: [0.1.0-rc.4](https://github.com/kunalkushwaha/homebrew-koala/releases/tag/v0.1.0-rc.4) ([what works](docs/linux-status.md)) |
+| Host | Apple silicon, macOS 26 or newer | x86-64 Ubuntu 24.04, kernel 6.12 or newer ([why](docs/linux-host.md#why-the-kernel-floor-is-612)), access to `/dev/kvm` |
+| Hypervisor | Apple's Virtualization framework | KVM, through Cloud Hypervisor |
+| Images | `linux/arm64` | `linux/amd64` |
+| Install | Homebrew | A Debian package, or a release archive |
+| Background manager | A launchd agent | A systemd user service |
+| Sandboxes | App Sandbox for the helpers, a Seatbelt profile per VM run | Landlock and seccomp, and namespaces where Koala's AppArmor profile is loaded |
+| Secrets | The login Keychain | The desktop keyring (Secret Service), or encrypted files |
+
+Both platforms share one code base: the same CLI, `/v1` API, VM specs,
+policy templates and security model. Only the parts the host provides
+differ. See the [Linux host design](docs/linux-host.md) and
+[ADR 0006](docs/decisions/0006-linux-host.md).
+
+## What you can do
+
+- **Run a throwaway job:** a command in a fresh VM that is removed when the
+  command ends.
+- **Keep an environment or a service:** a VM that keeps running after your
+  terminal closes. Run commands in it, open a shell, and copy files in and out.
+- **Host agents at home or in a lab:** on a Linux server, Koala's manager
+  is a systemd user service, and with lingering on your VMs keep running
+  with nobody logged in (see
+  [Koala on Linux](docs/user-guide/linux.md#logging-out)). Nothing starts by
+  itself after the machine restarts: run `koala system start`, then
+  `koala start` for each VM. On a Mac, VMs run while you are logged in.
+- **Run an AI agent without giving it your keys:** the
+  [broker](docs/user-guide/broker.md) adds your API key to the requests your
+  policy allows, so the key never enters the VM.
+- **Use the images you already have:** Docker-style (OCI) images from Docker
+  Hub or a private registry.
+- **Choose a profile:** *lean* VMs run one image with a minimal init; *full*
+  VMs run a Linux distribution with systemd and Docker Engine.
+- **Grant access explicitly:** share a host folder, publish a port, allow a
+  service on your computer, or give a secret to one VM.
+- **No `sudo`:** a background manager that runs as you keeps track of your VMs.
+
 ## What a VM can reach
 
 By default, a VM gets:
@@ -134,9 +135,12 @@ By default, a VM gets:
 - **Published ports on `127.0.0.1` only**, unless you ask for the LAN.
 
 Koala treats everything inside a VM as untrusted, and trusts you, the
-logged-in user. VMs do not keep running after you log out or restart (on
-Linux, unless lingering is on). See
-[limits](docs/user-guide/limits.md) for the details.
+logged-in user. Nothing starts again by itself after a restart. On Linux,
+VMs stop when you log out unless lingering is on. On a Mac, logging out
+stops Koala's manager, but running VMs keep running, without network,
+until `koala system start` takes them over again; stop your VMs before you
+log out if you don't want that. See [limits](docs/user-guide/limits.md)
+for the details.
 
 ## How a VM is confined
 
@@ -182,7 +186,7 @@ The sandboxes are the host's own:
 
 Koala is tested by attacking it, on real VMs, on both platforms:
 
-- **Root inside the VM, attacking the boundary** ([S02B](docs/tasks/S02B.md), [L08C4](docs/tasks/L08C4.md)). The hostile-guest suites
+- **Root inside the VM, attacking the boundary** (test records [S02B](docs/tasks/S02B.md), [L08C4](docs/tasks/L08C4.md)). The hostile-guest suites
   run as root in a VM, with a healthy control VM beside it. They attack the
   guest channels (lengths, credits, order), the network (spoofing,
   fragments, floods under resource limits), storage and credentials, on
@@ -190,23 +194,23 @@ Koala is tested by attacking it, on real VMs, on both platforms:
   sandbox (the VM's process, the hypervisor, the shared-folder server, the
   network helper): every attempt is refused, while the same probe
   unconfined succeeds.
-- **Fuzzing every parser that reads guest data** ([S02A3](docs/tasks/S02A3.md)). Each of more than 40 fuzz
+- **Fuzzing every parser that reads guest data** (test record [S02A3](docs/tasks/S02A3.md)). Each of more than 40 fuzz
   targets (Swift, Go and C) runs for at least 100,000 generated inputs and
   5 minutes, the Swift and C targets under AddressSanitizer and the C
   targets under UBSan too.
-- **Crashing every process at chosen points** ([S04A](docs/tasks/S04A.md), [L08E](docs/tasks/L08E.md)). About 1,400 crash checks on
+- **Crashing every process at chosen points** (test records [S04A](docs/tasks/S04A.md), [L08E](docs/tasks/L08E.md)). About 1,400 crash checks on
   each platform kill the manager, each VM's process and every helper (the
   image extractor, file transfer, the network helper and the broker) at
   chosen moments, on lean and full VMs. Each case checks that no VM is
   duplicated or lost, no process is left behind, the state store is
   intact, and the VM starts again.
-- **Hunting for leaked keys** ([B01](docs/tasks/B01.md), [S03](docs/tasks/S03.md)). The broker's suites put a canary key on the
+- **Hunting for leaked keys** (test records [B01](docs/tasks/B01.md), [S03](docs/tasks/S03.md)). The broker's suites put a canary key on the
   host, then search the VM's disk, its volumes and the image for it. It
   must appear only on the upstream request.
-- **The same suites on both platforms** ([L08](docs/tasks/L08.md)). The Mac's acceptance suites run
+- **The same suites on both platforms** (test record [L08](docs/tasks/L08.md)). The Mac's acceptance suites run
   unchanged on Linux with KVM: the CLI journeys, networking, the hostile
   guest, the broker and the crash campaign.
-- **Every release, as a user gets it** ([R02U](docs/tasks/R02U.md)). A simulated fresh Mac that cannot
+- **Every release, as a user gets it** (test record [R02U](docs/tasks/R02U.md)). A simulated fresh Mac that cannot
   see the build tree; an upgrade from the previous published release with
   a VM running, on a Mac and from the previous `.deb` on Linux; and a clean
   install and removal on each platform, on Linux on a clean Ubuntu machine.
@@ -242,6 +246,16 @@ For how Koala is built, see the [design](docs/design.md), the
 [Linux host design](docs/linux-host.md) and
 [what works on Linux](docs/linux-status.md).
 
+## Help and security
+
+- **Questions:** start with the [user guide](docs/user-guide/README.md) and
+  [troubleshooting](docs/user-guide/troubleshooting.md).
+- **Bugs and requests:** [open an issue](https://github.com/kunalkushwaha/koala/issues/new/choose).
+  Include `koala --version` and `koala system check`; the bug-report form
+  asks for them.
+- **Security problems:** please don't open a public issue. Report them
+  privately, as the [security policy](SECURITY.md) describes.
+
 ## Contributing
 
 Koala is written in Swift, with a network helper in Go and a small C
@@ -249,9 +263,8 @@ launcher on Linux. To build it, run the tests or change the design, start
 with [CONTRIBUTING.md](CONTRIBUTING.md) and the
 [developer guide](docs/developer-guide.md), which has a Linux section.
 
-All work, macOS and Linux, branches from `main` and comes back as one pull
-request per task. Linux was developed on `dev/linux` until it merged into
-`main` on 2026-10-26 (#204), for the first release of both platforms.
+Bug reports, ideas and pull requests are welcome. For anything larger than
+a small fix, open an issue first so we can agree on the approach.
 
 ## Credits
 

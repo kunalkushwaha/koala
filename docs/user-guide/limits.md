@@ -14,7 +14,7 @@ On a Mac:
 | A timeout passes while the Mac sleeps | Sleep time counts. An expired command is stopped right after wake, before new work starts. It cannot be stopped while the Mac is asleep. |
 | The manager restarts or crashes | VMs and commands keep running; `attach`, `exec`, `cp`, `logs` and `stats` keep working. Within about 10 seconds the manager rebuilds each VM's network, with its broker grants and its published ports on the same host ports. A VM whose network can't be rebuilt shows `Degraded` until you stop and start it. See [networking](networking.md#after-a-manager-restart). |
 | A VM's worker process crashes | Its commands end as `lost` (exit status 125). A job's VM is still cleaned up. |
-| You log out of macOS | **VMs stop.** Koala tries a clean shutdown, but logout may end them first. |
+| You log out of macOS | Koala's manager stops, and so does each VM's network. **Running VMs keep running, without network,** until your next `koala system start`, which takes them over again with their network. Stop your VMs before you log out if you don't want that. |
 | The Mac restarts | VMs stop. |
 
 On Linux, closing the terminal and a crash of the manager or of a VM's
@@ -26,9 +26,10 @@ worker are as on a Mac. These differ:
 | The computer restarts | VMs stop. |
 <!-- source-only -->| The computer sleeps | Not tested on Linux yet, nor VPN or Wi-Fi changes with VMs running. |<!-- /source-only -->
 
-After logout or a restart, nothing is started again automatically. At your
-next login the manager records interrupted runs; persistent VMs keep their
-disks, and leftover job VMs are cleaned up. Start persistent VMs again with
+After logout or a restart, nothing is started again automatically. When the
+manager next starts (`koala system start`), it takes over VMs that are still
+running and records interrupted runs; persistent VMs keep their disks, and
+leftover job VMs are cleaned up. Start stopped persistent VMs again with
 `koala start`.
 
 Koala does not keep your Mac awake. To keep long jobs running, prevent

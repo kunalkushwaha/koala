@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/kunalkushwaha/koala/security/advisories/new
+    about: Please don't open a public issue for a security problem.
+  - name: User guide and troubleshooting
+    url: https://kunalkushwaha.github.io/homebrew-koala/
+    about: How to install Koala, every command, and what to do when something fails.

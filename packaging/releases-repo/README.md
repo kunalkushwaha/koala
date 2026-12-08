@@ -28,7 +28,7 @@ VM. The same `koala` commands, VM specs and policies work on both hosts.
 
 *Watch the explainer: [Koala - run agents with confidence](https://youtu.be/1--kPBb8dOU) (YouTube).*
 
-> **Release candidate:** the latest release, `0.1.0-rc.2`, is the second
+> **Release candidate:** the latest release, `0.1.0-rc.4`, is the fourth
 > release candidate for Koala 0.1.0. It is tested hard, on real VMs, on both platforms
 > ([how](#how-koala-is-tested)). Each release's notes say what changed.
 
@@ -37,7 +37,11 @@ VM. The same `koala` commands, VM specs and policies work on both hosts.
 This repository holds Koala's
 [releases](https://github.com/kunalkushwaha/homebrew-koala/releases), its
 Homebrew formula and its [user guide](docs/README.md). Each release holds the
-Mac and the Linux files. Koala's source code is not public yet.
+Mac and the Linux files.
+
+**Source code:** <https://github.com/kunalkushwaha/koala>. Report bugs and
+requests there as issues. To report a security problem privately, see its
+[security policy](https://github.com/kunalkushwaha/koala/security/policy).
 
 ## Platforms
 
@@ -177,9 +181,12 @@ By default, a VM gets:
 - **Published ports on `127.0.0.1` only**, unless you ask for the LAN.
 
 Koala treats everything inside a VM as untrusted, and trusts you, the
-logged-in user. On a Mac, VMs stop when you log out; on Linux, they keep
-running with lingering on. Nothing starts by itself after a restart. See
-[limits](docs/limits.md) for the details.
+logged-in user. Nothing starts by itself after a restart. On Linux, VMs
+keep running after you log out only with lingering on. On a Mac, logging
+out stops Koala's manager, but running VMs keep running, without network,
+until `koala system start` takes them over again; stop your VMs before you
+log out if you don't want that. See [limits](docs/limits.md) for the
+details.
 
 ## Upgrade
 

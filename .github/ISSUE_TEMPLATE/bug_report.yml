@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in Koala doesn't work as the user guide says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. **Security problems don't go here:** report them privately, as [SECURITY.md](https://github.com/kunalkushwaha/koala/blob/main/SECURITY.md) describes.
+
+        Before you paste output, remove anything private: API keys, tokens, host names, user names and paths you don't want public.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact `koala` commands, and a VM spec or policy file if one is involved.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: What `koala` printed, including the error line.
+      render: text
+  - type: dropdown
+    id: host
+    attributes:
+      label: Host
+      options:
+        - macOS (Apple silicon)
+        - Linux (x86-64, KVM)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Koala version
+      description: From `koala --version`, for example 0.1.0-rc.5.
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: koala system check
+      description: The output of `koala system check`.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: The VM's profile (lean or full), its image, and anything relevant from the manager's log.

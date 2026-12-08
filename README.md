@@ -17,6 +17,8 @@
 
 [![Latest release](https://img.shields.io/github/v/release/kunalkushwaha/homebrew-koala?include_prereleases&label=release)](https://github.com/kunalkushwaha/homebrew-koala/releases) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![macOS on Apple silicon](https://img.shields.io/badge/macOS-26%2B%20·%20Apple%20silicon-black) ![Linux on x86-64 with KVM](https://img.shields.io/badge/Linux-x86--64%20·%20KVM-orange)
 
+**[Website](https://koala.zorvumi.dev/) · [Documentation](https://kunalkushwaha.github.io/homebrew-koala/guide/) · [Releases](https://github.com/kunalkushwaha/homebrew-koala/releases)**
+
 **Run AI agents and other Linux workloads, each in its own lightweight
 virtual machine, on your Mac or on a Linux machine at home or in your lab.**
 
@@ -241,7 +243,8 @@ Linux page covers what differs on Linux:
 - [Limits and behaviour](docs/user-guide/limits.md)
 - [Troubleshooting](docs/user-guide/troubleshooting.md)
 
-It is also published at <https://kunalkushwaha.github.io/homebrew-koala/>.
+It is also published on the [website](https://koala.zorvumi.dev/), under
+[Docs](https://kunalkushwaha.github.io/homebrew-koala/guide/).
 For how Koala is built, see the [design](docs/design.md), the
 [Linux host design](docs/linux-host.md) and
 [what works on Linux](docs/linux-status.md).
